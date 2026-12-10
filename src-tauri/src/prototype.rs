@@ -1011,6 +1011,23 @@ pub fn finish(dir: &Path, source: &ProtoSource, duration_ms: u64, page_count: u3
     Ok(state(dir))
 }
 
+/// 只刷新「上次更新时间」，保留来源等其它元信息。用于可视化修改后更新戳。
+pub fn touch_updated(dir: &Path) -> Result<(), String> {
+    let mut meta: ProtoMeta = fs::read_to_string(meta_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    meta.updated_at = now_label();
+    if let Some(parent) = meta_path(dir).parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(
+        meta_path(dir),
+        serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("更新原型元信息失败: {}", e))
+}
+
 /// 复刻产物：改动清单归档到 `.forge/prototype/replica.md`
 pub fn replica_path(dir: &Path) -> PathBuf {
     dir.join(".forge/prototype/replica.md")
@@ -1045,6 +1062,57 @@ pub fn build_replicate_prompt() -> String {
 1. 把改动清单写入 `.forge/prototype/replica.md`：列出改动的文件、实现的页面/模块、如何启动预览、哪些是补全的、以及哪些视觉细节是按项目 UI 规范调整而非照搬原型。
 2. 用一两句话向用户复述做了什么。"##
         .to_string()
+}
+
+/// 构造「在现有原型上做可视化修改」的提示词。
+/// 强约束：Claude 的工作目录就是 `prototype/`，只允许改 `index.html`，
+/// 不得改动项目里的任何其它文件（源码、配置、.forge 等一律不碰）。
+pub fn build_edit_prompt(instruction: &str) -> String {
+    format!(
+        r##"用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
+
+【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。
+
+【唯一可写文件】你**只能修改 `index.html` 这一个文件**。
+- 严禁创建 / 修改 / 删除任何其它文件，包括 `..` 上方的项目源码、`package.json`、`.forge/`、配置文件、`prototype/source/` 下的原始素材等。
+- 不要写新的 CSS / JS 文件，所有改动都内联进 `index.html` 的 `<style>` / `<script>`。
+- 不要运行构建、安装依赖或执行任何会改动项目其它位置的命令。
+
+【怎么做】
+1. 先用 Read 打开当前目录的 `index.html`，看清现有结构、配色、组件与交互（已经是一份可运行的高保真原型）。
+2. 按用户下面的修改要求，用 Edit 做**最小范围**的调整——保留现有页面、样式与数据，只改与要求相关的部分，不要整体重写。
+3. 改完再用 Read 自检一遍：`index.html` 仍然单文件自包含、`<style>`/`<script>`/`<body>` 闭合、没有占位符、原有页面都还在且可点。
+
+【用户的修改要求】
+{}
+
+完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
+        instruction
+    )
+}
+
+/// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
+pub fn build_brief_prompt(brief: &str) -> String {
+    format!(
+        r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
+
+【用户的一句话】
+{}
+
+【产出】
+把成品写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
+- 所有 CSS 放进 `<style>`，所有 JS 放进 `<script>`；不引用本地相对路径资源，图片用可靠在线地址或 data URI 或纯 CSS 图形。
+- 根据描述合理推断页面清单（通常 4~8 个核心页面即可），做一个顶部/侧边导航把它们串起来，每个导航项都能点进去。
+- 每个页面要有真实文案与数据（表格行、表单字段、卡片标题等），首页与各核心页首屏做完整，其余用统一的「列表 + 筛选 + 分页」或「表单」骨架，不要空壳。
+- 用响应式布局：桌面宽屏；如果描述明显是移动端产品则用 375~430px 手机画幅居中展示。
+- **严禁占位符**（`/* __ROUTES__ */`、`TODO`、`待补充`、空函数、只有导航没内容的空壳）。
+- 分批写入：先写骨架 + 首页，再用 Edit 逐批追加其余页面，每次改动后文件都保持可运行。
+- 成品控制在 2500 行以内。
+- 写完后用 Read 自检：无占位符、导航都能跳转、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
+
+完成后用两三句话说明做了哪些页面。"##,
+        brief
+    )
 }
 
 /// 归档复刻结果并记录复刻时间。

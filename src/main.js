@@ -123,6 +123,7 @@ async function handleMenuAction(id) {
   if (id === "import-project") return openImport();
   if (id === "settings") return openSettings();
   if (id === "about") return openAbout();
+  if (id === "check-update") return checkUpdateManually();
   if (id === "shortcuts") return openShortcuts();
 }
 
@@ -146,7 +147,7 @@ function tabBusyState() {
   const u = path ? uiState(path) : null;
   return {
     chat: !!S.chatting || !!S.generating,
-    proto: !!(p && (p.importing || p.replicating)),
+    proto: !!(p && (p.importing || p.editing || p.replicating)),
     ui: !!(u && (u.analyzing || u.replicating)),
   };
 }
@@ -259,6 +260,155 @@ function showQuitConfirm(tasks) {
   document.getElementById("qCancel").focus();
 }
 
+// ---------- 版本更新 ----------
+// 只做「检查 + 告知 + 打开下载页」，不做静默替换二进制：包没做代码签名时
+// 自动覆盖安装很容易留下个半残的 app，用户下次直接起不来，代价远大于手动点两下。
+// 用户点过「忽略此版本」就把版本号记在本地，同一个版本不再自动打扰；
+// 手动检查不受这个限制——主动点说明他就是想知道。
+const UPDATE_SKIP_KEY = "forge.skipUpdate";
+
+/** 极简 markdown：只认标题、列表、加粗、行内代码。
+ *  Release 说明就那么几种写法，上完整解析器反而多一份注入面和几百 KB。 */
+function renderNotes(md) {
+  const inline = (s) =>
+    esc(s)
+      .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+  for (const raw of md.split("\n")) {
+    const line = raw.trimEnd();
+    const li = line.match(/^\s*[-*]\s+(.*)$/);
+    if (li) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${inline(li[1])}</li>`);
+      continue;
+    }
+    closeList();
+    const h = line.match(/^#{1,6}\s+(.*)$/);
+    if (h) {
+      out.push(`<div class="upd-notes-h">${inline(h[1])}</div>`);
+      continue;
+    }
+    if (!line.trim()) continue;
+    out.push(`<div>${inline(line)}</div>`);
+  }
+  closeList();
+  return out.join("");
+}
+
+/** 弹更新窗。`manual` 为真时连「已是最新」也显示；自动检查只在新版时弹。 */
+function showUpdateDialog(info, manual = false) {
+  if (!info || (!info.has_update && !manual)) return;
+  document.querySelector(".overlay.upd-overlay")?.remove();
+
+  const notes = (info.notes || "").trim();
+  const releasedOn = info.published_at ? String(info.published_at).slice(0, 10) : "";
+  const overlay = document.createElement("div");
+  overlay.className = "overlay upd-overlay";
+  overlay.innerHTML = `
+    <div class="modal upd-modal">
+      <div class="modal-head">
+        <h2>${info.has_update ? "发现新版本" : "检查更新"}</h2>
+        <button class="icon-btn" id="updClose">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="upd-head">
+          <div class="upd-badge${info.has_update ? "" : " same"}">v${esc(info.has_update ? info.latest : info.current)}</div>
+          <div class="upd-head-text">
+            <div class="upd-line">${
+              info.has_update
+                ? `当前 v${esc(info.current)}，线上已发布 v${esc(info.latest)}`
+                : `已是最新版本（v${esc(info.current)}）`
+            }</div>
+            ${releasedOn ? `<div class="upd-date">${esc(releasedOn)} 发布</div>` : ""}
+          </div>
+        </div>
+        ${notes ? `<div class="upd-sub">更新说明</div><div class="upd-notes">${renderNotes(notes)}</div>` : ""}
+        <div class="upd-hint">下载后手动覆盖安装即可，项目目录与配置不受影响。</div>
+      </div>
+      <div class="modal-foot upd-foot">
+        ${info.has_update ? `<button class="link-btn" id="updSkip">忽略此版本</button>` : `<span></span>`}
+        <div class="upd-foot-right">
+          <button class="btn" id="updLater">稍后</button>
+          <button class="btn" id="updPage">发布页</button>
+          ${info.asset_url ? `<button class="btn btn-primary" id="updDl">下载安装包</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+
+  const close = () => overlay.remove();
+  const openUrl = (url) => {
+    if (!url) return;
+    invoke("open_external", { url }).catch((e) => toast(String(e), "error"));
+  };
+  overlay.querySelector("#updClose").onclick = close;
+  overlay.querySelector("#updLater").onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) close();
+  };
+  overlay.querySelector("#updPage").onclick = () => openUrl(info.url);
+  const dl = overlay.querySelector("#updDl");
+  if (dl) {
+    // 有直链就直接下安装包；下不了还有发布页兜底，不把用户堵死
+    dl.onclick = () => openUrl(info.asset_url);
+  }
+  const skip = overlay.querySelector("#updSkip");
+  if (skip) {
+    skip.onclick = () => {
+      localStorage.setItem(UPDATE_SKIP_KEY, info.latest);
+      close();
+      toast(`已忽略 v${info.latest}，该版本不再提示`, "success");
+    };
+  }
+  // Esc 关掉：自动弹的窗不该拦住用户干活
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      document.removeEventListener("keydown", onKey, true);
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+}
+
+/** 启动后静默检查一次。断网、限流、还没发版都当没发生——启动时弹错误框最烦人。 */
+async function autoCheckUpdate(tries = 0) {
+  // 用户正开着别的弹窗（新建项目 / 设置）就先别盖上去，等他关掉再说
+  if (document.querySelector(".overlay")) {
+    if (tries < 6) setTimeout(() => autoCheckUpdate(tries + 1), 5000);
+    return;
+  }
+  let info;
+  try {
+    info = await invoke("check_update");
+  } catch {
+    return;
+  }
+  if (!info?.has_update) return;
+  if (localStorage.getItem(UPDATE_SKIP_KEY) === info.latest) return;
+  showUpdateDialog(info, false);
+}
+
+/** 用户主动点「检查更新」：结果无论新旧都要有回音。 */
+async function checkUpdateManually() {
+  toast("正在检查更新…");
+  try {
+    showUpdateDialog(await invoke("check_update"), true);
+  } catch (e) {
+    toast(String(e), "error");
+  }
+}
+
 /**
  * 关于：显示真实版本 + 检查更新。
  *
@@ -299,8 +449,7 @@ async function openAbout() {
             <div class="upd-title">版本更新</div>
             <button class="btn-sm" id="abCheck">检查更新</button>
           </div>
-          <div class="upd-msg" id="abUpdMsg">版本号遵循语义化版本（主.次.修订），更新需手动下载安装</div>
-          <div class="upd-actions" id="abUpdActions" hidden></div>
+          <div class="upd-msg" id="abUpdMsg">有新版本时启动会自动提示，也可以现在手动检查</div>
         </div>
 
         <div class="about-meta">
@@ -320,44 +469,10 @@ async function openAbout() {
   overlay.querySelector("#abRepo").onclick = () =>
     invoke("open_external", { url: `https://github.com/${info.repo}` }).catch((e) => toast(String(e), "error"));
 
-  const btn = overlay.querySelector("#abCheck");
-  const msg = overlay.querySelector("#abUpdMsg");
-  const actions = overlay.querySelector("#abUpdActions");
-  btn.onclick = async () => {
-    btn.disabled = true;
-    btn.textContent = "检查中…";
-    msg.className = "upd-msg";
-    msg.textContent = "正在连 GitHub…";
-    actions.hidden = true;
-    actions.innerHTML = "";
-    try {
-      const r = await invoke("check_update");
-      if (r.has_update) {
-        msg.className = "upd-msg ok";
-        msg.innerHTML = `发现新版本 <b>v${esc(r.latest)}</b>（当前 v${esc(r.current)}）${
-          r.published_at ? ` · ${esc(String(r.published_at).slice(0, 10))} 发布` : ""
-        }`;
-        const dl = r.asset_url
-          ? `<button class="btn-sm primary" id="abDl">下载 ${esc(r.asset_name || "安装包")}</button>`
-          : "";
-        actions.innerHTML = `${dl}<button class="btn-sm" id="abNotes">查看发布说明</button>`;
-        actions.hidden = false;
-        const dlBtn = actions.querySelector("#abDl");
-        if (dlBtn) dlBtn.onclick = () => invoke("open_external", { url: r.asset_url }).catch((e) => toast(String(e), "error"));
-        actions.querySelector("#abNotes").onclick = () =>
-          invoke("open_external", { url: r.url }).catch((e) => toast(String(e), "error"));
-        toast(`有新版本 v${r.latest}`, "success");
-      } else {
-        msg.className = "upd-msg ok";
-        msg.innerHTML = `已是最新版本（v${esc(r.current)}）`;
-      }
-    } catch (e) {
-      msg.className = "upd-msg err";
-      msg.textContent = String(e);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "检查更新";
-    }
+  // 复用统一的更新弹窗：关于页只负责入口，检查结果的展示与下载动作只有一处实现
+  overlay.querySelector("#abCheck").onclick = () => {
+    overlay.remove();
+    checkUpdateManually();
   };
 }
 
@@ -418,6 +533,8 @@ async function boot() {
     }
     bindNativeMenu();
     render();
+    // 首屏渲染完再查：别跟启动时的项目扫描抢时间，用户也可能一进来就点东西
+    setTimeout(autoCheckUpdate, 2500);
   } catch (e) {
     app.innerHTML = `<div class="setup"><div class="setup-card"><h1>启动失败</h1><p class="lead">${esc(String(e))}</p></div></div>`;
   }
@@ -981,6 +1098,9 @@ function newProtoState() {
     filePath: "",
     url: "",
     importing: false,
+    editing: false, // 是否正在可视化修改原型（只能改 prototype 目录）
+    editText: "", // 原型底部对话框输入
+    brief: "", // 一句话创建骨架输入
     replicating: false, // 是否正在「按 UI 规范生成代码」
     progress: "",
     thinking: "",
@@ -1052,9 +1172,13 @@ function renderProtoImport(container) {
         <div class="pi-seg">
           <button class="pi-seg-btn ${P.source === "file" ? "active" : ""}" data-src="file">📄 本地文件</button>
           <button class="pi-seg-btn ${P.source === "url" ? "active" : ""}" data-src="url">🔗 原型地址</button>
+          <button class="pi-seg-btn ${P.source === "brief" ? "active" : ""}" data-src="brief">💬 一句话创建</button>
         </div>
         <div class="pi-body">
-          ${P.source === "file" ? `
+          ${P.source === "brief" ? `
+            <textarea class="pi-url pi-brief" id="protoBrief" rows="3" placeholder="例如：一个在线课程 App，有首页、课程列表、课程详情、视频播放、会员中心和我的学习">${esc(P.brief)}</textarea>
+            <div class="field-hint">用一句话描述你的产品，Claude 会据此生成可预览的原型骨架（无需素材或链接）</div>
+          ` : P.source === "file" ? `
             <div class="pi-pick-mode">
               <button class="pi-mode-btn ${P.pickType === "file" ? "active" : ""}" data-pick="file">📄 单个文件</button>
               <button class="pi-mode-btn ${P.pickType === "dir" ? "active" : ""}" data-pick="dir">📁 整个文件夹</button>
@@ -1069,7 +1193,7 @@ function renderProtoImport(container) {
         <div class="pi-foot">
           ${hasExisting ? `<button class="btn-sm" id="protoCancel">取消，返回预览</button>` : ""}
           <button class="btn btn-primary" id="protoDo" ${P.importing ? "disabled" : ""}>
-            ${P.importing ? '<span class="spinner"></span> 解析中…' : "解析并生成预览"}
+            ${P.importing ? '<span class="spinner"></span> 生成中…' : P.source === "brief" ? "一句话创建原型" : "解析并生成预览"}
           </button>
         </div>
       </div>
@@ -1125,12 +1249,112 @@ function renderProtoImport(container) {
       P.url = urlInput.value;
     };
   }
+  const briefInput = document.getElementById("protoBrief");
+  if (briefInput) {
+    briefInput.oninput = () => {
+      P.brief = briefInput.value;
+    };
+  }
   document.getElementById("protoCancel")?.addEventListener("click", () => {
     P.view = "preview";
     resetProtoImport(P);
     renderProto(container);
   });
-  document.getElementById("protoDo").onclick = () => doImportPrototype(container);
+  document.getElementById("protoDo").onclick = () =>
+    P.source === "brief" ? doCreateBrief(container) : doImportPrototype(container);
+}
+
+/** 一句话创建原型骨架：Claude 直接生成首版，流程与导入共用进度面板。 */
+async function doCreateBrief(container) {
+  const path = S.active.path;
+  const projectLabel = projectName(path);
+  const p = P;
+  const brief = (p.brief || "").trim();
+  if (!brief) {
+    toast("请先用一句话描述你想要的原型", "error");
+    return;
+  }
+  p.importing = true;
+  p.progress = "";
+  p.thinking = "";
+  p.tools = [];
+  p.notices = [];
+  p.collapsed = false;
+  if (p === P) renderProtoImport(container);
+  syncTabBusy();
+
+  const channel = protoProgressChannel(p, path);
+  try {
+    const st = await invoke("prototype_create_brief", { project: path, brief, channel });
+    p.state = st;
+    p.importing = false;
+    p.view = "preview";
+    resetProtoImport(p);
+    syncTabBusy();
+    if (S.active?.path === path && S.tab === "proto") {
+      renderProto(container);
+      toast("原型骨架已生成，可直接预览和继续修改", "success");
+    } else {
+      toast(`${projectLabel}：原型骨架已生成`, "success");
+    }
+    notifyDone("原型骨架已生成", `${projectLabel}：可以预览并继续让 Claude 修改`);
+  } catch (e) {
+    p.importing = false;
+    updateProtoProgress(p);
+    syncTabBusy();
+    toast(`${projectLabel} 创建失败: ${e}`, "error");
+  }
+}
+
+/** tool 项可能是老的字符串，也可能是 {name, input}，统一取显示名 */
+function toolLabel(t) {
+  return typeof t === "string" ? t : (t?.name || "tool");
+}
+
+/** 从 tool 事件的 input（JSON 字符串）里解析写文件信息。
+ *  返回 { path, lang, content } 或 null。只关心 Write/Edit/MultiEdit 这类写操作。 */
+function parseWriteTool(t) {
+  if (typeof t !== "object" || !t) return null;
+  const name = String(t.name || "");
+  if (!/^(Write|Edit|MultiEdit|NotebookEdit)$/i.test(name)) return null;
+  let input = t.input;
+  if (typeof input === "string") {
+    try { input = JSON.parse(input); } catch { return null; }
+  }
+  if (!input || typeof input !== "object") return null;
+  let path = input.file_path || input.filePath || input.notebook_path || input.path || "";
+  let content = input.content ?? input.new_string ?? input.newString ?? input.edits ?? "";
+  if (typeof content !== "string") content = JSON.stringify(content, null, 2);
+  if (!path && !content) return null;
+  const ext = String(path).split(".").pop()?.toLowerCase() || "";
+  const langMap = { vue: "html", js: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript", html: "html", htm: "html", css: "css", scss: "css", less: "css", json: "json", md: "markdown", py: "python", java: "java", go: "go", rs: "rust", php: "php" };
+  return { path: String(path), lang: langMap[ext] || ext || "text", content: String(content), op: name };
+}
+
+/** 给代码做极简语法高亮（转义 + 关键字/字符串/注释/标签着色）。
+ *  用占位符先把字符串与注释保护起来，避免后面的关键字/标签正则命中 span 属性造成嵌套错乱。 */
+function highlightCode(code, lang) {
+  const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  let s = escHtml(code);
+  if (!s) return "";
+  const store = [];
+  const stash = (html) => {
+    store.push(html);
+    return `\u0000${store.length - 1}\u0000`;
+  };
+  // 先保护注释与字符串（转义后引号仍是 " ）
+  s = s.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
+  s = s.replace(/("(?:[^"\\]|\\.){0,200}"|'(?:[^'\\]|\\.){0,200}')/g, (m) => stash(`<span class="tok-str">${m}</span>`));
+  // 再把整段 HTML 标签（&lt;...&gt;）占位保护，避免关键字正则命中标签里的 class 等属性
+  s = s.replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, (m) => stash(`<span class="tok-tag">${m}</span>`));
+  // 关键字只给标签之外的正文着色
+  const kw = /\b(const|let|var|function|return|if|else|for|while|class|new|import|export|from|default|async|await|def|interface|type|extends|implements|public|private|this|true|false|null|undefined|template|script|style)\b/g;
+  s = s.replace(kw, '<span class="tok-kw">$1</span>');
+  // 还原被保护内容（字符串/注释/标签）；标签里可能嵌着字符串占位符，循环到干净为止
+  for (let k = 0; k < 5 && s.includes("\u0000"); k++) {
+    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => store[Number(i)]);
+  }
+  return s;
 }
 
 function protoProgressHtml(title = "Claude 正在解析原型…") {
@@ -1142,10 +1366,34 @@ function protoProgressHtml(title = "Claude 正在解析原型…") {
         <summary>思考过程 <span class="think-caret">▾</span></summary>
         <div class="think-body" id="protoProgThink">${esc(P.thinking || "（暂无思考内容）")}</div>
       </details>
-      <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(t)}</span>`).join("")}</div>
+      <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="protoProgText">${esc(P.progress || "")}</div>
       <div class="pip-notices" id="protoProgNotices">${(P.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
     </div>`;
+}
+
+/** 原型/创建/修改共用的流式进度 channel。tool 事件带 name+input。 */
+function protoProgressChannel(p, path) {
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (e.type === "text") {
+      p.progress += String(e.text || "");
+    } else if (e.type === "thinking") {
+      const t = String(e.text || "");
+      if (p.thinking && !p.thinking.endsWith("\n") && t && !t.startsWith("\n")) p.thinking += "\n\n";
+      p.thinking += t;
+    } else if (e.type === "tool") {
+      p.tools.push({ name: String(e.name || "tool"), input: e.input || "" });
+    } else if (e.type === "notice") {
+      p.notices.push(String(e.message || ""));
+    } else if (e.type === "error") {
+      p.notices.push(`⚠️ ${e.message || ""}`);
+    } else if (e.type === "result") {
+      if (!p.progress && e.text) p.progress = String(e.text);
+    }
+    updateProtoProgress(p);
+  };
+  return channel;
 }
 
 function updateProtoProgress(p = P) {
@@ -1156,7 +1404,7 @@ function updateProtoProgress(p = P) {
   const txt = document.getElementById("protoProgText");
   if (txt) txt.textContent = p.progress || "";
   const tools = document.getElementById("protoProgTools");
-  if (tools) tools.innerHTML = (p.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(t)}</span>`).join("");
+  if (tools) tools.innerHTML = (p.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("protoProgNotices");
   if (nt) nt.innerHTML = (p.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
 }
@@ -1183,25 +1431,7 @@ async function doImportPrototype(container) {
   if (p === P) renderProtoImport(container);
   syncTabBusy();
 
-  const channel = new Channel();
-  channel.onmessage = (e) => {
-    if (e.type === "text") {
-      p.progress += String(e.text || "");
-    } else if (e.type === "thinking") {
-      const t = String(e.text || "");
-      if (p.thinking && !p.thinking.endsWith("\n") && t && !t.startsWith("\n")) p.thinking += "\n\n";
-      p.thinking += t;
-    } else if (e.type === "tool") {
-      p.tools.push(String(e.name || "tool"));
-    } else if (e.type === "notice") {
-      p.notices.push(String(e.message || ""));
-    } else if (e.type === "error") {
-      p.notices.push(`⚠️ ${e.message || ""}`);
-    } else if (e.type === "result") {
-      if (!p.progress && e.text) p.progress = String(e.text);
-    }
-    updateProtoProgress(p);
-  };
+  const channel = protoProgressChannel(p, path);
 
   try {
     const st = await invoke("import_prototype", {
@@ -1258,6 +1488,17 @@ function renderProtoPreview(container) {
         <iframe id="protoFrame" class="proto-frame" title="原型预览"
           sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
       </div>
+      <div class="proto-edit-bar">
+        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
+        <div class="peb-row">
+          <input class="peb-input" id="protoEditInput" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…"
+            value="${esc(P.editText || "")}" />
+          <button class="btn btn-primary btn-sm" id="protoEditDo" ${P.editing ? "disabled" : ""}>
+            ${P.editing ? '<span class="spinner"></span> 修改中…' : "修改原型"}
+          </button>
+        </div>
+      </div>
+      ${P.editing ? protoProgressHtml("Claude 正在修改原型…") : ""}
     </div>`;
 
   document.getElementById("protoReupload").onclick = () => {
@@ -1273,6 +1514,18 @@ function renderProtoPreview(container) {
     invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
   };
 
+  const editInput = document.getElementById("protoEditInput");
+  if (editInput) {
+    editInput.oninput = () => { P.editText = editInput.value; };
+    editInput.onkeydown = (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        doProtoEdit(container);
+      }
+    };
+  }
+  document.getElementById("protoEditDo")?.addEventListener("click", () => doProtoEdit(container));
+
   const path = S.active.path;
   invoke("read_prototype_html", { project: path })
     .then((html) => {
@@ -1281,6 +1534,46 @@ function renderProtoPreview(container) {
       if (frame) frame.srcdoc = html;
     })
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
+}
+
+/** 可视化修改原型：Claude 只改 prototype/index.html，完成后自动刷新 iframe。 */
+async function doProtoEdit(container) {
+  const path = S.active.path;
+  const projectLabel = projectName(path);
+  const p = P;
+  const instruction = (p.editText || "").trim();
+  if (!instruction) {
+    toast("请先输入想改什么", "error");
+    return;
+  }
+  p.editing = true;
+  p.progress = "";
+  p.thinking = "";
+  p.tools = [];
+  p.notices = [];
+  p.collapsed = false;
+  if (p === P) renderProtoPreview(container);
+  syncTabBusy();
+  const channel = protoProgressChannel(p, path);
+  try {
+    const st = await invoke("prototype_edit", { project: path, instruction, channel });
+    p.state = st;
+    p.editing = false;
+    p.editText = "";
+    syncTabBusy();
+    if (S.active?.path === path && S.tab === "proto") {
+      renderProtoPreview(container);
+      toast("原型已更新，预览已同步", "success");
+    } else {
+      toast(`${projectLabel}：原型已更新`, "success");
+    }
+    notifyDone("原型修改完成", `${projectLabel}：Claude 已更新原型预览`);
+  } catch (e) {
+    p.editing = false;
+    updateProtoProgress(p);
+    syncTabBusy();
+    toast(`${projectLabel} 修改失败: ${e}`, "error");
+  }
 }
 
 // 复刻视图：复用原型进度面板，展示「按 UI 规范生成代码」的流式过程
@@ -1380,6 +1673,8 @@ function newUIState() {
     progress: "",
     thinking: "",
     tools: [],
+    writes: [], // 码字机：Claude 写文件时逐条记录 {path, lang, content, op}
+    activeFile: "", // 当前正在写的文件（含路径）
     notices: [],
     collapsed: false,
     analysisText: "",
@@ -1397,6 +1692,8 @@ function resetUIProgress(u) {
   u.progress = "";
   u.thinking = "";
   u.tools = [];
+  u.writes = [];
+  u.activeFile = "";
   u.notices = [];
   u.collapsed = false;
 }
@@ -1411,7 +1708,16 @@ function uProgressChannel(u, path) {
       if (u.thinking && !u.thinking.endsWith("\n") && t && !t.startsWith("\n")) u.thinking += "\n\n";
       u.thinking += t;
     } else if (e.type === "tool") {
-      u.tools.push(String(e.name || "tool"));
+      const tool = { name: String(e.name || "tool"), input: e.input || "" };
+      u.tools.push(tool);
+      // 写文件时记进码字机：一个文件一条，重复写同一文件则更新其内容
+      const w = parseWriteTool(tool);
+      if (w) {
+        u.activeFile = w.path || u.activeFile;
+        const existing = u.writes.findIndex((x) => x.path === w.path && x.path);
+        if (existing >= 0) u.writes[existing] = w;
+        else u.writes.push(w);
+      }
     } else if (e.type === "notice") {
       u.notices.push(String(e.message || ""));
     } else if (e.type === "error") {
@@ -1420,6 +1726,7 @@ function uProgressChannel(u, path) {
       if (!u.progress && e.text) u.progress = String(e.text);
     }
     updateUIProgress(u, path);
+    updateCodeTypewriter(u);
   };
   return channel;
 }
@@ -1433,10 +1740,49 @@ function uProgressHtml(title, u = U) {
         <summary>思考过程 <span class="think-caret">▾</span></summary>
         <div class="think-body" id="uiProgThink">${esc(u.thinking || "（暂无思考内容）")}</div>
       </details>
-      <div class="pip-tools" id="uiProgTools">${(u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(t)}</span>`).join("")}</div>
+      <div class="pip-tools" id="uiProgTools">${(u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="uiProgText">${esc(u.progress || "")}</div>
       <div class="pip-notices" id="uiProgNotices">${(u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
     </div>`;
+}
+
+/** 把 UI 复刻过程中 Claude 写的文件渲染成"码字机"：文件名(含路径) + 语法高亮代码。 */
+function renderCodeTypewriter(u) {
+  const box = document.getElementById("codeTypewriter");
+  if (!box) return;
+  const title = document.getElementById("codeFileTitle");
+  const badge = document.getElementById("codeFileBadge");
+  const writes = u.writes || [];
+  if (badge) badge.textContent = writes.length ? `${writes.length} 个文件` : "等待 Claude 写入";
+  if (!writes.length) {
+    box.innerHTML = `<div class="ct-empty"><div class="ct-empty-icon">⌨</div><p>点击「一键复刻」后，Claude 写入的每个文件会实时显示在这里</p></div>`;
+    return;
+  }
+  box.innerHTML = writes
+    .map((w, i) => {
+      const isLast = i === writes.length - 1;
+      const lines = w.content.split("\n");
+      const preview = lines.slice(0, isLast ? 400 : 120).join("\n");
+      return `<div class="ct-file ${isLast ? "active" : ""}" data-path="${esc(w.path)}">
+        <div class="ct-file-head"><span class="ct-op">${esc(w.op || "Write")}</span><span class="ct-path">${esc(w.path || "(未命名)")}</span></div>
+        <pre class="ct-code"><code>${highlightCode(preview, w.lang)}</code></pre>
+      </div>`;
+    })
+    .join("");
+  if (title) title.textContent = u.activeFile || writes[writes.length - 1]?.path || "代码写入";
+  // 滚到最新文件
+  box.scrollTop = box.scrollHeight;
+}
+
+let ctTimer = null;
+function updateCodeTypewriter(u) {
+  if (u !== U || S.tab !== "ui") return;
+  // 节流：流式事件很密，60ms 内合并成一次渲染
+  if (ctTimer) return;
+  ctTimer = setTimeout(() => {
+    ctTimer = null;
+    renderCodeTypewriter(u);
+  }, 60);
 }
 
 function updateUIProgress(u = U, path) {
@@ -1447,7 +1793,7 @@ function updateUIProgress(u = U, path) {
   const txt = document.getElementById("uiProgText");
   if (txt) txt.textContent = u.progress || "";
   const tools = document.getElementById("uiProgTools");
-  if (tools) tools.innerHTML = (u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(t)}</span>`).join("");
+  if (tools) tools.innerHTML = (u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("uiProgNotices");
   if (nt) nt.innerHTML = (u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
 }
@@ -1619,13 +1965,22 @@ async function renderUIWork(container) {
         </div>
       </div>
       <div class="ui-work-body">
-        <div class="ui-analysis-pane">
+        <div class="ui-pane ui-left-pane">
           <div class="ui-pane-head">设计稿分析</div>
           <div class="ui-analysis-text" id="uiAnalysisText">${U.analysisText ? esc(U.analysisText) : "正在读取分析文档…"}</div>
+          ${U.replicating ? uProgressHtml("Claude 正在把设计复刻进项目…") : ""}
+        </div>
+        <div class="ui-pane ui-code-pane" id="uiCodePane">
+          <div class="ui-pane-head code-pane-head">
+            <span class="cph-title" id="codeFileTitle">${U.activeFile ? esc(U.activeFile) : "代码写入"}</span>
+            <span class="cph-badge" id="codeFileBadge">${U.writes?.length ? `${U.writes.length} 个文件` : "等待 Claude 写入"}</span>
+          </div>
+          <div class="code-typewriter" id="codeTypewriter"></div>
         </div>
       </div>
-      ${U.replicating ? uProgressHtml("Claude 正在把设计复刻进项目…") : ""}
     </div>`;
+  // 初次渲染时把已记录的写文件填进码字机（复刻进行中切回来也能看到）
+  renderCodeTypewriter(U);
 
   const cur = U;
   const path = S.active.path;
@@ -3832,6 +4187,10 @@ function openSettings() {
         </div>
       </div>
       <div class="modal-foot">
+        <div class="foot-left">
+          <button class="btn btn-ghost" id="setCheckUpd">检查更新</button>
+          <span class="foot-ver" id="setVer"></span>
+        </div>
         <button class="btn btn-ghost" id="cancelSettings">取消</button>
         <button class="btn btn-primary" id="saveSettings">保存</button>
       </div>
@@ -3840,6 +4199,14 @@ function openSettings() {
   const close = () => overlay.remove();
   document.getElementById("closeSettings").onclick = close;
   document.getElementById("cancelSettings").onclick = close;
+  // 版本号与检查更新：不关设置页，更新弹窗浮在上面，关掉后未保存的输入还在
+  invoke("app_version")
+    .then((v) => {
+      const el = overlay.querySelector("#setVer");
+      if (el && v?.version) el.textContent = `v${v.version}`;
+    })
+    .catch(() => {});
+  document.getElementById("setCheckUpd").onclick = () => checkUpdateManually();
 
   // 主题：点了立刻生效（不用等保存），同时写回配置
   overlay.querySelectorAll(".theme-seg .seg-btn").forEach((b) => {

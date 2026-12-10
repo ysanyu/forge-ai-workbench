@@ -27,6 +27,7 @@ pub fn install(app: &AppHandle<Wry>) -> tauri::Result<()> {
         "Forge",
         true,
         &[
+            &item(app, "check-update", "检查更新…", None)?,
             &item(app, "about", "关于 Forge", None)?,
             &item(app, "settings", "设置…", Some("CmdOrCtrl+,"))?,
             &PredefinedMenuItem::separator(app)?,
@@ -115,6 +116,7 @@ pub fn install(app: &AppHandle<Wry>) -> tauri::Result<()> {
         true,
         &[
             &item(app, "shortcuts", "快捷键说明", None)?,
+            &item(app, "check-update", "检查更新…", None)?,
             &item(app, "about", "关于 Forge", None)?,
         ],
     )?;

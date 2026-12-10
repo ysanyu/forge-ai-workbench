@@ -1163,6 +1163,146 @@ fn prototype_replicate_blocking(
     Ok(state)
 }
 
+/// 在现有原型上做一次可视化修改：Claude 的工作目录被限定为 `<project>/prototype`，
+/// 且提示词硬性约束只能改 `prototype/index.html`。改完返回最新状态供前端刷新预览。
+#[tauri::command]
+pub async fn prototype_edit(
+    app: tauri::AppHandle,
+    project: String,
+    instruction: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prototype_edit_blocking(&app2, &project, &instruction, &channel)
+    })
+    .await
+    .map_err(|e| format!("原型修改异常: {}", e))?
+}
+
+fn prototype_edit_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    instruction: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let trimmed = instruction.trim();
+    if trimmed.is_empty() {
+        return Err("请输入修改要求".to_string());
+    }
+    let _busy = crate::busy::BusyGuard::new("prototype", "修改原型", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    // 确认原型已导入（有 index.html）
+    crate::prototype::read_html(&dir)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    // 关键：把工作目录限定在 prototype/ 内，Claude 的相对路径写入只能落在这里。
+    let proto_dir = dir.join("prototype");
+    let prompt = crate::prototype::build_edit_prompt(trimmed);
+    logger.log(
+        "INFO",
+        "prototype",
+        &format!("可视化修改原型（工作目录限定 prototype/）: {} → {}", project, proto_dir.display()),
+    );
+    let _ = channel.send(StreamEvent::Notice {
+        message: "Claude 正在修改原型（仅允许改 prototype/index.html）…".to_string(),
+    });
+    let _ = claude_runner::run_chat_collect(
+        &bin,
+        &proto_dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        channel,
+    )?;
+
+    // 验收：改完不能变成空壳 / 留占位符
+    let check = crate::prototype::verify_preview(&dir);
+    if !check.ok {
+        return Err(format!("原型修改后验收未通过：{}", check.issues.join("；")));
+    }
+    crate::prototype::touch_updated(&dir)?;
+    logger.log("INFO", "prototype", &format!("原型修改完成: {}", project));
+    Ok(crate::prototype::state(&dir))
+}
+
+/// 用一句话描述创建原型骨架：不导入文件/链接，直接让 Claude 按描述生成首版原型。
+#[tauri::command]
+pub async fn prototype_create_brief(
+    app: tauri::AppHandle,
+    project: String,
+    brief: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prototype_create_brief_blocking(&app2, &project, &brief, &channel)
+    })
+    .await
+    .map_err(|e| format!("一句话创建原型异常: {}", e))?
+}
+
+fn prototype_create_brief_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    brief: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let trimmed = brief.trim();
+    if trimmed.is_empty() {
+        return Err("请先用一句话描述你想要的原型".to_string());
+    }
+    let _busy = crate::busy::BusyGuard::new("prototype", "一句话创建原型", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    crate::prototype::clear(&dir)?;
+    let source = crate::prototype::ProtoSource::Url {
+        url: "一句话描述".to_string(),
+    };
+    let prompt = crate::prototype::build_brief_prompt(trimmed);
+    logger.log("INFO", "prototype", &format!("一句话创建原型: {} → {}", project, dir.display()));
+    let started = std::time::Instant::now();
+    let _ = channel.send(StreamEvent::Notice {
+        message: "Claude 正在按你的描述生成原型骨架…".to_string(),
+    });
+    let (_session, collected) = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        channel,
+    )?;
+    let _ = crate::prototype::ensure_preview(&dir, &collected);
+
+    let mut check = crate::prototype::verify_preview(&dir);
+    let mut round = 0usize;
+    while !check.ok && round < PROTO_REPAIR_ROUNDS {
+        round += 1;
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!("骨架还不完整（{}），正在补写第 {} 轮…", check.issues.join("；"), round),
+        });
+        let repair = format!(
+            "继续补全 `prototype/index.html`，修掉这些问题：{}。用 Edit 逐处补齐，不要留占位符，每次改动保持文件可运行。",
+            check.issues.join("；")
+        );
+        if let Ok((_, text)) = claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), channel) {
+            let _ = crate::prototype::ensure_preview(&dir, &text);
+        }
+        check = crate::prototype::verify_preview(&dir);
+    }
+    if !check.ok {
+        return Err(format!("原型骨架生成不完整：{}", check.issues.join("；")));
+    }
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let state = crate::prototype::finish(&dir, &source, duration_ms, 0)?;
+    logger.log("INFO", "prototype", &format!("一句话原型创建完成: {}", project));
+    Ok(state)
+}
+
 /// 重命名项目：只改显示名（.forge/project.json 的 name），不动项目目录。
 #[tauri::command]
 pub async fn rename_project(

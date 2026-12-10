@@ -82,6 +82,8 @@ pub fn run() {
             commands::clear_prototype,
             commands::import_prototype,
             commands::prototype_replicate,
+            commands::prototype_edit,
+            commands::prototype_create_brief,
             commands::rename_project,
             commands::pin_project,
             commands::remove_project,
