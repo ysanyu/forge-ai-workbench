@@ -1,0 +1,29 @@
+# ── 凭据 / 本地配置：绝不入库 ──────────────────────────
+# 历史遗留的令牌文件（令牌现在只存应用配置目录，不进任何仓库）
+.tapd-token
+.tapd-token*
+# 本机环境变量
+.env
+.env.*
+!.env.example
+# 应用运行期产物（含 MCP 临时配置里的 cookie / 令牌）
+.forge/
+forge-config.json
+*.log
+
+# ── 前端 ──────────────────────────────────────────────
+node_modules/
+dist/
+.vite/
+
+# ── Rust / Tauri ─────────────────────────────────────
+src-tauri/target/
+# Tauri 构建时生成的 ACL schema，可随时重建
+src-tauri/gen/schemas/
+
+# ── 系统 / 编辑器 ─────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

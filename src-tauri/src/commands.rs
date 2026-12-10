@@ -1,0 +1,1999 @@
+use crate::architect::{self, ArchPlan};
+use crate::claude_runner::{self, StreamEvent};
+use crate::config::{self, Config};
+use crate::generator::{self, GenerateOptions, ProjectMeta};
+use crate::logger::LogEntry;
+use crate::state::AppState;
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{Manager, State};
+
+fn cfg(app: &tauri::AppHandle) -> Config {
+    config::load(app)
+}
+
+/// 应用启动后返回当前配置与环境检测
+#[tauri::command]
+pub fn bootstrap(app: tauri::AppHandle, _state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let c = load_migrated(&app);
+    let claude_path = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
+    Ok(serde_json::json!({
+        // 项目不再集中存放，没有「总目录」这一层了
+        "activeProject": c.active_project,
+        "lastProjectDir": c.last_project_dir,
+        // 新建项目时预填的默认位置（首次用）
+        "defaultProjectDir": default_project_dir(),
+        "claudeBin": claude_path,
+        "model": c.model,
+        "claudeOk": claude_path.is_some(),
+        // TAPD 只回传是否已配 + 项目，令牌本身绝不回前端
+        "tapdConfigured": c.tapd_token.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false),
+        "tapdNick": c.tapd_nick,
+        "tapdWorkspaceId": c.tapd_workspace_id,
+        "tapdWorkspaceName": c.tapd_workspace_name,
+        // 上次用的筛选条件，前端据此还原（没存过就交给前端默认值）
+        "tapdFilter": c.tapd_filter,
+        // UI 设计平台凭证只回传"是否已配置"，绝不回传 Cookie 本身
+        "uiLanhuConfigured": c.ui_lanhu_cookie.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "uiCodesignConfigured": c.ui_codesign_cookie.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "uiFigmaMode": c.ui_figma_mode.clone().unwrap_or_else(|| "remote".into()),
+        // 主题：system | light | dark（脏值一律回落 system）
+        "theme": config::normalize_theme(c.theme.as_deref()),
+    }))
+}
+
+/// 新建项目时预填的默认父目录：~/ForgeProjects（只是建议位置，不强制）
+fn default_project_dir() -> String {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    std::path::Path::new(&home)
+        .join("ForgeProjects")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// 读配置并在需要时做一次性迁移：
+///
+/// 老版本用「产物总目录 + 项目名」定位项目。现在项目可以放在任意位置，
+/// 靠 `Config.projects` 这张注册表聚合，`active_project` 也从名字变成了绝对路径。
+/// 迁移只做三件事：把老目录里的项目登记进来、把 active 的名字换成路径、剔掉已经消失的路径。
+fn load_migrated(app: &tauri::AppHandle) -> Config {
+    let mut c = cfg(app);
+    if migrate_config(&mut c) {
+        let _ = config::save(app, &c);
+    }
+    c
+}
+
+/// 迁移逻辑本身（纯函数，便于单测）：返回是否发生了改动
+fn migrate_config(c: &mut Config) -> bool {
+    let mut changed = false;
+
+    if c.projects.is_empty() {
+        if let Some(root) = c.output_root.clone() {
+            if let Ok(list) = generator::list_projects(std::path::Path::new(&root)) {
+                for m in list {
+                    if config::register(c, std::path::Path::new(&m.path)) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(active) = c.active_project.clone() {
+        let is_existing_path =
+            std::path::Path::new(&active).is_absolute() && std::path::Path::new(&active).exists();
+        if !is_existing_path {
+            let hit = c
+                .projects
+                .iter()
+                .find(|p| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy() == active)
+                        .unwrap_or(false)
+                })
+                .cloned();
+            c.active_project = hit;
+            changed = true;
+        }
+    }
+
+    let before = c.projects.len();
+    c.projects.retain(|p| std::path::Path::new(p).exists());
+    if c.projects.len() != before {
+        changed = true;
+    }
+    changed
+}
+
+/// 规划超时：规划是「生成项目」的前置步骤，卡住比失败糟——失败还能降级
+const PLAN_TIMEOUT_SECS: u64 = 150;
+
+/// 把「一句话描述」交给 Claude，拆成原型页面 + 每页的主要区块。
+///
+/// 单独成一个命令，是为了让前端在生成项目**之前**先拿到架构：
+/// 用户能看到 Claude 拆出了哪些页面，生成时再把 arch 原样传回，不重复调模型。
+/// 本命令永远返回一套可用架构（调不到模型就按描述关键词拆），不抛错。
+#[tauri::command]
+pub async fn plan_architecture(
+    app: tauri::AppHandle,
+    name: String,
+    kind: String,
+    ui: String,
+    brief: String,
+) -> Result<ArchPlan, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let c = cfg(&app2);
+        let bin = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
+        logger.log(
+            "INFO",
+            "plan",
+            &format!("规划原型架构: {} | {}", name, truncate(&brief, 60)),
+        );
+        let plan = architect::plan(
+            bin.as_deref(),
+            &name,
+            &kind,
+            &ui,
+            &brief,
+            Duration::from_secs(PLAN_TIMEOUT_SECS),
+        );
+        logger.log(
+            "INFO",
+            "plan",
+            &format!(
+                "规划完成（{}）：{} 页{}",
+                plan.source,
+                plan.pages.len(),
+                if plan.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | {}", plan.note)
+                }
+            ),
+        );
+        plan
+    })
+    .await
+    .map_err(|e| format!("规划执行异常: {}", e))
+}
+
+/// 一键生成项目（异步，避免写文件阻塞 UI 主线程）
+#[tauri::command]
+pub async fn generate_project(
+    app: tauri::AppHandle,
+    opts: GenerateOptions,
+) -> Result<ProjectMeta, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || generate_project_blocking(&app2, opts))
+        .await
+        .map_err(|e| format!("生成执行异常: {}", e))?
+}
+
+fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> Result<ProjectMeta, String> {
+    let _busy = crate::busy::BusyGuard::new(
+        "generate",
+        &format!("生成项目：{}", opts.name),
+        opts.dir.as_str(),
+    );
+    let logger = app.state::<crate::logger::Logger>();
+    let mut opts = opts;
+    // 兜底：直接调本命令（老客户端 / 没先规划）时，在这里补一次架构规划。
+    // 前端正常路径会先把 arch 规划好传进来，不会重复调用模型。
+    if opts.arch.is_none() && opts.pages.is_empty() && !opts.brief.trim().is_empty() {
+        let c = cfg(app);
+        let bin = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
+        let plan = architect::plan(
+            bin.as_deref(),
+            &opts.name,
+            &opts.kind,
+            &opts.ui,
+            &opts.brief,
+            Duration::from_secs(PLAN_TIMEOUT_SECS),
+        );
+        logger.log(
+            "INFO",
+            "generate",
+            &format!("生成前补规划（{}）：{} 页", plan.source, plan.pages.len()),
+        );
+        opts.arch = Some(plan);
+    }
+    // 会话 ID 在首次对话时由 Claude 生成并回写，生成项目时留空，
+    // 避免预置一个 Claude 侧不存在的 ID 导致 --resume 失败。
+    let session_id = "";
+    logger.log(
+        "INFO",
+        "generate",
+        &format!(
+            "开始生成项目: {} (类型 {} / {} / {} / 数据库 {})",
+            opts.name,
+            opts.kind,
+            opts.frontend,
+            opts.backend,
+            if opts.backend == "none" { "无".to_string() } else { "mysql 默认".to_string() }
+        ),
+    );
+
+    let parent = opts.dir.clone();
+    let meta = generator::generate(&opts, session_id)?;
+
+    let mut c = load_migrated(app);
+    config::register(&mut c, std::path::Path::new(&meta.path));
+    c.active_project = Some(meta.path.clone());
+    c.last_project_dir = if parent.trim().is_empty() { None } else { Some(parent) };
+    config::save(app, &c)?;
+
+    logger.log("INFO", "generate", &format!("项目生成完成: {}", meta.path));
+    Ok(meta)
+}
+
+/// 列出所有项目（来自注册表，项目可以在任意位置）
+#[tauri::command]
+pub fn list_projects(
+    app: tauri::AppHandle,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<Vec<ProjectMeta>, String> {
+    let c = load_migrated(&app);
+    let mut projects = Vec::new();
+    for p in &c.projects {
+        let dir = std::path::Path::new(p);
+        match generator::read_meta(dir) {
+            Some(mut meta) => {
+                // 目录被移动/改名后以注册表里的路径为准
+                meta.path = dir.to_string_lossy().to_string();
+                // 原型 / UI 的解析耗时：现读现填，左侧列表用它显示「原型 38s」
+                let (proto_ms, ui_ms) = durations_of(dir);
+                meta.proto_duration_ms = proto_ms;
+                meta.ui_duration_ms = ui_ms;
+                projects.push(meta);
+            }
+            None => {
+                // 有目录但没有 .forge/project.json（手工放进去的），按目录名补一条占位
+                if dir.is_dir() {
+                    let (proto_ms, ui_ms) = durations_of(dir);
+                    projects.push(ProjectMeta {
+                        name: dir
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        path: dir.to_string_lossy().to_string(),
+                        created_at: String::new(),
+                        proto_duration_ms: proto_ms,
+                        ui_duration_ms: ui_ms,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+    // 置顶的排最前，同为置顶时后置顶的在前，其余按创建时间倒序
+    projects.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.pinned_at.cmp(&a.pinned_at))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    logger.log("DEBUG", "project", &format!("列出项目，共 {} 个", projects.len()));
+    Ok(projects)
+}
+
+/// 当前在跑的长任务。前端用它让对应 tab 转圈、给退出确认框列清单。
+#[tauri::command]
+pub fn busy_state() -> Vec<crate::busy::Busy> {
+    crate::busy::global().snapshot()
+}
+
+/// 用户点「检查更新」：拿 GitHub Releases 的 latest 跟当前版本比。
+///
+/// 只做「检查 + 告知」，不下载、不替换二进制——真正的包由用户点链接自己下。
+/// 断网 / 没发过版 / 被限流都会返回人话错误，前端直接显示，不弹系统级报错。
+#[tauri::command]
+pub async fn check_update(app: tauri::AppHandle) -> Result<crate::update::UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    let res = tauri::async_runtime::spawn_blocking({
+        let current = current.clone();
+        move || crate::update::fetch_latest(&current)
+    })
+    .await
+    .map_err(|e| format!("检查更新任务异常: {}", e))?;
+    let logger = app.state::<crate::logger::Logger>();
+    match &res {
+        Ok(info) => logger.log(
+            "INFO",
+            "update",
+            &format!(
+                "检查更新：当前 {} / 最新 {}（{}）",
+                info.current,
+                info.latest,
+                if info.has_update { "有新版" } else { "已是最新" }
+            ),
+        ),
+        Err(e) => logger.log("WARN", "update", &format!("检查更新失败: {}", e)),
+    }
+    res
+}
+
+/// 应用自身信息：设置页「关于」用它显示版本，顺带告诉前端发布仓库地址。
+#[tauri::command]
+pub fn app_version(app: tauri::AppHandle) -> serde_json::Value {
+    let p = app.package_info();
+    serde_json::json!({
+        "name": p.name,
+        "version": p.version.to_string(),
+        "identifier": app.config().identifier,
+        "repo": crate::update::UPDATE_REPO,
+        "tauriVersion": tauri::VERSION,
+        "platform": crate::update::platform_tag(),
+    })
+}
+
+/// 用户在「退出会中止任务」的确认框里点了确认：先把子进程结束，再退出。
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    let killed = crate::busy::global().kill_children();
+    app.state::<crate::logger::Logger>().log(
+        "INFO",
+        "app",
+        &format!("用户确认退出，已结束 {} 个后台 claude 进程", killed),
+    );
+    app.exit(0);
+}
+
+/// 读一个项目的解析耗时（原型 / UI 各一次分析）。
+///
+/// 不写进 `.forge/project.json`：那是项目自己的元数据，跟着仓库走；
+/// 而「解析花了多久」是本机的一次运行记录，读的时候现取更不容易变脏。
+pub fn durations_of(dir: &std::path::Path) -> (u64, u64) {
+    (
+        crate::prototype::state(dir).duration_ms,
+        crate::ui_design::state(dir).duration_ms,
+    )
+}
+
+/// 选择当前项目（参数是项目根目录的绝对路径）
+#[tauri::command]
+pub fn select_project(
+    app: tauri::AppHandle,
+    project: String,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<(), String> {
+    let mut c = load_migrated(&app);
+    let dir = resolve_project_dir(&c, &project)?;
+    config::register(&mut c, &dir);
+    c.active_project = Some(dir.to_string_lossy().to_string());
+    config::save(&app, &c)?;
+    logger.log("INFO", "project", &format!("切换当前项目: {}", dir.display()));
+    Ok(())
+}
+
+/// 获取项目元数据
+#[tauri::command]
+pub fn get_project_meta(app: tauri::AppHandle, project: String) -> Result<ProjectMeta, String> {
+    let dir = project_dir(&app, &project)?;
+    generator::read_meta(&dir).ok_or_else(|| format!("不是 Forge 项目（缺 .forge/project.json）: {}", dir.display()))
+}
+
+/// 只识别不写入：导入前给用户看识别结果
+#[tauri::command]
+pub async fn detect_project(path: String) -> Result<crate::import::Detection, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::import::detect(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| format!("识别项目异常: {}", e))?
+}
+
+/// 导入已有项目：识别架构（可带 Claude 深度识别结论）→ 写 .forge/project.json → 登记
+#[tauri::command]
+pub async fn import_project(
+    app: tauri::AppHandle,
+    path: String,
+    kind: Option<String>,
+    ai: Option<crate::import::AiAnalysis>,
+    workspace_id: Option<String>,
+    workspace_name: Option<String>,
+) -> Result<ProjectMeta, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::path::Path::new(&path);
+        let mut meta = crate::import::import(dir, kind.as_deref(), ai.as_ref())?;
+        // 新建/导入弹窗里的选填绑定：选了就写进项目元数据，跟着项目走
+        let ws_id = workspace_id.as_deref().map(str::trim).unwrap_or("").to_string();
+        if !ws_id.is_empty() {
+            meta.tapd_workspace_id = ws_id;
+            meta.tapd_workspace_name = workspace_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            generator::write_meta(std::path::Path::new(&meta.path), &meta)?;
+        }
+        ensure_forge_ignored(std::path::Path::new(&meta.path));
+        // 项目记忆体系技能已在 import() 里补装；这里只出日志说明
+        let pms_msg = if crate::memory_skill::installed(std::path::Path::new(&meta.path)) {
+            "project-memory-system 技能已就绪"
+        } else {
+            "project-memory-system 技能未装上（写入失败）"
+        };
+        let mut c = load_migrated(&app2);
+        config::register(&mut c, std::path::Path::new(&meta.path));
+        c.active_project = Some(meta.path.clone());
+        config::save(&app2, &c)?;
+        let l = app2.state::<crate::logger::Logger>();
+        l.log("INFO", "project", &format!("导入项目: {} ({}) | {}", meta.name, meta.path, pms_msg));
+        Ok(meta)
+    })
+    .await
+    .map_err(|e| format!("导入项目异常: {}", e))?
+}
+
+/// 列出项目的规范文件（导入弹窗 / 聊天页展示用，纯本地扫描，不调模型）
+#[tauri::command]
+pub fn project_specs(path: String) -> Result<serde_json::Value, String> {
+    let pack = crate::spec::discover(std::path::Path::new(&path));
+    serde_json::to_value(&pack).map_err(|e| e.to_string())
+}
+
+/// Claude 深度识别：让模型真的去翻目录，核实/推翻启发式识别的结论。
+/// 解析不出可用结果时返回启发式结果 + note，不报错——导入流程不能卡在识别上。
+#[tauri::command]
+pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let dir = std::path::Path::new(&path).to_path_buf();
+        let det = crate::import::detect(&dir)?;
+        let c = cfg(&app2);
+        let bin = match claude_runner::find_claude(c.claude_bin.as_deref()) {
+            Ok(b) => b,
+            Err(e) => {
+                logger.log("WARN", "analyze", &format!("深度识别不可用: {}", e));
+                return Ok(serde_json::json!({
+                    "detection": det,
+                    "summary": "",
+                    "source": "heuristic",
+                    "note": e,
+                }));
+            }
+        };
+        logger.log("INFO", "analyze", &format!("Claude 深度识别项目: {}", path));
+        let prompt = crate::import::analysis_prompt(&path, &det);
+        let raw = match crate::architect::run_claude(
+            &bin,
+            &prompt,
+            &dir,
+            Duration::from_secs(PLAN_TIMEOUT_SECS),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                logger.log("WARN", "analyze", &format!("深度识别失败: {}", e));
+                return Ok(serde_json::json!({
+                    "detection": det,
+                    "summary": "",
+                    "source": "heuristic",
+                    "note": e,
+                }));
+            }
+        };
+        match crate::import::parse_analysis(&raw) {
+            Some(ai) => {
+                let mut merged = det;
+                crate::import::merge_ai(&mut merged, &ai);
+                let summary = ai.summary.clone();
+                logger.log(
+                    "INFO",
+                    "analyze",
+                    &format!("深度识别完成: {} / {} / {}", merged.kind, merged.frontend, merged.backend),
+                );
+                Ok(serde_json::json!({
+                    "detection": merged,
+                    "ai": ai,
+                    "summary": summary,
+                    "source": "claude",
+                    "note": "",
+                }))
+            }
+            None => Ok(serde_json::json!({
+                "detection": det,
+                "summary": "",
+                "source": "heuristic",
+                "note": "Claude 返回的内容不是可用的 JSON，保留快速识别结果",
+            })),
+        }
+    })
+    .await
+    .map_err(|e| format!("深度识别异常: {}", e))?
+}
+
+/// 注册表里按路径（或老版本的「项目名」）找到项目目录
+fn resolve_project_dir(c: &Config, project: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(project);
+    if p.is_absolute() {
+        if p.is_dir() {
+            return Ok(p);
+        }
+        return Err(format!("项目目录不存在: {}", p.display()));
+    }
+    // 兼容：早期调用方传的是项目名
+    for reg in &c.projects {
+        let dir = std::path::Path::new(reg);
+        if dir.file_name().map(|n| n.to_string_lossy() == project).unwrap_or(false) {
+            return Ok(dir.to_path_buf());
+        }
+    }
+    Err(format!("找不到项目: {}（它可能已被移动或删除）", project))
+}
+
+/// 解析项目目录（参数可以是绝对路径，也可以是项目名）
+fn project_dir(app: &tauri::AppHandle, project: &str) -> Result<std::path::PathBuf, String> {
+    let c = load_migrated(app);
+    resolve_project_dir(&c, project)
+}
+
+/// 画布源文件位置：prototype/canvas.json（与 frontend/、backend/ 同级目录内）
+fn canvas_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("prototype/canvas.json")
+}
+
+fn write_canvas(dir: &std::path::Path, canvas: &crate::canvas::Canvas) -> Result<(), String> {
+    let p = canvas_path(dir);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    }
+    let text = serde_json::to_string_pretty(canvas).map_err(|e| e.to_string())?;
+    std::fs::write(&p, text).map_err(|e| format!("写入画布失败: {}", e))
+}
+
+/// 读取原型画布。文件缺失或是旧版描述式结构时，自动重建为可编辑线框并立即固化落盘。
+#[tauri::command]
+pub async fn load_canvas(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let main_file = canvas_path(&dir);
+        let legacy_file = dir.join(".forge/canvas.json");
+
+        let raw = std::fs::read_to_string(&main_file)
+            .ok()
+            .or_else(|| std::fs::read_to_string(&legacy_file).ok());
+
+        let meta: Option<ProjectMeta> = std::fs::read_to_string(dir.join(".forge/project.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let ui = meta.as_ref().map(|m| m.ui.clone()).unwrap_or_default();
+        let name = meta
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| project.clone());
+
+        let existed = main_file.exists();
+        let canvas = crate::canvas::normalize(
+            raw.as_deref(),
+            &name,
+            &ui,
+            &["首页".to_string(), "列表页".to_string()],
+        );
+
+        // 固化：无论新建还是迁移，都立刻写回 prototype/canvas.json
+        write_canvas(&dir, &canvas)?;
+        if !existed {
+            let l = app2.state::<crate::logger::Logger>();
+            l.log(
+                "INFO",
+                "prototype",
+                &format!("初始化原型画布: {} ({} 页)", canvas_path(&dir).display(), canvas.pages.len()),
+            );
+        }
+        serde_json::to_value(&canvas).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取画布异常: {}", e))?
+}
+
+/// 保存画布（编辑器默认自动保存，无需手动触发）
+#[tauri::command]
+pub async fn save_canvas(
+    app: tauri::AppHandle,
+    project: String,
+    canvas: crate::canvas::Canvas,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let pages = canvas.pages.len();
+        let nodes: usize = canvas.pages.iter().map(|p| p.nodes.len()).sum();
+        write_canvas(&dir, &canvas)?;
+        let l = app2.state::<crate::logger::Logger>();
+        l.log("DEBUG", "prototype", &format!("画布已自动保存: {} 页 / {} 个元素", pages, nodes));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("保存画布异常: {}", e))?
+}
+
+/// 导出成品原型：把画布渲染成 prototype/index.html（可直接用浏览器打开），
+/// 同时把当前画布写回 canvas.json，保证源文件与成品一致。
+#[tauri::command]
+pub async fn export_prototype(
+    app: tauri::AppHandle,
+    project: String,
+    canvas: crate::canvas::Canvas,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        write_canvas(&dir, &canvas)?;
+        let out = dir.join("prototype/index.html");
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+        }
+        std::fs::write(&out, crate::canvas::export_html(&canvas))
+            .map_err(|e| format!("写入原型失败: {}", e))?;
+        let l = app2.state::<crate::logger::Logger>();
+        l.log("INFO", "prototype", &format!("导出成品原型: {}", out.display()));
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("导出原型异常: {}", e))?
+}
+
+
+/// 读取原型导入状态（是否导入过、来源、成品路径；正文走 read_prototype_html）
+#[tauri::command]
+pub async fn prototype_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::prototype::state(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取原型状态异常: {}", e))?
+}
+
+/// 读取成品原型 HTML（供前端塞进 iframe 的 srcdoc）
+#[tauri::command]
+pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::read_html(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取原型预览异常: {}", e))?
+}
+
+/// 清空已导入的原型（重新上传前调用）
+#[tauri::command]
+pub async fn clear_prototype(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::clear(&dir)?;
+        Ok(crate::prototype::state(&dir))
+    })
+    .await
+    .map_err(|e| format!("清空原型异常: {}", e))?
+}
+
+/// 导入原型（本地文件 / 在线地址），交给 Claude 解析成项目内预览文件。
+/// 流式事件推给前端展示解析过程，结束后返回最新原型状态。
+#[tauri::command]
+pub async fn import_prototype(
+    app: tauri::AppHandle,
+    project: String,
+    source: crate::prototype::ProtoSource,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        import_prototype_blocking(&app2, &project, source, &channel)
+    })
+    .await
+    .map_err(|e| format!("解析原型异常: {}", e))?
+}
+
+/// 自动补写的最大轮数。每一轮都是一次独立的 `claude -p`，
+/// 两轮还不成说明来源本身不适合一次成稿，宁可明确报错也不要给空白页。
+const PROTO_REPAIR_ROUNDS: usize = 2;
+
+fn import_prototype_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    source: crate::prototype::ProtoSource,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let _busy = crate::busy::BusyGuard::new(
+        "prototype",
+        &format!("解析原型：{}", source.label()),
+        project,
+    );
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    logger.log(
+        "INFO",
+        "prototype",
+        &format!("导入原型（{}）: {} → {}", source.kind(), source.label(), dir.display()),
+    );
+    let started = std::time::Instant::now();
+    let _ = channel.send(StreamEvent::Notice {
+        message: "正在读取原型来源…".to_string(),
+    });
+
+    // 先把上一版清干净，避免半成品混在一起
+    crate::prototype::clear(&dir)?;
+
+    let prepared = crate::prototype::prepare_source(&dir, &source)?;
+    let prompt = crate::prototype::build_prompt(&source, &prepared);
+    let page_count = prepared.pages.len() as u32;
+    if page_count > 1 {
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!("来源包含 {} 个页面，会分页生成后逐轮补齐", page_count),
+        });
+    }
+
+    let _ = channel.send(StreamEvent::Notice {
+        message: "Claude 正在解析并生成预览，这一步可能需要十几秒…".to_string(),
+    });
+
+    let (_session, collected) = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        channel,
+    )?;
+
+    // Claude 没写文件就尝试从回复里抠 HTML 兜底
+    match crate::prototype::ensure_preview(&dir, &collected) {
+        Ok(true) => {
+            let _ = channel.send(StreamEvent::Notice {
+                message: "已从 Claude 的回复中提取原型并写入预览文件".to_string(),
+            });
+        }
+        Ok(false) => {}
+        Err(e) => {
+            let _ = channel.send(StreamEvent::Notice {
+                message: format!("{}，将尝试自动补写", e),
+            });
+        }
+    }
+
+    // 验收：占位符、空壳、截断都算没写完，自动补写而不是把空白预览丢给用户
+    let mut check = crate::prototype::verify_preview(&dir);
+    let mut round = 0usize;
+    while !check.ok && round < PROTO_REPAIR_ROUNDS {
+        round += 1;
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!(
+                "成品还不完整（{}），正在自动补写第 {} 轮…",
+                check.issues.join("；"),
+                round
+            ),
+        });
+        logger.log(
+            "WARN",
+            "prototype",
+            &format!("原型成品验收未通过（第 {} 轮补写前）: {}", round, check.issues.join("；")),
+        );
+        let repair = crate::prototype::build_repair_prompt(&source, &prepared, &check.issues);
+        match claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), channel) {
+            Ok((_, text)) => {
+                // 补写轮里 Claude 也可能只在回复里贴代码，兜底一次
+                let _ = crate::prototype::ensure_preview(&dir, &text);
+            }
+            Err(e) => {
+                let _ = channel.send(StreamEvent::Notice {
+                    message: format!("第 {} 轮补写失败：{}", round, e),
+                });
+                break;
+            }
+        }
+        check = crate::prototype::verify_preview(&dir);
+    }
+
+    if !check.ok {
+        logger.log("ERROR", "prototype", &format!("原型解析失败: {}", check.issues.join("；")));
+        return Err(format!(
+            "原型解析结果不可用：{}（已自动补写 {} 轮）\n可以在对话里让 Claude 继续补，或换一份更聚焦的原型来源",
+            check.issues.join("；"),
+            round
+        ));
+    }
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let state = crate::prototype::finish(&dir, &source, duration_ms, page_count)?;
+    if !state.exists {
+        return Err("原型解析结束，但没有生成可预览的文件".to_string());
+    }
+    logger.log(
+        "INFO",
+        "prototype",
+        &format!(
+            "原型导入完成: {} | 来源 {} | {} 页 | 用时 {} 秒 | {} 字节 / 正文 {} 字",
+            crate::prototype::PREVIEW_REL,
+            source.label(),
+            page_count,
+            duration_ms / 1000,
+            check.bytes,
+            check.text_len
+        ),
+    );
+    let _ = channel.send(StreamEvent::Notice {
+        message: format!("原型已生成（{} 页，用时 {} 秒）", page_count, duration_ms / 1000),
+    });
+    Ok(state)
+}
+
+// ---------- UI 设计稿：蓝湖 / CoDesign / Figma ----------
+
+/// 读取 UI 面板状态（是否已分析 / 复刻、来源、更新时间）
+#[tauri::command]
+pub async fn ui_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::ui_design::state(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取 UI 状态异常: {}", e))?
+}
+
+/// 读取设计稿分析文档
+#[tauri::command]
+pub async fn ui_read_analysis(app: tauri::AppHandle, project: String) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::ui_design::read_analysis(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取分析结果异常: {}", e))?
+}
+
+/// 清空 UI 面板产物（换设计稿 / 重新分析前调用）
+#[tauri::command]
+pub async fn ui_clear(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::ui_design::clear(&dir)
+    })
+    .await
+    .map_err(|e| format!("清空 UI 状态异常: {}", e))?
+}
+
+/// 保存 UI 设计平台的凭证（只写本机配置，不进项目）
+#[tauri::command]
+pub fn ui_save_credentials(
+    app: tauri::AppHandle,
+    lanhu_cookie: Option<String>,
+    codesign_cookie: Option<String>,
+    figma_mode: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut c = cfg(&app);
+    if let Some(v) = lanhu_cookie {
+        c.ui_lanhu_cookie = Some(v);
+    }
+    if let Some(v) = codesign_cookie {
+        c.ui_codesign_cookie = Some(v);
+    }
+    if let Some(v) = figma_mode {
+        c.ui_figma_mode = Some(v);
+    }
+    config::save(&app, &c)?;
+    Ok(serde_json::json!({
+        "lanhuConfigured": c.ui_lanhu_cookie.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "codesignConfigured": c.ui_codesign_cookie.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "figmaMode": c.ui_figma_mode.clone().unwrap_or_else(|| "remote".into()),
+    }))
+}
+
+/// 分析设计稿：注入对应平台的 MCP，让 Claude 读取并把结构化分析写入项目。
+#[tauri::command]
+pub async fn ui_analyze(
+    app: tauri::AppHandle,
+    project: String,
+    kind: String,
+    link: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ui_analyze_blocking(&app2, &project, &kind, &link, &channel)
+    })
+    .await
+    .map_err(|e| format!("分析设计稿异常: {}", e))?
+}
+
+fn ui_analyze_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    kind: &str,
+    link: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    use crate::ui_design::UiKind;
+
+    let _busy = crate::busy::BusyGuard::new("ui", &format!("分析 {} 设计稿", kind), project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    let k = UiKind::parse(kind)?;
+    crate::ui_design::validate_link(link)?;
+
+    logger.log(
+        "INFO",
+        "ui",
+        &format!("分析设计稿（{}）: {} → {}", k.label(), link, dir.display()),
+    );
+    let started = std::time::Instant::now();
+    let _ = channel.send(StreamEvent::Notice {
+        message: format!("正在连接 {} MCP 并读取设计稿…", k.label()),
+    });
+
+    // 写临时 MCP 配置（含令牌），结束即删
+    let (mcp_path, allowed) = crate::ui_design::write_mcp_config(
+        &dir,
+        k,
+        c.ui_lanhu_cookie.as_deref().unwrap_or(""),
+        c.ui_codesign_cookie.as_deref().unwrap_or(""),
+        c.ui_figma_mode.as_deref().unwrap_or("remote"),
+    )?;
+
+    let spec = crate::spec::discover(&dir);
+    let base_prompt = crate::ui_design::build_analyze_prompt(k, link);
+    let full_prompt = crate::spec::wrap(&spec, &base_prompt, true);
+    let mcp = claude_runner::McpOptions {
+        config_path: mcp_path.to_string_lossy().to_string(),
+        allowed_tools: allowed,
+    };
+
+    let result = claude_runner::run_chat_collect_mcp(
+        &bin,
+        &dir.to_string_lossy(),
+        &full_prompt,
+        c.model.as_deref(),
+        Some(&mcp),
+        channel,
+    );
+
+    // 无论成败都删除含令牌的临时配置
+    crate::ui_design::remove_mcp_config(&dir, k);
+    result?;
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let state = crate::ui_design::finish_analysis(&dir, k, link, duration_ms)?;
+    logger.log(
+        "INFO",
+        "ui",
+        &format!("设计稿分析完成: {} | {}", k.label(), link),
+    );
+    Ok(state)
+}
+
+/// 一键复刻：带上项目规范，让 Claude 按分析文档把设计落到代码里。
+#[tauri::command]
+pub async fn ui_replicate(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ui_replicate_blocking(&app2, &project, &channel)
+    })
+    .await
+    .map_err(|e| format!("一键复刻异常: {}", e))?
+}
+
+fn ui_replicate_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let _busy = crate::busy::BusyGuard::new("ui", "一键复刻设计稿", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    // 没分析过就不能复刻
+    let analysis = crate::ui_design::read_analysis(&dir)?;
+    let _ = analysis; // 存在性已校验，正文交给 Claude 自己 Read
+
+    let meta_file = dir.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        ProjectMeta::default()
+    };
+    let meta_hint = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+
+    logger.log("INFO", "ui", &format!("一键复刻 → {}", dir.display()));
+    let _ = channel.send(StreamEvent::Notice {
+        message: "正在按项目技术栈复刻设计，这一步会修改源码，可能需要一两分钟…".to_string(),
+    });
+
+    let spec = crate::spec::discover(&dir);
+    let base = crate::ui_design::build_replicate_prompt();
+    let prompt = crate::ui_design::with_project_meta(
+        crate::spec::wrap(&spec, &base, true),
+        &meta_hint,
+    );
+
+    // 复刻阶段通常不需要再调 MCP（分析文档已含全部信息），但保留配置以防
+    // Claude 需要补下载切图：按 meta 里记录的类型重建一个临时配置。
+    let state0 = crate::ui_design::state(&dir);
+    let k = crate::ui_design::UiKind::parse(&state0.kind)
+        .unwrap_or(crate::ui_design::UiKind::Figma);
+    let mcp_result = crate::ui_design::write_mcp_config(
+        &dir,
+        k,
+        c.ui_lanhu_cookie.as_deref().unwrap_or(""),
+        c.ui_codesign_cookie.as_deref().unwrap_or(""),
+        c.ui_figma_mode.as_deref().unwrap_or("remote"),
+    );
+
+    let result = if let Ok((mcp_path, allowed)) = mcp_result {
+        let mcp = claude_runner::McpOptions {
+            config_path: mcp_path.to_string_lossy().to_string(),
+            allowed_tools: allowed,
+        };
+        let r = claude_runner::run_chat_collect_mcp(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(&mcp),
+            channel,
+        );
+        crate::ui_design::remove_mcp_config(&dir, k);
+        r
+    } else {
+        // 凭证失效也不阻断复刻：分析文档已足够，退回无 MCP 调用
+        let _ = channel.send(StreamEvent::Notice {
+            message: "未能重建设计平台连接，将仅依据分析文档复刻".to_string(),
+        });
+        claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            channel,
+        )
+        .map(|(_, text)| (String::new(), text))
+    };
+    result?;
+
+    let state = crate::ui_design::finish_replica(&dir)?;
+    logger.log("INFO", "ui", &format!("复刻完成: {}", dir.display()));
+    Ok(state)
+}
+
+/// 原型「按项目 UI 规范生成代码」：不 1:1 还原原型视觉，而是按项目 UI 规范/组件库落成源码。
+#[tauri::command]
+pub async fn prototype_replicate(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prototype_replicate_blocking(&app2, &project, &channel)
+    })
+    .await
+    .map_err(|e| format!("原型生成代码异常: {}", e))?
+}
+
+fn prototype_replicate_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let _busy = crate::busy::BusyGuard::new("prototype", "按 UI 规范生成代码", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    // 没导入过原型就不能复刻
+    crate::prototype::read_html(&dir)?;
+
+    let meta_file = dir.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        ProjectMeta::default()
+    };
+    let meta_hint = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+
+    logger.log("INFO", "prototype", &format!("按 UI 规范生成代码 → {}", dir.display()));
+    let _ = channel.send(StreamEvent::Notice {
+        message: "正在按项目 UI 规范把原型落成源码（不照搬原型视觉），这一步会修改源码，可能需要一两分钟…"
+            .to_string(),
+    });
+
+    let spec = crate::spec::discover(&dir);
+    let base = crate::prototype::build_replicate_prompt();
+    let prompt = crate::ui_design::with_project_meta(
+        crate::spec::wrap(&spec, &base, true),
+        &meta_hint,
+    );
+
+    let (_session, _text) = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        channel,
+    )?;
+
+    let state = crate::prototype::finish_replica(&dir)?;
+    logger.log("INFO", "prototype", &format!("原型生成代码完成: {}", dir.display()));
+    Ok(state)
+}
+
+/// 重命名项目：只改显示名（.forge/project.json 的 name），不动项目目录。
+#[tauri::command]
+pub async fn rename_project(
+    app: tauri::AppHandle,
+    path: String,
+    name: String,
+) -> Result<ProjectMeta, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("项目名称不能为空".to_string());
+        }
+        let dir = project_dir(&app2, &path)?;
+        let mut meta = generator::read_meta(&dir)
+            .ok_or("读取项目元数据失败（.forge/project.json 缺失或损坏）")?;
+        let old = meta.name.clone();
+        meta.name = trimmed.to_string();
+        // 路径是项目唯一标识，重命名只动显示名
+        meta.path = dir.to_string_lossy().to_string();
+        generator::write_meta(&dir, &meta)?;
+        logger.log(
+            "INFO",
+            "project",
+            &format!("项目重命名: {} → {}（目录未变: {}）", old, trimmed, dir.display()),
+        );
+        Ok(meta)
+    })
+    .await
+    .map_err(|e| format!("重命名执行异常: {}", e))?
+}
+
+/// 置顶 / 取消置顶。只改 `.forge/project.json` 里的 pinned 字段，不动目录、不动注册表。
+#[tauri::command]
+pub async fn pin_project(
+    app: tauri::AppHandle,
+    path: String,
+    pinned: bool,
+) -> Result<ProjectMeta, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let dir = project_dir(&app2, &path)?;
+        let mut meta = generator::read_meta(&dir)
+            .ok_or("读取项目元数据失败（.forge/project.json 缺失或损坏）")?;
+        meta.pinned = pinned;
+        // 取消置顶时清掉时间，避免下次重新置顶还沿用旧时间排在别人前面
+        meta.pinned_at = if pinned {
+            chrono::Local::now().to_rfc3339()
+        } else {
+            String::new()
+        };
+        meta.path = dir.to_string_lossy().to_string();
+        generator::write_meta(&dir, &meta)?;
+        logger.log(
+            "INFO",
+            "project",
+            &format!(
+                "{}项目: {}（{}）",
+                if pinned { "置顶" } else { "取消置顶" },
+                meta.name,
+                dir.display()
+            ),
+        );
+        Ok(meta)
+    })
+    .await
+    .map_err(|e| format!("置顶执行异常: {}", e))?
+}
+
+/// 从项目列表移除。
+///
+/// 只把项目从注册表里摘掉，**不删除磁盘上任何文件**——项目目录里是用户自己的代码，
+/// 一个手势或一次误点就 `rm -rf` 是不可接受的。真要删代码请用「在访达中打开目录」自己删。
+#[tauri::command]
+pub async fn remove_project(app: tauri::AppHandle, path: String) -> Result<bool, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let dir = project_dir(&app2, &path)?;
+        let key = dir.to_string_lossy().to_string();
+        let mut c = cfg(&app2);
+        let before = c.projects.len();
+        c.projects.retain(|p| p != &key && p != &path);
+        if c.projects.len() == before {
+            return Err("项目不在列表里（可能已被移除）".to_string());
+        }
+        // 移的正好是当前项目：把 active 一并清掉，免得下次启动指向一个不在列表里的路径
+        if c.active_project.as_deref() == Some(key.as_str()) {
+            c.active_project = None;
+        }
+        config::save(&app2, &c)?;
+        logger.log(
+            "INFO",
+            "project",
+            &format!("从列表移除项目（磁盘文件保留）: {}", dir.display()),
+        );
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("移除执行异常: {}", e))?
+}
+
+/// 对话：调用 claude CLI，流式输出。
+///
+/// 必须是 async：Tauri 的同步命令运行在 UI 主线程，而这里要阻塞等待 claude 进程
+/// （数秒到数十秒），同步执行会冻结整个 WebView（输入不上屏、鼠标转圈），
+/// 结束时才一次性刷新。改为 async 并用 spawn_blocking 把阻塞工作丢到阻塞线程池。
+#[tauri::command]
+pub async fn chat(
+    app: tauri::AppHandle,
+    prompt: String,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || chat_blocking(&app2, &prompt, &project, &channel))
+        .await
+        .map_err(|e| format!("对话执行异常: {}", e))?
+}
+
+/// 阻塞版对话实现（在阻塞线程池中执行）。
+fn chat_blocking(
+    app: &tauri::AppHandle,
+    prompt: &str,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let project_path = project_dir(app, project)?;
+    // 登记「正在对话」：退出时据此拦一次并说明会中止什么
+    let _busy = crate::busy::BusyGuard::new("chat", &format!("对话：{}", truncate(prompt, 24)), project);
+    let meta_file = project_path.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_else(|_| ProjectMeta {
+                name: project.to_string(),
+                path: project_path.to_string_lossy().to_string(),
+                ..Default::default()
+            })
+    } else {
+        ProjectMeta {
+            name: project.to_string(),
+            path: project_path.to_string_lossy().to_string(),
+            ..Default::default()
+        }
+    };
+
+    let claude_bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    logger.log("INFO", "chat", &format!("对话 -> 项目 {} | prompt: {}", project, truncate(prompt, 60)));
+
+    let sid = meta.session_id.clone();
+
+    // 项目规范：有规范的仓库，对话必须按规范来。
+    // 新会话注入完整前导（含小规范全文）；续接会话历史里已有，只发简短提醒。
+    let spec = crate::spec::discover(&project_path);
+    if !spec.files.is_empty() || spec.skills > 0 {
+        logger.log("INFO", "chat", &format!("已加载项目规范: {}", spec.summary));
+    }
+    let full_prompt = crate::spec::wrap(&spec, prompt, sid.is_empty());
+
+    let model = c.model.clone();
+    let path_str = project_path.to_string_lossy().to_string();
+    let final_session = claude_runner::run_chat(
+        &claude_bin,
+        &path_str,
+        &full_prompt,
+        if sid.is_empty() { None } else { Some(&sid) },
+        model.as_deref(),
+        None,
+        channel,
+    )?;
+
+    // 回写 session_id，保持多轮上下文
+    let mut updated = meta;
+    updated.session_id = final_session.clone();
+    if let Ok(json) = serde_json::to_string_pretty(&updated) {
+        let _ = std::fs::write(meta_file, json);
+    }
+    logger.log("INFO", "chat", &format!("对话完成，session: {}", final_session));
+    Ok(final_session)
+}
+
+/// 读取日志
+#[tauri::command]
+pub fn get_logs(app: tauri::AppHandle, state: State<'_, crate::logger::Logger>, limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
+    let limit = limit.unwrap_or(200);
+    let mut entries = state.list(limit);
+    if entries.is_empty() {
+        entries = state.read_disk(&app, limit);
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+pub fn clear_logs(state: State<'_, crate::logger::Logger>) -> Result<(), String> {
+    state.clear();
+    Ok(())
+}
+
+/// 打开项目目录 / 原型页面
+#[tauri::command]
+pub fn open_path(app: tauri::AppHandle, path: String, logger: State<'_, crate::logger::Logger>) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_path(path.clone(), None::<&str>)
+        .map_err(|e| format!("打开失败: {}", e))?;
+    logger.log("INFO", "open", &format!("打开: {}", path));
+    Ok(())
+}
+
+/// 打开一个 http/https 链接（下载页、发布说明）。
+///
+/// 只在 Rust 侧做，不放开前端的 `open_url` 能力：链接来自 GitHub API 响应，
+/// 走这里能顺手卡一道协议白名单，避免拿到 `file:` / `javascript:` 这类URL 也照开。
+#[tauri::command]
+pub fn open_external(url: String, logger: State<'_, crate::logger::Logger>) -> Result<(), String> {
+    let u = url.trim().to_string();
+    if !(u.starts_with("https://") || u.starts_with("http://")) {
+        return Err("只允许打开 http / https 链接".into());
+    }
+    tauri_plugin_opener::open_url(u.clone(), None::<&str>)
+        .map_err(|e| format!("打开链接失败: {}", e))?;
+    logger.log("INFO", "open", &format!("打开链接: {}", u));
+    Ok(())
+}
+
+/// 更新设置（模型、claude 路径）
+#[tauri::command]
+pub fn update_settings(
+    app: tauri::AppHandle,
+    model: Option<String>,
+    claude_bin: Option<String>,
+    theme: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut c = cfg(&app);
+    if let Some(m) = model { c.model = Some(m); }
+    if let Some(b) = claude_bin { c.claude_bin = Some(b); }
+    if let Some(t) = theme {
+        c.theme = Some(config::normalize_theme(Some(&t)).to_string());
+    }
+    config::save(&app, &c)?;
+    Ok(serde_json::json!({
+        "model": c.model,
+        "claudeBin": c.claude_bin,
+        "theme": config::normalize_theme(c.theme.as_deref()),
+    }))
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", chars[..n].iter().collect::<String>())
+    }
+}
+
+// ---------- 设置页体检（测试按钮 / 一键安装） ----------
+
+/// 测试凭证是否还能用。
+///
+/// `kind`：tapd | lanhu | codesign | figma | claude。
+/// `value`：用户在输入框里刚打、还没保存的值；传空则测已保存的那份——
+/// 这样"先测再存"和"测现有的"走同一个入口。
+#[tauri::command]
+pub async fn credential_test(
+    app: tauri::AppHandle,
+    kind: String,
+    value: Option<String>,
+) -> Result<crate::doctor::CheckResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = config::load(&app2);
+        let typed = value.unwrap_or_default().trim().to_string();
+        // 空 = 用已保存的；非空 = 先测用户刚填的，不落盘
+        let pick = |saved: Option<&str>| -> String {
+            if typed.is_empty() {
+                saved.unwrap_or("").to_string()
+            } else {
+                typed.clone()
+            }
+        };
+        match kind.trim().to_lowercase().as_str() {
+            "tapd" => Ok(crate::doctor::check_tapd(&pick(c.tapd_token.as_deref()))),
+            "lanhu" => Ok(crate::doctor::check_lanhu(&pick(c.ui_lanhu_cookie.as_deref()))),
+            "codesign" => Ok(crate::doctor::check_codesign(&pick(c.ui_codesign_cookie.as_deref()))),
+            "figma" => {
+                let mode = if typed.is_empty() {
+                    c.ui_figma_mode.clone().unwrap_or_else(|| "remote".to_string())
+                } else {
+                    typed.clone()
+                };
+                Ok(crate::doctor::check_figma(&mode))
+            }
+            "claude" => {
+                let bin = if typed.is_empty() { c.claude_bin.clone() } else { Some(typed.clone()) };
+                Ok(crate::doctor::check_claude(bin.as_deref()))
+            }
+            other => Err(format!("不认识的测试目标: {}", other)),
+        }
+    })
+    .await
+    .map_err(|e| format!("测试异常: {}", e))?
+}
+
+/// Claude CLI 当前状态（是否已装 / 版本 / Node 生态 / 安装命令）
+#[tauri::command]
+pub fn claude_status(app: tauri::AppHandle) -> crate::installer::ClaudeStatus {
+    let c = cfg(&app);
+    crate::installer::status(c.claude_bin.as_deref())
+}
+
+/// 一键安装 Claude CLI。安装过程的每一行都通过 channel 推给前端。
+#[tauri::command]
+pub async fn install_claude(
+    app: tauri::AppHandle,
+    channel: Channel<StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = config::load(&app2);
+        let emit = |msg: String| {
+            let _ = channel.send(StreamEvent::Notice { message: msg });
+        };
+        let st = crate::installer::install(c.claude_bin.as_deref(), &emit)?;
+
+        // 装好就把真实路径写进配置：安装脚本落到 ~/.local/bin，当前进程的 PATH 还看不到它
+        if let Some(p) = st.path.clone() {
+            let mut c2 = config::load(&app2);
+            if c2.claude_bin.as_deref() != Some(p.as_str()) {
+                c2.claude_bin = Some(p);
+                config::save(&app2, &c2)?;
+            }
+        }
+        Ok(serde_json::json!({
+            "installed": st.installed,
+            "path": st.path,
+            "version": st.version,
+        }))
+    })
+    .await
+    .map_err(|e| format!("安装异常: {}", e))?
+}
+
+// ---------- TAPD 集成 ----------
+
+fn tapd_token(c: &Config) -> Result<String, String> {
+    c.tapd_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| {
+            "还没配置 TAPD 令牌。到 TAPD → 我的设置 → 个人访问令牌 创建一个，粘到下方输入框。".to_string()
+        })
+}
+
+/// 当前生效的 TAPD 工作区：项目级绑定（.forge/project.json）优先，
+/// 没绑定的项目回落到全局配置——老用户的全局绑定继续可用。
+/// 返回 (workspace_id, workspace_name)。
+fn effective_workspace(c: &Config) -> Option<(String, String)> {
+    if let Some(path) = c.active_project.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(meta) = generator::read_meta(std::path::Path::new(path)) {
+            if !meta.tapd_workspace_id.trim().is_empty() {
+                let name = if meta.tapd_workspace_name.trim().is_empty() {
+                    meta.tapd_workspace_id.clone()
+                } else {
+                    meta.tapd_workspace_name
+                };
+                return Some((meta.tapd_workspace_id, name));
+            }
+        }
+    }
+    let id = c.tapd_workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let name = c
+        .tapd_workspace_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    Some((id.to_string(), name.to_string()))
+}
+
+fn tapd_workspace(c: &Config) -> Result<String, String> {
+    effective_workspace(c)
+        .map(|(id, _)| id)
+        .ok_or_else(|| "还没绑定 TAPD 项目。到缺陷页点「绑定 TAPD 项目」选一个。".to_string())
+}
+
+/// 把当前项目绑定到某个 TAPD 工作区（写在项目的 .forge/project.json 里，跟着项目走）。
+/// 传空值即解除绑定。返回更新后的项目元数据。
+#[tauri::command]
+pub async fn bind_project_tapd(
+    app: tauri::AppHandle,
+    workspace_id: Option<String>,
+    workspace_name: Option<String>,
+) -> Result<ProjectMeta, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = load_migrated(&app2);
+        let path = c
+            .active_project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("先在左侧选择一个项目，再绑定 TAPD")?;
+        let mut meta = generator::read_meta(std::path::Path::new(path))
+            .ok_or("读取项目元数据失败（.forge/project.json 缺失或损坏）")?;
+        let id = workspace_id.as_deref().map(str::trim).unwrap_or("").to_string();
+        let name = workspace_name.as_deref().map(str::trim).unwrap_or("").to_string();
+        let logger = app2.state::<crate::logger::Logger>();
+        if id.is_empty() {
+            logger.log("INFO", "tapd", &format!("项目 {} 解除 TAPD 绑定", meta.name));
+        } else {
+            logger.log(
+                "INFO",
+                "tapd",
+                &format!("项目 {} 绑定 TAPD 工作区 {} ({})", meta.name, name, id),
+            );
+        }
+        meta.tapd_workspace_id = id;
+        meta.tapd_workspace_name = name;
+        generator::write_meta(std::path::Path::new(path), &meta)?;
+        Ok(meta)
+    })
+    .await
+    .map_err(|e| format!("绑定执行异常: {}", e))?
+}
+
+/// 保存 TAPD 配置。传令牌时会先打一次接口验证，避免存了无效令牌后面才发现。
+///
+/// 验证分两级：先取用户昵称，再退一步拉项目列表。
+/// 昵称只是 MCP 里「我的缺陷」的归属过滤，**不该当保存闸门**——
+/// `/users/info` 的返回形态一变，就会把一个完全可用的令牌挡在门外。
+/// 真正的可用性判据是「能不能拉到项目」，那一步失败才是真的不能用。
+#[tauri::command]
+pub async fn tapd_save_config(
+    app: tauri::AppHandle,
+    token: Option<String>,
+    workspace_id: Option<String>,
+    workspace_name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = cfg(&app2);
+        let mut nick: Option<String> = None;
+        let mut warning: Option<String> = None;
+
+        if let Some(t) = token {
+            let t = crate::tapd::normalize_token(&t);
+            if t.is_empty() {
+                c.tapd_token = None;
+                c.tapd_nick = None;
+            } else {
+                match crate::tapd::fetch_current_user(&t) {
+                    Ok(n) => {
+                        c.tapd_nick = Some(n.clone());
+                        nick = Some(n);
+                    }
+                    Err(identity_err) => {
+                        // 取不到身份时用「能不能拉项目」复核令牌本身是否可用。
+                        // 这里失败才是真失败，而且要把 TAPD 的原话透出去（比猜测有用）。
+                        crate::tapd::fetch_projects(&t)?;
+                        c.tapd_nick = None;
+                        warning = Some(format!(
+                            "令牌可用，但读不到用户身份（{}）。缺陷列表的「我的」筛选会不可用，其余功能正常。",
+                            identity_err
+                        ));
+                    }
+                }
+                c.tapd_token = Some(t);
+            }
+        }
+        if let Some(w) = workspace_id {
+            c.tapd_workspace_id = if w.trim().is_empty() { None } else { Some(w) };
+        }
+        if let Some(n) = workspace_name {
+            c.tapd_workspace_name = if n.trim().is_empty() { None } else { Some(n) };
+        }
+        config::save(&app2, &c)?;
+        Ok(serde_json::json!({
+            "configured": c.tapd_token.is_some(),
+            "nick": nick.or(c.tapd_nick.clone()),
+            "warning": warning,
+            "workspaceId": c.tapd_workspace_id,
+            "workspaceName": c.tapd_workspace_name,
+        }))
+    })
+    .await
+    .map_err(|e| format!("保存 TAPD 配置异常: {}", e))?
+}
+
+/// 拉取我参与的 TAPD 项目列表（已滤掉公司节点）
+#[tauri::command]
+pub async fn tapd_projects(app: tauri::AppHandle) -> Result<Vec<crate::tapd::TapdProject>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = cfg(&app2);
+        let token = tapd_token(&c)?;
+        crate::tapd::fetch_projects(&token)
+    })
+    .await
+    .map_err(|e| format!("获取 TAPD 项目异常: {}", e))?
+}
+
+/// 拉取缺陷列表。status 传空表示不限状态（默认只看未关闭的）
+#[tauri::command]
+pub async fn tapd_bugs(
+    app: tauri::AppHandle,
+    status: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<crate::tapd::Bug>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = cfg(&app2);
+        let token = tapd_token(&c)?;
+        let ws = tapd_workspace(&c)?;
+        // 默认排除已关闭/已拒绝，这两个状态修了也没意义
+        let st = status.unwrap_or_else(|| "~closed|rejected".to_string());
+        crate::tapd::fetch_bugs(&token, &ws, &st, limit.unwrap_or(50))
+    })
+    .await
+    .map_err(|e| format!("获取 TAPD 缺陷异常: {}", e))?
+}
+
+/// 单条缺陷详情。列表接口不带 `description`，详情页要展示复现步骤必须单独拉。
+#[tauri::command]
+pub async fn tapd_bug_detail(
+    app: tauri::AppHandle,
+    bug_id: String,
+) -> Result<crate::tapd::Bug, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = cfg(&app2);
+        let token = tapd_token(&c)?;
+        let ws = tapd_workspace(&c)?;
+        crate::tapd::fetch_bug_detail(&token, &ws, &bug_id)
+    })
+    .await
+    .map_err(|e| format!("获取缺陷详情异常: {}", e))?
+}
+
+/// 记住缺陷筛选条件（重启后沿用）
+#[tauri::command]
+pub async fn tapd_save_filter(
+    app: tauri::AppHandle,
+    filter: crate::config::TapdFilter,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = cfg(&app2);
+        c.tapd_filter = Some(filter);
+        config::save(&app2, &c)
+    })
+    .await
+    .map_err(|e| format!("保存筛选条件异常: {}", e))?
+}
+
+/// 一键修复：拉缺陷详情 → 写临时 MCP 配置 → 让 Claude 带 MCP 修并回填 → 删临时配置
+#[tauri::command]
+pub async fn tapd_fix_bug(
+    app: tauri::AppHandle,
+    bug_id: String,
+    project: String,
+    extra: Option<String>,
+    channel: Channel<StreamEvent>,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        fix_bug_blocking(&app2, &bug_id, &project, extra.as_deref().unwrap_or(""), &channel)
+    })
+    .await
+    .map_err(|e| format!("一键修复执行异常: {}", e))?
+}
+
+/// 确保项目 .gitignore 里有 `.forge/`。
+///
+/// 存量项目是早期版本生成的，`.gitignore` 里没有这一条，而一键修复会往
+/// `.forge/mcp-tapd.json` 写令牌。这里做一次幂等补齐，避免令牌被误提交。
+fn ensure_forge_ignored(project_path: &std::path::Path) {
+    let gi = project_path.join(".gitignore");
+    let cur = std::fs::read_to_string(&gi).unwrap_or_default();
+    if cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
+        return;
+    }
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(".forge/\n");
+    let _ = std::fs::write(&gi, next);
+}
+
+fn fix_bug_blocking(
+    app: &tauri::AppHandle,
+    bug_id: &str,
+    project: &str,
+    extra: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<(), String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let token = tapd_token(&c)?;
+    let ws = tapd_workspace(&c)?;
+    let project_path = project_dir(app, project)?;
+
+    logger.log("INFO", "tapd", &format!("一键修复缺陷 {} -> 项目 {}", bug_id, project));
+
+    // 1) 拉详情：列表接口不含 description，修复必须带上复现步骤
+    let bug = crate::tapd::fetch_bug_detail(&token, &ws, bug_id)?;
+    let _ = channel.send(StreamEvent::Notice {
+        message: format!("已拉取缺陷「{}」，开始定位代码…", bug.title),
+    });
+
+    // 2) 写 MCP 配置到项目内 .forge/（已被 git 忽略），令牌只在这一个文件里出现
+    ensure_forge_ignored(&project_path);
+    let forge_dir = project_path.join(".forge");
+    std::fs::create_dir_all(&forge_dir).map_err(|e| format!("创建 .forge 失败: {}", e))?;
+    let mcp_path = forge_dir.join("mcp-tapd.json");
+    let pkg = crate::tapd::DEFAULT_MCP_PACKAGE;
+    std::fs::write(
+        &mcp_path,
+        crate::tapd::mcp_config_json(&token, &ws, c.tapd_nick.as_deref().unwrap_or(""), pkg),
+    )
+    .map_err(|e| format!("写入 MCP 配置失败: {}", e))?;
+
+    // 3) 跑 Claude（无论成败都要删掉含令牌的配置）
+    let result = run_fix(app, &c, &project_path, &bug, &ws, extra, &mcp_path, channel);
+    let _ = std::fs::remove_file(&mcp_path);
+
+    match &result {
+        Ok(_) => logger.log("INFO", "tapd", &format!("缺陷 {} 修复流程结束", bug_id)),
+        Err(e) => logger.log("ERROR", "tapd", &format!("缺陷 {} 修复失败: {}", bug_id, e)),
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fix(
+    app: &tauri::AppHandle,
+    c: &Config,
+    project_path: &std::path::Path,
+    bug: &crate::tapd::Bug,
+    ws: &str,
+    extra: &str,
+    mcp_path: &std::path::Path,
+    channel: &Channel<StreamEvent>,
+) -> Result<(), String> {
+    let _ = app;
+    let claude_bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    // 修复也是新会话，同样要带项目规范（修出来的代码必须合规）
+    let spec = crate::spec::discover(project_path);
+    let base_prompt = crate::tapd::fix_prompt(bug, ws, extra);
+    let prompt = crate::spec::wrap(&spec, &base_prompt, true);
+    let mcp = claude_runner::McpOptions {
+        config_path: mcp_path.to_string_lossy().to_string(),
+        allowed_tools: crate::tapd::ALLOWED_MCP_TOOLS.to_string(),
+    };
+    // 修复用独立会话：混进项目对话会污染上下文，也让 --resume 携带无关历史
+    claude_runner::run_chat(
+        &claude_bin,
+        &project_path.to_string_lossy(),
+        &prompt,
+        None,
+        c.model.as_deref(),
+        Some(&mcp),
+        channel,
+    )?;
+    Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generator::{GenerateOptions, ProjectMeta};
+    use crate::config::Config;
+
+    fn tmp() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("forge-cmd-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make_project(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let opts = GenerateOptions {
+            name: name.into(),
+            dir: root.to_string_lossy().to_string(),
+            kind: "pc".into(),
+            frontend: "react".into(),
+            backend: "none".into(),
+            ui: "tailwind".into(),
+            database: String::new(),
+            description: String::new(),
+            brief: String::new(),
+            arch: None,
+            pages: vec![],
+            tapd_workspace_id: String::new(),
+            tapd_workspace_name: String::new(),
+        };
+        let meta: ProjectMeta = generator::generate(&opts, "").unwrap();
+        std::path::PathBuf::from(meta.path)
+    }
+
+    #[test]
+    fn old_output_root_projects_are_migrated_into_registry() {
+        let root = tmp();
+        let dir = make_project(&root, "老项目");
+        // 注册表存的是 canonicalize 后的路径（macOS 上 /var 是 /private/var 的软链）
+        let canon = std::fs::canonicalize(&dir).unwrap();
+        let mut c = Config {
+            output_root: Some(root.to_string_lossy().to_string()),
+            // 老配置里 activeProject 存的是项目名而不是路径
+            active_project: Some("老项目".into()),
+            ..Default::default()
+        };
+        assert!(migrate_config(&mut c), "有老项目就要报告改动");
+        assert_eq!(c.projects.len(), 1);
+        assert_eq!(c.projects[0], canon.to_string_lossy());
+        assert_eq!(c.active_project.as_deref(), Some(canon.to_string_lossy().as_ref()), "名字要换成绝对路径");
+        // 幂等：再跑一次不该再改
+        assert!(!migrate_config(&mut c));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_project_dirs_are_pruned() {
+        let root = tmp();
+        let dir = make_project(&root, "在的");
+        let mut c = Config {
+            projects: vec![dir.to_string_lossy().to_string(), "/tmp/不存在的项目-xyz".into()],
+            ..Default::default()
+        };
+        assert!(migrate_config(&mut c));
+        assert_eq!(c.projects.len(), 1);
+        assert_eq!(c.projects[0], dir.to_string_lossy());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_resolution_prefers_project_binding_over_global() {
+        let root = tmp();
+        let dir = make_project(&root, "绑定项目");
+        // 项目没绑定时用全局
+        let mut c = Config {
+            active_project: Some(dir.to_string_lossy().to_string()),
+            tapd_workspace_id: Some("111".into()),
+            tapd_workspace_name: Some("全局项目".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_workspace(&c).unwrap(),
+            ("111".into(), "全局项目".into()),
+            "项目没绑定要回落全局"
+        );
+
+        // 写入项目级绑定后以项目为准，全局留着但不生效
+        let mut meta = generator::read_meta(&dir).unwrap();
+        meta.tapd_workspace_id = "222".into();
+        meta.tapd_workspace_name = "项目专属".into();
+        generator::write_meta(&dir, &meta).unwrap();
+        assert_eq!(
+            effective_workspace(&c).unwrap(),
+            ("222".into(), "项目专属".into()),
+            "项目绑定优先于全局"
+        );
+
+        // 项目绑定了但没存名字：显示名退回用 id
+        meta.tapd_workspace_name = String::new();
+        generator::write_meta(&dir, &meta).unwrap();
+        assert_eq!(effective_workspace(&c).unwrap().1, "222");
+
+        // 既没项目绑定也没全局：报错文案指向缺陷页的绑定按钮
+        c.active_project = None;
+        c.tapd_workspace_id = None;
+        let err = tapd_workspace(&c).unwrap_err();
+        assert!(err.contains("绑定 TAPD 项目"), "{}", err);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_meta_carries_optional_tapd_binding() {
+        let root = tmp();
+        let opts = GenerateOptions {
+            name: "带绑定".into(),
+            dir: root.to_string_lossy().to_string(),
+            kind: "pc".into(),
+            frontend: "react".into(),
+            backend: "none".into(),
+            ui: "tailwind".into(),
+            tapd_workspace_id: "999".into(),
+            tapd_workspace_name: "台账项目".into(),
+            ..Default::default()
+        };
+        let meta = generator::generate(&opts, "").unwrap();
+        assert_eq!(meta.tapd_workspace_id, "999");
+        assert_eq!(meta.tapd_workspace_name, "台账项目");
+        // 落盘往返（camelCase）也保真
+        let back = generator::read_meta(std::path::Path::new(&meta.path)).unwrap();
+        assert_eq!(back.tapd_workspace_id, "999");
+        assert_eq!(back.tapd_workspace_name, "台账项目");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_project_name_without_match_is_cleared() {
+        let mut c = Config {
+            active_project: Some("早就删掉的项目".into()),
+            ..Default::default()
+        };
+        assert!(migrate_config(&mut c));
+        assert!(c.active_project.is_none(), "找不到对应项目时清空，而不是留个无效路径");
+    }
+
+    #[test]
+    fn resolve_project_dir_accepts_path_and_legacy_name() {
+        let root = tmp();
+        let dir = make_project(&root, "电商后台");
+        let mut c = Config::default();
+        config::register(&mut c, &dir);
+        let canon = std::fs::canonicalize(&dir).unwrap();
+
+        // 新调用方传绝对路径
+        assert_eq!(resolve_project_dir(&c, &canon.to_string_lossy()).unwrap(), canon);
+        // 老调用方传项目名
+        assert_eq!(resolve_project_dir(&c, "电商后台").unwrap(), canon);
+        // 都不匹配时报错，且提示可能是被移动了
+        let err = resolve_project_dir(&c, "没这个").unwrap_err();
+        assert!(err.contains("找不到项目"), "{}", err);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -1,0 +1,483 @@
+use serde::Serialize;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use tauri::ipc::Channel;
+
+/// 要注入给 Claude 的 MCP 配置。
+///
+/// 只在需要 Claude 自己去读写外部系统（如 TAPD 缺陷）时传。普通对话传 None，
+/// 避免每次启动都去拉起 MCP 子进程、拖慢首字。
+#[derive(Clone, Debug)]
+pub struct McpOptions {
+    /// `--mcp-config` 指向的 JSON 文件路径
+    pub config_path: String,
+    /// 预授权工具前缀，如 `mcp__tapd`。`-p` 非交互模式没人能点「允许」，
+    /// 不预先放行的话第一次 MCP 调用就被权限拦掉。
+    pub allowed_tools: String,
+}
+
+/// 发送给前端的流式事件
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum StreamEvent {
+    /// 会话初始化，携带 sessionId 与模型
+    Init { session_id: String, model: String },
+    /// 助手文本增量
+    Text { text: String },
+    /// 思考过程增量（不进入正文，前端折叠展示）
+    Thinking { text: String },
+    /// 工具调用
+    Tool { name: String, input: String },
+    /// 一轮完成
+    Result { text: String, session_id: String, is_error: bool },
+    /// 提示（如会话失效已重建）
+    Notice { message: String },
+    /// 错误
+    Error { message: String },
+}
+
+/// 解析一条 assistant 消息里的 content 块，分发为流式事件。
+/// 抽成独立函数便于用构造数据做确定性测试（不依赖真实 CLI）。
+fn emit_assistant_blocks(
+    content: &serde_json::Value,
+    result_text: &mut String,
+    emit: &dyn Fn(StreamEvent),
+) {
+    let arr = match content.as_array() {
+        Some(a) => a,
+        None => return,
+    };
+    for block in arr {
+        let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match btype {
+            "text" => {
+                if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
+                    result_text.push_str(text);
+                    emit(StreamEvent::Text {
+                        text: text.to_string(),
+                    });
+                }
+            }
+            // 思考过程：单独成事件，前端折叠展示，不进入正文
+            "thinking" => {
+                if let Some(t) = block.get("thinking").and_then(|v| v.as_str()) {
+                    if !t.trim().is_empty() {
+                        emit(StreamEvent::Thinking {
+                            text: t.to_string(),
+                        });
+                    }
+                }
+            }
+            "tool_use" => {
+                let name = block
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool")
+                    .to_string();
+                let input = block.get("input").map(|v| v.to_string()).unwrap_or_default();
+                emit(StreamEvent::Tool { name, input });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 判断错误文本是否表示"会话不存在/失效"。
+fn is_session_not_found(text: &str) -> bool {
+    let s = text.to_lowercase();
+    s.contains("no conversation found")
+        || s.contains("session not found")
+        || (s.contains("session id") && s.contains("not found"))
+        || s.contains("does not exist")
+        || s.contains("resume_target_not_found")
+}
+
+/// 定位 claude 可执行文件
+pub fn find_claude(explicit: Option<&str>) -> Result<String, String> {
+    if let Some(p) = explicit {
+        if !p.trim().is_empty() {
+            return Ok(p.to_string());
+        }
+    }
+    if let Ok(path) = which::which("claude") {
+        return Ok(path.to_string_lossy().to_string());
+    }
+    Err("未找到 claude CLI，请确认已安装 Claude Code 并在 PATH 中，或在设置里指定路径".to_string())
+}
+
+/// 同步运行一次对话，流式事件通过 channel 推送。
+/// 返回最终 session_id（用于下一轮继续）。
+///
+/// 若传入的 session_id 在 Claude 侧不存在（会话被清理 / 换机器 / 脏数据），
+/// 会自动降级为新建会话重试一次，保证对话可用。
+pub fn run_chat(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    session_id: Option<&str>,
+    model: Option<&str>,
+    mcp: Option<&McpOptions>,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    run_chat_inner(
+        claude_bin,
+        project_path,
+        prompt,
+        session_id,
+        model,
+        mcp,
+        &|e| { let _ = channel.send(e); },
+    )
+}
+
+/// 与 run_chat 相同，但额外收集助手正文一起返回。
+/// 用于「解析原型」这类场景：既要把过程流式推给前端，又要在 Claude 没写文件时
+/// 从回复文本里抠出 HTML 兜底。
+pub fn run_chat_collect(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    model: Option<&str>,
+    channel: &Channel<StreamEvent>,
+) -> Result<(String, String), String> {
+    run_chat_collect_mcp(claude_bin, project_path, prompt, model, None, channel)
+}
+
+/// 与 `run_chat_collect` 相同，但可注入 MCP 配置。
+/// 用于「UI 设计稿分析 / 一键复刻」这类必须让 Claude 调用设计平台 MCP 的场景。
+pub fn run_chat_collect_mcp(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    model: Option<&str>,
+    mcp: Option<&McpOptions>,
+    channel: &Channel<StreamEvent>,
+) -> Result<(String, String), String> {
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let text2 = text.clone();
+    let session = run_chat_inner(
+        claude_bin,
+        project_path,
+        prompt,
+        None,
+        model,
+        mcp,
+        &|e| {
+            match &e {
+                StreamEvent::Text { text: t } => {
+                    if let Ok(mut g) = text2.lock() {
+                        g.push_str(t);
+                    }
+                }
+                StreamEvent::Result { text: t, .. } => {
+                    if let Ok(mut g) = text2.lock() {
+                        if g.is_empty() {
+                            g.push_str(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let _ = channel.send(e);
+        },
+    )?;
+    let collected = text.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok((session, collected))
+}
+
+/// 与 run_chat 相同，但事件通过闭包发出（便于测试）。
+fn run_chat_inner(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    session_id: Option<&str>,
+    model: Option<&str>,
+    mcp: Option<&McpOptions>,
+    emit: &dyn Fn(StreamEvent),
+) -> Result<String, String> {
+    let sid = session_id.unwrap_or("");
+
+    // 第一次尝试：按传入的 session_id 续接（或新建）
+    match run_once(claude_bin, project_path, prompt, sid, model, mcp, emit, false) {
+        Ok(final_sid) => return Ok(final_sid),
+        Err((msg, recoverable)) => {
+            if recoverable && !sid.is_empty() {
+                // 会话失效 → 通知前端并用新会话重试
+                emit(StreamEvent::Notice {
+                    message: "检测到原会话已失效，已自动为你开启新会话继续对话。".to_string(),
+                });
+                match run_once(claude_bin, project_path, prompt, "", model, mcp, emit, true) {
+                    Ok(new_sid) => return Ok(new_sid),
+                    Err((msg2, _)) => return Err(msg2),
+                }
+            }
+            Err(msg)
+        }
+    }
+}
+
+/// 单次执行。成功返回最终 session_id。
+/// 失败返回 (错误信息, 是否为"会话失效"可恢复错误)。
+/// emit_error 控制是否推送 Error 事件（失效重试的第一次不推，避免误导）。
+fn run_once(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    session_id: &str,
+    model: Option<&str>,
+    mcp: Option<&McpOptions>,
+    emit: &dyn Fn(StreamEvent),
+    emit_error: bool,
+) -> Result<String, (String, bool)> {
+    let mut cmd = Command::new(claude_bin);
+    cmd.arg("-p")
+        .arg(prompt)
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--permission-mode")
+        .arg("acceptEdits")
+        .arg("--verbose")
+        .current_dir(project_path)
+        // stdin 置空：防止 -p 模式下 claude 等待 stdin EOF 而挂起。
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if !session_id.is_empty() {
+        cmd.arg("--resume").arg(session_id);
+    }
+    if let Some(m) = model {
+        if !m.is_empty() {
+            cmd.arg("--model").arg(m);
+        }
+    }
+    // MCP 注入：配置从文件读，工具按前缀预授权。
+    // --strict-mcp-config 保证只加载我们给的那一份，不吃用户全局 ~/.claude.json 里
+    // 已有的 MCP 配置——否则同一台机器上跑出来的行为会随用户环境漂移。
+    if let Some(m) = mcp {
+        cmd.arg("--mcp-config").arg(&m.config_path);
+        cmd.arg("--strict-mcp-config");
+        if !m.allowed_tools.is_empty() {
+            cmd.arg("--allowedTools").arg(&m.allowed_tools);
+        }
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| (format!("启动 claude 失败: {}", e), false))?;
+    let stdout = child.stdout.take().ok_or(("无法读取 claude 输出".to_string(), false))?;
+
+    // 登记 pid：用户确认退出时要把这些 claude 子进程一起结束掉，
+    // 否则关掉窗口它们还在后台跑（继续烧 token，而且没人能看到结果）。
+    let child_pid = child.id();
+    crate::busy::global().add_pid(child_pid);
+
+    // 关键：stderr 必须在读取 stdout 的同时被持续消费，否则 claude 往 stderr
+    // 写入超过管道缓冲区（~64KB）时会阻塞，导致 stdout 读端与 stderr 写端互相等待 → 卡死。
+    // 用独立线程把 stderr 收进缓冲区，wait 后再 join 取回。
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            buf
+        })
+    });
+
+    let reader = BufReader::new(stdout);
+
+    let mut final_session = session_id.to_string();
+    let mut result_text = String::new();
+    let mut startup_resume_not_found = false;
+
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let sid = value
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !sid.is_empty() {
+            final_session = sid.clone();
+        }
+
+        match kind {
+            "system" => {
+                let model = value
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                emit(StreamEvent::Init {
+                    session_id: sid,
+                    model,
+                });
+            }
+            "assistant" => {
+                if let Some(content) = value.get("message").and_then(|m| m.get("content")) {
+                    emit_assistant_blocks(content, &mut result_text, emit);
+                }
+            }
+            "result" => {
+                let is_error = value
+                    .get("is_error")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                // 启动即失败（如 resume 目标不存在）：错误文本在 errors 数组里，
+                // result 字段为空。不要向前端推空 result，交给外层走恢复逻辑。
+                let reason = value
+                    .get("startup_failure_reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if reason == "resume_target_not_found" {
+                    startup_resume_not_found = true;
+                    continue;
+                }
+                let text = value
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&result_text)
+                    .to_string();
+                if !text.is_empty() && result_text.is_empty() {
+                    emit(StreamEvent::Text { text: text.clone() });
+                }
+                emit(StreamEvent::Result {
+                    text,
+                    session_id: sid,
+                    is_error,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| (format!("等待 claude 结束失败: {}", e), false))?;
+    crate::busy::global().remove_pid(child_pid);
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let recoverable = startup_resume_not_found || is_session_not_found(&stderr);
+        let msg = format!(
+            "claude 退出码 {:?}{}",
+            status.code(),
+            if stderr.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", stderr.trim())
+            }
+        );
+        if emit_error && !recoverable {
+            emit(StreamEvent::Error { message: msg.clone() });
+        }
+        return Err((msg, recoverable));
+    }
+
+    Ok(final_session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn detects_missing_session_errors() {
+        assert!(is_session_not_found("Error: No conversation found with session ID: bab30b1a-xxx"));
+        assert!(is_session_not_found("Session not found: abc123"));
+        assert!(is_session_not_found("The session id does not exist"));
+        assert!(is_session_not_found("resume_target_not_found"));
+        // 普通错误不应被误判为会话失效
+        assert!(!is_session_not_found("permission denied"));
+        assert!(!is_session_not_found("rate limit exceeded"));
+        assert!(!is_session_not_found("network timeout"));
+    }
+
+    #[test]
+    fn parses_thinking_and_text_blocks() {
+        let content = serde_json::json!([
+            { "type": "thinking", "thinking": "先看目录结构，再决定改哪个文件。" },
+            { "type": "text", "text": "好的，我来改首页。" },
+            { "type": "tool_use", "name": "Read", "input": { "file_path": "src/App.jsx" } },
+            { "type": "redacted_thinking", "data": "xxx" }
+        ]);
+
+        let events = Mutex::new(Vec::<StreamEvent>::new());
+        let mut result_text = String::new();
+        emit_assistant_blocks(&content, &mut result_text, &|e| {
+            events.lock().unwrap().push(e)
+        });
+
+        let ev = events.lock().unwrap();
+        // 思考块必须以 Thinking 事件单独出现
+        assert!(
+            ev.iter().any(|e| matches!(e, StreamEvent::Thinking { text } if text.contains("目录结构"))),
+            "应产生 Thinking 事件"
+        );
+        assert!(ev.iter().any(|e| matches!(e, StreamEvent::Text { text } if text.contains("改首页"))));
+        assert!(ev.iter().any(|e| matches!(e, StreamEvent::Tool { name, .. } if name == "Read")));
+        // 正文不吸收思考内容
+        assert_eq!(result_text, "好的，我来改首页。");
+        assert!(!result_text.contains("目录结构"));
+        assert_eq!(ev.len(), 3, "redacted_thinking 等未知块应被忽略");
+    }
+
+    #[test]
+    fn empty_thinking_is_skipped() {
+        let content = serde_json::json!([{ "type": "thinking", "thinking": "   " }]);
+        let events = Mutex::new(Vec::<StreamEvent>::new());
+        let mut result_text = String::new();
+        emit_assistant_blocks(&content, &mut result_text, &|e| {
+            events.lock().unwrap().push(e)
+        });
+        assert!(events.lock().unwrap().is_empty(), "空白思考块不应推送事件");
+    }
+
+    /// 真实端到端：传入一个不存在的 session_id，应自动重建并返回有效 session。
+    /// 需要本机 claude CLI 可用；不可用时跳过。
+    #[test]
+    fn bad_session_auto_recovers_e2e() {
+        let claude_bin = match find_claude(None) {
+            Ok(p) => p,
+            Err(_) => {
+                eprintln!("跳过：本机无 claude CLI");
+                return;
+            }
+        };
+        let tmp = std::env::temp_dir().join(format!("forge-recover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let events = Mutex::new(Vec::<StreamEvent>::new());
+        let result = run_chat_inner(
+            &claude_bin,
+            &tmp.to_string_lossy(),
+            "只回复两个字：收到",
+            Some("bab30b1a-5bf5-46bd-8efc-c351d99e61c1"),
+            None,
+            None,
+            &|e| { events.lock().unwrap().push(e); },
+        );
+
+        std::fs::remove_dir_all(&tmp).ok();
+
+        let sid = result.expect("坏 session 应自动恢复，不应返回 Err");
+        assert!(!sid.is_empty());
+        assert_ne!(sid, "bab30b1a-5bf5-46bd-8efc-c351d99e61c1");
+        let ev = events.lock().unwrap();
+        assert!(ev.iter().any(|e| matches!(e, StreamEvent::Notice { .. })), "应推送会话重建提示");
+        assert!(ev.iter().any(|e| matches!(e, StreamEvent::Text { .. })), "应收到助手回复");
+    }
+}

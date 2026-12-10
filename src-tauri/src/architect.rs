@@ -1,0 +1,597 @@
+//! 原型架构规划：把用户的一句话需求，交给 Claude 拆成「页面 + 页面里的主要区块」。
+//!
+//! 这个模块只负责「想出结构」，不碰磁盘——真正落盘发生在 `generator`：
+//! 它拿着 `ArchPlan` 调 `canvas::default_canvas_for_plan` 生成可编辑的原型画布。
+//!
+//! 三条路径，任何一条都能出结果（生成项目这件事不能因为模型不可用而失败）：
+//! 1. `claude`    —— 一句话需求 → Claude 返回 JSON 架构（首选）
+//! 2. `fallback`  —— 调不到 / 返回的不是 JSON 时，按描述里的顿号逗号拆页面名
+//! 3. `default`   —— 连描述都没有（老调用 / 导入项目）：首页、列表页、详情页
+
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const SOURCE_CLAUDE: &str = "claude";
+pub const SOURCE_FALLBACK: &str = "fallback";
+pub const SOURCE_DEFAULT: &str = "default";
+
+/// 一页原型最多画这么多个区块卡片（再多画布就挤不下了）
+pub const MAX_BLOCKS: usize = 8;
+/// 一个原型最多这么多页
+pub const MAX_PAGES: usize = 8;
+
+/// 规划出来的一页
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPage {
+    /// 页面名（中文，≤6 字为宜）
+    pub name: String,
+    /// 英文路由，Claude 会给；仅存档用，不影响画布
+    #[serde(default)]
+    pub route: String,
+    /// 这页解决什么问题
+    #[serde(default)]
+    pub purpose: String,
+    /// 页面里从上到下的主要区块
+    #[serde(default)]
+    pub blocks: Vec<String>,
+}
+
+/// 一套原型的页面架构
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchPlan {
+    /// 一句话概括信息架构
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub pages: Vec<PlanPage>,
+    /// claude | fallback | default
+    #[serde(default)]
+    pub source: String,
+    /// 降级原因（给 UI 提示用，正常规划时为空）
+    #[serde(default)]
+    pub note: String,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let t = s.trim();
+    if t.chars().count() <= max {
+        t.to_string()
+    } else {
+        let mut out: String = t.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// 没有描述时的老三页
+pub fn default_page_names() -> Vec<String> {
+    vec!["首页".into(), "列表页".into(), "详情页".into()]
+}
+
+/// 由页面名直接构造（老调用 / 导入项目 / 用户手填）
+pub fn from_pages(pages: &[String]) -> ArchPlan {
+    let list: Vec<String> = if pages.is_empty() {
+        default_page_names()
+    } else {
+        pages.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    };
+    ArchPlan {
+        summary: String::new(),
+        pages: list
+            .iter()
+            .map(|n| PlanPage {
+                name: n.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        source: SOURCE_DEFAULT.into(),
+        note: String::new(),
+    }
+}
+
+// ---------------- 提示词 ----------------
+
+fn layout_hint(kind: &str) -> &'static str {
+    match kind {
+        "mobile" => "移动端 H5（手机竖屏，3~5 个页面）",
+        "miniprogram" => "微信小程序（手机竖屏，3~5 个页面）",
+        "uniapp" => "uni-app（手机竖屏，3~5 个页面）",
+        _ => "桌面 Web（1280 宽，4~6 个页面）",
+    }
+}
+
+pub fn prompt(name: &str, kind: &str, ui: &str, brief: &str) -> String {
+    format!(
+        r#"你是资深产品设计师，正在为一款新产品出「原型页面架构」。
+
+项目名：{name}
+产品形态：{layout}
+UI 基调：{ui}
+一句话需求：{brief}
+
+请据此设计原型的信息架构。只输出一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块：
+
+{{"summary":"一句话概括这套原型的结构","pages":[{{"name":"页面名（4~6 个汉字）","route":"英文小写路由，如 product-list","purpose":"这页解决什么问题（20 字内）","blocks":["页面里的主要区域1","区域2","区域3"]}}]}}
+
+规则：
+1. 第一页必须是「首页」（概览 / 总入口），其余按用户真实使用顺序排列。
+2. blocks 是这一页从上到下的主要区域（例如「筛选栏」「数据表格」「分页」），每页 3~5 个，不写交互细节、不写颜色。
+3. 页面名要具体到业务对象，禁止「页面1」「模块A」这类占位名。
+4. 只输出 JSON。"#,
+        name = name,
+        layout = layout_hint(kind),
+        ui = ui,
+        brief = brief
+    )
+}
+
+// ---------------- 解析 ----------------
+
+/// 从模型输出里抠出 JSON 片段：容忍 ```json 围栏、前后多余的说明文字。
+pub(crate) fn json_slice(raw: &str) -> Option<&str> {
+    let text = raw.trim();
+    let text = match text.find("```") {
+        Some(i) => {
+            let after = &text[i + 3..];
+            // 跳过 ```json 这类语言标记
+            let after = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+            match after.find("```") {
+                Some(j) => &after[..j],
+                None => after,
+            }
+        }
+        None => text,
+    };
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    Some(&text[start..=end])
+}
+
+fn pick_str(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(s) = obj.get(*k).and_then(|v| v.as_str()) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn pick_list(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Vec<String> {
+    for k in keys {
+        let Some(arr) = obj.get(*k).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut out: Vec<String> = Vec::new();
+        for item in arr {
+            match item {
+                serde_json::Value::String(s) => {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                }
+                serde_json::Value::Object(o) => {
+                    if let Some(t) = pick_str(o, &["name", "title", "label", "text"]) {
+                        out.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// 统一修剪：去空页、去重、截断长度与数量。字段别名很多，模型每次给的键名不一定一样。
+fn normalize(plan: &mut ArchPlan) {
+    let mut seen: Vec<String> = Vec::new();
+    plan.pages.retain_mut(|p| {
+        let name: String = p.name.trim().chars().take(10).collect();
+        if name.is_empty() {
+            return false;
+        }
+        if seen.iter().any(|s| s == &name) {
+            return false;
+        }
+        seen.push(name.clone());
+        p.name = name;
+        p.route = p.route.trim().to_string();
+        p.purpose = clip(&p.purpose, 30);
+
+        let mut blocks: Vec<String> = Vec::new();
+        for b in p.blocks.iter() {
+            let b = clip(b, 12);
+            if b.is_empty() || blocks.iter().any(|x| x == &b) {
+                continue;
+            }
+            blocks.push(b);
+            if blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+        }
+        p.blocks = blocks;
+        true
+    });
+    plan.pages.truncate(MAX_PAGES);
+    plan.summary = clip(&plan.summary, 60);
+}
+
+/// 解析模型输出。解析不出可用结构就返回 None（由调用方走降级）。
+pub fn parse_plan(raw: &str) -> Option<ArchPlan> {
+    let slice = json_slice(raw)?;
+    let v: serde_json::Value = serde_json::from_str(slice).ok()?;
+    let arr = v.get("pages").and_then(|p| p.as_array())?;
+
+    let mut pages: Vec<PlanPage> = Vec::new();
+    for item in arr {
+        match item {
+            serde_json::Value::String(s) => pages.push(PlanPage {
+                name: s.clone(),
+                ..Default::default()
+            }),
+            serde_json::Value::Object(o) => {
+                let Some(name) = pick_str(o, &["name", "title", "page", "label"]) else {
+                    continue;
+                };
+                pages.push(PlanPage {
+                    name,
+                    route: pick_str(o, &["route", "path", "url"]).unwrap_or_default(),
+                    purpose: pick_str(o, &["purpose", "desc", "description", "summary"])
+                        .unwrap_or_default(),
+                    blocks: pick_list(
+                        o,
+                        &["blocks", "sections", "areas", "features", "modules", "parts"],
+                    ),
+                });
+            }
+            _ => continue,
+        }
+    }
+
+    let summary = v
+        .get("summary")
+        .or_else(|| v.get("overview"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut plan = ArchPlan {
+        summary,
+        pages,
+        ..Default::default()
+    };
+    normalize(&mut plan);
+    if plan.pages.is_empty() {
+        None
+    } else {
+        Some(plan)
+    }
+}
+
+// ---------------- 降级：按描述拆页面名 ----------------
+
+fn is_home(name: &str) -> bool {
+    name.contains("首页") || name.contains("主页") || name.contains("概览") || name.contains("工作台")
+}
+
+fn split_candidates(brief: &str) -> Vec<String> {
+    const SEP: [char; 11] = ['，', ',', '、', '；', ';', '。', '.', '/', '|', '\n', '＋'];
+    const PREFIX: [&str; 12] = [
+        "包含", "包括", "要有", "需要有", "需要", "实现", "支持", "以及", "还有", "一个", "这个",
+        "功能有",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for part in brief.split(|c: char| SEP.contains(&c) || c == '和' || c == '与' || c == '+') {
+        let mut s = part.trim();
+        for pre in PREFIX {
+            if let Some(rest) = s.strip_prefix(pre) {
+                s = rest.trim();
+            }
+        }
+        for suf in ["等等", "等", "页面"] {
+            if let Some(rest) = s.strip_suffix(suf) {
+                s = rest.trim();
+            }
+        }
+        let n = s.chars().count();
+        if n < 2 || n > 10 {
+            continue;
+        }
+        // 「一个给运营用的后台」这类描述不是页面
+        if s.contains('的') && n > 6 {
+            continue;
+        }
+        let name: String = s.chars().take(10).collect();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+        if out.len() >= MAX_PAGES - 1 {
+            break;
+        }
+    }
+    out
+}
+
+/// 没有 Claude（或它没给出可用 JSON）时的兜底：从描述里抠业务名词当页面。
+pub fn heuristic_plan(brief: &str, note: &str) -> ArchPlan {
+    let mut names = split_candidates(brief);
+    // 「电商后台」「预约系统」说的是产品本身，不是页面；只有在还有别的候选时才丢掉
+    const PRODUCT_SUFFIX: [&str; 9] = [
+        "后台", "系统", "平台", "应用", "小程序", "网站", "门户", "商城", "APP",
+    ];
+    if names.len() > 1 {
+        names.retain(|n| !PRODUCT_SUFFIX.iter().any(|s| n.to_uppercase().ends_with(s)));
+    }
+    if names.is_empty() {
+        let mut plan = from_pages(&[]);
+        plan.summary = clip(brief, 60);
+        plan.source = SOURCE_DEFAULT.into();
+        plan.note = note.to_string();
+        return plan;
+    }
+    if !names.iter().any(|n| is_home(n)) {
+        names.insert(0, "首页".to_string());
+    }
+    names.truncate(MAX_PAGES);
+    ArchPlan {
+        summary: clip(brief, 60),
+        pages: names
+            .iter()
+            .map(|n| PlanPage {
+                name: n.clone(),
+                purpose: if is_home(n) { "总览与入口".into() } else { String::new() },
+                ..Default::default()
+            })
+            .collect(),
+        source: SOURCE_FALLBACK.into(),
+        note: note.to_string(),
+    }
+}
+
+// ---------------- 调 Claude ----------------
+
+/// 跑一次 `claude -p` 拿纯文本回答。带超时——规划是生成项目的前置步骤，
+/// 卡住比失败更糟：失败还能降级，卡住只能让用户干等。
+/// `cwd` 是工作目录：模型能不能读到项目文件取决于它。
+pub(crate) fn run_claude(bin: &str, prompt: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
+    let _ = std::fs::create_dir_all(cwd);
+
+    let mut child = Command::new(bin)
+        .arg("-p")
+        .arg(prompt)
+        .arg("--output-format")
+        .arg("text")
+        .current_dir(cwd)
+        // 与对话一致：stdin 置空，否则 -p 模式可能等 EOF 挂住
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动 claude 失败: {}", e))?;
+
+    // stdout / stderr 都要有人读：写满管道缓冲区会互相等死
+    let mut out_pipe = child.stdout.take().ok_or_else(|| "无法读取 claude 输出".to_string())?;
+    let out_handle = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out_pipe.read_to_string(&mut s);
+        s
+    });
+    let err_handle = child.stderr.take().map(|mut p| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = p.read_to_string(&mut s);
+            s
+        })
+    });
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_handle.join().unwrap_or_default();
+                let stderr = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                if !status.success() {
+                    return Err(format!(
+                        "claude 规划失败（退出码 {:?}）{}",
+                        status.code(),
+                        if stderr.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", clip(&stderr, 160))
+                        }
+                    ));
+                }
+                return Ok(stdout);
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    return Err(format!("claude 规划超时（{} 秒）", timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => return Err(format!("等待 claude 失败: {}", e)),
+        }
+    }
+}
+
+/// 规划入口：永远返回一套可用的架构，绝不返回 Err。
+pub fn plan(
+    claude_bin: Option<&str>,
+    name: &str,
+    kind: &str,
+    ui: &str,
+    brief: &str,
+    timeout: Duration,
+) -> ArchPlan {
+    let brief = brief.trim();
+    if brief.is_empty() {
+        let mut p = from_pages(&[]);
+        p.note = "没有写描述，先给了通用的三页结构".into();
+        return p;
+    }
+    let Some(bin) = claude_bin.filter(|b| !b.trim().is_empty()) else {
+        return heuristic_plan(brief, "没找到 claude CLI，已按描述里的关键词拆页面");
+    };
+    let cwd = std::env::temp_dir().join("forge-architect");
+    match run_claude(bin, &prompt(name, kind, ui, brief), &cwd, timeout) {
+        Ok(raw) => match parse_plan(&raw) {
+            Some(mut p) => {
+                p.source = SOURCE_CLAUDE.into();
+                p.note = String::new();
+                if p.summary.is_empty() {
+                    p.summary = clip(brief, 60);
+                }
+                p
+            }
+            None => heuristic_plan(brief, "Claude 返回的不是可用 JSON，已按描述关键词拆页面"),
+        },
+        Err(e) => heuristic_plan(brief, &e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_json() {
+        let raw = r#"{"summary":"电商后台的信息架构","pages":[
+            {"name":"首页","route":"home","purpose":"看核心指标","blocks":["指标卡","待办","趋势图"]},
+            {"name":"商品管理","route":"product-list","purpose":"维护商品","blocks":["筛选栏","商品表格","分页"]}
+        ]}"#;
+        let plan = parse_plan(raw).expect("应能解析");
+        assert_eq!(plan.pages.len(), 2);
+        assert_eq!(plan.pages[1].name, "商品管理");
+        assert_eq!(plan.pages[1].route, "product-list");
+        assert_eq!(plan.pages[1].blocks.len(), 3);
+        assert_eq!(plan.summary, "电商后台的信息架构");
+    }
+
+    #[test]
+    fn parses_fenced_and_chatty_output() {
+        let raw = "好的，架构如下：\n```json\n{\"pages\":[{\"title\":\"首页\",\"sections\":[{\"name\":\"搜索\"},\"排行榜\"]}]}\n```\n以上。";
+        let plan = parse_plan(raw).expect("围栏 + 前后说明也要能解析");
+        assert_eq!(plan.pages.len(), 1);
+        assert_eq!(plan.pages[0].name, "首页");
+        assert_eq!(plan.pages[0].blocks, vec!["搜索", "排行榜"]);
+    }
+
+    #[test]
+    fn accepts_bare_string_pages() {
+        let plan = parse_plan(r#"{"pages":["首页","订单"]}"#).expect("页面名数组也要能解析");
+        assert_eq!(plan.pages.len(), 2);
+        assert!(plan.pages[0].blocks.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_plan_output() {
+        assert!(parse_plan("我先看看你的项目……").is_none());
+        assert!(parse_plan("{}").is_none(), "没有 pages 不算架构");
+        assert!(parse_plan(r#"{"pages":[]}"#).is_none());
+        assert!(parse_plan(r#"{"pages":[{"route":"x"}]}"#).is_none(), "没有页面名的条目要丢掉");
+    }
+
+    #[test]
+    fn normalize_dedupes_and_truncates() {
+        let raw = r#"{"pages":[
+            {"name":"首页"},{"name":"首页"},{"name":"  "},
+            {"name":"订单","blocks":["列表","列表","","筛选","导出","统计","详情","状态","备注","附件"]}
+        ]}"#;
+        let plan = parse_plan(raw).unwrap();
+        assert_eq!(plan.pages.len(), 2, "重名与空名要去掉");
+        assert!(plan.pages[1].blocks.len() <= MAX_BLOCKS);
+        assert_eq!(plan.pages[1].blocks[0], "列表");
+        assert_eq!(plan.pages[1].blocks[1], "筛选", "重复区块要去掉");
+    }
+
+    #[test]
+    fn heuristic_splits_brief_into_pages() {
+        let p = heuristic_plan("电商后台，包含商品管理、订单处理和数据看板", "no claude");
+        let names: Vec<&str> = p.pages.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names[0], "首页", "首页总在最前");
+        assert!(names.contains(&"商品管理"), "{:?}", names);
+        assert!(names.contains(&"订单处理"), "{:?}", names);
+        assert!(names.contains(&"数据看板"), "{:?}", names);
+        assert!(!names.contains(&"电商后台"), "说的是产品本身，不该当成页面: {:?}", names);
+        assert_eq!(p.source, SOURCE_FALLBACK);
+        assert_eq!(p.note, "no claude");
+    }
+
+    #[test]
+    fn heuristic_keeps_explicit_home_page() {
+        let p = heuristic_plan("首页、订单、我的", "");
+        assert_eq!(p.pages[0].name, "首页");
+        assert_eq!(p.pages.len(), 3, "不该再插一个首页");
+    }
+
+    #[test]
+    fn heuristic_without_nouns_falls_back_to_three_pages() {
+        let p = heuristic_plan("做一个好用的系统", "");
+        assert_eq!(p.pages.len(), 3);
+        assert_eq!(p.source, SOURCE_DEFAULT);
+    }
+
+    #[test]
+    fn empty_brief_never_errors() {
+        let p = plan(None, "x", "pc", "tailwind", "   ", Duration::from_secs(1));
+        assert_eq!(p.pages.len(), 3);
+        assert_eq!(p.source, SOURCE_DEFAULT);
+    }
+
+    #[test]
+    fn missing_claude_degrades_to_heuristic() {
+        let p = plan(None, "电商后台", "pc", "tailwind", "商品管理、订单处理", Duration::from_secs(1));
+        assert_eq!(p.source, SOURCE_FALLBACK);
+        assert!(p.pages.iter().any(|x| x.name == "商品管理"));
+    }
+
+    /// 真实端到端：本机有 claude 时，让它按一句话拆架构并校验结构。
+    /// 没有 claude（或离线）就跳过，不让 CI 因为外部依赖变红。
+    #[test]
+    fn claude_plans_real_architecture_e2e() {
+        let bin = match crate::claude_runner::find_claude(None) {
+            Ok(b) => b,
+            Err(_) => {
+                eprintln!("跳过：本机无 claude CLI");
+                return;
+            }
+        };
+        let p = plan(
+            Some(&bin),
+            "电商后台",
+            "pc",
+            "antd",
+            "一个电商后台，需要商品管理、订单处理和数据看板",
+            Duration::from_secs(180),
+        );
+        assert!(!p.pages.is_empty());
+        eprintln!(
+            "规划来源 {} · {} 页: {:?}",
+            p.source,
+            p.pages.len(),
+            p.pages.iter().map(|x| (x.name.clone(), x.blocks.len())).collect::<Vec<_>>()
+        );
+        if p.source == SOURCE_CLAUDE {
+            assert!(p.pages.len() >= 3, "Claude 至少给出 3 页: {:?}", p.pages);
+            assert!(p.pages.iter().all(|x| !x.name.is_empty()));
+            assert!(p.pages.iter().any(|x| !x.blocks.is_empty()), "至少一页有区块");
+        } else {
+            eprintln!("claude 未参与规划，降级原因: {}", p.note);
+        }
+    }
+}

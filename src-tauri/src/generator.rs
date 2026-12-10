@@ -1,0 +1,1779 @@
+//! 项目骨架生成。
+//!
+//! 从 v-next 起项目不再集中放在「产物总目录」，而是每个项目自选一个位置
+//! （`GenerateOptions.dir` 是父目录，项目落在 `dir/<项目名>`）。
+//!
+//! 项目类型 `kind` 决定骨架形态：
+//! - `pc`         桌面 Web（React / Vue + 桌面 UI 库）
+//! - `mobile`     移动端 H5（React / Vue + 移动 UI 库，视口锁定、默认手机尺寸画布）
+//! - `miniprogram` 微信原生小程序（WXML/WXSS，无构建依赖）
+//! - `uniapp`     uni-app 工程（HBuilderX 可直接打开）
+//!
+//! 后端不等同于「可选装饰」：一旦选择后端，数据库默认就是 MySQL（`database` 字段留空即默认）。
+
+use serde::Serialize;
+use std::fs;
+use std::path::Path;
+
+pub const KIND_PC: &str = "pc";
+pub const KIND_MOBILE: &str = "mobile";
+pub const KIND_MINIPROGRAM: &str = "miniprogram";
+pub const KIND_UNIAPP: &str = "uniapp";
+
+pub const DB_MYSQL: &str = "mysql";
+
+fn d_str() -> String {
+    String::new()
+}
+
+fn d_kind() -> String {
+    KIND_PC.into()
+}
+
+#[derive(serde::Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateOptions {
+    pub name: String,
+    /// 父目录（项目会创建在 dir/<项目名>）。为空时报错，不再有全局默认。
+    #[serde(default = "d_str")]
+    pub dir: String,
+    /// pc | mobile | miniprogram | uniapp
+    #[serde(default = "d_kind")]
+    pub kind: String,
+    /// react | vue | wechat-native | uni-app
+    #[serde(default = "d_str")]
+    pub frontend: String,
+    /// node-express | python-fastapi | java-spring | none
+    #[serde(default = "d_str")]
+    pub backend: String,
+    /// tailwind | antd | element-plus | vant | nutui | antd-mobile | native | none
+    #[serde(default = "d_str")]
+    pub ui: String,
+    /// 数据库；后端不为 none 时留空即默认 mysql
+    #[serde(default = "d_str")]
+    pub database: String,
+    #[serde(default = "d_str")]
+    pub description: String,
+    /// 一句话原型描述（新流程：用户只说一句，页面由 Claude 拆）
+    #[serde(default = "d_str")]
+    pub brief: String,
+    /// Claude 规划出的原型架构。前端先调 `plan_architecture` 拿到再传回来，
+    /// 没传时 generate 会自己按 brief 规划（不依赖前端）。
+    #[serde(default)]
+    pub arch: Option<crate::architect::ArchPlan>,
+    /// 原型页面名称列表（老调用保留；有 arch 时以 arch 为准）
+    #[serde(default)]
+    pub pages: Vec<String>,
+    /// 选填：绑定的 TAPD 工作区（缺陷面板直接显示该项目缺陷）
+    #[serde(default)]
+    pub tapd_workspace_id: String,
+    #[serde(default)]
+    pub tapd_workspace_name: String,
+}
+
+#[derive(Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMeta {
+    #[serde(default)]
+    pub name: String,
+    /// pc | mobile | miniprogram | uniapp（老项目没有这个字段，读出来是空串）
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub frontend: String,
+    #[serde(default)]
+    pub ui: String,
+    #[serde(default)]
+    pub backend: String,
+    /// 后端选的是「无」时为空
+    #[serde(default)]
+    pub database: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub created_at: String,
+    /// 项目根目录绝对路径（现在也是项目的唯一标识）
+    #[serde(default)]
+    pub path: String,
+    /// 本项目绑定的 TAPD 工作区（缺陷面板用）。空 = 未绑定，回落到全局配置里的绑定。
+    #[serde(default)]
+    pub tapd_workspace_id: String,
+    #[serde(default)]
+    pub tapd_workspace_name: String,
+    /// 是否置顶：列表里排在最前 + 显示星标。跟着项目走，换机器也还在。
+    #[serde(default)]
+    pub pinned: bool,
+    /// 置顶时间（ISO）。多个置顶项目之间按它倒序，后置顶的排更前。
+    #[serde(default)]
+    pub pinned_at: String,
+    /// 上次原型解析耗时（毫秒）。**不落盘**，只由 `list_projects` 现读现填，
+    /// 用来在左侧列表里显示「原型 38s」。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub proto_duration_ms: u64,
+    /// 上次 UI 设计稿分析耗时（毫秒），同上。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ui_duration_ms: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// 未知类型一律当 pc，避免前端传了脏值就生成不出东西
+pub fn normalize_kind(kind: &str) -> &'static str {
+    match kind.trim() {
+        KIND_MOBILE => KIND_MOBILE,
+        KIND_MINIPROGRAM => KIND_MINIPROGRAM,
+        KIND_UNIAPP => KIND_UNIAPP,
+        _ => KIND_PC,
+    }
+}
+
+/// 类型决定了前端的形态，所以默认框架也由类型给出
+pub fn default_frontend(kind: &str) -> &'static str {
+    match kind {
+        KIND_MINIPROGRAM => "wechat-native",
+        KIND_UNIAPP => "uni-app",
+        _ => "react",
+    }
+}
+
+/// 默认 UI：移动端一定给移动端组件库，绝不会落到 antd/element-plus 这种桌面库
+pub fn default_ui(kind: &str, frontend: &str) -> &'static str {
+    match (kind, frontend) {
+        (KIND_MOBILE, "vue") => "vant",
+        (KIND_MOBILE, _) => "antd-mobile",
+        (KIND_MINIPROGRAM, _) | (KIND_UNIAPP, _) => "native",
+        (_, "vue") => "element-plus",
+        _ => "tailwind",
+    }
+}
+
+/// 该类型可选的 UI 库。
+///
+/// 这里**不再按已选框架过滤**：UI 库本身就决定了框架（Element Plus / Vant / NutUI
+/// 只存在于 Vue 生态，antd 系只存在于 React 生态）。按框架过滤会让用户
+/// 「先选了 React 就再也看不到 Element / Vant」，看起来像没有这个选项。
+/// 现在改为「选 UI 自动把框架定下来」，见 [`frontend_for_ui`]。
+pub fn ui_options(kind: &str, _frontend: &str) -> Vec<&'static str> {
+    match kind {
+        KIND_MOBILE => vec!["vant", "antd-mobile", "nutui", "none"],
+        KIND_MINIPROGRAM | KIND_UNIAPP => vec!["native"],
+        _ => vec!["tailwind", "antd", "element-plus", "none"],
+    }
+}
+
+/// UI 库绑定的前端框架。None = 与框架无关（Tailwind / 原生 / 无）。
+pub fn frontend_for_ui(ui: &str) -> Option<&'static str> {
+    match ui {
+        "element-plus" | "vant" | "nutui" => Some("vue"),
+        "antd" | "antd-mobile" => Some("react"),
+        _ => None,
+    }
+}
+
+/// 选了 UI 之后把框架对齐过去：用户选 Element Plus 就是要 Vue 工程，
+/// 不能生成一个装着 element-plus 依赖却在 React 里跑的怪东西。
+pub fn align_frontend(ui: &str, frontend: &str) -> String {
+    match frontend_for_ui(ui) {
+        Some(fe) => fe.to_string(),
+        None => frontend.to_string(),
+    }
+}
+
+fn safe_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// 数据库名不能带横杠也不算非法，但统一换成下划线更省事
+fn db_name(name: &str) -> String {
+    safe_name(name).replace('-', "_").to_lowercase()
+}
+
+fn write(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {}", parent.display(), e))?;
+    }
+    fs::write(path, content).map_err(|e| format!("写入失败 {}: {}", path.display(), e))
+}
+
+/// 生成一个完整项目骨架。返回项目元数据。
+pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta, String> {
+    // 新流程只让用户写一句话，description 由它兜底（README、小程序 project.config.json 都用它）
+    let mut opts = opts.clone();
+    if opts.description.trim().is_empty() {
+        opts.description = opts.brief.trim().to_string();
+    }
+    let opts = &opts;
+    let dir_name = safe_name(&opts.name);
+    if dir_name.is_empty() {
+        return Err("项目名称无效".to_string());
+    }
+    let parent = opts.dir.trim();
+    if parent.is_empty() {
+        return Err("请选择项目存放位置".to_string());
+    }
+    let parent = Path::new(parent);
+    fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {}", parent.display(), e))?;
+    let project_dir = parent.join(&dir_name);
+    if project_dir.exists() {
+        return Err(format!("项目目录已存在: {}", project_dir.display()));
+    }
+    fs::create_dir_all(&project_dir).map_err(|e| format!("创建项目目录失败: {}", e))?;
+
+    // 项目记忆体系技能：所有新建项目默认装上（对话会按它管理 CLAUDE.md/问题记录/坑点记录）
+    crate::memory_skill::ensure(&project_dir)?;
+
+    let kind = normalize_kind(&opts.kind);
+    let mut frontend = opts.frontend.trim().to_string();
+    if frontend.is_empty() {
+        frontend = default_frontend(kind).to_string();
+    }
+    let mut ui = opts.ui.trim().to_string();
+    if ui.is_empty() || !ui_options(kind, &frontend).contains(&ui.as_str()) {
+        ui = default_ui(kind, &frontend).to_string();
+    }
+    if kind == KIND_MINIPROGRAM {
+        frontend = "wechat-native".to_string();
+    }
+    if kind == KIND_UNIAPP {
+        frontend = "uni-app".to_string();
+    } else {
+        // 选 Element Plus / Vant 就等于要 Vue 工程，框架跟着 UI 走
+        frontend = align_frontend(&ui, &frontend);
+    }
+
+    let backend = opts.backend.trim();
+    let backend = if backend.is_empty() { "none" } else { backend };
+    // 后端不为「无」就一定有数据库，默认 MySQL（老版本没有这个字段，靠这条默认值兜住）
+    let database = if backend == "none" {
+        String::new()
+    } else if opts.database.trim().is_empty() {
+        DB_MYSQL.to_string()
+    } else {
+        opts.database.trim().to_string()
+    };
+    if backend != "none" && !SUPPORTED_DBS.contains(&database.as_str()) {
+        return Err(format!(
+            "暂不支持生成 {} 的数据库脚手架（目前支持 {}）",
+            database,
+            SUPPORTED_DBS.join(" / ")
+        ));
+    }
+
+    let created_at = chrono::Local::now().to_rfc3339();
+
+    // 原型架构：Claude 规划 > 手填页面名 > 描述关键词 > 通用三页
+    let plan = resolve_plan(opts);
+    // 画布是单一数据源：先建画布数据，再由它导出成品原型
+    let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan);
+
+    match kind {
+        KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
+        KIND_UNIAPP => generate_uniapp(&project_dir, opts)?,
+        _ => generate_web_frontend(&project_dir, opts, kind, &frontend, &ui)?,
+    }
+    generate_backend(&project_dir, opts, backend, &database)?;
+    generate_prototype(&project_dir, &canvas)?;
+
+    let meta = ProjectMeta {
+        name: opts.name.clone(),
+        kind: kind.to_string(),
+        frontend,
+        backend: backend.to_string(),
+        ui,
+        database,
+        description: opts.description.clone(),
+        session_id: session_id.to_string(),
+        created_at,
+        path: project_dir.to_string_lossy().to_string(),
+        tapd_workspace_id: opts.tapd_workspace_id.trim().to_string(),
+        tapd_workspace_name: opts.tapd_workspace_name.trim().to_string(),
+        // 新建的项目默认不置顶
+        pinned: false,
+        pinned_at: String::new(),
+        // 解析耗时是现读现算的，不写进 project.json
+        proto_duration_ms: 0,
+        ui_duration_ms: 0,
+    };
+
+    generate_docs(&project_dir, opts, &meta, &plan)?;
+    generate_arch(&project_dir, opts, &plan)?;
+
+    // 写元数据到 .forge/project.json
+    write_meta(&project_dir, &meta)?;
+    Ok(meta)
+}
+
+pub fn write_meta(project_dir: &Path, meta: &ProjectMeta) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    write(&project_dir.join(".forge/project.json"), &json)
+}
+
+/// 原型架构的优先级：Claude 规划（arch）> 手填页面名（pages）> 描述关键词（brief）> 通用三页。
+///
+/// 生成这一步永远不调模型：模型调用发生在 `plan_architecture` 命令里，
+/// 这样「生成项目」是确定性的，能跑单测，也不会因为网络问题半途失败。
+fn resolve_plan(opts: &GenerateOptions) -> crate::architect::ArchPlan {
+    if let Some(a) = opts.arch.as_ref() {
+        if !a.pages.is_empty() {
+            return a.clone();
+        }
+    }
+    if !opts.pages.is_empty() {
+        return crate::architect::from_pages(&opts.pages);
+    }
+    if !opts.brief.trim().is_empty() {
+        return crate::architect::heuristic_plan(
+            opts.brief.trim(),
+            "生成时没有带上 Claude 的规划，已按描述关键词拆页面",
+        );
+    }
+    crate::architect::from_pages(&[])
+}
+
+/// 把规划结果存档：`brief`（用户原话）+ 页面清单。后续对话、人工核对都从这里看结构从哪来。
+fn generate_arch(
+    dir: &Path,
+    opts: &GenerateOptions,
+    plan: &crate::architect::ArchPlan,
+) -> Result<(), String> {
+    let doc = serde_json::json!({
+        "brief": opts.brief,
+        "summary": plan.summary,
+        "source": plan.source,
+        "note": plan.note,
+        "pages": plan.pages,
+    });
+    let json = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    write(&dir.join(".forge/arch.json"), &json)
+}
+
+// ---------------- 前端 ----------------
+
+fn generate_web_frontend(
+    dir: &Path,
+    opts: &GenerateOptions,
+    kind: &str,
+    frontend: &str,
+    ui: &str,
+) -> Result<(), String> {
+    let frontend_dir = dir.join("frontend");
+    fs::create_dir_all(&frontend_dir).ok();
+
+    // 移动端 H5 要锁死视口，否则真机上会被缩放成「缩小版网页」，
+    // 这也是「移动端 UI」和「PC UI」最本质的差别之一
+    let viewport = if kind == KIND_MOBILE {
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />"#
+    } else {
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1" />"#
+    };
+
+    match frontend {
+        "vue" => {
+            let dep = match ui {
+                "element-plus" => ",\n    \"element-plus\": \"^2.8.0\"",
+                "vant" => ",\n    \"vant\": \"^4.9.0\"",
+                "nutui" => ",\n    \"@nutui/nutui\": \"^4.3.3\"",
+                _ => "",
+            };
+            write(
+                &frontend_dir.join("package.json"),
+                &format!(
+                    r#"{{
+  "name": "{}-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  }},
+  "dependencies": {{
+    "vue": "^3.5.0"{}
+  }},
+  "devDependencies": {{
+    "@vitejs/plugin-vue": "^5.0.0",
+    "vite": "^6.0.0"
+  }}
+}}
+"#,
+                    safe_name(&opts.name),
+                    dep
+                ),
+            )?;
+            write(
+                &frontend_dir.join("vite.config.js"),
+                "import { defineConfig } from 'vite'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()] })\n",
+            )?;
+            write(
+                &frontend_dir.join("index.html"),
+                &format!(
+                    "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head><meta charset=\"UTF-8\" />{}\n<title>{}</title></head>\n<body><div id=\"app\"></div><script type=\"module\" src=\"/src/main.js\"></script></body>\n</html>\n",
+                    viewport, opts.name
+                ),
+            )?;
+            let ui_import = match ui {
+                "element-plus" => "import ElementPlus from 'element-plus'\nimport 'element-plus/dist/index.css'\napp.use(ElementPlus)\n",
+                "vant" => "import Vant from 'vant'\nimport 'vant/lib/index.css'\napp.use(Vant)\n",
+                "nutui" => "import NutUI from '@nutui/nutui'\nimport '@nutui/nutui/dist/style.css'\napp.use(NutUI)\n",
+                _ => "",
+            };
+            write(
+                &frontend_dir.join("src/main.js"),
+                &format!(
+                    "import {{ createApp }} from 'vue'\nimport App from './App.vue'\nconst app = createApp(App)\n{}\napp.mount('#app')\n",
+                    ui_import
+                ),
+            )?;
+            let shell = if kind == KIND_MOBILE {
+                "<div class=\"phone\">".to_string()
+            } else {
+                "<main class=\"app\">".to_string()
+            };
+            let shell_end = if kind == KIND_MOBILE { "</div>" } else { "</main>" };
+            write(
+                &frontend_dir.join("src/App.vue"),
+                &format!(
+                    "<script setup>\n// {} —— 由 Forge 生成，请通过对话继续开发\n</script>\n\n<template>\n  {}\n    <header class=\"bar\">{}</header>\n    <p>{}</p>\n  {}\n</template>\n\n<style scoped>\n.phone {{ max-width: 390px; margin: 0 auto; min-height: 100vh; background: #fff; padding: 16px; box-sizing: border-box; font-family: system-ui, sans-serif; }}\n.phone .bar {{ font-size: 17px; font-weight: 600; margin-bottom: 12px; }}\n.app {{ padding: 2rem; font-family: system-ui, sans-serif; }}\n</style>\n",
+                    opts.name, shell, opts.name, opts.description, shell_end
+                ),
+            )?;
+        }
+        _ => {
+            let dep = match ui {
+                "antd" => ",\n    \"antd\": \"^5.0.0\"",
+                "antd-mobile" => ",\n    \"antd-mobile\": \"^5.38.0\"",
+                _ => "",
+            };
+            write(
+                &frontend_dir.join("package.json"),
+                &format!(
+                    r#"{{
+  "name": "{}-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  }},
+  "dependencies": {{
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0"{}
+  }},
+  "devDependencies": {{
+    "@vitejs/plugin-react": "^4.3.0",
+    "vite": "^6.0.0"
+  }}
+}}
+"#,
+                    safe_name(&opts.name),
+                    dep
+                ),
+            )?;
+            write(
+                &frontend_dir.join("vite.config.js"),
+                "import { defineConfig } from 'vite'\nimport react from '@vitejs/plugin-react'\nexport default defineConfig({ plugins: [react()] })\n",
+            )?;
+            write(
+                &frontend_dir.join("index.html"),
+                &format!(
+                    "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head><meta charset=\"UTF-8\" />{}\n<title>{}</title></head>\n<body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.jsx\"></script></body>\n</html>\n",
+                    viewport, opts.name
+                ),
+            )?;
+            write(
+                &frontend_dir.join("src/main.jsx"),
+                "import React from 'react'\nimport { createRoot } from 'react-dom/client'\nimport App from './App.jsx'\ncreateRoot(document.getElementById('root')).render(<App />)\n",
+            )?;
+            let (wrap_start, wrap_end) = if kind == KIND_MOBILE {
+                ("<div style={{ maxWidth: 390, margin: '0 auto', padding: 16 }}>", "</div>")
+            } else {
+                ("<main style={{ padding: '2rem', fontFamily: 'system-ui' }}>", "</main>")
+            };
+            write(
+                &frontend_dir.join("src/App.jsx"),
+                &format!(
+                    "export default function App() {{\n  return (\n    {}\n      <h1>{}</h1>\n      <p>{}</p>\n    {}\n  )\n}}\n",
+                    wrap_start, opts.name, opts.description, wrap_end
+                ),
+            )?;
+            if ui == "tailwind" {
+                write(
+                    &frontend_dir.join("tailwind.config.js"),
+                    "/** @type {import('tailwindcss').Config} */\nexport default { content: ['./index.html','./src/**/*.{js,jsx}'], theme: { extend: {} }, plugins: [] }\n",
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 微信原生小程序。不引入 npm 构建，开发者工具直接打开 `miniprogram/` 即可运行。
+fn generate_miniprogram(dir: &Path, opts: &GenerateOptions) -> Result<(), String> {
+    let root = dir.join("miniprogram");
+    let name = &opts.name;
+    write(
+        &root.join("project.config.json"),
+        &format!(
+            r#"{{
+  "description": "{}",
+  "projectname": "{}",
+  "appid": "touristappid",
+  "miniprogramRoot": "./",
+  "compileType": "miniprogram",
+  "setting": {{
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true
+  }}
+}}
+"#,
+            opts.description,
+            safe_name(name)
+        ),
+    )?;
+    write(
+        &root.join("app.json"),
+        r##"{
+  "pages": ["pages/index/index", "pages/list/list"],
+  "window": {
+    "navigationBarTitleText": "Forge",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f5f6f8"
+  },
+  "tabBar": {
+    "color": "#8b94a7",
+    "selectedColor": "#5b8cff",
+    "backgroundColor": "#ffffff",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "首页" },
+      { "pagePath": "pages/list/list", "text": "列表" }
+    ]
+  },
+  "sitemapLocation": "sitemap.json",
+  "style": "v2"
+}
+"##,
+    )?;
+    write(&root.join("sitemap.json"), r#"{ "desc": "关于本文件的更多信息，请参考文档 https://developers.weixin.qq.com/miniprogram/dev/framework/sitemap.html", "rules": [{ "action": "allow", "page": "*" }] }"#)?;
+    write(
+        &root.join("app.js"),
+        &format!(
+            "App({{\n  globalData: {{ project: '{}' }},\n  onLaunch() {{}}\n}})\n",
+            name
+        ),
+    )?;
+    write(
+        &root.join("app.wxss"),
+        "page { background: #f5f6f8; font-family: -apple-system, \"PingFang SC\", sans-serif; }\n.container { padding: 24rpx; }\n.card { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 20rpx; }\n",
+    )?;
+    write(
+        &root.join("pages/index/index.json"),
+        r#"{ "navigationBarTitleText": "首页", "usingComponents": {} }"#,
+    )?;
+    write(
+        &root.join("pages/index/index.js"),
+        &format!(
+            "Page({{\n  data: {{\n    title: '{}',\n    desc: '{}'\n  }}\n}})\n",
+            name, opts.description
+        ),
+    )?;
+    write(
+        &root.join("pages/index/index.wxml"),
+        "<view class=\"container\">\n  <view class=\"card\">\n    <text style=\"font-size:36rpx;font-weight:600\">{{title}}</text>\n    <view style=\"color:#8b94a7;margin-top:12rpx\">{{desc}}</view>\n  </view>\n</view>\n",
+    )?;
+    write(&root.join("pages/index/index.wxss"), ".card { min-height: 160rpx; }\n")?;
+    write(
+        &root.join("pages/list/list.json"),
+        r#"{ "navigationBarTitleText": "列表", "usingComponents": {} }"#,
+    )?;
+    write(
+        &root.join("pages/list/list.js"),
+        "Page({\n  data: { items: [1, 2, 3, 4, 5] }\n})\n",
+    )?;
+    write(
+        &root.join("pages/list/list.wxml"),
+        "<view class=\"container\">\n  <view class=\"card\" wx:for=\"{{items}}\" wx:key=\"*this\">\n    <text>列表项 {{item}}</text>\n  </view>\n</view>\n",
+    )?;
+    write(&root.join("pages/list/list.wxss"), ".card { min-height: 96rpx; }\n")
+}
+
+/// uni-app 工程：HBuilderX 可直接打开 `uniapp/`；用 CLI 时把 pages/ 与 pages.json 拷过去即可。
+/// 不生成 package.json —— 手写 @dcloudio 的版本号只会写出一个装不上的工程。
+fn generate_uniapp(dir: &Path, opts: &GenerateOptions) -> Result<(), String> {
+    let root = dir.join("uniapp");
+    write(
+        &root.join("pages.json"),
+        &format!(
+            r##"{{
+  "pages": [
+    {{ "path": "pages/index/index", "style": {{ "navigationBarTitleText": "首页" }} }},
+    {{ "path": "pages/list/list", "style": {{ "navigationBarTitleText": "列表" }} }}
+  ],
+  "globalStyle": {{
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "{}",
+    "navigationBarBackgroundColor": "#ffffff",
+    "backgroundColor": "#f5f6f8"
+  }},
+  "tabBar": {{
+    "color": "#8b94a7",
+    "selectedColor": "#5b8cff",
+    "backgroundColor": "#ffffff",
+    "list": [
+      {{ "pagePath": "pages/index/index", "text": "首页" }},
+      {{ "pagePath": "pages/list/list", "text": "列表" }}
+    ]
+  }}
+}}
+"##,
+            opts.name
+        ),
+    )?;
+    write(
+        &root.join("manifest.json"),
+        &format!(
+            r#"{{
+  "name": "{}",
+  "appid": "",
+  "description": "{}",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "app-plus": {{ "usingComponents": true, "nvueStyleCompiler": "uni-app", "compilerVersion": 3 }},
+  "h5": {{ "router": {{ "mode": "hash" }}, "title": "{}" }},
+  "mp-weixin": {{ "appid": "", "setting": {{ "urlCheck": false }}, "usingComponents": true }},
+  "vueVersion": "3"
+}}
+"#,
+            opts.name, opts.description, opts.name
+        ),
+    )?;
+    write(
+        &root.join("main.js"),
+        "import App from './App'\nimport { createSSRApp } from 'vue'\n\nexport function createApp() {\n  const app = createSSRApp(App)\n  return { app }\n}\n",
+    )?;
+    write(
+        &root.join("App.vue"),
+        &format!(
+            "<script>\nexport default {{\n  onLaunch() {{\n    console.log('{} launched')\n  }}\n}}\n</script>\n\n<style>\npage {{ background: #f5f6f8; }}\n</style>\n",
+            opts.name
+        ),
+    )?;
+    write(&root.join("uni.scss"), "/* 全局 scss 变量，uni-app 会自动注入 */\n$uni-color-primary: #5b8cff;\n")?;
+    write(
+        &root.join("pages/index/index.vue"),
+        &format!(
+            "<template>\n  <view class=\"page\">\n    <view class=\"card\">\n      <text class=\"title\">{}</text>\n      <text class=\"desc\">{}</text>\n    </view>\n  </view>\n</template>\n\n<script>\nexport default {{\n  data() {{\n    return {{}}\n  }}\n}}\n</script>\n\n<style scoped>\n.page {{ padding: 24rpx; }}\n.card {{ background: #fff; border-radius: 16rpx; padding: 24rpx; }}\n.title {{ font-size: 36rpx; font-weight: 600; }}\n.desc {{ display: block; margin-top: 12rpx; color: #8b94a7; font-size: 26rpx; }}\n</style>\n",
+            opts.name, opts.description
+        ),
+    )?;
+    write(
+        &root.join("pages/list/list.vue"),
+        "<template>\n  <view class=\"page\">\n    <view class=\"card\" v-for=\"i in items\" :key=\"i\">列表项 {{ i }}</view>\n  </view>\n</template>\n\n<script>\nexport default {\n  data() {\n    return { items: [1, 2, 3, 4, 5] }\n  }\n}\n</script>\n\n<style scoped>\n.page { padding: 24rpx; }\n.card { background: #fff; border-radius: 12rpx; padding: 24rpx; margin-bottom: 16rpx; }\n</style>\n",
+    )
+}
+
+// ---------------- 后端 ----------------
+
+/// 数据库脚手架参数。默认 MySQL，但被显式指定成别的库时不能还生成 MySQL 的驱动与连接串。
+struct DbSpec {
+    /// Python(SQLAlchemy) 连接串
+    py_url: String,
+    /// Python 侧要装的驱动
+    py_driver: String,
+    /// Node 连接串
+    node_url: String,
+    /// Node 侧要装的驱动
+    node_driver: String,
+    jdbc_url: String,
+    jdbc_driver: &'static str,
+    maven_group: &'static str,
+    maven_artifact: &'static str,
+}
+
+/// 目前脚手架支持的数据库。新增一种库要同时改三套后端的驱动与连接串，
+/// 所以宁可在这里明确报错，也不要生成一个连不上的工程。
+pub const SUPPORTED_DBS: [&str; 2] = [DB_MYSQL, "postgres"];
+
+fn db_spec(db: &str, name: &str) -> DbSpec {
+    match db {
+        "postgres" => DbSpec {
+            py_url: format!("postgresql+psycopg2://postgres:password@127.0.0.1:5432/{}", name),
+            py_driver: "psycopg2-binary==2.9.9\n".into(),
+            node_url: format!("postgresql://postgres:password@127.0.0.1:5432/{}", name),
+            node_driver: "pg".into(),
+            jdbc_url: format!("jdbc:postgresql://127.0.0.1:5432/{}", name),
+            jdbc_driver: "org.postgresql.Driver",
+            maven_group: "org.postgresql",
+            maven_artifact: "postgresql",
+        },
+        // 默认也兜底成 MySQL：新项目只会在选了后端又没指定库时走到这里
+        _ => DbSpec {
+            py_url: format!("mysql+pymysql://root:password@127.0.0.1:3306/{}?charset=utf8mb4", name),
+            py_driver: "pymysql==1.1.1\n".into(),
+            node_url: format!("mysql://root:password@127.0.0.1:3306/{}", name),
+            node_driver: "mysql2".into(),
+            jdbc_url: format!(
+                "jdbc:mysql://127.0.0.1:3306/{}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai",
+                name
+            ),
+            jdbc_driver: "com.mysql.cj.jdbc.Driver",
+            maven_group: "com.mysql",
+            maven_artifact: "mysql-connector-j",
+        },
+    }
+}
+
+fn generate_backend(
+    dir: &Path,
+    opts: &GenerateOptions,
+    backend: &str,
+    database: &str,
+) -> Result<(), String> {
+    if backend == "none" {
+        return Ok(());
+    }
+    let backend_dir = dir.join("backend");
+    fs::create_dir_all(&backend_dir).ok();
+    let dbname = db_name(&opts.name);
+    let db = if database.trim().is_empty() { DB_MYSQL } else { database.trim() };
+    let spec = db_spec(db, &dbname);
+
+    match backend {
+        "python-fastapi" => {
+            write(
+                &backend_dir.join("requirements.txt"),
+                &format!(
+                    "fastapi==0.115.0\nuvicorn==0.30.0\npydantic==2.9.0\nsqlalchemy==2.0.35\npython-dotenv==1.0.1\n{}",
+                    spec.py_driver
+                ),
+            )?;
+            write(
+                &backend_dir.join("main.py"),
+                &format!(
+                    "from fastapi import FastAPI\nfrom fastapi.middleware.cors import CORSMiddleware\n\nimport db\n\napp = FastAPI(title=\"{}\")\napp.add_middleware(\n    CORSMiddleware,\n    allow_origins=[\"*\"],\n    allow_methods=[\"*\"],\n    allow_headers=[\"*\"],\n)\n\n\n@app.get(\"/api/health\")\ndef health():\n    return {{\"status\": \"ok\", \"project\": \"{}\", \"db\": db.dialect()}}\n",
+                    opts.name, opts.name
+                ),
+            )?;
+            write(
+                &backend_dir.join("db.py"),
+                &format!(
+                    "import os\n\nfrom sqlalchemy import create_engine, text\n\n# 默认 {}；改 DATABASE_URL 即可换库\nDEFAULT_URL = \"{}\"\nDATABASE_URL = os.getenv(\"DATABASE_URL\", DEFAULT_URL)\n\nengine = create_engine(DATABASE_URL, pool_pre_ping=True, future=True)\n\n\ndef dialect():\n    return engine.dialect.name\n\n\ndef ping():\n    with engine.connect() as conn:\n        conn.execute(text(\"SELECT 1\"))\n",
+                    db.to_uppercase(),
+                    spec.py_url
+                ),
+            )?;
+            write(
+                &backend_dir.join(".env.example"),
+                &format!("DATABASE_URL={}\n", spec.py_url),
+            )?;
+        }
+        "java-spring" => {
+            let base = backend_dir.join("src/main/java/com/forge/app");
+            write(
+                &backend_dir.join("pom.xml"),
+                &format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.4</version>
+    <relativePath/>
+  </parent>
+  <groupId>com.forge</groupId>
+  <artifactId>{}</artifactId>
+  <version>0.1.0</version>
+  <name>{}</name>
+  <properties>
+    <java.version>17</java.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>{}</groupId>
+      <artifactId>{}</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+"#,
+                    safe_name(&opts.name).to_lowercase(),
+                    opts.name,
+                    spec.maven_group,
+                    spec.maven_artifact
+                ),
+            )?;
+            write(
+                &base.join("Application.java"),
+                &format!(
+                    "package com.forge.app;\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n\n@SpringBootApplication\npublic class Application {{\n    public static void main(String[] args) {{\n        SpringApplication.run(Application.class, args);\n    }}\n}}\n"
+                ),
+            )?;
+            write(
+                &base.join("controller/HealthController.java"),
+                &format!(
+                    "package com.forge.app.controller;\n\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RestController;\n\nimport java.util.Map;\n\n@RestController\n@RequestMapping(\"/api\")\npublic class HealthController {{\n\n    @GetMapping(\"/health\")\n    public Map<String, Object> health() {{\n        return Map.of(\"status\", \"ok\", \"project\", \"{}\");\n    }}\n}}\n",
+                    opts.name
+                ),
+            )?;
+            write(
+                &backend_dir.join("src/main/resources/application.yml"),
+                &format!(
+                    "server:\n  port: 8080\n\nspring:\n  datasource:\n    url: ${{DB_URL:{}}}\n    username: ${{DB_USER:root}}\n    password: ${{DB_PASSWORD:password}}\n    driver-class-name: {}\n  jpa:\n    hibernate:\n      ddl-auto: update\n    open-in-view: false\n",
+                    spec.jdbc_url, spec.jdbc_driver
+                ),
+            )?;
+        }
+        "php" => generate_php_backend(&backend_dir, opts, db)?,
+        // 剩下的按 Node（Express）处理：这是默认后端，未知值不能静默变成别的栈
+        other => {
+            if other != "node-express" {
+                return Err(format!("暂不支持的后端类型: {}", other));
+            }
+            write(
+                &backend_dir.join("package.json"),
+                &format!(
+                    "{{\n  \"name\": \"{}-backend\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": {{\n    \"dev\": \"node --watch src/index.js\",\n    \"start\": \"node src/index.js\"\n  }},\n  \"dependencies\": {{\n    \"express\": \"^4.21.0\",\n    \"cors\": \"^2.8.5\",\n    \"{}\": \"{}\"\n  }}\n}}\n",
+                    safe_name(&opts.name),
+                    spec.node_driver,
+                    if db == "postgres" { "^8.13.0" } else { "^3.11.0" }
+                ),
+            )?;
+            write(
+                &backend_dir.join("src/index.js"),
+                &format!(
+                    "import express from 'express'\nimport cors from 'cors'\nimport {{ pool }} from './db.js'\n\nconst app = express()\napp.use(cors())\napp.use(express.json())\n\napp.get('/api/health', async (_req, res) => {{\n  res.json({{ status: 'ok', project: '{}' }})\n}})\n\n// 数据库连通性自检：mysql2 连不上时给出可执行的提示，而不是一句 ECONNREFUSED\napp.get('/api/db/ping', async (_req, res) => {{\n  try {{\n    await pool.query('SELECT 1')\n    res.json({{ ok: true }})\n  }} catch (e) {{\n    res.status(500).json({{ ok: false, error: e.message }})\n  }}\n}})\n\nconst port = process.env.PORT || 3001\napp.listen(port, () => console.log(`Server running on http://localhost:${{port}}`))\n",
+                    opts.name
+                ),
+            )?;
+            let db_client = if db == "postgres" {
+                format!(
+                    "import pg from 'pg'\n\n// 默认 PostgreSQL；换库改 DATABASE_URL 即可\nexport const pool = new pg.Pool({{ connectionString: process.env.DATABASE_URL || '{}' }})\n",
+                    spec.node_url
+                )
+            } else {
+                format!(
+                    "import mysql from 'mysql2/promise'\n\n// 默认 MySQL；换库改 DATABASE_URL 即可\nexport const pool = mysql.createPool({{\n  uri: process.env.DATABASE_URL || '{}',\n  waitForConnections: true,\n  connectionLimit: 10,\n}})\n",
+                    spec.node_url
+                )
+            };
+            write(&backend_dir.join("src/db.js"), &db_client)?;
+            write(
+                &backend_dir.join(".env.example"),
+                &format!("DATABASE_URL={}\nPORT=3001\n", spec.node_url),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// PHP 后端：不引框架（ThinkPHP / Laravel 各自一套约定，脚手架给不全反而添乱），
+/// 用官方内置服务器 + PDO 给出一个能立刻 `php -S` 跑起来的单入口 API。
+/// 路由、CORS、JSON 响应、健康检查、示例资源都齐，后续可以直接在这个结构上长业务。
+fn generate_php_backend(
+    backend_dir: &Path,
+    opts: &GenerateOptions,
+    db: &str,
+) -> Result<(), String> {
+    let pkg = safe_name(&opts.name).to_lowercase().replace('-', "_");
+    // PDO 的 DSN 与 Node/Python 的连接串格式不同，单独拼一份
+    let pdo_dsn = if db == "postgres" {
+        format!("pgsql:host=127.0.0.1;port=5432;dbname={}", db_name(&opts.name))
+    } else {
+        format!(
+            "mysql:host=127.0.0.1;port=3306;dbname={};charset=utf8mb4",
+            db_name(&opts.name)
+        )
+    };
+
+    write(
+        &backend_dir.join("composer.json"),
+        &format!(
+            r#"{{
+  "name": "forge/{}",
+  "description": "{} —— 由 Forge 生成的 PHP 后端（无框架，单入口 + PDO）",
+  "type": "project",
+  "license": "MIT",
+  "require": {{
+    "php": ">=8.1",
+    "ext-pdo": "*",
+    "ext-json": "*"
+  }},
+  "scripts": {{
+    "serve": "php -S 127.0.0.1:8000 -t public"
+  }},
+  "autoload": {{
+    "files": ["app/bootstrap.php"]
+  }}
+}}
+"#,
+            pkg, opts.name
+        ),
+    )?;
+
+    // 前端 dev server 与本服务不同端口，CORS、预检、JSON 统一在这里处理
+    write(
+        &backend_dir.join("public/index.php"),
+        r#"<?php
+declare(strict_types=1);
+
+/**
+ * 单入口：所有请求都从这里进。
+ * 启动：php -S 127.0.0.1:8000 -t public（或 composer serve）
+ */
+
+require __DIR__ . '/../app/bootstrap.php';
+
+$method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$path = rtrim($path, '/') ?: '/';
+
+// CORS：前端 dev server 与本服务不同端口，开发期直接放开
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Content-Type: application/json; charset=utf-8');
+
+if ($method === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+$routes = require __DIR__ . '/../app/routes.php';
+$handler = $routes["{$method} {$path}"] ?? null;
+
+if ($handler === null) {
+    // 路径相符但方法不对 → 405，比笼统的 404 好排查
+    $matched = false;
+    foreach (array_keys($routes) as $key) {
+        if (explode(' ', $key, 2)[1] === $path) {
+            $matched = true;
+            break;
+        }
+    }
+    json_response($matched ? 405 : 404, [
+        'error' => $matched ? 'method_not_allowed' : 'not_found',
+        'path' => $path,
+        'method' => $method,
+    ]);
+}
+
+try {
+    $handler();
+} catch (Throwable $e) {
+    // 统一兜底：业务里不用每处都 try/catch，调试信息只在本机开启
+    json_response(500, [
+        'error' => 'internal_error',
+        'message' => env('APP_DEBUG', '1') === '1' ? $e->getMessage() : '服务内部错误',
+    ]);
+}
+"#,
+    )?;
+
+    write(
+        &backend_dir.join("app/bootstrap.php"),
+        &format!(
+            r#"<?php
+declare(strict_types=1);
+
+/**
+ * 启动引导：环境变量、响应助手、数据库连接。
+ * 不依赖 Composer 自动加载，clone 下来直接 php -S 就能跑。
+ */
+
+require __DIR__ . '/Response.php';
+require __DIR__ . '/Database.php';
+
+// 读取 backend/.env（没有就跳过，靠系统环境变量也能跑）
+$envFile = dirname(__DIR__) . '/.env';
+if (is_file($envFile)) {{
+    foreach (file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {{
+        if ($line === '' || $line[0] === '#' || !str_contains($line, '=')) {{
+            continue;
+        }}
+        [$k, $v] = explode('=', $line, 2);
+        $k = trim($k);
+        if ($k !== '' && getenv($k) === false) {{
+            putenv($k . '=' . trim($v, " \t\"'"));
+        }}
+    }}
+}}
+
+date_default_timezone_set(env('APP_TIMEZONE', 'Asia/Shanghai'));
+
+// 项目标识（健康检查回显用）
+define('PROJECT_NAME', '{project}');
+
+// 默认数据库：{db}（改 .env 里的 DATABASE_URL 即可换库）
+define('DATABASE_URL', env('DATABASE_URL', '{dsn}'));
+"#,
+            project = safe_name(&opts.name),
+            db = db.to_uppercase(),
+            dsn = pdo_dsn
+        ),
+    )?;
+
+    write(
+        &backend_dir.join("app/Response.php"),
+        r#"<?php
+declare(strict_types=1);
+
+/** 取环境变量，带默认值 */
+function env(string $key, ?string $default = null): ?string
+{
+    $v = getenv($key);
+    return $v === false || $v === '' ? $default : $v;
+}
+
+/** 统一 JSON 响应出口：先写状态码再输出，调用后立即结束请求 */
+function json_response(int $status, mixed $payload): never
+{
+    http_response_code($status);
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+/** 读请求体：支持 JSON 与表单两种提交 */
+function request_body(): array
+{
+    $raw = file_get_contents('php://input') ?: '';
+    $type = $_SERVER['CONTENT_TYPE'] ?? '';
+    if (str_contains($type, 'application/json')) {
+        $data = json_decode($raw, true);
+        return is_array($data) ? $data : [];
+    }
+    return $_POST ?: [];
+}
+
+/** 必填校验：缺字段直接 422，省掉每个接口重复判断 */
+function require_fields(array $body, string ...$fields): array
+{
+    $missing = array_values(array_filter($fields, fn ($f) => !isset($body[$f]) || $body[$f] === ''));
+    if ($missing) {
+        json_response(422, ['error' => 'validation_failed', 'missing' => $missing]);
+    }
+    return $body;
+}
+"#,
+    )?;
+
+    write(
+        &backend_dir.join("app/Database.php"),
+        r#"<?php
+declare(strict_types=1);
+
+/**
+ * PDO 单例：连接串来自 DATABASE_URL，未配置时用 bootstrap 里的默认值。
+ * 用预处理语句（prepare/execute）即可防注入，业务层不要拼 SQL 字符串。
+ */
+final class Database
+{
+    private static ?PDO $pdo = null;
+
+    public static function pdo(): PDO
+    {
+        if (self::$pdo === null) {
+            self::$pdo = new PDO(DATABASE_URL, env('DB_USER', 'root'), env('DB_PASSWORD', 'password'), [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_EMULATE_PREPARES => false,
+            ]);
+        }
+        return self::$pdo;
+    }
+
+    /** 连通性探测：健康检查用，连不上会抛 PDOException */
+    public static function ping(): string
+    {
+        $pdo = self::pdo();
+        $pdo->query('SELECT 1');
+        return $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    }
+}
+"#,
+    )?;
+
+    write(
+        &backend_dir.join("app/routes.php"),
+        r#"<?php
+declare(strict_types=1);
+
+/**
+ * 路由表：'METHOD /path' => 处理函数。
+ * 新增接口在这里加一行即可，处理函数可以直接写在下面，也可以拆到独立文件。
+ */
+return [
+    'GET /api/health' => function (): void {
+        $db = 'unknown';
+        $dbOk = true;
+        try {
+            $db = Database::ping();
+        } catch (Throwable $e) {
+            $dbOk = false;
+        }
+        json_response(200, [
+            'status' => $dbOk ? 'ok' : 'degraded',
+            'project' => PROJECT_NAME,
+            'php' => PHP_VERSION,
+            'db' => $db,
+        ]);
+    },
+
+    // 示例资源：换成真实业务表时把 SQL 与字段名一起替换
+    'GET /api/items' => function (): void {
+        $stmt = Database::pdo()->query('SELECT * FROM items ORDER BY id DESC LIMIT 100');
+        json_response(200, ['data' => $stmt->fetchAll()]);
+    },
+
+    'POST /api/items' => function (): void {
+        $body = require_fields(request_body(), 'name');
+        $stmt = Database::pdo()->prepare('INSERT INTO items (name) VALUES (:name)');
+        $stmt->execute([':name' => $body['name']]);
+        json_response(201, ['id' => (int) Database::pdo()->lastInsertId()]);
+    },
+];
+"#,
+    )?;
+
+    write(
+        &backend_dir.join(".env.example"),
+        &format!(
+            "# 复制为 .env 后按需修改\nDATABASE_URL={}\nDB_USER=root\nDB_PASSWORD=password\nAPP_DEBUG=1\nAPP_TIMEZONE=Asia/Shanghai\nPORT=8000\n",
+            pdo_dsn
+        ),
+    )?;
+
+    write(
+        &backend_dir.join("README.md"),
+        &format!(
+            "# {} 后端（PHP）\n\n无框架单入口 API：`public/index.php` → `app/routes.php`。\n\n## 启动\n\n```bash\ncd backend\ncp .env.example .env   # 按需改 DATABASE_URL\nphp -S 127.0.0.1:8000 -t public\n```\n\n或 `composer serve`。\n\n## 结构\n\n- `public/index.php` — 入口：CORS、JSON、路由分发、异常兜底\n- `app/routes.php` — 路由表，`'METHOD /path' => fn`\n- `app/Database.php` — PDO 单例（预处理语句防注入）\n- `app/Response.php` — `json_response()` / `require_fields()` 等助手\n- `app/bootstrap.php` — 环境变量与默认配置\n\n健康检查：`GET /api/health`。示例资源：`GET /api/items`、`POST /api/items`。\n\n> 表结构未预置：`items` 表按业务自行建（`CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(128));`），\n> 或把示例路由换成自己的表。\n",
+            opts.name
+        ),
+    )?;
+
+    Ok(())
+}
+
+/// 生成原型目录。与 frontend/、backend/ 同级，是项目骨架里固定的组成部分：
+/// - prototype/canvas.json  可编辑的画布源文件（客户端原型编辑器读写的唯一数据源）
+/// - prototype/index.html   由画布导出的成品原型，可直接用浏览器打开
+fn generate_prototype(dir: &Path, canvas: &crate::canvas::Canvas) -> Result<(), String> {
+    let proto_dir = dir.join("prototype");
+    fs::create_dir_all(&proto_dir).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    write(
+        &proto_dir.join("canvas.json"),
+        &serde_json::to_string_pretty(canvas).map_err(|e| e.to_string())?,
+    )?;
+    write(&proto_dir.join("index.html"), &crate::canvas::export_html(canvas))?;
+    Ok(())
+}
+
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        KIND_MOBILE => "移动端",
+        KIND_MINIPROGRAM => "小程序",
+        KIND_UNIAPP => "uni-app",
+        _ => "PC",
+    }
+}
+
+fn generate_docs(
+    dir: &Path,
+    opts: &GenerateOptions,
+    meta: &ProjectMeta,
+    plan: &crate::architect::ArchPlan,
+) -> Result<(), String> {
+    let structure = match meta.kind.as_str() {
+        KIND_MINIPROGRAM => "- `miniprogram/` — 微信原生小程序（开发者工具直接打开这个目录）",
+        KIND_UNIAPP => "- `uniapp/` — uni-app 工程（HBuilderX 直接打开这个目录）",
+        _ => "- `frontend/` — 前端工程",
+    };
+    // 没选后端就别在目录结构里留一条空目录
+    let structure = if meta.backend == "none" {
+        structure.to_string()
+    } else {
+        format!("{}\n- `backend/` — 后端工程", structure)
+    };
+    let db_line = if meta.database.is_empty() {
+        "- 数据库: 无".to_string()
+    } else {
+        format!("- 数据库: {}（后端不为「无」时默认使用）", meta.database.to_uppercase())
+    };
+
+    // 原型架构：让接手的人一眼看到「这些页面是按什么结构生成的」
+    let mut arch = format!(
+        "## 原型架构（{}）\n{}\n\n",
+        match plan.source.as_str() {
+            crate::architect::SOURCE_CLAUDE => "由 Claude 依据一句话描述规划",
+            crate::architect::SOURCE_FALLBACK => "Claude 未参与，按描述关键词拆分（可在原型编辑器里改）",
+            _ => "通用结构",
+        },
+        if plan.summary.trim().is_empty() {
+            String::new()
+        } else {
+            format!("> {}\n", plan.summary.trim())
+        }
+    );
+    for p in &plan.pages {
+        let purpose = if p.purpose.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", p.purpose.trim())
+        };
+        arch.push_str(&format!("- **{}**{}\n", p.name, purpose));
+        if !p.blocks.is_empty() {
+            arch.push_str(&format!("  - {}\n", p.blocks.join(" · ")));
+        }
+    }
+
+    let readme = format!(
+        r#"# {name}
+
+> {desc}
+
+## 技术选型
+- 类型: {kind}
+- 前端: {frontend}
+- UI: {ui}
+- 后端: {backend}
+{db}
+
+## 目录结构
+{structure}
+- `prototype/` — 原型目录（与上面几项同级）
+  - `canvas.json` — 可编辑的画布源文件，客户端原型编辑器直接读写
+  - `index.html` — 由画布导出的成品原型，可直接用浏览器打开
+- `.forge/project.json` — 项目元数据
+- `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
+
+{arch}
+## 开发方式
+在 Forge 桌面端选中本项目后，直接用对话让 Claude 继续开发，无需手写代码。
+"#,
+        name = opts.name,
+        desc = if opts.description.is_empty() { opts.name.as_str() } else { opts.description.as_str() },
+        kind = kind_label(&meta.kind),
+        frontend = meta.frontend.to_uppercase(),
+        ui = meta.ui.to_uppercase(),
+        backend = meta.backend.to_uppercase(),
+        db = db_line,
+        structure = structure,
+        arch = arch
+    );
+    write(&dir.join("README.md"), &readme)?;
+    write(
+        &dir.join(".gitignore"),
+        // .forge/ 里有 mcp-tapd.json（含 TAPD 令牌）和本地会话状态，绝不能进仓库
+        ".forge/\nnode_modules/\ndist/\n__pycache__/\n.env\ntarget/\n*.log\n",
+    )?;
+    Ok(())
+}
+
+/// 列出某个目录下所有项目（含 .forge/project.json 的目录）。用于老配置迁移。
+pub fn list_projects(root: &Path) -> Result<Vec<ProjectMeta>, String> {
+    let mut projects = Vec::new();
+    if !root.exists() {
+        return Ok(projects);
+    }
+    let entries = fs::read_dir(root).map_err(|e| format!("读取目录失败: {}", e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(meta) = read_meta(&path) {
+            projects.push(meta);
+        }
+    }
+    projects.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(projects)
+}
+
+/// 读单个项目的元数据（没有 .forge/project.json 时返回 None）
+pub fn read_meta(project_dir: &Path) -> Option<ProjectMeta> {
+    let file = project_dir.join(".forge/project.json");
+    let text = fs::read_to_string(&file).ok()?;
+    let mut meta: ProjectMeta = serde_json::from_str(&text).ok()?;
+    if meta.path.is_empty() {
+        meta.path = project_dir.to_string_lossy().to_string();
+    }
+    if meta.name.is_empty() {
+        meta.name = project_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+    Some(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn old_meta_without_pinned_loads_as_unpinned() {
+        // 加置顶功能之前写的 project.json 没有 pinned/pinnedAt，必须照常读出且不置顶
+        let dir = std::env::temp_dir().join(format!("forge-pin-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        let old = r#"{"name":"老项目","kind":"pc","frontend":"react","createdAt":"2026-01-01T00:00:00+08:00"}"#;
+        fs::write(dir.join(".forge/project.json"), old).unwrap();
+        let meta = read_meta(&dir).expect("老元数据要能读出来");
+        assert_eq!(meta.name, "老项目");
+        assert!(!meta.pinned);
+        assert!(meta.pinned_at.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pinned_roundtrips_through_meta_file() {
+        let dir = std::env::temp_dir().join(format!("forge-pin2-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        let meta = ProjectMeta {
+            name: "置顶项目".into(),
+            path: dir.to_string_lossy().to_string(),
+            pinned: true,
+            pinned_at: "2026-12-10T11:00:00+08:00".into(),
+            ..Default::default()
+        };
+        write_meta(&dir, &meta).unwrap();
+        let back = read_meta(&dir).unwrap();
+        assert!(back.pinned, "置顶状态要落盘");
+        assert_eq!(back.pinned_at, "2026-12-10T11:00:00+08:00");
+        // 字段名必须是 camelCase，前端读的是 pinnedAt
+        let raw = fs::read_to_string(dir.join(".forge/project.json")).unwrap();
+        assert!(raw.contains("\"pinnedAt\""), "要输出 camelCase: {}", raw);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn tmp_root() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("forge-gen-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn opts(dir: &Path, kind: &str, frontend: &str, backend: &str, ui: &str) -> GenerateOptions {
+        GenerateOptions {
+            name: "电商后台".into(),
+            dir: dir.to_string_lossy().to_string(),
+            kind: kind.into(),
+            frontend: frontend.into(),
+            backend: backend.into(),
+            ui: ui.into(),
+            database: String::new(),
+            description: "测试项目".into(),
+            brief: String::new(),
+            arch: None,
+            pages: vec!["首页".into(), "订单".into()],
+            tapd_workspace_id: String::new(),
+            tapd_workspace_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn react_project_has_full_scaffold() {
+        let root = tmp_root();
+        let meta = generate(&opts(&root, KIND_PC, "react", "node-express", "tailwind"), "sid-1").unwrap();
+        let dir = root.join("电商后台");
+
+        assert!(dir.join("frontend/package.json").exists());
+        assert!(dir.join("frontend/src/App.jsx").exists());
+        assert!(dir.join("backend/src/index.js").exists());
+        assert!(dir.join("prototype/index.html").exists());
+        assert!(dir.join("prototype/canvas.json").exists());
+        assert!(dir.join(".forge/project.json").exists());
+        assert!(dir.join("README.md").exists());
+
+        // prototype/ 必须与 frontend/、backend/ 同级
+        assert_eq!(dir.join("prototype").parent().unwrap(), dir.as_path());
+
+        let proto = fs::read_to_string(dir.join("prototype/index.html")).unwrap();
+        assert!(proto.contains("首页") && proto.contains("订单"));
+
+        let canvas: crate::canvas::Canvas =
+            serde_json::from_str(&fs::read_to_string(dir.join("prototype/canvas.json")).unwrap()).unwrap();
+        assert_eq!(canvas.version, crate::canvas::SCHEMA_VERSION);
+        assert_eq!(canvas.pages.len(), 2);
+        assert_eq!(meta.session_id, "sid-1");
+        assert_eq!(meta.frontend, "react");
+        assert_eq!(meta.kind, KIND_PC);
+        // 后端不为 none：数据库默认 mysql
+        assert_eq!(meta.database, DB_MYSQL);
+        let pkg = fs::read_to_string(dir.join("backend/package.json")).unwrap();
+        assert!(pkg.contains("mysql2"));
+        assert!(dir.join("backend/.env.example").exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vue_python_project_has_correct_files() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "vue", "python-fastapi", "element-plus");
+        o.name = "data-app".into();
+        let meta = generate(&o, "sid-2").unwrap();
+        let dir = root.join("data-app");
+
+        assert!(dir.join("frontend/src/App.vue").exists());
+        assert!(dir.join("backend/main.py").exists());
+        assert!(dir.join("backend/requirements.txt").exists());
+        assert!(fs::read_to_string(dir.join("backend/main.py")).unwrap().contains("FastAPI"));
+        assert_eq!(meta.database, "mysql");
+        let req = fs::read_to_string(dir.join("backend/requirements.txt")).unwrap();
+        assert!(req.contains("pymysql"), "默认数据库是 MySQL，依赖里要有驱动");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backend_none_has_no_database() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        o.name = "no-backend".into();
+        let meta = generate(&o, "").unwrap();
+        assert!(meta.database.is_empty(), "没有后端就不该有数据库");
+        assert!(!root.join("no-backend/backend").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mobile_kind_uses_mobile_ui_and_viewport() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MOBILE, "vue", "none", "vant");
+        o.name = "mobile-app".into();
+        let meta = generate(&o, "").unwrap();
+        let dir = root.join("mobile-app");
+
+        assert_eq!(meta.kind, KIND_MOBILE);
+        assert_eq!(meta.ui, "vant");
+        let html = fs::read_to_string(dir.join("frontend/index.html")).unwrap();
+        assert!(html.contains("user-scalable=no"), "移动端必须锁视口: {}", html);
+        let pkg = fs::read_to_string(dir.join("frontend/package.json")).unwrap();
+        assert!(pkg.contains("\"vant\""));
+
+        // 移动端画布是手机尺寸，不是 1280 桌面宽
+        let canvas: crate::canvas::Canvas =
+            serde_json::from_str(&fs::read_to_string(dir.join("prototype/canvas.json")).unwrap()).unwrap();
+        assert_eq!(canvas.pages[0].width, crate::canvas::MOBILE_W);
+        assert_eq!(canvas.pages[0].height, crate::canvas::MOBILE_H);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mobile_kind_rejects_desktop_ui() {
+        let root = tmp_root();
+        // 前端传了桌面 UI（antd）时兜底换成移动端 UI，不能把桌面组件库塞进移动端项目
+        let mut o = opts(&root, KIND_MOBILE, "react", "none", "antd");
+        o.name = "mobile-guard".into();
+        let meta = generate(&o, "").unwrap();
+        assert_eq!(meta.ui, "antd-mobile");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_project_ships_memory_skill() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        o.name = "with-skill".into();
+        let meta = generate(&o, "").unwrap();
+        let dir = std::path::Path::new(&meta.path);
+        // 新建项目必须自带 project-memory-system 技能（Claude CLI 在项目内自动可用）
+        assert!(crate::memory_skill::installed(dir), "新建项目应内置记忆体系技能");
+        let skill = fs::read_to_string(
+            dir.join(".claude/skills/project-memory-system/SKILL.md"),
+        )
+        .unwrap();
+        assert!(skill.contains("name: project-memory-system"));
+        assert!(dir
+            .join(".claude/skills/project-memory-system/references/templates.md")
+            .exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn miniprogram_scaffold_is_native() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIPROGRAM, "react", "none", "");
+        o.name = "wx-app".into();
+        let meta = generate(&o, "").unwrap();
+        let dir = root.join("wx-app/miniprogram");
+
+        assert_eq!(meta.kind, KIND_MINIPROGRAM);
+        assert_eq!(meta.frontend, "wechat-native");
+        assert!(dir.join("project.config.json").exists());
+        assert!(dir.join("app.json").exists());
+        assert!(dir.join("pages/index/index.wxml").exists());
+        assert!(dir.join("pages/list/list.wxss").exists());
+        // 小程序项目不该有前端脚手架
+        assert!(!root.join("wx-app/frontend").exists());
+
+        let app = fs::read_to_string(dir.join("app.json")).unwrap();
+        assert!(app.contains("pages/index/index"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uniapp_scaffold_has_pages_json() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_UNIAPP, "react", "none", "");
+        o.name = "uni-app".into();
+        let meta = generate(&o, "").unwrap();
+        let dir = root.join("uni-app/uniapp");
+
+        assert_eq!(meta.frontend, "uni-app");
+        assert!(dir.join("pages.json").exists());
+        assert!(dir.join("manifest.json").exists());
+        assert!(dir.join("pages/index/index.vue").exists());
+        let pages = fs::read_to_string(dir.join("pages.json")).unwrap();
+        assert!(pages.contains("pages/list/list"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn java_backend_uses_spring_and_mysql() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "vue", "java-spring", "element-plus");
+        o.name = "java-app".into();
+        let meta = generate(&o, "").unwrap();
+        let backend = root.join("java-app/backend");
+
+        assert_eq!(meta.backend, "java-spring");
+        assert_eq!(meta.database, "mysql");
+        let pom = fs::read_to_string(backend.join("pom.xml")).unwrap();
+        assert!(pom.contains("spring-boot-starter-web"));
+        assert!(pom.contains("mysql-connector-j"));
+        assert!(backend.join("src/main/java/com/forge/app/Application.java").exists());
+        let yml = fs::read_to_string(backend.join("src/main/resources/application.yml")).unwrap();
+        assert!(yml.contains("jdbc:mysql://"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_database_is_respected() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "node-express", "tailwind");
+        o.name = "pg-app".into();
+        o.database = "postgres".into();
+        let meta = generate(&o, "").unwrap();
+        assert_eq!(meta.database, "postgres");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_dir_is_rejected() {
+        let mut o = GenerateOptions {
+            name: "x".into(),
+            dir: "".into(),
+            kind: KIND_PC.into(),
+            frontend: "react".into(),
+            backend: "none".into(),
+            ui: "tailwind".into(),
+            database: "".into(),
+            description: "".into(),
+            brief: String::new(),
+            arch: None,
+            pages: vec![],
+            tapd_workspace_id: String::new(),
+            tapd_workspace_name: String::new(),
+        };
+        let err = generate(&o, "").unwrap_err();
+        assert!(err.contains("存放位置"), "{}", err);
+        o.dir = tmp_root().to_string_lossy().to_string();
+        o.name = "".into();
+        assert!(generate(&o, "").unwrap_err().contains("名称"));
+    }
+
+    #[test]
+    fn planned_architecture_drives_canvas_and_docs() {
+        use crate::architect::{ArchPlan, PlanPage, SOURCE_CLAUDE};
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        o.name = "planned-app".into();
+        o.pages = vec![]; // 新流程不再手填页面名
+        o.brief = "一个电商后台，需要商品管理、订单处理和数据看板".into();
+        o.arch = Some(ArchPlan {
+            summary: "商品 → 订单 → 看板".into(),
+            source: SOURCE_CLAUDE.into(),
+            pages: vec![
+                PlanPage {
+                    name: "首页".into(),
+                    route: "home".into(),
+                    purpose: "看核心指标".into(),
+                    blocks: vec!["指标卡".into(), "待办".into(), "趋势图".into()],
+                },
+                PlanPage {
+                    name: "商品管理".into(),
+                    route: "products".into(),
+                    purpose: "维护商品".into(),
+                    blocks: vec!["筛选栏".into(), "商品表格".into(), "分页".into()],
+                },
+            ],
+            ..Default::default()
+        });
+        generate(&o, "").unwrap();
+        let dir = root.join("planned-app");
+
+        let canvas: crate::canvas::Canvas =
+            serde_json::from_str(&fs::read_to_string(dir.join("prototype/canvas.json")).unwrap()).unwrap();
+        let names: Vec<&str> = canvas.pages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["首页", "商品管理"], "页面必须来自规划，而不是手填列表");
+        // 规划出的区块要真的画进页面，而不是一套通用指标卡
+        let texts: Vec<String> = canvas.pages[1]
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "text")
+            .map(|n| n.text.clone())
+            .collect();
+        assert!(texts.iter().any(|t| t == "商品表格"), "区块要出现在画布上: {:?}", texts);
+        assert!(texts.iter().any(|t| t == "维护商品"), "页面职责要出现在副标题: {:?}", texts);
+
+        // 区块不能超出画板
+        for p in &canvas.pages {
+            for n in &p.nodes {
+                assert!(n.x + n.w <= p.width + 0.5, "节点越界: {} {}", n.text, n.x + n.w);
+                assert!(n.y + n.h <= p.height + 0.5, "节点越界: {} {}", n.text, n.y + n.h);
+            }
+        }
+
+        let arch = fs::read_to_string(dir.join(".forge/arch.json")).unwrap();
+        assert!(arch.contains("商品管理") && arch.contains(SOURCE_CLAUDE));
+        let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+        assert!(readme.contains("原型架构") && readme.contains("商品表格"), "README 要写清架构:\n{}", readme);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn brief_without_arch_still_produces_pages() {
+        // 前端没拿到 Claude 规划（或老调用）时，生成也不能失败
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        o.name = "brief-only".into();
+        o.pages = vec![];
+        o.brief = "预约系统，包含门店列表、预约下单和我的订单".into();
+        generate(&o, "").unwrap();
+        let canvas: crate::canvas::Canvas = serde_json::from_str(
+            &fs::read_to_string(root.join("brief-only/prototype/canvas.json")).unwrap(),
+        )
+        .unwrap();
+        let names: Vec<&str> = canvas.pages.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"门店列表"), "{:?}", names);
+        assert!(names.contains(&"预约下单"), "{:?}", names);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mobile_plan_keeps_blocks_inside_phone_board() {
+        use crate::architect::{ArchPlan, PlanPage};
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MOBILE, "vue", "none", "vant");
+        o.name = "mobile-plan".into();
+        o.pages = vec![];
+        o.arch = Some(ArchPlan {
+            pages: vec![PlanPage {
+                name: "首页".into(),
+                purpose: "找附近门店".into(),
+                blocks: vec![
+                    "搜索".into(), "附近门店".into(), "我的预约".into(), "推荐".into(), "活动".into(),
+                    "会员".into(),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        generate(&o, "").unwrap();
+        let canvas: crate::canvas::Canvas = serde_json::from_str(
+            &fs::read_to_string(root.join("mobile-plan/prototype/canvas.json")).unwrap(),
+        )
+        .unwrap();
+        let page = &canvas.pages[0];
+        assert_eq!(page.width, crate::canvas::MOBILE_W);
+        for n in &page.nodes {
+            assert!(n.x >= -0.5 && n.x + n.w <= page.width + 0.5, "手机页横向越界: {} {}", n.text, n.x);
+            assert!(n.y + n.h <= page.height + 0.5, "手机页纵向越界: {} {}", n.text, n.y + n.h);
+        }
+        // 6 个区块都要有标题，且不能互相压住
+        let cards: Vec<&crate::canvas::Node> = page
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "rect" && (n.x - 16.0).abs() < 0.01 && n.w > 300.0 && n.h > 40.0)
+            .collect();
+        assert!(cards.len() >= 6, "应给每个区块画一张卡: {}", cards.len());
+        for w in cards.windows(2) {
+            assert!(w[0].y + w[0].h <= w[1].y + 0.5, "区块卡片重叠了");
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_projects_discovers_generated_ones() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "none");
+        o.name = "p1".into();
+        o.pages = vec![];
+        generate(&o, "s1").unwrap();
+        let list = list_projects(&root).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "p1");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_meta_without_kind_still_reads() {
+        let root = tmp_root();
+        let dir = root.join("legacy");
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        fs::write(
+            dir.join(".forge/project.json"),
+            r#"{"name":"legacy","frontend":"vue","backend":"none","ui":"tailwind","description":"","sessionId":"","createdAt":"2026-01-01","path":""}"#,
+        )
+        .unwrap();
+        let meta = read_meta(&dir).unwrap();
+        assert_eq!(meta.kind, "", "老项目没有 kind，读出来是空串而不是报错");
+        assert!(meta.path.ends_with("legacy"), "path 为空时用目录路径补上");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

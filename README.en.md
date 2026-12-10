@@ -1,0 +1,171 @@
+# Forge · AI Project Workbench
+
+[简体中文](README.md) · English
+
+[![Release](https://img.shields.io/github/v/release/ysanyu/forge-ai-workbench?label=release)](https://github.com/ysanyu/forge-ai-workbench/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/ysanyu/forge-ai-workbench/releases/latest)
+
+A Tauri 2 desktop app that keeps one project's whole loop in a single window:
+create (or import) a project → scaffold it (prototype, UI spec, front and back end) →
+keep developing it by **talking to Claude** → review everything in one log.
+
+The Claude Code CLI is the engine. Forge is the harness around it: project addressing,
+file-system access, prototypes, design hand-off, bug fixing, and the guard rails that keep
+a long-running model call from wasting your tokens or leaving you a blank page.
+
+> **Projects are not stored in one shared output folder.** You pick the folder on create,
+> or point at an existing repo on import. Forge keeps a registry of absolute paths and
+> works on projects wherever they already live.
+
+## Download
+
+Grab the installer for your platform from [Releases](https://github.com/ysanyu/forge-ai-workbench/releases/latest):
+
+| Platform | Installer | Notes |
+| --- | --- | --- |
+| macOS (Apple Silicon) | `Forge_<version>_aarch64.dmg` | Open the dmg, drag Forge into Applications |
+| macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
+| Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
+
+The builds are **not code-signed** (no Apple Developer certificate for a personal project),
+so the first launch gets blocked once:
+
+- macOS: right-click the app → **Open** → **Open** again; or System Settings → Privacy & Security → **Open Anyway**
+- Windows: SmartScreen → **More info** → **Run anyway**
+
+Versions follow [Semantic Versioning](https://semver.org/); every release is recorded in
+[CHANGELOG.md](CHANGELOG.md).
+
+## Requirements
+
+- macOS (verified on Apple Silicon) or Windows
+- For the installer: nothing else, **except the Claude Code CLI installed and logged in**
+- For building from source: Node.js 18+, npm, and a Rust toolchain
+- Claude Code CLI: `which claude` works and `claude -p "hi"` returns something. If it is
+  missing, the app's settings screen has a one-click installer.
+
+## Build from source
+
+```bash
+git clone https://github.com/ysanyu/forge-ai-workbench.git
+cd forge-ai-workbench
+npm install
+npx tauri dev          # dev mode
+# or package:
+npx tauri build        # .app + .dmg on macOS, .msi + setup.exe on Windows
+```
+
+### Versioning
+
+The version lives in three files and they **must agree** — `package.json`,
+`src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`. The "About" dialog and the update
+check both read the bundle metadata, so drift shows up as "installed the new build but it
+still says the old version".
+
+```bash
+npm run ver                 # show current version + check all three agree
+npm run ver patch           # 1.0.0 -> 1.0.1 (also inserts a CHANGELOG section)
+npm run ver minor           # 1.0.0 -> 1.1.0
+npm run ver 1.2.0           # explicit version
+npm run ver:check           # verify only; exits 1 on drift (for CI / pre-release)
+```
+
+Release flow: `npm run ver <target>` → fill in CHANGELOG → commit → `git tag v<version>` →
+push → `npx tauri build` → attach the installer to a GitHub Release.
+
+## Update checking
+
+Forge does not replace its own binary. Self-updating needs signing keys plus an in-app
+downloader, which is over-engineering for a project without a distribution certificate.
+What "About" does instead is **check, tell, and link**:
+
+- shows the real current version (from bundle metadata, not a hard-coded string)
+- "Check for updates" reads the latest GitHub Release and compares versions
+  **component by component** (string comparison would rank `1.10.0` below `1.9.0`)
+- when there is a newer build it offers a direct download link (picked for your platform)
+  and the release notes; otherwise it says plainly that you are up to date
+- offline, no releases yet, or GitHub rate-limiting all produce a human-readable message
+
+## What it does
+
+- **Create a project** — type (desktop / mobile / mini program / uni-app) decides the
+  scaffold and canvas size; front end React or Vue; UI kit offered per type
+  (Tailwind / Ant Design / Element Plus on desktop, Vant / Ant Design Mobile / NutUI on mobile)
+  and picking a component library locks the framework; back end Express / FastAPI /
+  Spring Boot / PHP with MySQL or PostgreSQL. A one-sentence "prototype description" can be
+  planned into pages by the model before generating.
+- **Import an existing project** — shallow full scan detects type, framework, UI library,
+  back end and database, each conclusion with evidence; optional model-based deep scan can
+  overturn the heuristics. Imports never touch your code.
+- **Develop by conversation** — streamed answer and collapsible reasoning, tool calls made
+  visible, session persistence with auto-recovery when a session is gone, project
+  conventions injected automatically, question history, follow-scroll that stops when you
+  scroll up.
+- **Prototypes** — import a file, a folder, or a URL; it becomes a single self-contained
+  `prototype/index.html` you can preview inline. Generation is **verified** (placeholder
+  markers, visible text length, closing `</html>`) and repaired automatically; a blank page
+  is reported as an error instead of being shown as success. Can also be turned into real
+  source code following the project's UI conventions.
+- **UI design hand-off** — Lanhu / CoDesign / Figma over MCP: analyze a design, then
+  replicate it into project source.
+- **TAPD bugs** — per-project binding, bug list and filters, one-click fix
+  (fetch detail → locate code → patch → archive).
+- **Environment check-up** — detects a missing Claude CLI and can install it; tests whether
+  a TAPD token or Lanhu / CoDesign cookie still works **without saving anything**.
+- **Desktop polish** — native Chinese menu bar, light / dark / follow-system themes,
+  per-project parse-duration badges, a real quit confirmation (it names the running tasks and
+  kills the child processes), AI-generated app icon.
+
+The Chinese README is the detailed reference (canvas schema, prompts, design decisions,
+verification notes); this page is the short version.
+
+## Repository layout
+
+```
+forge-app/
+├── src/                    # front end (vanilla JS + Vite, no framework)
+│   ├── main.js             # app shell, tabs, dialogs, all interactions
+│   └── styles.css          # theme tokens (light/dark) + components
+├── src-tauri/              # Rust side
+│   ├── src/
+│   │   ├── commands.rs     # every #[tauri::command] the front end calls
+│   │   ├── prototype.rs    # prototype sources, prompts, verification, repair
+│   │   ├── ui_design.rs    # Lanhu / CoDesign / Figma MCP + analysis
+│   │   ├── generator.rs    # project scaffolding (4 kinds x N stacks)
+│   │   ├── import.rs       # existing-project detection
+│   │   ├── canvas.rs       # prototype canvas schema (v4) and HTML export
+│   │   ├── claude_runner.rs# streaming Claude CLI process management
+│   │   ├── busy.rs         # in-flight task registry + child pid tracking
+│   │   ├── update.rs       # version comparison + GitHub Releases lookup
+│   │   └── ...
+│   └── resources/          # skills copied into new/imported projects
+├── scripts/version.mjs     # single-source version bump across the three files
+└── docs/                   # prototype capability benchmark
+```
+
+Generated projects look like this:
+
+```
+<location>/<name>/
+├── frontend/ | miniprogram/ | uniapp/
+├── backend/                # optional: Express / FastAPI / Spring Boot / PHP
+├── prototype/              # index.html + canvas.json + imported sources
+└── .forge/                 # metadata, session id, replica notes (git-ignored)
+```
+
+## Security and privacy
+
+- Project code never leaves your machine; there is no account and no telemetry.
+- Tokens and cookies live in the app's own config directory, never inside a project.
+  Temporary MCP configs go to `.forge/` and are deleted after use; new and imported
+  projects always get `.forge/` added to `.gitignore`.
+- The only outbound requests are to the local `claude` CLI, to the TAPD / Lanhu / CoDesign /
+  Figma APIs using your own credentials, and one GitHub Releases lookup when you ask for it.
+- Claude runs with `acceptEdits`: the model can modify files without per-file confirmation.
+  Work inside version control so `git diff` is your undo.
+- Details and the disclosure process: [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) · <https://github.com/ysanyu/forge-ai-workbench>

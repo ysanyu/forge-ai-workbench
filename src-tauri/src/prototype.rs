@@ -1,0 +1,1146 @@
+//! 原型导入：把本地文件或在线地址交给 Claude，转成项目内可直接预览的单文件原型。
+//!
+//! 产物统一落在 `<project>/prototype/` 下：
+//! - `source/`：导入的原始文件（HTML / 图片 / PDF / 抓下来的网页），供 Claude 读取，也便于追溯
+//! - `index.html`：Claude 生成的成品原型，前端原型 Tab 用 iframe 内嵌预览
+//! - `meta.json`：来源与更新时间，用于判断「是否导入过」
+//!
+//! 这套产物与旧的画布草稿（`canvas.json`）互不覆盖：画布是可编辑草稿，index.html 是导入成品。
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const PREVIEW_REL: &str = "prototype/index.html";
+const META_REL: &str = "prototype/meta.json";
+const SOURCE_REL: &str = "prototype/source";
+
+/// 内联进提示词的源文件字符上限（再长就让 Claude 自己 Read 文件）
+const MAX_INLINE_CHARS: usize = 120_000;
+/// 抓取/复制的单个来源文件大小上限
+const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+/// 整个文件夹来源累计复制大小上限（30MB）
+const MAX_DIR_TOTAL_BYTES: usize = 30 * 1024 * 1024;
+/// 文件夹来源最多纳入的文件个数
+const MAX_DIR_FILES: usize = 80;
+/// 文件夹扫描最大深度
+const MAX_DIR_DEPTH: usize = 4;
+
+/// 可以直接读取为文本、内联进提示词的扩展名
+const TEXT_EXT: [&str; 14] = [
+    "html", "htm", "txt", "md", "markdown", "svg", "json", "js", "jsx", "ts", "tsx", "css",
+    "vue", "xml",
+];
+/// 文件夹里允许纳入的静态资源扩展名（图片/字体等，复制供 Claude Read，但不内联文本）
+const ASSET_EXT: [&str; 10] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "woff", "woff2", "ttf",
+];
+/// 扫描文件夹时跳过的目录（依赖、构建产物、版本控制等）
+const SKIP_DIRS: [&str; 14] = [
+    "node_modules", ".git", ".svn", "dist", "build", "out", "target", "vendor", "coverage",
+    ".next", ".nuxt", "__pycache__", ".idea", ".vscode",
+];
+
+/// 导入来源。前端传 `{kind:"file"|"dir", path}` 或 `{kind:"url", url}`。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProtoSource {
+    File { path: String },
+    Dir { path: String },
+    Url { url: String },
+}
+
+impl ProtoSource {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ProtoSource::File { .. } => "file",
+            ProtoSource::Dir { .. } => "dir",
+            ProtoSource::Url { .. } => "url",
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            ProtoSource::File { path } | ProtoSource::Dir { path } => Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone()),
+            ProtoSource::Url { url } => url.clone(),
+        }
+    }
+}
+
+/// 从候选文件里挑主入口。
+///
+/// 之前的做法是「遍历时谁叫 index.html 就覆盖谁」，结果是**最后扫到的**那个赢——
+/// 一个 `report/index.html` 会盖掉根目录的 `index.html`，Claude 拿去当主入口读，
+/// 整个站点就理解偏了。这里改成按「层级最浅、名字最像入口」打分。
+fn pick_main_entry(rel_files: &[PathBuf]) -> Option<String> {
+    let norm = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
+    let depth = |p: &PathBuf| p.components().count();
+    let html: Vec<&PathBuf> = rel_files
+        .iter()
+        .filter(|p| {
+            let s = norm(p).to_lowercase();
+            s.ends_with(".html") || s.ends_with(".htm")
+        })
+        .collect();
+
+    // 1) 根目录的 index.html 是毫无疑问的主入口
+    if let Some(p) = html.iter().find(|p| norm(p) == "index.html") {
+        return Some(norm(p));
+    }
+    // 2) 否则找一个最浅的 index.html
+    if let Some(p) = html
+        .iter()
+        .filter(|p| norm(p).to_lowercase().ends_with("/index.html"))
+        .min_by_key(|p| (depth(p), norm(p)))
+    {
+        return Some(norm(p));
+    }
+    // 3) 再退一步：任意最浅的 html
+    if let Some(p) = html.iter().min_by_key(|p| (depth(p), norm(p))) {
+        return Some(norm(p));
+    }
+    // 4) 一个 html 都没有就用清单里的第一个
+    rel_files.first().map(norm)
+}
+
+/// 从文件夹来源里列出页面清单（相对路径），供提示词与补写轮次使用
+fn list_pages(rel_files: &[PathBuf]) -> Vec<String> {
+    rel_files
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|s| {
+            let l = s.to_lowercase();
+            l.ends_with(".html") || l.ends_with(".htm")
+        })
+        .collect()
+}
+
+/// 扫描到的来源文件已复制进原型目录，这里是给提示词/后续补写用的摘要
+#[derive(Debug, Clone, Default)]
+pub struct PreparedSource {
+    /// 主入口在项目内的相对路径（如 `prototype/source/site/index.html`）
+    pub entry: String,
+    /// 可内联进提示词的文本（超预算时截断）
+    pub inline: String,
+    /// 来源页面清单（文件夹来源才有多个）
+    pub pages: Vec<String>,
+}
+
+/// 收集文件夹内值得交给 Claude 的文件：按相对路径排序，跳过垃圾目录/隐藏文件/锁文件。
+fn collect_dir_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > MAX_DIR_DEPTH || out.len() >= MAX_DIR_FILES {
+            return;
+        }
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        // 固定顺序，保证结果稳定可测
+        let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= MAX_DIR_FILES {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                let lname = name.to_lowercase();
+                if SKIP_DIRS.contains(&lname.as_str()) {
+                    continue;
+                }
+                walk(base, &p, depth + 1, out);
+            } else if p.is_file() {
+                let ext = Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if ext == "lock" || name == "package-lock.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" {
+                    continue;
+                }
+                if is_text(&name) || ASSET_EXT.contains(&ext.as_str()) {
+                    out.push(p.strip_prefix(base).unwrap_or(&p).to_path_buf());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, 0, &mut out);
+    out
+}
+
+/// 返回给前端的原型状态（不含 HTML 正文，正文走 read_html 命令单独取）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrototypeState {
+    pub exists: bool,
+    pub source_kind: String,
+    pub source_label: String,
+    pub updated_at: String,
+    pub preview_path: String,
+    /// 最近一次「按 UI 规范生成代码」的时间，空 = 还没复刻过
+    #[serde(default)]
+    pub replica_at: String,
+    /// 上次解析耗时（毫秒，0 = 没记录）——左侧项目列表要显示它
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// 来源里有几个页面（文件夹来源统计 HTML 个数，单文件/URL 为 1）
+    #[serde(default)]
+    pub page_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ProtoMeta {
+    #[serde(default)]
+    source_kind: String,
+    #[serde(default)]
+    source_label: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    replica_at: String,
+    #[serde(default)]
+    duration_ms: u64,
+    #[serde(default)]
+    page_count: u32,
+}
+
+fn preview_path(dir: &Path) -> PathBuf {
+    dir.join(PREVIEW_REL)
+}
+fn meta_path(dir: &Path) -> PathBuf {
+    dir.join(META_REL)
+}
+fn source_dir(dir: &Path) -> PathBuf {
+    dir.join(SOURCE_REL)
+}
+
+fn now_label() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn is_text(name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    TEXT_EXT.contains(&ext.as_str())
+}
+
+/// 读取当前原型状态。没有导入过（或成品被删）时返回 exists=false。
+pub fn state(dir: &Path) -> PrototypeState {
+    let exists = preview_path(dir)
+        .metadata()
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false);
+    let meta: ProtoMeta = fs::read_to_string(meta_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    PrototypeState {
+        exists,
+        source_kind: meta.source_kind,
+        source_label: meta.source_label,
+        updated_at: meta.updated_at,
+        preview_path: if exists {
+            dir.join(PREVIEW_REL).to_string_lossy().to_string()
+        } else {
+            String::new()
+        },
+        replica_at: meta.replica_at,
+        duration_ms: meta.duration_ms,
+        page_count: meta.page_count,
+    }
+}
+
+/// 读成品原型 HTML。前端用它填 iframe 的 srcdoc。
+pub fn read_html(dir: &Path) -> Result<String, String> {
+    let p = preview_path(dir);
+    if !p.is_file() {
+        return Err("还没有导入原型".to_string());
+    }
+    fs::read_to_string(&p).map_err(|e| format!("读取原型预览失败: {}", e))
+}
+
+/// 清空导入产物（重新上传时先清干净，避免半新半旧）。
+pub fn clear(dir: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(preview_path(dir));
+    let _ = fs::remove_file(meta_path(dir));
+    let sd = source_dir(dir);
+    if sd.is_dir() {
+        let _ = fs::remove_dir_all(&sd);
+    }
+    Ok(())
+}
+
+/// 写来源元信息。duration_ms 是本次解析耗时（左侧项目列表要显示它）。
+fn write_meta(dir: &Path, source: &ProtoSource, duration_ms: u64, page_count: u32) -> Result<(), String> {
+    let p = meta_path(dir);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    }
+    let meta = ProtoMeta {
+        source_kind: source.kind().to_string(),
+        source_label: source.label(),
+        updated_at: now_label(),
+        // 重新导入 = 新原型，之前的复刻记录作废
+        replica_at: String::new(),
+        duration_ms,
+        page_count,
+    };
+    fs::write(&p, serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("写入原型信息失败: {}", e))
+}
+
+/// 把来源落到 `prototype/source/`，返回主入口、可内联文本与页面清单。
+///
+/// 注意主入口的选择：见 [`pick_main_entry`]，根目录 index.html 优先，
+/// 不会被某个子目录里同名文件抢走。
+pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource, String> {
+    let sd = source_dir(dir);
+    fs::create_dir_all(&sd).map_err(|e| format!("创建原型来源目录失败: {}", e))?;
+
+    match source {
+        ProtoSource::File { path } => {
+            let from = Path::new(path);
+            if !from.is_file() {
+                return Err(format!("原型文件不存在: {}", path));
+            }
+            let size = from.metadata().map_err(|e| e.to_string())?.len() as usize;
+            if size > MAX_SOURCE_BYTES {
+                return Err(format!(
+                    "原型文件超过 {} MB，请先压缩或截取",
+                    MAX_SOURCE_BYTES / 1024 / 1024
+                ));
+            }
+            let name = from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "source".to_string());
+            let to = sd.join(&name);
+            fs::copy(from, &to).map_err(|e| format!("复制原型文件失败: {}", e))?;
+            let lower = name.to_lowercase();
+            let is_html = lower.ends_with(".html") || lower.ends_with(".htm");
+            let inline = if is_text(&name) {
+                fs::read_to_string(&to)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(MAX_INLINE_CHARS)
+                    .collect()
+            } else {
+                String::new()
+            };
+            Ok(PreparedSource {
+                entry: format!("{}/{}", SOURCE_REL, name),
+                inline,
+                pages: if is_html { vec![name] } else { Vec::new() },
+            })
+        }
+        ProtoSource::Dir { path } => {
+            let from = Path::new(path);
+            if !from.is_dir() {
+                return Err(format!("原型文件夹不存在: {}", path));
+            }
+            let rel_files = collect_dir_files(from);
+            if rel_files.is_empty() {
+                return Err(format!("原型文件夹里没有可识别的 HTML / 文本 / 图片文件: {}", path));
+            }
+            let root_name = from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "prototype".to_string());
+            let dest_root = sd.join(&root_name);
+            fs::create_dir_all(&dest_root)
+                .map_err(|e| format!("创建原型来源子目录失败: {}", e))?;
+
+            let mut total: usize = 0;
+            let mut manifest: Vec<String> = Vec::new();
+            let mut inline_parts: Vec<String> = Vec::new();
+            let mut inline_chars: usize = 0;
+
+            for rel in &rel_files {
+                let src_file = from.join(rel);
+                let size = match src_file.metadata() {
+                    Ok(m) if m.is_file() => m.len() as usize,
+                    _ => continue,
+                };
+                if size > MAX_SOURCE_BYTES || total + size > MAX_DIR_TOTAL_BYTES {
+                    continue;
+                }
+                let dest_file = dest_root.join(rel);
+                if let Some(parent) = dest_file.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if fs::copy(&src_file, &dest_file).is_err() {
+                    continue;
+                }
+                total += size;
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                manifest.push(rel_str.clone());
+
+                if is_text(&rel_str) && inline_chars < MAX_INLINE_CHARS {
+                    let text = fs::read_to_string(&dest_file).unwrap_or_default();
+                    let room = MAX_INLINE_CHARS - inline_chars;
+                    let take: String = text.chars().take(room).collect();
+                    inline_chars += take.chars().count();
+                    inline_parts.push(format!("===== {} =====\n{}", rel_str, take));
+                }
+            }
+
+            if manifest.is_empty() {
+                return Err(format!("原型文件夹里的文件都超过大小上限，无法导入: {}", path));
+            }
+            // 主入口按「最浅、最像入口」挑，不再被遍历顺序左右
+            let entry_rel = pick_main_entry(&rel_files)
+                .filter(|e| manifest.contains(e))
+                .unwrap_or_else(|| manifest[0].clone());
+            let manifest_paths: Vec<PathBuf> = manifest.iter().map(PathBuf::from).collect();
+            let page_count = list_pages(&manifest_paths).len();
+            let manifest_text = format!(
+                "文件清单（共 {} 个，其中页面 {} 个）：\n{}",
+                manifest.len(),
+                page_count,
+                manifest.join("\n")
+            );
+            let inline = if inline_parts.is_empty() {
+                manifest_text
+            } else {
+                format!("{}\n\n{}", manifest_text, inline_parts.join("\n\n"))
+            };
+            Ok(PreparedSource {
+                entry: format!("{}/{}/{}", SOURCE_REL, root_name, entry_rel),
+                inline,
+                pages: list_pages(&manifest_paths),
+            })
+        }
+        ProtoSource::Url { url } => {
+            let trimmed = url.trim();
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+                return Err("原型地址需要以 http:// 或 https:// 开头".to_string());
+            }
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+            let resp = client
+                .get(trimmed)
+                .header("User-Agent", "Mozilla/5.0 (Forge Prototype Importer)")
+                .send()
+                .map_err(|e| format!("抓取原型地址失败: {}", e))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(format!("抓取原型地址失败: HTTP {}", status.as_u16()));
+            }
+            let bytes = resp
+                .bytes()
+                .map_err(|e| format!("读取原型地址内容失败: {}", e))?;
+            let bytes = if bytes.len() > MAX_SOURCE_BYTES {
+                &bytes[..MAX_SOURCE_BYTES]
+            } else {
+                &bytes[..]
+            };
+            let name = "imported.html";
+            let to = sd.join(name);
+            fs::write(&to, bytes).map_err(|e| format!("保存原型地址内容失败: {}", e))?;
+            let inline = String::from_utf8_lossy(bytes)
+                .chars()
+                .take(MAX_INLINE_CHARS)
+                .collect();
+            Ok(PreparedSource {
+                entry: format!("{}/{}", SOURCE_REL, name),
+                inline,
+                pages: vec![name.to_string()],
+            })
+        }
+    }
+}
+
+use std::time::Duration;
+
+/// 页面清单渲染成提示词里的有序列表
+fn pages_block(pages: &[String]) -> String {
+    if pages.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = pages.iter().map(|p| format!("- {}", p)).collect();
+    format!(
+        "来源包含 {} 个页面，逐个都要实现：\n{}",
+        pages.len(),
+        list.join("\n")
+    )
+}
+
+/// 构造给 Claude 的解析提示词。
+///
+/// 这里是**一次真实事故**之后重写的：一个 18 页的文件夹，一次 Write 写不完，
+/// Claude 就把页面模板留成了 `/* __ROUTES__ */` 占位符，预览一片空白。
+/// 所以现在明确要求分批写入、禁止占位符、给出页面预算，并要求写完自检。
+pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
+    let rel = &prepared.entry;
+    let is_dir = matches!(source, ProtoSource::Dir { .. });
+    let hint = if prepared.inline.trim().is_empty() {
+        "源文件是图片 / PDF 等非文本内容：请用 Read 工具直接查看它，理解视觉与结构。".to_string()
+    } else if is_dir {
+        format!(
+            "源文件夹摘录（主入口 {}，其余文件请用 Read 工具按清单逐个读取）：\n---\n{}\n---",
+            rel, prepared.inline
+        )
+    } else {
+        format!(
+            "源文件内容摘录（完整内容请用 Read 工具打开 {}）：\n---\n{}\n---",
+            rel, prepared.inline
+        )
+    };
+    let source_line = if is_dir {
+        format!("源文件夹主入口：{}（务必先用 Read 工具读取，并按文件清单查看关联文件）", rel)
+    } else {
+        format!("工作区内的源文件：{}（务必先用 Read 工具读取）", rel)
+    };
+    let pages = pages_block(&prepared.pages);
+    format!(
+        r##"用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
+
+来源类型：{}
+来源标注：{}
+{}
+
+{}
+
+{}
+
+请严格按以下步骤执行：
+1. 用 Read 工具查看源文件（文件夹来源请先看主入口，再按清单读取每个一级模块的代表页面、样式与脚本），理解页面结构、信息层级、文案、配色与交互。
+2. 用 Write 工具把成品写入 `prototype/index.html`（相对当前工作目录，覆盖旧文件）。这是一个**单文件、自包含**的原型：
+   - 所有 CSS 放进 <style>，所有 JS 放进 <script>；不要引用本地相对路径的图片/样式/脚本，否则预览会空白。图片用可靠的在线地址或 data URI。
+   - 桌面原型用响应式宽屏布局；移动端来源用 375~430px 手机画幅居中展示。
+   - 不依赖构建工具或后端，双击即可用浏览器打开。
+3. **必须分批写入，一次写不完就分多次**（这是硬要求）：
+   - 第一次 Write：只写 <head>、<style> 基础样式、<body> 骨架（顶栏 + 侧边导航 + 内容容器 + 路由渲染函数）**以及首页的完整实现**。
+   - 之后用 Edit 逐批追加其余页面模板，每次 1~2 个页面，写进同一份页面表（例如 `const PAGES = {{ ... }}` 或模板函数集合里）。每改一次，文件都必须保持可运行。
+   - **严禁留下任何占位符**：`/* __ROUTES__ */`、`// TODO`、`<!-- 待补充 -->`、空函数体、只有导航没有内容的空壳，都算未完成。真写不完时，把剩余页面降级成「通用列表页 + 通用表单页」也要写实，不能留空。
+4. 页面预算：每个页面的导航入口都必须能点进去。
+   - 首页与各一级模块的首屏做完整（筛选、表格、分页、表单、弹窗、详情抽屉等关键交互）。
+   - 其余页面可以用统一的「列表 + 筛选 + 分页」与「表单」骨架生成可用版本，但**要有真实数据与文案**，不要空表。
+   - 成品控制在 2500 行以内：靠样式复用与组件函数收敛体积，不要靠删页面。
+5. 写完后**自检**：用 Read 打开 `prototype/index.html`，确认没有占位符、每个导航项都能跳到实际页面、`<style>`/`<script>`/`<body>` 都已闭合、正文有真实内容。发现问题立刻用 Edit 修好，不要在回复里解释，直接改文件。
+6. 最后用两三句话说明实现了哪些页面 / 区块。
+
+现在开始：先读源文件，再按「骨架 + 分批追加」的方式写 prototype/index.html。"##,
+        source.kind(),
+        source.label(),
+        source_line,
+        pages,
+        hint
+    )
+}
+
+/// 成品验收结论。
+#[derive(Debug, Clone)]
+pub struct PreviewCheck {
+    pub ok: bool,
+    pub issues: Vec<String>,
+    pub bytes: usize,
+    /// 去掉标签/样式/脚本之后还剩多少正文字符（用来判断「是不是空壳」）
+    pub text_len: usize,
+}
+
+/// 成品里一旦出现这些标记，说明 Claude 把活留在了半路上
+const PLACEHOLDER_MARKERS: [&str; 9] = [
+    "__ROUTES__",
+    "__PAGES__",
+    "__CONTENT__",
+    "__TODO__",
+    "TODO:",
+    "待补充",
+    "待实现",
+    "占位",
+    "<!-- placeholder",
+];
+
+/// 把 HTML 里的标签、样式、脚本去掉，只留可见文本，用来判断内容多少。
+///
+/// 只在 ASCII 边界上按字节游走（标签与关键词都是 ASCII），
+/// 取字符时再按 UTF-8 推进，避免在中文多字节中间切断。
+fn visible_text_len(html: &str) -> usize {
+    let lower = html.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    let mut count = 0usize;
+    while i < bytes.len() {
+        let rest = &lower[i..];
+        if rest.starts_with("<script") || rest.starts_with("<style") {
+            let end_tag = if rest.starts_with("<script") { "</script>" } else { "</style>" };
+            match rest.find(end_tag) {
+                Some(off) => {
+                    i += off + end_tag.len();
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if bytes[i] == b'<' {
+            match rest.find('>') {
+                Some(off) => {
+                    i += off + 1;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        // 走到这里 i 一定在 UTF-8 字符边界上（标签都是 ASCII，之前只跳过了 ASCII 片段）
+        match lower[i..].chars().next() {
+            Some(ch) => {
+                if !ch.is_whitespace() && ch != '&' && ch != '{' && ch != '}' {
+                    count += 1;
+                }
+                i += ch.len_utf8();
+            }
+            None => break,
+        }
+    }
+    count
+}
+
+/// 验收成品：缺文件、占位符、空壳都算不通过。
+///
+/// 这一步存在的意义是**别把空白页交给用户**——之前只检查「文件存在且非空」，
+/// 177KB 的空壳一样能通过，用户看到的就是白屏。
+pub fn verify_preview(dir: &Path) -> PreviewCheck {
+    let p = preview_path(dir);
+    let bytes = match p.metadata() {
+        Ok(m) if m.is_file() => m.len() as usize,
+        _ => {
+            return PreviewCheck {
+                ok: false,
+                issues: vec![format!("没有生成 {} 文件", PREVIEW_REL)],
+                bytes: 0,
+                text_len: 0,
+            }
+        }
+    };
+    let mut issues = Vec::new();
+    let html = fs::read_to_string(&p).unwrap_or_default();
+    if bytes == 0 {
+        issues.push(format!("{} 是空文件", PREVIEW_REL));
+    }
+    let lower = html.to_lowercase();
+    if !lower.contains("<body") {
+        issues.push("成品缺少 <body>，不像是完整的页面".to_string());
+    }
+    if !lower.contains("</html>") {
+        issues.push("成品结尾不完整（没有 </html>），可能写到一半被截断".to_string());
+    }
+    let found: Vec<&str> = PLACEHOLDER_MARKERS
+        .iter()
+        .copied()
+        .filter(|m| html.contains(m))
+        .collect();
+    if !found.is_empty() {
+        issues.push(format!(
+            "成品里还留着占位符 {}，这些位置本该是真实的页面内容",
+            found.join(" / ")
+        ));
+    }
+    let text_len = visible_text_len(&html);
+    if text_len < 120 {
+        issues.push(format!(
+            "成品可见正文只有 {} 个字符，基本是空壳（页面模板没写进去）",
+            text_len
+        ));
+    }
+    PreviewCheck {
+        ok: issues.is_empty(),
+        issues,
+        bytes,
+        text_len,
+    }
+}
+
+/// 构造「补齐 / 修补」提示词。
+///
+/// 一次 `-p` 调用结束后上下文就断了，所以这里把失败原因、页面清单和硬要求
+/// 重新讲一遍，让 Claude 在新会话里接着改同一个文件。
+pub fn build_repair_prompt(source: &ProtoSource, prepared: &PreparedSource, issues: &[String]) -> String {
+    format!(
+        r##"上一轮生成 `prototype/index.html` 时没有写完，验收没通过：
+
+{}
+
+页面清单：
+{}
+
+现在请**接着改同一个文件**（用 Read 看清现状，再用 Edit 补写），把它修成可用的成品：
+1. 先 Read `prototype/index.html`，确认哪些部分已经实现、哪些还是占位符或空壳。
+2. 用 Edit 逐个补齐缺失的页面模板：**一次只改一处、每次改完文件都要保持可运行**。
+   - 把所有占位符（`/* __ROUTES__ */`、`TODO`、`待补充` 等）替换成真实的页面内容。
+   - 每个导航项都要能跳到实际存在的页面，且页面里有真实数据（表格行、表单字段、筛选项），不要空表空卡片。
+   - 已经存在的文件结构、样式、配色、交互都保留，不要整体重写。
+3. 单文件自包含：CSS 在 <style>、JS 在 <script>，不引用本地相对路径资源。
+4. 完工前再 Read 一遍自检：没有占位符、`<style>`/`<script>`/`<body>` 都闭合、首页与每个导航页都有实际内容。
+5. 用一两句话说明这一轮补了哪些页面。
+
+来源标注：{}（类型 {}）
+现在开始：Read → Edit 补齐 → 自检。"##,
+        issues
+            .iter()
+            .map(|i| format!("- {}", i))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        pages_block(&prepared.pages),
+        source.label(),
+        source.kind()
+    )
+}
+
+/// 若 Claude 没写文件，尝试从它的文本回复里抠出 HTML 代码兜底。
+pub fn extract_html(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    for fence in ["```html", "```htm", "```HTML", "```"] {
+        if let Some(start) = text.find(fence) {
+            let rest = &text[start + fence.len()..];
+            if let Some(end) = rest.find("```") {
+                let body = rest[..end].trim();
+                let lower = body.to_lowercase();
+                if lower.contains("<html") || lower.contains("<!doctype") {
+                    return Some(body.to_string());
+                }
+            }
+        }
+    }
+    let lower = text.to_lowercase();
+    if lower.starts_with("<!doctype") || lower.starts_with("<html") {
+        return Some(text.to_string());
+    }
+    None
+}
+
+/// 兜底写入：确保成品文件存在且非空。
+pub fn ensure_preview(dir: &Path, final_text: &str) -> Result<bool, String> {
+    let p = preview_path(dir);
+    if p.metadata().map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+        return Ok(false);
+    }
+    let html = extract_html(final_text)
+        .ok_or_else(|| "Claude 没有生成原型文件，也没有在回复里给出 HTML".to_string())?;
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    }
+    fs::write(&p, html).map_err(|e| format!("写入原型预览失败: {}", e))?;
+    Ok(true)
+}
+
+/// 完成：写元信息并返回状态。
+pub fn finish(dir: &Path, source: &ProtoSource, duration_ms: u64, page_count: u32) -> Result<PrototypeState, String> {
+    write_meta(dir, source, duration_ms, page_count)?;
+    Ok(state(dir))
+}
+
+/// 复刻产物：改动清单归档到 `.forge/prototype/replica.md`
+pub fn replica_path(dir: &Path) -> PathBuf {
+    dir.join(".forge/prototype/replica.md")
+}
+
+/// 构造「按项目 UI 规范生成代码」的提示词。
+///
+/// 与 UI 设计稿复刻的关键差异：**不要求 1:1 像素还原原型的视觉**，
+/// 而是把原型当作「页面结构与功能意图」的来源，按项目既有 UI 规范/组件库/设计令牌生成真实源码。
+pub fn build_replicate_prompt() -> String {
+    r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。
+
+重要前提：这不是 1:1 像素还原原型。
+- 原型的配色、字体、间距、圆角等视觉细节**不必照搬**。真正的视觉规范以**项目自身的 UI 规范**为准（组件库、设计令牌、主题变量、既有页面风格）。
+- 原型要传递的是**页面清单、信息层级、区块划分、字段与交互意图**；实现时用项目现有的组件与样式方案去表达这些意图。
+- 如果项目有 UI 组件库（如 Ant Design / Element Plus / `@corp/ui` / MUI 等）或设计变量，一律复用，不要自造一套偏离项目的样式。
+
+必读：
+1. 先用 Read 打开 `prototype/index.html`，理解它有哪些页面/区块、每个区块展示什么信息、有哪些可交互动作。
+2. 再看 `.forge/project.json`（若存在）了解项目类型与前端/UI/后端技术栈。
+3. 严格遵守项目规范文件（CLAUDE.md / .cursorrules / 记忆技能等），按现有目录结构与代码风格来写。
+
+生成要求：
+- 按原型里的页面/区块拆出对应的路由、页面组件或模块，落到项目实际的前端目录。
+- 优先复用项目已有的组件库、布局、路由、状态管理与样式方案；没有再新建。
+- 文案、字段、交互行为以原型为依据；视觉呈现遵循项目 UI 规范。
+- 布局用 Flexbox/Grid 等语义化方式，不要整页绝对定位堆坐标。
+- 不新增依赖、不破坏现有功能；改动集中在这份原型涉及的页面/模块。
+- 原型信息不足的地方按合理产品直觉补齐，并在结果里说明哪些是补全的。
+
+完成后：
+1. 把改动清单写入 `.forge/prototype/replica.md`：列出改动的文件、实现的页面/模块、如何启动预览、哪些是补全的、以及哪些视觉细节是按项目 UI 规范调整而非照搬原型。
+2. 用一两句话向用户复述做了什么。"##
+        .to_string()
+}
+
+/// 归档复刻结果并记录复刻时间。
+pub fn finish_replica(dir: &Path) -> Result<PrototypeState, String> {
+    let target = replica_path(dir);
+    let root = dir.join("PROTOTYPE_REPLICA.md");
+    if !target.is_file() && root.is_file() {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建复刻目录失败: {}", e))?;
+        }
+        fs::rename(&root, &target).map_err(|e| format!("归档复刻结果失败: {}", e))?;
+    }
+    if !target.is_file() {
+        return Err("复刻结束，但 Claude 没有写出复刻清单".to_string());
+    }
+    let mut meta: ProtoMeta = fs::read_to_string(meta_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    meta.replica_at = now_label();
+    if let Some(parent) = meta_path(dir).parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    }
+    fs::write(
+        meta_path(dir),
+        serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("写入原型信息失败: {}", e))?;
+    Ok(state(dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_kind_and_label() {
+        let f = ProtoSource::File {
+            path: "/tmp/我的原型.html".to_string(),
+        };
+        assert_eq!(f.kind(), "file");
+        assert_eq!(f.label(), "我的原型.html");
+        let u = ProtoSource::Url {
+            url: "https://example.com/proto".to_string(),
+        };
+        assert_eq!(u.kind(), "url");
+        assert_eq!(u.label(), "https://example.com/proto");
+    }
+
+    #[test]
+    fn text_extension_detection() {
+        assert!(is_text("a.HTML"));
+        assert!(is_text("稿.md"));
+        assert!(!is_text("设计稿.png"));
+        assert!(!is_text("原型.pdf"));
+    }
+
+    #[test]
+    fn extracts_fenced_html() {
+        let raw = "好的，原型如下：\n```html\n<!DOCTYPE html><html><body>hi</body></html>\n```\n完。";
+        let html = extract_html(raw).expect("应能抠出 HTML");
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(!html.contains("```"));
+    }
+
+    #[test]
+    fn extracts_plain_html() {
+        let raw = "  <html><body>hello</body></html>  ";
+        assert_eq!(extract_html(raw).unwrap(), "<html><body>hello</body></html>");
+    }
+
+    #[test]
+    fn rejects_non_html_text() {
+        assert!(extract_html("这是一段普通说明，没有 HTML").is_none());
+    }
+
+    #[test]
+    fn prepare_source_copies_file_and_inlines_text() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-src-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let src_file = dir.join("my-design.html");
+        fs::write(&src_file, "<html><body>设计稿</body></html>").unwrap();
+        let source = ProtoSource::File {
+            path: src_file.to_string_lossy().to_string(),
+        };
+        let one = prepare_source(&dir, &source).unwrap();
+        assert_eq!(one.entry, "prototype/source/my-design.html");
+        assert!(one.inline.contains("设计稿"), "文本来源应内联进提示词");
+        assert_eq!(one.pages, vec!["my-design.html".to_string()]);
+        // 原件已复制进项目
+        assert!(dir.join(&one.entry).is_file());
+
+        // 非文本来源不内联（让 Claude 自己 Read）
+        let img = dir.join("shot.png");
+        fs::write(&img, b"\x89PNG\r\n").unwrap();
+        let source2 = ProtoSource::File {
+            path: img.to_string_lossy().to_string(),
+        };
+        let img_one = prepare_source(&dir, &source2).unwrap();
+        assert_eq!(img_one.entry, "prototype/source/shot.png");
+        assert!(img_one.inline.is_empty(), "非文本来源不内联");
+        assert!(img_one.pages.is_empty(), "图片不是页面");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn source_dir_kind_and_label() {
+        let d = ProtoSource::Dir {
+            path: "/tmp/我的原型站".to_string(),
+        };
+        assert_eq!(d.kind(), "dir");
+        assert_eq!(d.label(), "我的原型站");
+    }
+
+    #[test]
+    fn prepare_source_dir_copies_html_and_inlines_text() {
+        let base = std::env::temp_dir().join(format!("forge-proto-dir-{}", uuid::Uuid::new_v4()));
+        let site = base.join("site");
+        fs::create_dir_all(site.join("css")).unwrap();
+        fs::create_dir_all(site.join("node_modules")).unwrap();
+        fs::write(site.join("index.html"), "<html><body>首页</body></html>").unwrap();
+        fs::write(site.join("css/style.css"), "body{}").unwrap();
+        // 垃圾目录与图片之外的内容应被跳过
+        fs::write(site.join("node_modules/junk.js"), "junk").unwrap();
+        fs::write(site.join("notes.md"), "说明文档").unwrap();
+
+        let dir = base.join("project");
+        fs::create_dir_all(&dir).unwrap();
+        let source = ProtoSource::Dir {
+            path: site.to_string_lossy().to_string(),
+        };
+        let prep = prepare_source(&dir, &source).unwrap();
+        assert!(
+            prep.entry.starts_with("prototype/source/site/"),
+            "主入口应指向复制后的子目录: {}",
+            prep.entry
+        );
+        assert!(prep.entry.ends_with("index.html"), "应优先选 index.html 作主入口: {}", prep.entry);
+        assert_eq!(prep.entry, "prototype/source/site/index.html", "根目录 index.html 必须赢过子目录同名文件");
+        assert!(dir.join(&prep.entry).is_file(), "主入口文件应真实落盘");
+        let inline = &prep.inline;
+        assert!(dir.join("prototype/source/site/css/style.css").is_file(), "子目录结构应保留");
+        assert!(inline.contains("首页"), "HTML 正文应内联");
+        assert!(inline.contains("body{}"), "CSS 正文应内联");
+        assert!(inline.contains("说明文档"), "Markdown 正文应内联");
+        assert!(!inline.contains("junk"), "node_modules 应被跳过");
+        assert!(inline.contains("文件清单"), "应带文件清单");
+
+        // 提示词应针对文件夹给不同措辞，并把页面清单列出来
+        let prompt = build_prompt(&source, &prep);
+        assert!(prompt.contains("源文件夹主入口"), "文件夹提示词措辞: {}", &prompt[..120]);
+        assert!(prompt.contains("来源包含"), "多页来源应给出页面清单");
+        assert!(prompt.contains("严禁留下任何占位符"), "必须明确禁止占位符");
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn prepare_source_dir_rejects_empty_or_missing() {
+        let base = std::env::temp_dir().join(format!("forge-proto-dirempty-{}", uuid::Uuid::new_v4()));
+        let empty = base.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let dir = base.join("project");
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = ProtoSource::Dir {
+            path: base.join("nope").to_string_lossy().to_string(),
+        };
+        assert!(prepare_source(&dir, &missing).is_err());
+
+        let no_files = ProtoSource::Dir {
+            path: empty.to_string_lossy().to_string(),
+        };
+        assert!(prepare_source(&dir, &no_files).is_err());
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn replicate_prompt_is_not_1to1() {
+        let p = build_replicate_prompt();
+        assert!(p.contains("不是 1:1 像素还原原型"), "应明确不要照搬原型视觉");
+        assert!(p.contains("项目自身的 UI 规范"), "应以项目 UI 规范为准");
+        assert!(p.contains("prototype/index.html"), "应要求读取原型成品");
+        assert!(p.contains(".forge/prototype/replica.md"), "应要求写复刻清单");
+    }
+
+    #[test]
+    fn finish_replica_archives_and_stamps() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-rep-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        fs::write(dir.join(PREVIEW_REL), "<html>x</html>").unwrap();
+        // 没有清单时应报错
+        assert!(finish_replica(&dir).is_err());
+        // Claude 把清单写在项目根，finish 会归档到 .forge/prototype/replica.md
+        fs::write(dir.join("PROTOTYPE_REPLICA.md"), "- 改了 src/pages/Home.tsx").unwrap();
+        let st = finish_replica(&dir).unwrap();
+        assert!(replica_path(&dir).is_file(), "应归档到 .forge/prototype/replica.md");
+        assert!(!st.replica_at.is_empty(), "应记录复刻时间");
+        // 状态里能读回复刻时间
+        assert_eq!(state(&dir).replica_at, st.replica_at);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prepare_source_rejects_bad_url() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-url-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = ProtoSource::Url {
+            url: "not-a-url".to_string(),
+        };
+        assert!(prepare_source(&dir, &source).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn state_and_clear_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        assert!(!state(&dir).exists);
+
+        fs::write(dir.join(PREVIEW_REL), "<html>ok</html>").unwrap();
+        let src = ProtoSource::Url {
+            url: "https://x.test".to_string(),
+        };
+        let s = finish(&dir, &src, 1234, 3).unwrap();
+        assert!(s.exists);
+        assert_eq!(s.source_kind, "url");
+        assert_eq!(s.duration_ms, 1234, "解析耗时应对前端可见");
+        assert_eq!(s.page_count, 3);
+        assert_eq!(read_html(&dir).unwrap(), "<html>ok</html>");
+
+        clear(&dir).unwrap();
+        assert!(!state(&dir).exists);
+        assert!(read_html(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn main_entry_prefers_root_index() {
+        // 真实事故复现：18 页文件夹里每个子目录都有 index.html，
+        // 按遍历顺序最后一个会赢，导致 Claude 拿 report/index.html 当主入口
+        let files: Vec<PathBuf> = [
+            "acceptance/index.html",
+            "budget/index.html",
+            "index.html",
+            "report/index.html",
+            "scrap/asset-scrap.html",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(pick_main_entry(&files).unwrap(), "index.html");
+
+        // 没有根 index.html 时，取最浅的那个
+        let nested: Vec<PathBuf> = [
+            "a/b/deep/index.html",
+            "report/index.html",
+            "report/list.html",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(pick_main_entry(&nested).unwrap(), "report/index.html");
+
+        // 一个 index.html 都没有 → 最浅的 html
+        let no_index: Vec<PathBuf> = ["x/y/page.html", "top.html"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(pick_main_entry(&no_index).unwrap(), "top.html");
+
+        // 非 html 才走兜底第一个
+        let assets: Vec<PathBuf> = ["a/shot.png", "z/logo.png"].iter().map(PathBuf::from).collect();
+        assert_eq!(pick_main_entry(&assets).unwrap(), "a/shot.png");
+    }
+
+    #[test]
+    fn verify_preview_rejects_shell_with_placeholder() {
+        // 这就是那次真实产物的特征：177KB、结构完整、但页面模板留成了占位符
+        let dir = std::env::temp_dir().join(format!("forge-proto-v1-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        let shell = "<!DOCTYPE html><html><head><style>body{}</style></head><body><div id=app></div>\
+<script>/* __ROUTES__ */</script></body></html>";
+        fs::write(dir.join(PREVIEW_REL), shell).unwrap();
+        let check = verify_preview(&dir);
+        assert!(!check.ok, "留着占位符的空壳不能算通过");
+        assert!(check.issues.iter().any(|i| i.contains("占位符")), "应指出占位符: {:?}", check.issues);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verify_preview_rejects_blank_and_truncated() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-v2-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        // 缺少文件
+        assert!(!verify_preview(&dir).ok);
+        // 有文件但正文几乎是空的（只有脚本）
+        fs::write(
+            dir.join(PREVIEW_REL),
+            "<html><body><script>var a=1</script></body></html>",
+        )
+        .unwrap();
+        let check = verify_preview(&dir);
+        assert!(!check.ok);
+        assert!(check.issues.iter().any(|i| i.contains("空壳")), "{:?}", check.issues);
+        // 写到一半被截断（没有 </html>）
+        fs::write(dir.join(PREVIEW_REL), format!("<html><body>{}</body>", "内容".repeat(200))).unwrap();
+        let check = verify_preview(&dir);
+        assert!(check.issues.iter().any(|i| i.contains("截断")), "{:?}", check.issues);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verify_preview_accepts_real_page() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-v3-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        let html = format!(
+            "<!DOCTYPE html><html><head><style>.a{{}}</style></head><body>\
+<div class=\"nav\">首页 资产 预算 验收</div><div id=app></div>\
+<script>var PAGES={{home:1}}</script>{}</body></html>",
+            "<p>固定资产管理系统，支持资产登记、预算申报、验收与报废。</p>".repeat(8)
+        );
+        fs::write(dir.join(PREVIEW_REL), html).unwrap();
+        let check = verify_preview(&dir);
+        assert!(check.ok, "完整页面应通过: {:?}", check.issues);
+        assert!(check.text_len > 120, "正文长度 {}", check.text_len);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn visible_text_ignores_markup_and_scripts() {
+        let html = "<style>.x{color:red}</style><div>你好世界</div><script>var s='不该算'</script>";
+        assert_eq!(visible_text_len(html), 4, "只数可见文字");
+    }
+
+    #[test]
+    fn repair_prompt_restates_pages_and_issues() {
+        let source = ProtoSource::Dir {
+            path: "/tmp/site".to_string(),
+        };
+        let prepared = PreparedSource {
+            entry: "prototype/source/site/index.html".to_string(),
+            inline: String::new(),
+            pages: vec!["index.html".to_string(), "budget/index.html".to_string()],
+        };
+        let p = build_repair_prompt(&source, &prepared, &["成品里还留着占位符 __ROUTES__".to_string()]);
+        assert!(p.contains("__ROUTES__"), "要点明失败原因");
+        assert!(p.contains("budget/index.html"), "要重复页面清单");
+        assert!(p.contains("Edit"), "要求用 Edit 续写而不是整体重写");
+    }
+
+    #[test]
+    fn ensure_preview_falls_back_to_text() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-fb-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let raw = "```html\n<html><body>fallback</body></html>\n```";
+        assert!(ensure_preview(&dir, raw).unwrap());
+        assert!(read_html(&dir).unwrap().contains("fallback"));
+        // 第二次不覆盖
+        assert!(!ensure_preview(&dir, "```html<html>other</html>```").unwrap());
+        assert!(read_html(&dir).unwrap().contains("fallback"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

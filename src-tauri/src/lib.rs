@@ -1,0 +1,124 @@
+mod architect;
+mod busy;
+mod canvas;
+mod claude_runner;
+mod commands;
+mod config;
+mod doctor;
+mod generator;
+mod import;
+mod installer;
+mod logger;
+mod mcp_probe;
+mod memory_skill;
+mod menu;
+mod prototype;
+mod spec;
+mod state;
+mod tapd;
+mod ui_design;
+mod update;
+
+use logger::Logger;
+use state::AppState;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(AppState::new())
+        .manage(Logger::new())
+        // 菜单项一律走这里：自己能做到就地做掉，剩下的转给前端
+        .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
+        // 关窗前拦一次：还有对话/解析在跑时不能直接退出（会留下后台进程继续烧 token）
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if busy::should_block_exit() {
+                    api.prevent_close();
+                    let list = busy::global().snapshot();
+                    let _ = tauri::Emitter::emit(window, "forge://quit-request", &list);
+                }
+            }
+        })
+        .setup(|app| {
+            // 初始化日志目录（固定在应用日志目录，不再跟随项目总目录）
+            let logger = app.state::<Logger>();
+            if let Ok(log_dir) = app.path().app_log_dir() {
+                logger.set_dir(log_dir);
+            }
+            logger.log("INFO", "app", "Forge 启动");
+            // 覆盖 Tauri 的默认英文菜单（File / Edit / View / Window / Help）
+            if let Err(e) = menu::install(app.handle()) {
+                logger.log("WARN", "app", &format!("中文菜单创建失败，回落到默认菜单: {}", e));
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap,
+            commands::plan_architecture,
+            commands::generate_project,
+            commands::detect_project,
+            commands::import_project,
+            commands::bind_project_tapd,
+            commands::analyze_project,
+            commands::project_specs,
+            commands::list_projects,
+            commands::select_project,
+            commands::get_project_meta,
+            commands::load_canvas,
+            commands::save_canvas,
+            commands::export_prototype,
+            commands::prototype_state,
+            commands::read_prototype_html,
+            commands::clear_prototype,
+            commands::import_prototype,
+            commands::prototype_replicate,
+            commands::rename_project,
+            commands::pin_project,
+            commands::remove_project,
+            commands::ui_state,
+            commands::ui_read_analysis,
+            commands::ui_clear,
+            commands::ui_save_credentials,
+            commands::ui_analyze,
+            commands::ui_replicate,
+            commands::chat,
+            commands::get_logs,
+            commands::clear_logs,
+            commands::open_path,
+            commands::open_external,
+            commands::update_settings,
+            commands::credential_test,
+            commands::claude_status,
+            commands::install_claude,
+            commands::tapd_save_config,
+            commands::tapd_projects,
+            commands::tapd_bugs,
+            commands::tapd_bug_detail,
+            commands::tapd_save_filter,
+            commands::tapd_fix_bug,
+            commands::busy_state,
+            commands::app_version,
+            commands::check_update,
+            commands::quit_app,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // app.exit(0) 会带着 code 进来（用户已确认），这里只拦「无 code」的退出请求：
+    // 例如 ⌘Q / 菜单退出，此时同样要先问一句。
+    app.run(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() && busy::should_block_exit() {
+                api.prevent_exit();
+                let list = busy::global().snapshot();
+                if let Some(w) = _app.get_webview_window("main") {
+                    let _ = tauri::Emitter::emit(&w, "forge://quit-request", &list);
+                }
+            }
+        }
+    });
+}

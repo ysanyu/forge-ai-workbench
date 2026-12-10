@@ -1,0 +1,34 @@
+[package]
+name = "forge-app"
+version = "1.0.0"
+description = "Forge - AI-powered desktop project workbench (Tauri 2 + Claude Code CLI)"
+authors = ["ysanyu"]
+license = "MIT"
+repository = "https://github.com/ysanyu/forge-ai-workbench"
+homepage = "https://github.com/ysanyu/forge-ai-workbench"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "forge_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+which = "6"
+# 用 rustls 而不是系统 OpenSSL：桌面端分发时不用附带/依赖本机 openssl
+reqwest = { version = "0.12", default-features = false, features = [
+  "blocking",
+  "json",
+  "rustls-tls",
+] }
+tauri-plugin-notification = "2.4.0"
