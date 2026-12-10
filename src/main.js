@@ -3678,19 +3678,24 @@ async function renderSetupBanner() {
       <button class="btn-sm" id="bannerSettings">去设置</button>
       <button class="setup-banner-close" id="bannerDismiss" title="不再提示">×</button>
     </div>`;
-  const runInstall = async (btn) => {
-    btn.disabled = true;
-    btn.textContent = "安装中…";
-    try {
-      // 复用设置页那套安装命令与日志回显：直接打开设置页并触发它
-      openSettings();
+  const runInstall = (btn) => {
+    // 复用设置页那套安装命令与日志回显：打开设置页，等状态拉完、
+    // 「一键安装」按钮显形后再替用户点下去（按钮初始是 hidden 的）。
+    openSettings();
+    let tries = 0;
+    const timer = setInterval(() => {
       const envBtn = document.getElementById("envInstall");
-      if (envBtn && !envBtn.hidden) envBtn.click();
-    } catch (e) {
-      toast(String(e), "error");
-      btn.disabled = false;
-      btn.textContent = "一键安装";
-    }
+      if (envBtn && !envBtn.hidden) {
+        clearInterval(timer);
+        envBtn.click();
+        box.hidden = true;
+      } else if (++tries > 40) {
+        clearInterval(timer);
+        toast("没找到安装按钮，请在设置页里点「一键安装」", "error");
+        btn.disabled = false;
+        btn.textContent = "一键安装";
+      }
+    }, 150);
   };
   document.getElementById("bannerInstall").onclick = (e) => runInstall(e.currentTarget);
   document.getElementById("bannerSettings").onclick = () => openSettings();
