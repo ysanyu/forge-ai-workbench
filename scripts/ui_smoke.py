@@ -58,6 +58,117 @@ STUB = r"""
       // 首屏的「先装 Claude CLI」引导条依赖这条，返回 null 会直接抛错
       case "claude_status":
         return { installed: true, path: "/opt/homebrew/bin/claude", version: "2.0.14", installCmd: "" };
+
+      // ---- 原型页 ----
+      case "prototype_state":
+        return {
+          exists: true, sourceKind: "url", sourceLabel: "axhub.im/pro/352f658f0bfb8682",
+          updatedAt: "12/10 16:46", previewPath: "prototype/index.html",
+          replicaAt: "", durationMs: 12400, pageCount: 21,
+        };
+      case "read_prototype_html":
+        // 一段手机端原型，用来确认 iframe 预览区与底部指令条的位置关系
+        return `<!doctype html><html><head><meta charset="utf-8"><style>
+          body{margin:0;background:#eef1f6;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#1a1f2b}
+          .ph{max-width:340px;margin:0 auto;min-height:600px;background:#fff;border-radius:18px;overflow:hidden}
+          .hd{padding:14px 16px;text-align:center;font-weight:600;border-bottom:1px solid #eef1f6}
+          .hero{margin:14px;padding:18px;border-radius:14px;color:#fff;background:linear-gradient(135deg,#4b6cf5,#6d8cff)}
+          .hero h3{margin:0 0 6px;font-size:17px} .hero p{margin:0;opacity:.85;font-size:12px}
+          .hero span{display:inline-block;margin-top:12px;padding:5px 12px;background:#fff;color:#3a5bd9;border-radius:99px;font-size:12px}
+          .sec{margin:0 14px 12px} .sec h4{margin:0 0 8px;font-size:13px;display:flex;justify-content:space-between;color:#1a1f2b}
+          .sec h4 em{font-style:normal;color:#9aa3b5;font-weight:400;font-size:11px}
+          .card{border:1px solid #eef1f6;border-radius:10px;padding:10px 12px;margin-bottom:8px;font-size:12px;display:flex;justify-content:space-between}
+          .tag{color:#3a5bd9;background:#eef2ff;border-radius:4px;padding:1px 6px;font-size:11px}
+          .tabbar{display:flex;border-top:1px solid #eef1f6;padding:8px 0;font-size:11px;color:#9aa3b5;text-align:center}
+          .tabbar div{flex:1} .tabbar .on{color:#3a5bd9}
+        </style></head><body><div class="ph">
+          <div class="hd">首页</div>
+          <div class="hero"><h3>测试项目</h3><p>第 1 项 · 需求评审进行中</p><span>查看第二期</span></div>
+          <div class="sec"><h4>本周任务 <em>3 个条目</em></h4>
+            <div class="card"><span>条目 1-1</span><span class="tag">进行中</span></div>
+            <div class="card"><span>条目 1-2</span><span class="tag">待开始</span></div>
+            <div class="card"><span>条目 1-3</span><span class="tag">已完成</span></div>
+          </div>
+          <div class="sec"><h4>内容列表 <em>共 3 条</em></h4>
+            <div class="card"><span>条目 1-1 · 基础框架</span><span>›</span></div>
+            <div class="card"><span>条目 1-2 · 数据展示</span><span>›</span></div>
+            <div class="card"><span>条目 1-3 · 交互反馈</span><span>›</span></div>
+          </div>
+          <div class="tabbar"><div class="on">首页</div><div>分类</div><div>消息</div><div>我的</div></div>
+        </div></body></html>`;
+
+      // ---- UI 设计页 ----
+      case "ui_state":
+        return {
+          hasAnalysis: true, hasReplica: false, kind: "lanhu", kindLabel: "蓝湖",
+          link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
+          analysisPath: "", replicaPath: "", durationMs: 32000,
+        };
+      case "ui_read_analysis":
+        return "页面结构：顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n组件：按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n配色：主色 #3a5bd9，错误色 #d93a3a，背景 #f4f6fa。\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
+      case "ui_replicate": {
+        // 模拟流式写入：往 channel 推 tool 事件，前端据此渲染码字机
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        const files = [
+          ["src/views/HomeView.vue", "Write", "vue", `<template>
+  <div class="home">
+    <header class="home-head">
+      <h1>测试项目</h1>
+      <span class="tag">进行中</span>
+    </header>
+    <ul class="task-list">
+      <li v-for="t in tasks" :key="t.id" class="task-card">
+        <span class="t-name">{{ t.name }}</span>
+        <span class="t-state">{{ t.state }}</span>
+      </li>
+    </ul>
+  </div>
+</template>
+
+<script setup>
+import { ref } from "vue";
+const tasks = ref([
+  { id: 1, name: "条目 1-1 基础框架", state: "进行中" },
+  { id: 2, name: "条目 1-2 数据展示", state: "待开始" },
+]);
+</script>`],
+          ["src/views/HomeView.css", "Write", "css", `.home { padding: 24px; background: #f4f6fa; }
+.home-head { display: flex; align-items: center; gap: 10px; }
+.home-head h1 { font-size: 20px; margin: 0; color: #1a1f2b; }
+.tag { padding: 2px 8px; border-radius: 4px; background: #eef2ff; color: #3a5bd9; font-size: 12px; }
+.task-card { display: flex; justify-content: space-between; padding: 12px 14px;
+  margin-top: 10px; background: #fff; border: 1px solid #e8ecf3; border-radius: 10px; }`],
+          ["src/router/index.ts", "Edit", "typescript", `import { createRouter, createWebHistory } from "vue-router";
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/", name: "home", component: () => import("@/views/HomeView.vue") },
+  ],
+});
+
+export default router;`],
+        ];
+        files.forEach(([p, op, lang, content], i) => {
+          setTimeout(() => {
+            const fn = callbacks.get(chId);
+            // Channel 的回调收的是 { index, message }：index 必须从 0 递增，
+            // 缺了 index 的消息会被当成乱序塞进 pending 队列，永远不投递。
+            if (fn) fn({ index: i, message: { type: "tool", name: op, input: JSON.stringify({ file_path: p, content }) } });
+          }, 400 * (i + 1));
+        });
+        // 延迟返回，让截图能停在"写入中"的中间态
+        return new Promise((resolve) => setTimeout(() => resolve({
+          hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
+          link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:47",
+          analysisPath: "", replicaPath: "src/views/HomeView.vue", durationMs: 41000,
+        }), 2600));
+      }
+
       case "app_version":
         return { version: "1.0.3", repo: "ysanyu/forge-ai-workbench", tauriVersion: "2", platform: "macOS" };
       case "check_update":
@@ -99,10 +210,10 @@ STUB = r"""
     },
     unregisterCallback(id) { callbacks.delete(id); },
     convertFileSrc: (p) => p,
-    invoke: (cmd, args) => Promise.resolve().then(() => {
+    invoke: (cmd, args) => Promise.resolve(mock(cmd, args || {})).then((v) => {
+      if (v === undefined || v === null) return null;
       // 深拷贝：前端会就地改返回对象，共用一份会串场
-      const v = mock(cmd, args || {});
-      return v === undefined ? null : JSON.parse(JSON.stringify(v));
+      return JSON.parse(JSON.stringify(v));
     }),
   };
 })();
@@ -162,6 +273,23 @@ def main():
         page.wait_for_timeout(800)
         shot(page, "04-菜单手动检查")
         page.keyboard.press("Escape")
+
+        # 原型页：底部指令条 + iframe 预览
+        page.click(".project-item")
+        page.wait_for_timeout(700)
+        page.click('.tab[data-tab="proto"]')
+        page.wait_for_timeout(900)
+        shot(page, "05-原型页-底部指令条")
+
+        # UI 设计页：点一键复刻，停在写入过程中看码字机
+        page.click('.tab[data-tab="ui"]')
+        page.wait_for_timeout(700)
+        shot(page, "06-UI页-分析")
+        page.click("#uiReplicate")
+        page.wait_for_timeout(1800)
+        shot(page, "07-UI页-码字机写入中")
+        page.wait_for_timeout(1400)
+        shot(page, "08-UI页-写入完成")
 
         browser.close()
 

@@ -1750,6 +1750,8 @@ function uProgressHtml(title, u = U) {
 function renderCodeTypewriter(u) {
   const box = document.getElementById("codeTypewriter");
   if (!box) return;
+  // 只有本来就贴在底部时才自动跟随；用户往上翻看旧文件时别把他拽回去
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const title = document.getElementById("codeFileTitle");
   const badge = document.getElementById("codeFileBadge");
   const writes = u.writes || [];
@@ -1770,8 +1772,12 @@ function renderCodeTypewriter(u) {
     })
     .join("");
   if (title) title.textContent = u.activeFile || writes[writes.length - 1]?.path || "代码写入";
-  // 滚到最新文件
-  box.scrollTop = box.scrollHeight;
+  // 刚换完 innerHTML 时 scrollHeight 还是旧值，等一帧再滚，否则滚不到底
+  if (stick) {
+    requestAnimationFrame(() => {
+      box.scrollTop = box.scrollHeight;
+    });
+  }
 }
 
 let ctTimer = null;
