@@ -378,7 +378,10 @@ pub fn check_claude(bin: Option<&str>) -> CheckResult {
     };
 
     let mut detail = vec![format!("可执行文件：{}", path)];
-    if let Ok(node) = which::which("node") {
+    let node = which::which("node")
+        .ok()
+        .or_else(|| crate::path_ext::candidate_paths("node").into_iter().next());
+    if let Some(node) = node {
         detail.push(format!("Node.js：{}", node.to_string_lossy()));
     } else {
         detail.push("Node.js：未检测到（MCP 通道会用到）".to_string());

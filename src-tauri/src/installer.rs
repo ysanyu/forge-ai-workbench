@@ -102,21 +102,22 @@ fn version_of(bin: &str) -> Option<String> {
 /// 安装脚本常把 claude 装到这些位置，但当前进程的 PATH 是旧的。
 /// 装完直接按路径找，避免"装好了却还显示未安装"。
 pub(crate) fn candidate_paths() -> Vec<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_default();
-    let mut v = Vec::new();
-    if !home.is_empty() {
-        v.push(format!("{}/.local/bin/claude", home));
-        v.push(format!("{}/.claude/local/claude", home));
-        v.push(format!("{}/.local/share/claude/bin/claude", home));
+    // 统一走 path_ext：覆盖 ~/.npm-global/bin、nvm、fnm、Homebrew 等位置。
+    // 保留这里的历史签名供 install() 与测试使用。
+    let mut v: Vec<String> = crate::path_ext::candidate_paths("claude")
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    // Windows 官方安装脚本还可能落到 AppData\Local\Programs\claude
+    if cfg!(windows) {
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let p = std::path::PathBuf::from(home)
+                .join("AppData/Local/Programs/claude/claude.exe");
+            if p.is_file() {
+                v.push(p.to_string_lossy().to_string());
+            }
+        }
     }
-    v.push("/opt/homebrew/bin/claude".to_string());
-    v.push("/usr/local/bin/claude".to_string());
-    if cfg!(target_os = "windows") && !home.is_empty() {
-        v.push(format!("{}\\AppData\\Local\\Programs\\claude\\claude.exe", home));
-    }
-    v.retain(|p| std::path::Path::new(p).is_file());
     v
 }
 
@@ -136,12 +137,20 @@ pub fn resolve_bin(explicit: Option<&str>) -> Option<String> {
         .or_else(|| candidate_paths().into_iter().next())
 }
 
+/// 在 PATH 之外再按常见目录找一次（GUI 应用的 PATH 被裁剪过）。
+fn find_tool(name: &str) -> Option<std::path::PathBuf> {
+    which::which(name).ok().or_else(|| {
+        crate::path_ext::candidate_paths(name)
+            .into_iter()
+            .next()
+    })
+}
+
 /// 当前状态：已装 / 版本 / Node 生态 / 平台 / 安装命令预览。
 pub fn status(explicit: Option<&str>) -> ClaudeStatus {
     let path = resolve_bin(explicit);
     let version = path.as_deref().and_then(version_of);
-    let node = which::which("node")
-        .ok()
+    let node = find_tool("node")
         .and_then(|p| Command::new(p).arg("--version").output().ok())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
@@ -152,8 +161,8 @@ pub fn status(explicit: Option<&str>) -> ClaudeStatus {
         path,
         version,
         node,
-        npm: which::which("npm").is_ok() || which::which("npm.cmd").is_ok(),
-        npx: which::which("npx").is_ok() || which::which("npx.cmd").is_ok(),
+        npm: find_tool("npm").is_some(),
+        npx: find_tool("npx").is_some(),
         platform: platform().to_string(),
         install_cmd: cmd,
     }

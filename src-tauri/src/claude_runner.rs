@@ -102,6 +102,12 @@ pub fn find_claude(explicit: Option<&str>) -> Result<String, String> {
     if let Ok(path) = which::which("claude") {
         return Ok(path.to_string_lossy().to_string());
     }
+    // GUI 应用启动自 Finder / Dock 时只拿到系统 PATH，shell 里的
+    // ~/.npm-global/bin、~/.local/bin、Homebrew、nvm 全都不可见。
+    // 按常见安装目录兜底，别把装好的 CLI 误报成「未安装」。
+    if let Some(path) = crate::path_ext::candidate_paths("claude").into_iter().next() {
+        return Ok(path.to_string_lossy().to_string());
+    }
     Err("未找到 claude CLI，请确认已安装 Claude Code 并在 PATH 中，或在设置里指定路径".to_string())
 }
 

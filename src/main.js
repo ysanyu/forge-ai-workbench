@@ -485,10 +485,14 @@ function renderApp() {
             <button class="tab ${S.tab === "logs" ? "active" : ""}" data-tab="logs">日志</button>
           </div>
         </div>
+        <div id="setupBanner"></div>
         <div id="viewContainer"></div>
       </main>
     </div>`;
 
+  // 首次启动引导：Claude CLI 是内核，没它对话/分析全是空转。
+  // 装好或用户主动关掉后不再打扰（localStorage 只存「不再提示」这个意图）。
+  renderSetupBanner();
   renderProjectList();
   renderView();
   syncTabBusy();
@@ -3635,6 +3639,65 @@ async function runCredTest(kind, value, box, btn) {
     btn.disabled = false;
     btn.textContent = label;
   }
+}
+
+/**
+ * 首次启动引导：没装 Claude CLI 时在主界面顶部挂一条提示，
+ * 直接给「一键安装」「去设置」入口——不用钻进设置页才发现内核没装。
+ * 装好后自动消失；用户主动关掉则记 localStorage，不再打扰。
+ */
+const SETUP_BANNER_DISMISS_KEY = "forge.setupBannerDismissed";
+async function renderSetupBanner() {
+  const box = document.getElementById("setupBanner");
+  if (!box) return;
+  if (localStorage.getItem(SETUP_BANNER_DISMISS_KEY) === "1") {
+    box.hidden = true;
+    return;
+  }
+  let st;
+  try {
+    st = await invoke("claude_status");
+  } catch (_) {
+    box.hidden = true;
+    return;
+  }
+  if (st.installed) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.className = "setup-banner";
+  box.innerHTML = `
+    <div class="setup-banner-icon">⚙</div>
+    <div class="setup-banner-text">
+      <b>先装 Claude CLI，Forge 才能干活</b>
+      <span>对话、原型解析、UI 复刻、缺陷修复都靠它。一键安装会自动配置好路径。</span>
+    </div>
+    <div class="setup-banner-actions">
+      <button class="btn-sm primary" id="bannerInstall">一键安装</button>
+      <button class="btn-sm" id="bannerSettings">去设置</button>
+      <button class="setup-banner-close" id="bannerDismiss" title="不再提示">×</button>
+    </div>`;
+  const runInstall = async (btn) => {
+    btn.disabled = true;
+    btn.textContent = "安装中…";
+    try {
+      // 复用设置页那套安装命令与日志回显：直接打开设置页并触发它
+      openSettings();
+      const envBtn = document.getElementById("envInstall");
+      if (envBtn && !envBtn.hidden) envBtn.click();
+    } catch (e) {
+      toast(String(e), "error");
+      btn.disabled = false;
+      btn.textContent = "一键安装";
+    }
+  };
+  document.getElementById("bannerInstall").onclick = (e) => runInstall(e.currentTarget);
+  document.getElementById("bannerSettings").onclick = () => openSettings();
+  document.getElementById("bannerDismiss").onclick = () => {
+    localStorage.setItem(SETUP_BANNER_DISMISS_KEY, "1");
+    box.hidden = true;
+  };
 }
 
 /** 拉一次 Claude CLI 状态，填进环境卡片 */

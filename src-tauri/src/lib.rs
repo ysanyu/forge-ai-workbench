@@ -12,6 +12,7 @@ mod logger;
 mod mcp_probe;
 mod memory_skill;
 mod menu;
+mod path_ext;
 mod prototype;
 mod spec;
 mod state;
@@ -25,6 +26,11 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // GUI 应用从 Finder / Dock 启动时只拿到系统 PATH，shell 里的 ~/.local/bin、
+    // ~/.npm-global/bin、Homebrew、nvm 全都不可见——CLI 明明装了却被报「未安装」。
+    // 必须在任何 which::which 调用之前补全。
+    path_ext::extend_process_path();
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

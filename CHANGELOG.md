@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.0.1] - 2026-12-10
+
+### 新增
+
+- **首次启动引导**：没装 Claude CLI 时，主界面顶部直接提示「一键安装 / 去设置」，不用钻进设置页才发现内核没装；装好后自动消失，也可手动关闭且不再打扰。
+- **macOS 安装引导**：DMG 增加中文背景图（Forge 图标 →「应用程序」文件夹 + 箭头）与 Applications 拖放链接，打开即有明确的安装指引。
+
+### 修复
+
+- **环境检测不再误报**：从 Finder / Dock / DMG 启动的 GUI 应用只继承系统 PATH，导致 `claude` / `node` / `npm` / `npx` 明明装了却被报「未安装」。启动时补全 `~/.local/bin`、`~/.npm-global/bin`、Homebrew、nvm、fnm 等常见目录，检测与调用都走候选路径兜底。
+- 现在能识别装在 `~/.npm-global/bin` 的 Claude CLI（旧版候选列表漏了这个最常见的 npm 全局位置）。
+
 ## [Unreleased]
 
 ### 计划
@@ -42,5 +54,6 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.0
