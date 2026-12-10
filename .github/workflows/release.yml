@@ -1,0 +1,79 @@
+name: 构建并发布安装包
+
+# 两种触发方式：
+#   1. 推送 v* 标签（推荐发新版本）：git tag v1.2.0 && git push origin v1.2.0
+#   2. 手动触发（给已有 Release 补产物）：在 Actions 页点 Run workflow，填目标 tag
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "目标 Release 的 tag（如 v1.0.0）；产物会上传到该 Release，需已存在"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS-arm64
+            platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - label: macOS-x64
+            platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+          - label: Windows-x64
+            platform: windows-latest
+            args: ""
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # 交叉编译 target 只在 macOS 上需要，Windows 用默认 host target
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust 编译缓存
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 校验版本号三处一致
+        run: npm run ver:check
+
+      # 版本号取自已存在的 Release tag；手动触发时 tag 必须指向已发布的 Release。
+      # uploadUpdaterJson=false：本项目没启用 Tauri updater，不需要 latest.json。
+      - name: 构建并上传到 Release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          releaseName: "Forge v__VERSION__"
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: true
+          retryAttempts: 2
