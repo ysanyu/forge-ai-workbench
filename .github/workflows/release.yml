@@ -71,6 +71,27 @@ jobs:
         id: notes
         run: node scripts/changelog_note.mjs "${{ env.RELEASE_TAG }}"
 
+      # Release 的创建收在这一步，不让三个 matrix job 各自去 create：
+      # 并发 create 同一个 tag 会被 GitHub 判成异常流量，直接 403
+      # （Resource not accessible by integration），三个平台一起挂。
+      - name: 确保 Release 存在
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BODY: ${{ steps.notes.outputs.body }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG 已存在，跳过创建"
+            exit 0
+          fi
+          printf '%s' "$BODY" > release-notes.md
+          if ! gh release create "$RELEASE_TAG" \
+                --title "Forge $RELEASE_TAG" \
+                --notes-file release-notes.md; then
+            # 另一个 job 可能刚好建完，确认存在就不算失败
+            gh release view "$RELEASE_TAG" >/dev/null
+          fi
+
       # 版本号取自已存在的 Release tag；手动触发时 tag 必须指向已发布的 Release。
       # uploadUpdaterJson=false：本项目没启用 Tauri updater，不需要 latest.json。
       - name: 构建并上传到 Release
