@@ -55,9 +55,42 @@ def git_who(kind, header):
     return {"name": name, "email": email, "date": iso}
 
 
+def ensure_objects(tree_sha):
+    """把本地提交引用的 blob / tree 对象补传到远端（同名对象幂等）。"""
+    lines = subprocess.check_output(
+        ["git", "ls-tree", tree_sha], cwd=ROOT, text=True
+    ).splitlines()
+    entries = []
+    for line in lines:
+        meta, name = line.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == "tree":
+            ensure_objects(sha)
+        else:
+            content = subprocess.check_output(
+                ["git", "cat-file", "blob", sha], cwd=ROOT
+            )
+            import base64
+            r = session.post(f"{API}/repos/{REPO}/git/blobs", json={
+                "content": base64.b64encode(content).decode("ascii"),
+                "encoding": "base64",
+            }, timeout=60)
+            if r.status_code >= 400:
+                sys.exit(f"上传 blob 失败（{name}）：HTTP {r.status_code} {r.text[:200]}")
+        entries.append({"path": name, "mode": mode[:6], "type": kind, "sha": sha})
+    r = session.post(f"{API}/repos/{REPO}/git/trees", json={"tree": entries}, timeout=60)
+    if r.status_code >= 400:
+        sys.exit(f"上传 tree 失败：HTTP {r.status_code} {r.text[:200]}")
+    if r.json()["sha"] != tree_sha:
+        sys.exit(f"tree SHA 不一致：本地 {tree_sha} / 远端 {r.json()['sha']}")
+
+
 def main():
     local_sha = git("rev-parse", "HEAD")
-    raw = git("cat-file", "commit", local_sha)
+    # 不能 strip：提交正文末尾的换行也是 SHA 的一部分
+    raw = subprocess.check_output(
+        ["git", "cat-file", "commit", local_sha], cwd=ROOT, text=True
+    )
     header, message = raw.split("\n\n", 1)
     tree = re.search(r"^tree (\w+)$", header, re.M).group(1)
     parents = re.findall(r"^parent (\w+)$", header, re.M)
@@ -74,6 +107,8 @@ def main():
         remote_sha, parents = None, []
     else:
         sys.exit(f"查询远端 ref 失败：HTTP {r.status_code} {r.text[:200]}")
+
+    ensure_objects(tree)
 
     payload = {
         "message": message,
