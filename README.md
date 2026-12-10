@@ -20,14 +20,25 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.0.0** 的直接下载：
+当前版本 **v1.0.1** 的直接下载（[旧版 v1.0.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.0)）：
 
 | 平台 | 直接下载 |
+| --- | --- |
+| macOS（Apple Silicon） | [Forge_1.0.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.0.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64.dmg) |
+| Windows（安装向导） | [Forge_1.0.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.0.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64_en-US.msi) |
+
+> v1.0.1 修复：从 DMG / Finder 启动时 Claude CLI / Node / npm / npx 被误报「未安装」的问题；
+> 并加了首次启动引导条与 macOS DMG 中文安装引导图。
+
+v1.0.0 历史安装包：
+
+| 平台 | 下载 |
 | --- | --- |
 | macOS（Apple Silicon） | [Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg) |
 | macOS（Intel） | [Forge_1.0.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64.dmg) |
 | Windows（安装向导） | [Forge_1.0.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.0.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64_en-US.msi) |
 
 所有平台由 [GitHub Actions](.github/workflows/release.yml) 构建：推送 `v*` 标签会自动发版并上传安装包；
 也可以从源码构建，见下面。

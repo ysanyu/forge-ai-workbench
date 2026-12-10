@@ -28,14 +28,26 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.0.0**:
+Direct download for the current release **v1.0.1** ([older v1.0.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.0)):
 
 | Platform | Direct download |
+| --- | --- |
+| macOS (Apple Silicon) | [Forge_1.0.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.0.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.0.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.0.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.1/Forge_1.0.1_x64_en-US.msi) |
+
+> What's fixed in v1.0.1: Claude CLI / Node / npm / npx were falsely reported as "not installed"
+> when the app was launched from a DMG or Finder. Also adds a first-run setup banner and a
+> Chinese installation guide background for the macOS DMG.
+
+v1.0.0 installers (older):
+
+| Platform | Download |
 | --- | --- |
 | macOS (Apple Silicon) | [Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg) |
 | macOS (Intel) | [Forge_1.0.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64.dmg) |
 | Windows (installer wizard) | [Forge_1.0.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.0.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64_en-US.msi) |
 
 All installers are built by [GitHub Actions](.github/workflows/release.yml): pushing a `v*` tag
 triggers a release with the bundles uploaded automatically. You can also build from source below.
