@@ -28,15 +28,17 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.0.2** ([older v1.0.1](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1)):
+Direct download for the current release **v1.0.3** ([older v1.0.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.0.2_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.0.2_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.0.2_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.0.2_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.0.3_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.0.3_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.0.3_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.0.3_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64_en-US.msi) |
 
+> Fixed in v1.0.3: Axure / Axhub prototype URLs are no longer mistaken for their player shell;
+> real pages and copy are fetched and reconstructed.
 > Fixed in v1.0.2: a newly created / imported project without a TAPD binding no longer shows
 > bugs from the previously bound project.
 > Fixed in v1.0.1: Claude CLI / Node / npm / npx were falsely reported as "not installed"

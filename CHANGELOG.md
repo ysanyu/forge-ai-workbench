@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.0.3] - 2026-12-10
+
+### 修复
+- 导入 Axure / 墨刀在线原型链接（axhub.im 等）不再把播放器外壳当成页面内容。现在会沿用会话抓取 `document.js` 页面清单与逐页文案，再交给 Claude 复刻，解析结果与实际原型对得上。
+
 ## [1.0.2] - 2026-12-10
 
 ### 修复
@@ -59,7 +64,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.3
 [1.0.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2
 [1.0.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.0

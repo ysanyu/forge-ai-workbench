@@ -20,15 +20,16 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.0.2** 的直接下载（[旧版 v1.0.1](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1)）：
+当前版本 **v1.0.3** 的直接下载（[旧版 v1.0.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.0.2_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.0.2_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64.dmg) |
-| Windows（安装向导） | [Forge_1.0.2_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.0.2_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.2/Forge_1.0.2_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.0.3_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.0.3_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64.dmg) |
+| Windows（安装向导） | [Forge_1.0.3_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.0.3_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64_en-US.msi) |
 
+> v1.0.3 修复：Axure / 墨刀在线原型链接不再把播放器外壳当成页面内容，按真实页面清单与文案复刻。
 > v1.0.2 修复：新建 / 导入项目时未绑定 TAPD，缺陷列表不再错误指向上次绑过的项目。
 > v1.0.1 修复：从 DMG / Finder 启动时 Claude CLI / Node / npm / npx 被误报「未安装」；并加了首次启动引导条与 macOS DMG 中文安装引导图。
 

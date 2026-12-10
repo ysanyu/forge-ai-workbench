@@ -127,6 +127,57 @@ pub struct PreparedSource {
     pub inline: String,
     /// 来源页面清单（文件夹来源才有多个）
     pub pages: Vec<String>,
+    /// 来源类型提示（Axure/墨刀专用解析时给出，写进提示词让 Claude 理解结构）
+    pub source_hint: String,
+}
+
+/// 判断一个 URL 是否是 Axure 系原型（墨刀 axhub / Axure Cloud 等）。
+/// 采用「域名 + 页面特征」双重判断：域名命中就直接认，否则靠调用方传入的外壳 HTML 特征。
+pub fn is_axure_url(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    ["axhub.im", "axure.com", "axureshare.com", "axure.cloud"]
+        .iter()
+        .any(|h| lower.contains(h))
+}
+
+/// 从 Axure 的 document.js 里提取页面清单。
+/// document.js 是压缩过的 `$axure.loadDocument(...)`，页面名以 `"xxx.html"` 形式出现，
+/// 例如 `v="微信授权", z="微信授权.html"`。这里抓所有以 .html 结尾的字面量并去掉扩展名。
+pub(crate) fn extract_axure_pages(document_js: &str) -> Vec<String> {
+    let mut pages: Vec<String> = Vec::new();
+    let bytes = document_js.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != b'"' {
+                // 跳过转义
+                if bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            if j < bytes.len() {
+                let lit = &document_js[start..j];
+                if lit.len() > 5
+                    && lit.len() < 120
+                    && lit.to_lowercase().ends_with(".html")
+                    && !lit.contains('/')
+                    && !lit.contains('\\')
+                {
+                    let name = lit[..lit.len() - 5].to_string();
+                    if !name.is_empty() && !pages.contains(&name) {
+                        pages.push(name);
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    pages
 }
 
 /// 收集文件夹内值得交给 Claude 的文件：按相对路径排序，跳过垃圾目录/隐藏文件/锁文件。
@@ -344,6 +395,7 @@ pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource
                 entry: format!("{}/{}", SOURCE_REL, name),
                 inline,
                 pages: if is_html { vec![name] } else { Vec::new() },
+                source_hint: String::new(),
             })
         }
         ProtoSource::Dir { path } => {
@@ -421,6 +473,7 @@ pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource
                 entry: format!("{}/{}/{}", SOURCE_REL, root_name, entry_rel),
                 inline,
                 pages: list_pages(&manifest_paths),
+                source_hint: String::new(),
             })
         }
         ProtoSource::Url { url } => {
@@ -430,11 +483,12 @@ pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource
             }
             let client = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(30))
+                .cookie_store(true)
+                .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
                 .build()
                 .map_err(|e| format!("创建网络客户端失败: {}", e))?;
             let resp = client
                 .get(trimmed)
-                .header("User-Agent", "Mozilla/5.0 (Forge Prototype Importer)")
                 .send()
                 .map_err(|e| format!("抓取原型地址失败: {}", e))?;
             let status = resp.status();
@@ -444,6 +498,14 @@ pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource
             let bytes = resp
                 .bytes()
                 .map_err(|e| format!("读取原型地址内容失败: {}", e))?;
+
+            let shell = String::from_utf8_lossy(&bytes);
+            // Axure / 墨刀：外壳只是播放器，真正内容在 document.js + 逐页 data.js。
+            // 必须沿用同一 client（会话 Cookie），否则逐页资源返回 403。
+            if is_axure_url(trimmed) || shell.contains("$axure.loadDocument") {
+                return prepare_axure(&client, trimmed, &shell, &sd);
+            }
+
             let bytes = if bytes.len() > MAX_SOURCE_BYTES {
                 &bytes[..MAX_SOURCE_BYTES]
             } else {
@@ -460,12 +522,202 @@ pub fn prepare_source(dir: &Path, source: &ProtoSource) -> Result<PreparedSource
                 entry: format!("{}/{}", SOURCE_REL, name),
                 inline,
                 pages: vec![name.to_string()],
+                source_hint: String::new(),
             })
         }
     }
 }
 
 use std::time::Duration;
+
+/// 抓取 Axure / 墨刀原型的完整资源树。
+///
+/// 外壳 HTML（播放器）不含页面内容，真正内容分散在：
+/// - `data/document.js`：sitemap，列出所有页面名
+/// - `<页名>.html`：每个页面的 div 骨架
+/// - `files/<页名>/data.js`：页面里的文案 / 组件属性
+/// - `images/<页名>/`：页面图片
+///
+/// 全部沿用同一 client（会话 Cookie），否则逐页资源 403。
+/// 落盘到 source 子目录供 Claude Read，同时生成结构化摘要内联进提示词。
+fn prepare_axure(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    shell: &str,
+    sd: &Path,
+) -> Result<PreparedSource, String> {
+    // base 目录：优先用 <base href>，否则取 URL 去掉 hash/query 后的目录部分
+    let base = shell
+        .find("<base")
+        .and_then(|p| shell[p..].find("href=\"").map(|q| p + q + 6))
+        .and_then(|start| {
+            shell[start..]
+                .find('"')
+                .map(|end| shell[start..start + end].to_string())
+        })
+        .unwrap_or_else(|| {
+            let no_frag = url.split('#').next().unwrap_or(url);
+            no_frag.trim_end_matches('/').to_string()
+        });
+    let base = base.trim_end_matches('/').to_string();
+
+    // 1) document.js → 页面清单
+    let doc_url = format!("{}/data/document.js", base);
+    let doc_resp = client
+        .get(&doc_url)
+        .header("Referer", url)
+        .send()
+        .map_err(|e| format!("抓取原型页面清单失败: {}", e))?;
+    if !doc_resp.status().is_success() {
+        return Err(format!(
+            "抓取原型页面清单失败: HTTP {}（该原型可能需要登录或已过分享期）",
+            doc_resp.status().as_u16()
+        ));
+    }
+    let doc_bytes = doc_resp
+        .bytes()
+        .map_err(|e| format!("读取原型页面清单失败: {}", e))?;
+    let doc_text = String::from_utf8_lossy(&doc_bytes).to_string();
+    let pages = extract_axure_pages(&doc_text);
+    if pages.is_empty() {
+        return Err("没能从原型里读出页面清单，可能是非标准 Axure 导出".to_string());
+    }
+
+    // 落盘 document.js 与外壳，供 Claude Read
+    let ax_root = sd.join("axure");
+    fs::create_dir_all(&ax_root).map_err(|e| format!("创建原型资源目录失败: {}", e))?;
+    fs::write(ax_root.join("document.js"), &doc_text).ok();
+    fs::write(ax_root.join("shell.html"), shell.as_bytes()).ok();
+
+    // 2) 逐页抓 HTML 骨架 + data.js 文案（限制页数，避免把导出站点整个爬下来）
+    let max_pages = pages.len().min(60);
+    let mut per_page_summaries: Vec<String> = Vec::new();
+    let mut total_bytes: usize = 0;
+    for (idx, page) in pages.iter().take(max_pages).enumerate() {
+        if total_bytes > MAX_DIR_TOTAL_BYTES {
+            break;
+        }
+        let enc = urlencoding(page);
+        let page_dir = ax_root.join(format!("{:02}", idx + 1));
+        let _ = fs::create_dir_all(&page_dir);
+
+        let mut detail = format!("### {}（第 {} 页）\n", page, idx + 1);
+        // 页面骨架 HTML
+        let page_url = format!("{}/{}", base, enc);
+        if let Ok(r) = client.get(&page_url).header("Referer", url).send() {
+            if r.status().is_success() {
+                if let Ok(b) = r.bytes() {
+                    total_bytes += b.len();
+                    fs::write(page_dir.join("page.html"), &b).ok();
+                    let html = String::from_utf8_lossy(&b);
+                    // 图片引用相对路径列出来，Claude 可据此还原视觉分区
+                    let imgs: Vec<&str> = html
+                        .match_indices("src=\"")
+                        .filter_map(|(i, _)| {
+                            let rest = &html[i + 5..];
+                            rest.find('"').map(|e| &rest[..e])
+                        })
+                        .filter(|s| s.ends_with(".png") || s.ends_with(".jpg") || s.ends_with(".gif"))
+                        .take(12)
+                        .collect();
+                    if !imgs.is_empty() {
+                        detail.push_str(&format!("图片资源：{}\n", imgs.join("、")));
+                    }
+                }
+            }
+        }
+        // 页面文案 data.js
+        let data_url = format!("{}/files/{}/data.js", base, enc);
+        if let Ok(r) = client.get(&data_url).header("Referer", url).send() {
+            if r.status().is_success() {
+                if let Ok(b) = r.bytes() {
+                    total_bytes += b.len();
+                    fs::write(page_dir.join("data.js"), &b).ok();
+                    let text = String::from_utf8_lossy(&b);
+                    let strings = extract_axure_strings(&text);
+                    if !strings.is_empty() {
+                        detail.push_str(&format!("文案与字段：{}\n", strings.join(" / ")));
+                    }
+                }
+            }
+        }
+        per_page_summaries.push(detail);
+    }
+
+    // 3) 组装摘要（内联进提示词）
+    let mut summary = format!(
+        "来源是一个 Axure / 墨刀在线原型（共 {} 页）。注意：外层网页只是播放器外壳，不是页面内容。\n\
+         已把每一页的 HTML 骨架与 data.js 文案落盘到 `prototype/source/axure/NN/`，摘要如下：\n\n",
+        pages.len()
+    );
+    for s in &per_page_summaries {
+        summary.push_str(s);
+        summary.push('\n');
+    }
+    let inline: String = summary.chars().take(MAX_INLINE_CHARS).collect();
+
+    Ok(PreparedSource {
+        entry: format!("{}/axure/document.js", SOURCE_REL),
+        inline,
+        pages,
+        source_hint: "axure".to_string(),
+    })
+}
+
+/// 极简 URL 路径编码：把非 ASCII 和少数特殊字符转成 %XX（UTF-8 字节）。
+fn urlencoding(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 从 Axure data.js 里提取可读的字符串字面量（中文文案 / 字段名），过滤掉 JS 关键字和单字母变量。
+fn extract_axure_strings(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'"' {
+                    break;
+                }
+                j += 1;
+            }
+            if j <= bytes.len() {
+                if let Ok(s) = std::str::from_utf8(&bytes[start..j]) {
+                    let t = s.trim();
+                    let meaningful = t.chars().count() >= 2
+                        && t.chars().any(|c| c.is_alphanumeric() || (c as u32) > 0x2E80)
+                        && !matches!(
+                            t,
+                            "true" | "false" | "null" | "id" | "type" | "url" | "children" | "text"
+                        );
+                    if meaningful && !out.iter().any(|x| x == t) {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out.into_iter().take(60).collect()
+}
 
 /// 页面清单渲染成提示词里的有序列表
 fn pages_block(pages: &[String]) -> String {
@@ -507,11 +759,24 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
         format!("工作区内的源文件：{}（务必先用 Read 工具读取）", rel)
     };
     let pages = pages_block(&prepared.pages);
+    let axure_note = if prepared.source_hint == "axure" {
+        r##"
+【这是一份 Axure / 墨刀在线原型，务必按下面的方式理解】
+- 来源网页的外层只是 Axure 播放器外壳（leftPanel / mainFrame / interfaceControlFrame 之类），**那不是页面内容，千万别照着它复刻**。
+- 真正的页面已逐页抓取并落盘到 `prototype/source/axure/NN/`：`page.html` 是页面的 div 骨架，`data.js` 里是真实文案 / 字段 / 组件。
+- 上面「源文件内容摘录」里的「文案与字段」就是各页真实文字，优先按它还原；需要更细节时用 Read 打开对应 NN 目录下的 `data.js` 与 `page.html`。
+- 页面清单（微信授权、手机号登录、首页…）就是站点结构，按这个顺序做导航。
+- 图片资源名只在摘要里列出，成品里用 CSS 画的色块 / 图标或可靠在线图占位即可，不要引用 `images/xxx` 这种本地相对路径（预览会空白）。
+"##
+    } else {
+        ""
+    };
     format!(
         r##"用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
 
 来源类型：{}
 来源标注：{}
+{}
 {}
 
 {}
@@ -539,6 +804,7 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
         source.kind(),
         source.label(),
         source_line,
+        axure_note,
         pages,
         hint
     )
@@ -1124,6 +1390,7 @@ mod tests {
             entry: "prototype/source/site/index.html".to_string(),
             inline: String::new(),
             pages: vec!["index.html".to_string(), "budget/index.html".to_string()],
+            source_hint: String::new(),
         };
         let p = build_repair_prompt(&source, &prepared, &["成品里还留着占位符 __ROUTES__".to_string()]);
         assert!(p.contains("__ROUTES__"), "要点明失败原因");
@@ -1142,5 +1409,65 @@ mod tests {
         assert!(!ensure_preview(&dir, "```html<html>other</html>```").unwrap());
         assert!(read_html(&dir).unwrap().contains("fallback"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn axure_url_is_detected() {
+        assert!(is_axure_url("https://axhub.im/pro/352f658f0bfb8682/#g=1"));
+        assert!(is_axure_url("https://abc.axure.com/pro/x"));
+        assert!(!is_axure_url("https://example.com/prototype/index.html"));
+    }
+
+    #[test]
+    fn extract_axure_pages_from_real_document_js() {
+        // 真实墨刀 document.js 的 sitemap 片段（变量缩写 + "页面名.html"）
+        let doc = r#"$axure.loadDocument((function(){var _=function(){};
+var b="sitemap",c="rootNodes",d="pageName",e="微信授权",f="微信授权.html",
+g="手机号登录",h="手机号登录.html",i="首页",j="首页.html",
+k="视频课程",l="视频课程.html",m="课程详情",n="课程详情.html",
+o="images/bg.png", p="resources/start.html";
+return _();})());"#;
+        let pages = extract_axure_pages(doc);
+        assert_eq!(
+            pages,
+            vec!["微信授权", "手机号登录", "首页", "视频课程", "课程详情"],
+            "只取纯页面名，排除带路径的资源与重复项"
+        );
+    }
+
+    #[test]
+    fn axure_prompt_explains_player_shell() {
+        let src = ProtoSource::Url {
+            url: "https://axhub.im/pro/x".to_string(),
+        };
+        let prepared = PreparedSource {
+            entry: "prototype/source/axure/document.js".to_string(),
+            inline: "文案与字段：登录 / 验证码".to_string(),
+            pages: vec!["首页".to_string(), "登录".to_string()],
+            source_hint: "axure".to_string(),
+        };
+        let prompt = build_prompt(&src, &prepared);
+        assert!(
+            prompt.contains("播放器外壳"),
+            "必须提醒 Claude 外壳不是内容"
+        );
+        assert!(
+            prompt.contains("prototype/source/axure"),
+            "必须告诉 Claude 逐页资源在哪"
+        );
+        assert!(prompt.contains("首页"), "页面清单要进提示词");
+
+        // 普通 URL 不应出现 Axure 说明
+        let plain = PreparedSource {
+            source_hint: String::new(),
+            ..prepared
+        };
+        assert!(!build_prompt(&src, &plain).contains("播放器外壳"));
+    }
+
+    #[test]
+    fn url_path_encoding_handles_chinese() {
+        assert_eq!(urlencoding("首页"), "%E9%A6%96%E9%A1%B5");
+        assert_eq!(urlencoding("a-b_c.d~e"), "a-b_c.d~e");
     }
 }
