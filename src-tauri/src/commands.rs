@@ -868,6 +868,22 @@ pub async fn ui_read_analysis(app: tauri::AppHandle, project: String) -> Result<
     .map_err(|e| format!("读取分析结果异常: {}", e))?
 }
 
+/// 读分析阶段产出的页面清单，前端据此让用户勾选只复刻哪几页。
+/// 老项目没有 pages.json 时返回空数组（界面回落到「整份复刻」）。
+#[tauri::command]
+pub async fn ui_pages(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::ui_design::UiPage>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::ui_design::pages(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取页面清单异常: {}", e))?
+}
+
 /// 清空 UI 面板产物（换设计稿 / 重新分析前调用）
 #[tauri::command]
 pub async fn ui_clear(
@@ -998,11 +1014,13 @@ fn ui_analyze_blocking(
 pub async fn ui_replicate(
     app: tauri::AppHandle,
     project: String,
+    pages: Option<Vec<String>>,
     channel: Channel<StreamEvent>,
 ) -> Result<crate::ui_design::UiState, String> {
     let app2 = app.clone();
+    let selected = pages.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        ui_replicate_blocking(&app2, &project, &channel)
+        ui_replicate_blocking(&app2, &project, &selected, &channel)
     })
     .await
     .map_err(|e| format!("一键复刻异常: {}", e))?
@@ -1011,6 +1029,7 @@ pub async fn ui_replicate(
 fn ui_replicate_blocking(
     app: &tauri::AppHandle,
     project: &str,
+    selected: &[String],
     channel: &Channel<StreamEvent>,
 ) -> Result<crate::ui_design::UiState, String> {
     let _busy = crate::busy::BusyGuard::new("ui", "一键复刻设计稿", project);
@@ -1035,13 +1054,29 @@ fn ui_replicate_blocking(
         meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
     );
 
-    logger.log("INFO", "ui", &format!("一键复刻 → {}", dir.display()));
+    logger.log(
+        "INFO",
+        "ui",
+        &format!(
+            "一键复刻 → {}（范围：{}）",
+            dir.display(),
+            if selected.is_empty() {
+                "全部页面".to_string()
+            } else {
+                format!("{} 个页面 · {}", selected.len(), selected.join("、"))
+            }
+        ),
+    );
     let _ = channel.send(StreamEvent::Notice {
-        message: "正在按项目技术栈复刻设计，这一步会修改源码，可能需要一两分钟…".to_string(),
+        message: if selected.is_empty() {
+            "正在按项目技术栈复刻设计（全部页面），这一步会修改源码，可能需要一两分钟…".to_string()
+        } else {
+            format!("正在复刻 {} 个页面：{}", selected.len(), selected.join("、"))
+        },
     });
 
     let spec = crate::spec::discover(&dir);
-    let base = crate::ui_design::build_replicate_prompt();
+    let base = crate::ui_design::build_replicate_prompt(selected);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,

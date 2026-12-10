@@ -3,6 +3,8 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
+import { check as checkUpdaterUpdate } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import appIcon from "./assets/app-icon.png";
 
 const app = document.getElementById("app");
@@ -306,6 +308,48 @@ function renderNotes(md) {
   return out.join("");
 }
 
+/**
+ * 应用内更新：下载、校验签名、替换、重启都交给 updater 插件。
+ *
+ * 任何一步失败都退回「打开下载页」——热更新坏了不能让用户卡在弹窗里出不去。
+ * 老版本（没有 latest.json）也会走到这条回退路径。
+ */
+async function installUpdate(btn, info) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "检查安装包…";
+  try {
+    const update = await checkUpdaterUpdate();
+    if (!update) {
+      toast("这个版本还没有自动更新包，已为你打开下载页", "error");
+      invoke("open_external", { url: info.asset_url || info.url }).catch(() => {});
+      btn.disabled = false;
+      btn.textContent = label;
+      return;
+    }
+    let total = 0;
+    let got = 0;
+    await update.downloadAndInstall((e) => {
+      if (e.event === "Started") {
+        total = e.data?.contentLength || 0;
+        btn.textContent = total ? "下载中 0%" : "下载中…";
+      } else if (e.event === "Progress") {
+        got += e.data?.chunkLength || 0;
+        if (total) btn.textContent = `下载中 ${Math.min(99, Math.round((got / total) * 100))}%`;
+      } else if (e.event === "Finished") {
+        btn.textContent = "正在安装…";
+      }
+    });
+    btn.textContent = "重启生效…";
+    // 替换完必须重启，旧进程还在跑老的二进制
+    await relaunch();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = label;
+    toast(`自动更新失败：${e}`, "error");
+  }
+}
+
 /** 弹更新窗。`manual` 为真时连「已是最新」也显示；自动检查只在新版时弹。 */
 function showUpdateDialog(info, manual = false) {
   if (!info || (!info.has_update && !manual)) return;
@@ -337,12 +381,16 @@ function showUpdateDialog(info, manual = false) {
         <div class="upd-hint">下载后手动覆盖安装即可，项目目录与配置不受影响。</div>
       </div>
       <div class="modal-foot upd-foot">
-        ${info.has_update ? `<button class="link-btn" id="updSkip">忽略此版本</button>` : `<span></span>`}
-        <div class="upd-foot-right">
-          <button class="btn" id="updLater">稍后</button>
-          <button class="btn" id="updPage">发布页</button>
-          ${info.asset_url ? `<button class="btn btn-primary" id="updDl">下载安装包</button>` : ""}
-        </div>
+        ${
+          info.has_update
+            ? `<button class="link-btn" id="updSkip">忽略此版本</button>
+               <div class="upd-foot-right">
+                 <button class="btn" id="updLater">稍后</button>
+                 <button class="btn" id="updPage">发布页</button>
+                 ${info.asset_url ? `<button class="btn btn-primary" id="updDl">立即更新</button>` : ""}
+               </div>`
+            : `<span></span><div class="upd-foot-right"><button class="btn btn-primary" id="updLater">知道了</button></div>`
+        }
       </div>
     </div>`;
   document.body.appendChild(overlay);
@@ -357,11 +405,13 @@ function showUpdateDialog(info, manual = false) {
   overlay.onclick = (e) => {
     if (e.target === overlay) close();
   };
-  overlay.querySelector("#updPage").onclick = () => openUrl(info.url);
+  // 「已是最新」时这几个按钮整块不渲染，逐个判空，别在没更新时抛错
+  const page = overlay.querySelector("#updPage");
+  if (page) page.onclick = () => openUrl(info.url);
   const dl = overlay.querySelector("#updDl");
   if (dl) {
-    // 有直链就直接下安装包；下不了还有发布页兜底，不把用户堵死
-    dl.onclick = () => openUrl(info.asset_url);
+    // 优先走应用内更新；拿不到更新包时 installUpdate 自己会退回下载页
+    dl.onclick = () => installUpdate(dl, info);
   }
   const skip = overlay.querySelector("#updSkip");
   if (skip) {
@@ -1678,6 +1728,8 @@ function newUIState() {
     notices: [],
     collapsed: false,
     analysisText: "",
+    pages: [], // 分析阶段产出的页面/画板清单 [{name,id,note}]
+    selected: null, // 勾选了哪几页；null = 还没挑过（视作全选），[] = 用户全取消了
   };
 }
 const uiByPath = new Map();
@@ -1826,6 +1878,15 @@ async function renderUI(container) {
   // 有分析结果就进工作区，否则进选择面板
   if (U.view === "auto") U.view = U.state?.hasAnalysis ? "work" : "picker";
 
+  // 页面清单只在分析过之后才有；老项目的分析结果没有这份文件，拿到空数组就回落到整份复刻
+  if (U.state?.hasAnalysis && !U.pages.length) {
+    U.pages = await invoke("ui_pages", { project: path }).catch(() => []);
+    if (S.active?.path !== path) return;
+  }
+  if (U.pages.length && U.selected === null) {
+    U.selected = U.pages.map((p) => p.name); // 默认全选
+  }
+
   if (U.view === "picker") renderUIPicker(container);
   else renderUIWork(container);
 }
@@ -1951,6 +2012,33 @@ async function doUIAnalyze(container) {
   }
 }
 
+/**
+ * 复刻范围勾选区。
+ *
+ * 只认分析阶段产出的 pages.json：没有清单（老分析结果 / 平台没给页面信息）时
+ * 整块不渲染——给一个空的勾选框比不给更让人困惑。
+ */
+function uiScopeHtml() {
+  if (!U.pages.length) return "";
+  const sel = new Set(U.selected || []);
+  const chips = U.pages
+    .map(
+      (p) => `<button class="ui-page-chip ${sel.has(p.name) ? "on" : ""}" data-page="${esc(p.name)}"
+        title="${esc(p.note || p.id || p.name)}"><span class="chip-tick">${sel.has(p.name) ? "✓" : ""}</span>${esc(p.name)}</button>`
+    )
+    .join("");
+  return `
+    <div class="ui-scope" id="uiScope">
+      <div class="ui-scope-head">
+        <span class="ui-scope-title">复刻范围</span>
+        <span class="ui-scope-count" id="uiScopeCount">已选 ${sel.size}/${U.pages.length}</span>
+        <button class="link-btn" id="uiScopeAll">全选</button>
+        <button class="link-btn" id="uiScopeNone">清空</button>
+      </div>
+      <div class="ui-scope-list" id="uiScopeList">${chips}</div>
+    </div>`;
+}
+
 async function renderUIWork(container) {
   const st = U.state || {};
   const kindMeta = UI_TYPES.find((t) => t.id === st.kind) || UI_TYPES.find((t) => t.id === U.kind) || UI_TYPES[2];
@@ -1965,11 +2053,12 @@ async function renderUIWork(container) {
         </div>
         <div class="pb-actions">
           <button class="btn-sm" id="uiReanalyze">重新上传</button>
-          <button class="btn btn-primary btn-sm" id="uiReplicate" ${U.replicating ? "disabled" : ""}>
+          <button class="btn btn-primary btn-sm" id="uiReplicate" ${U.replicating || (U.pages.length && !(U.selected || []).length) ? "disabled" : ""}>
             ${U.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
           </button>
         </div>
       </div>
+      ${uiScopeHtml()}
       <div class="ui-work-body">
         <div class="ui-pane ui-left-pane">
           <div class="ui-pane-head">设计稿分析</div>
@@ -2002,6 +2091,42 @@ async function renderUIWork(container) {
   };
   document.getElementById("uiReplicate").onclick = () => doUIReplicate(container);
 
+  // 复刻范围：只改 class 与计数，不整块重绘——重绘会丢左右两栏的滚动位置
+  const scopeList = document.getElementById("uiScopeList");
+  if (scopeList) {
+    const refreshScope = () => {
+      const chosen = new Set(cur.selected || []);
+      scopeList.querySelectorAll(".ui-page-chip").forEach((c) => {
+        const on = chosen.has(c.dataset.page);
+        c.classList.toggle("on", on);
+        const tick = c.querySelector(".chip-tick");
+        if (tick) tick.textContent = on ? "✓" : "";
+      });
+      const cnt = document.getElementById("uiScopeCount");
+      if (cnt) cnt.textContent = `已选 ${chosen.size}/${cur.pages.length}`;
+      const btn = document.getElementById("uiReplicate");
+      if (btn && !cur.replicating) btn.disabled = chosen.size === 0;
+    };
+    scopeList.onclick = (e) => {
+      const chip = e.target.closest(".ui-page-chip");
+      if (!chip) return;
+      const set = new Set(cur.selected || []);
+      const name = chip.dataset.page;
+      if (set.has(name)) set.delete(name);
+      else set.add(name);
+      cur.selected = [...set];
+      refreshScope();
+    };
+    document.getElementById("uiScopeAll").onclick = () => {
+      cur.selected = cur.pages.map((p) => p.name);
+      refreshScope();
+    };
+    document.getElementById("uiScopeNone").onclick = () => {
+      cur.selected = [];
+      refreshScope();
+    };
+  }
+
   if (!cur.analysisText) {
     invoke("ui_read_analysis", { project: path })
       .then((text) => {
@@ -2022,13 +2147,22 @@ async function doUIReplicate(container) {
   const path = S.active.path;
   const projectLabel = projectName(path);
   const u = U;
+  // 勾选范围只在有页面清单时存在；没清单 = 整份复刻，传空数组
+  const all = u.pages.map((p) => p.name);
+  const chosen = u.selected === null ? all : u.selected;
+  if (all.length && !chosen.length) {
+    toast("至少勾选一个页面", "error");
+    return;
+  }
+  // 全选时按「整份」传，让提示词走全量分支（避免把 8 个页面名逐个列一遍）
+  const scope = chosen.length === all.length ? [] : chosen;
   u.replicating = true;
   resetUIProgress(u);
   if (u === U) renderUIWork(container);
   syncTabBusy();
   const channel = uProgressChannel(u, path);
   try {
-    const state = await invoke("ui_replicate", { project: path, channel });
+    const state = await invoke("ui_replicate", { project: path, pages: scope, channel });
     u.state = state;
     u.replicating = false;
     syncTabBusy();

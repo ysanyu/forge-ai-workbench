@@ -98,6 +98,10 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 应用内更新包的签名私钥。没有它 createUpdaterArtifacts 会直接构建失败，
+          # 所以这两个 Secret 是发版的前置条件（生成方式见 README「自动更新」一节）。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "Forge v__VERSION__"
@@ -107,6 +111,9 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
-          uploadUpdaterJson: false
+          # 生成 latest.json（应用内 udpater 读它）与各平台的 .sig
+          uploadUpdaterJson: true
+          # Windows 应用内更新走 NSIS：msi 安装要管理员权限，updater 里会失败
+          updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: true
           retryAttempts: 2

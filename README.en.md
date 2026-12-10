@@ -28,15 +28,17 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.0.4** ([旧版 v1.0.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.3)):
+Direct download for the current release **v1.0.5** ([旧版 v1.0.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.0.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.0.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.0.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.0.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.0.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.0.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.0.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.0.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64_en-US.msi) |
 
+> New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
+> can be limited to selected pages/artboards.
 > New in v1.0.4: checks GitHub Releases on launch and offers the download (a version can be
 > skipped); the prototype preview has an inline prompt to edit the prototype, with changes
 > confined to the `prototype` folder; UI replication output is a typewriter view with syntax
@@ -103,21 +105,57 @@ npm run ver 1.2.0           # explicit version
 npm run ver:check           # verify only; exits 1 on drift (for CI / pre-release)
 ```
 
-Release flow: `npm run ver <target>` → fill in CHANGELOG → commit → `git tag v<version>` →
-push → `npx tauri build` → attach the installer to a GitHub Release.
+The script also inserts an empty CHANGELOG section — fill in the "added / fixed" items,
+the Release body is built from it. See "Updates" below for the release flow.
 
-## Update checking
+## Updates
 
-Forge does not replace its own binary. Self-updating needs signing keys plus an in-app
-downloader, which is over-engineering for a project without a distribution certificate.
-What "About" does instead is **check, tell, and link**:
+Two paths, the first one preferred:
 
-- shows the real current version (from bundle metadata, not a hard-coded string)
-- "Check for updates" reads the latest GitHub Release and compares versions
-  **component by component** (string comparison would rank `1.10.0` below `1.9.0`)
-- when there is a newer build it offers a direct download link (picked for your platform)
-  and the release notes; otherwise it says plainly that you are up to date
-- offline, no releases yet, or GitHub rate-limiting all produce a human-readable message
+1. **In-app update**: on launch Forge checks GitHub Releases quietly. When a newer build
+   exists it shows current → latest, the publish date and the release notes. "Update now"
+   downloads the package, verifies the signature, replaces the app and restarts — the button
+   shows download progress. If anything fails (or no update package is published) it falls
+   back to opening the download page, so you are never stuck in the dialog. "Skip this
+   version" mutes that version.
+2. **Manual download**: grab the installer for your platform from
+   [Releases](https://github.com/ysanyu/forge-ai-workbench/releases/latest).
+
+All three entry points share one implementation: the launch-time check, the button in the
+settings footer, and the menu item "Forge → Check for Updates…".
+
+### Update signing key (prerequisite for releasing)
+
+Update packages must be signed. Lose the private key and you can never publish an update
+again — users would have to reinstall manually. So it lives only in GitHub Secrets, never
+in the repo.
+
+One-time setup:
+
+```bash
+npx tauri signer generate -w ~/.tauri/forge-updater.key   # generate the keypair
+cat ~/.tauri/forge-updater.key.pub                        # public key → tauri.conf.json plugins.updater.pubkey
+```
+
+Then paste the **entire** private key file into `Settings → Secrets and variables → Actions`:
+
+| Secret | Value |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | full private key, including the BEGIN / END lines |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | password chosen at generation; leave empty if none |
+
+Local builds need the key too, otherwise `createUpdaterArtifacts` fails at the signing step:
+
+```bash
+TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
+```
+
+Release flow: `npm run ver <target>` → fill in CHANGELOG → `node scripts/readme_release.mjs <target>`
+→ commit → `git tag v<version> && git push origin v<version>`. CI builds dmg / msi / exe /
+`.app.tar.gz` / `.sig` / `latest.json` and attaches them to the Release; `latest.json` is what
+the in-app updater reads.
+
+> Only builds from **1.0.5** onward ship the updater; 1.0.4 and earlier need one manual install.
 
 ## What it does
 

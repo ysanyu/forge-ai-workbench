@@ -15,6 +15,8 @@ const UI_REL: &str = ".forge/ui";
 const ANALYSIS_REL: &str = ".forge/ui/analysis.md";
 const REPLICA_REL: &str = ".forge/ui/replica.md";
 const META_REL: &str = ".forge/ui/meta.json";
+/// 分析阶段顺带产出的页面清单，前端据此让用户勾选复刻范围
+const PAGES_REL: &str = ".forge/ui/pages.json";
 
 /// 用户选的 UI 平台。前端传 camelCase：lanhu | codesign | figma。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,10 +300,15 @@ pub fn build_analyze_prompt(kind: UiKind, link: &str) -> String {
    - 设计令牌（主色/中性色/字号/字重/圆角/阴影，尽量给出具体数值）
    - 切图与图标资源（若有，列出名称与用途）
    - 一键复刻要点：按本项目的现有技术栈，给出要新建/修改的文件清单与实现顺序
-3. 分析要基于 MCP 返回的真实数据，不要臆造不存在的页面或数值；拿不到的信息标注"设计稿未提供"。
-4. 写完 `ANALYSIS.md` 后，用一两句话向用户说明你看到了哪些页面、准备怎么复刻。
+3. 再写一份 `.forge/ui/pages.json`（覆盖旧文件），只有一个 JSON 数组，列出上一步的所有页面/画板：
+   [{{"name": "首页", "id": "平台侧画板标识", "note": "375x812，含顶部导航"}}]
+   - `name` 必须和分析文档里的页面名一致（前端用它勾选复刻范围）
+   - `id` 填平台给的画板/section/node 标识，拿不到就留空字符串
+   - 只要页面清单，不要写成对象包数组
+4. 分析要基于 MCP 返回的真实数据，不要臆造不存在的页面或数值；拿不到的信息标注"设计稿未提供"。
+5. 写完 `ANALYSIS.md` 后，用一两句话向用户说明你看到了哪些页面、准备怎么复刻。
 
-注意：不要修改项目里除 `ANALYSIS.md` 之外的任何文件，这一轮只做分析。"##,
+注意：不要修改项目里除 `ANALYSIS.md` 与 `.forge/ui/pages.json` 之外的任何文件，这一轮只做分析。"##,
         label = kind.label(),
         link = link.trim(),
         hint = kind.tool_hint(),
@@ -326,9 +333,65 @@ pub fn finish_analysis(dir: &Path, kind: UiKind, link: &str, duration_ms: u64) -
     Ok(state(dir))
 }
 
+/// 设计稿里的一个页面 / 画板。
+///
+/// `id` 是平台侧的标识（蓝湖 section、Figma node），Claude 拿不到就留空——
+/// 复刻时按 name 定位也够用，不强求。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UiPage {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// 读 `pages.json`。任何异常都当"没有清单"处理：
+/// 老项目没有这个文件，Claude 也可能写成对象包数组，界面不能因此报错。
+pub fn pages(dir: &Path) -> Vec<UiPage> {
+    let Ok(raw) = fs::read_to_string(dir.join(PAGES_REL)) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let arr = v
+        .get("pages")
+        .and_then(|x| x.as_array())
+        .or_else(|| v.as_array());
+    arr.map(|a| {
+        a.iter()
+            .filter_map(|x| serde_json::from_value::<UiPage>(x.clone()).ok())
+            .filter(|p| !p.name.trim().is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// 构造「一键复刻」提示词：在已有分析基础上，按项目实际技术栈把设计落到代码里。
-pub fn build_replicate_prompt() -> String {
-    r##"上一步已经用 MCP 读取设计稿并写出了分析文档。现在请你把这份设计**真正复刻到当前项目里**。
+///
+/// `selected` 是用户在界面上勾选的页面名。空 = 全部复刻（老版本分析结果没有
+/// pages.json，也只能走这条路）。
+pub fn build_replicate_prompt(selected: &[String]) -> String {
+    let scope = if selected.is_empty() {
+        "复刻范围：analysis.md 里列出的全部页面/画板。".to_string()
+    } else {
+        let list = selected
+            .iter()
+            .map(|s| format!("- {}", s.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "复刻范围：**只做下面这些页面/画板**。没列到的页面一律不要动，\
+             已有代码也不要顺手重构：\n{}",
+            list
+        )
+    };
+    format!(
+        r##"上一步已经用 MCP 读取设计稿并写出了分析文档。现在请你把这份设计**真正复刻到当前项目里**。
+
+{scope}
 
 必读：
 1. 先用 Read 工具打开 `.forge/ui/analysis.md`，它是设计的结构化还原依据。
@@ -346,7 +409,7 @@ pub fn build_replicate_prompt() -> String {
 完成后：
 1. 把复刻结果写入 `REPLICA.md`（项目根目录）：列出改动的文件、实现的页面/模块、如何启动预览、哪些地方是补全的。
 2. 用一两句话向用户复述做了什么。"##
-        .to_string()
+    )
 }
 
 /// 把项目技术栈信息附到复刻提示词后面，避免提示词模板过长且便于单测。
@@ -450,10 +513,54 @@ mod tests {
             assert!(p.contains("ANALYSIS.md"));
             assert!(p.contains("https://x.test/d"));
         }
-        let rp = with_project_meta(build_replicate_prompt(), "kind: pc, frontend: Vue3");
+        let rp = with_project_meta(build_replicate_prompt(&[]), "kind: pc, frontend: Vue3");
         assert!(rp.contains("analysis.md"));
         assert!(rp.contains("REPLICA.md"));
         assert!(rp.contains("Vue3"));
+    }
+
+    #[test]
+    fn replicate_prompt_limits_scope_to_selected_pages() {
+        // 不选 = 全量，提示词里不能出现「只做」
+        let all = build_replicate_prompt(&[]);
+        assert!(all.contains("全部页面"));
+        assert!(!all.contains("只做下面这些页面"));
+
+        let some = build_replicate_prompt(&["首页".into(), " 详情页 ".into()]);
+        assert!(some.contains("只做下面这些页面"));
+        assert!(some.contains("- 首页"));
+        assert!(some.contains("- 详情页")); // 前后空格要去掉
+        assert!(!some.contains("全部页面"));
+    }
+
+    #[test]
+    fn pages_reads_array_and_wrapped_object() {
+        let dir = std::env::temp_dir().join(format!("forge-ui-pages-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".forge/ui")).unwrap();
+
+        // 老项目：文件不存在，返回空而不是报错
+        assert!(pages(&dir).is_empty());
+
+        fs::write(
+            dir.join(PAGES_REL),
+            r#"[{"name":"首页","id":"sec-1","note":"375x812"},{"name":"  "},{"name":"详情页"}]"#,
+        )
+        .unwrap();
+        let list = pages(&dir);
+        assert_eq!(list.len(), 2, "空名字要过滤掉");
+        assert_eq!(list[0].name, "首页");
+        assert_eq!(list[0].id, "sec-1");
+        assert_eq!(list[1].name, "详情页");
+
+        // Claude 写成 {"pages": [...]} 也要认
+        fs::write(dir.join(PAGES_REL), r#"{"pages":[{"name":"设置"}]}"#).unwrap();
+        assert_eq!(pages(&dir)[0].name, "设置");
+
+        // 坏 JSON 不能让界面崩
+        fs::write(dir.join(PAGES_REL), "{ broken").unwrap();
+        assert!(pages(&dir).is_empty());
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

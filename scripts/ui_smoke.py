@@ -104,8 +104,14 @@ STUB = r"""
           link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
           analysisPath: "", replicaPath: "", durationMs: 32000,
         };
-      case "ui_read_analysis":
-        return "页面结构：顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n组件：按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n配色：主色 #3a5bd9，错误色 #d93a3a，背景 #f4f6fa。\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
+      case "ui_pages":
+        return [
+          { name: "首页", id: "sec-home", note: "375x812，顶部通栏 + 任务列表" },
+          { name: "分类", id: "sec-cate", note: "375x812，二级导航 + 商品栅格" },
+          { name: "详情页", id: "sec-detail", note: "375x812，图文详情 + 底部操作栏" },
+          { name: "我的", id: "sec-mine", note: "375x812，资料卡 + 设置项" },
+        ];
+      case "ui_read_analysis": return "页面结构：顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n组件：按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n配色：主色 #3a5bd9，错误色 #d93a3a，背景 #f4f6fa。\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
       case "ui_replicate": {
         // 模拟流式写入：往 channel 推 tool 事件，前端据此渲染码字机
         const raw = args.channel;
@@ -285,6 +291,16 @@ def main():
         page.click('.tab[data-tab="ui"]')
         page.wait_for_timeout(700)
         shot(page, "06-UI页-分析")
+
+        # 勾选区：清空后复刻按钮必须置灰（不能让人点了个空范围）
+        page.click("#uiScopeNone")
+        page.wait_for_timeout(250)
+        disabled = page.eval_on_selector("#uiReplicate", "el => el.disabled")
+        print(f"  · 清空范围后复刻按钮 disabled={disabled}")
+        shot(page, "09-UI页-清空范围")
+        page.click("#uiScopeAll")
+        page.wait_for_timeout(250)
+
         page.click("#uiReplicate")
         page.wait_for_timeout(1800)
         shot(page, "07-UI页-码字机写入中")

@@ -20,15 +20,16 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.0.4** 的直接下载（[旧版 v1.0.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.3)）：
+当前版本 **v1.0.5** 的直接下载（[旧版 v1.0.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.0.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.0.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64.dmg) |
-| Windows（安装向导） | [Forge_1.0.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.0.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.0.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.0.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64.dmg) |
+| Windows（安装向导） | [Forge_1.0.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.0.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64_en-US.msi) |
 
+> v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
 > v1.0.3 修复：Axure / 墨刀在线原型链接不再把播放器外壳当成页面内容，按真实页面清单与文案复刻。
 > v1.0.2 修复：新建 / 导入项目时未绑定 TAPD，缺陷列表不再错误指向上次绑过的项目。
@@ -85,18 +86,47 @@ npm run ver 1.2.0           # 指定版本
 npm run ver:check           # 只校验，不一致退出码 1（发版前 / CI 用）
 ```
 
-发版流程：`npm run ver <目标版本>` → 补 CHANGELOG → 提交 → `git tag v<版本>` → 推送 →
-`npx tauri build` → 在 GitHub Release 里挂上安装包。应用内的「关于 → 检查更新」会读该 Release。
+脚本还会顺手在 CHANGELOG 里插一个空小节，记得补上「新增 / 修复」条目——Release 说明就是从这里取的。
+发版流程见下面「版本更新」。
 
 ## 版本更新
 
-设置无法自动替换二进制（那需要签名密钥与应用内自更新下载器，对一个没有分发证书的项目是过度设计），
-所以「关于」里做的是**检查 + 告知 + 给下载地址**：
+两套并存，优先走前者：
 
-- 显示当前版本（读应用包元信息，不是写死的值）
-- 「检查更新」拉 GitHub Releases 的 latest，按语义化版本逐段比较（不是字符串比大小）
-- 有新版时给出下载直链（按当前平台挑安装包）与发布说明链接；没有就明确说「已是最新」
-- 断网 / 还没发过版 / 被 GitHub 限流都会显示人话提示，不弹系统错误
+1. **应用内更新（热更新）**：启动时静默检查 GitHub Releases，有新版弹窗列出「当前 → 最新」、发布日期与更新说明。点「立即更新」由 updater 插件下载安装包、校验签名、替换并重启，按钮上直接显示下载百分比；下载失败或拿不到更新包时退回「打开下载页」，不会把人卡在弹窗里。点「忽略此版本」后同一版本不再自动提示。
+2. **手动下载**：到 [Releases](https://github.com/ysanyu/forge-ai-workbench/releases/latest) 按平台挑安装包覆盖安装。
+
+检查更新的三个入口共用同一套逻辑：启动自动检查、设置页脚的「检查更新」、菜单栏「Forge → 检查更新…」。
+
+### 升级签名密钥（发版前置条件）
+
+更新包必须签名才能被应用接受。私钥一旦丢失就再也发不出更新、只能让用户重装，所以它只放 GitHub Secrets，绝不进仓库。
+
+首次配置（只做一次）：
+
+```bash
+npx tauri signer generate -w ~/.tauri/forge-updater.key   # 生成密钥对
+cat ~/.tauri/forge-updater.key.pub                        # 公钥：写进 tauri.conf.json 的 plugins.updater.pubkey
+```
+
+然后把私钥文件**全文**贴进仓库 `Settings → Secrets and variables → Actions`：
+
+| Secret | 值 |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | 私钥文件全文（含 BEGIN / END 两行） |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成时设置的密码；没设密码就留空 |
+
+本地打包也必须带私钥，否则 `createUpdaterArtifacts` 会在签名这一步失败：
+
+```bash
+TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
+```
+
+发版流程：`npm run ver <目标版本>` → 补 CHANGELOG → `node scripts/readme_release.mjs <目标版本>` → 提交 →
+`git tag v<版本> && git push origin v<版本>`。CI 会产出 dmg / msi / exe / `.app.tar.gz` / `.sig` / `latest.json` 并挂到 Release，
+其中 `latest.json` 就是应用内更新的数据源。
+
+> 只有装了 **1.0.5 及以后**版本的用户才有内置 updater；1.0.4 及更早只能手动装一次。
 
 ## 使用流程
 

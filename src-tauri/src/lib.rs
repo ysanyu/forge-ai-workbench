@@ -35,6 +35,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // 应用内更新：下载 → 校验签名 → 替换 → 重启，全部由插件完成
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .manage(Logger::new())
         // 菜单项一律走这里：自己能做到就地做掉，剩下的转给前端
@@ -89,6 +92,7 @@ pub fn run() {
             commands::remove_project,
             commands::ui_state,
             commands::ui_read_analysis,
+            commands::ui_pages,
             commands::ui_clear,
             commands::ui_save_credentials,
             commands::ui_analyze,

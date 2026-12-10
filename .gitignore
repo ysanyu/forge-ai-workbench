@@ -30,3 +30,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# 升级签名私钥绝不进仓库
+**/forge-updater.key
+**/forge-updater.key.pub*
