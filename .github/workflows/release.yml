@@ -34,6 +34,9 @@ jobs:
             platform: windows-latest
             args: ""
     runs-on: ${{ matrix.platform }}
+    env:
+      # tag 在两处都要用（取说明、上传产物），提到 job 级免得改一处漏一处
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
     steps:
       - name: 检出代码
@@ -62,6 +65,12 @@ jobs:
       - name: 校验版本号三处一致
         run: npm run ver:check
 
+      # 应用内「发现新版本」弹窗读的就是 Release body，
+      # 所以说明从 CHANGELOG 取，别让两处各写一份、发完才发现对不上。
+      - name: 从 CHANGELOG 取本版说明
+        id: notes
+        run: node scripts/changelog_note.mjs "${{ env.RELEASE_TAG }}"
+
       # 版本号取自已存在的 Release tag；手动触发时 tag 必须指向已发布的 Release。
       # uploadUpdaterJson=false：本项目没启用 Tauri updater，不需要 latest.json。
       - name: 构建并上传到 Release
@@ -69,8 +78,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          tagName: ${{ env.RELEASE_TAG }}
           releaseName: "Forge v__VERSION__"
+          # 三平台并行构建，releaseBody 谁先跑谁写；内容取自同一份 CHANGELOG，
+          # 写重了也是同一个结果，不需要额外加锁
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
