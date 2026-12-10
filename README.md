@@ -22,9 +22,15 @@
 
 当前版本 **v1.0.0** 的直接下载：
 
-- [macOS（Apple Silicon）：Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg)
+| 平台 | 直接下载 |
+| --- | --- |
+| macOS（Apple Silicon） | [Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.0.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64.dmg) |
+| Windows（安装向导） | [Forge_1.0.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.0.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64_en-US.msi) |
 
-Intel / Windows 安装包暂未提供，可到 [Releases](https://github.com/ysanyu/forge-ai-workbench/releases) 查看后续版本，或按下面的步骤从源码构建。
+所有平台由 [GitHub Actions](.github/workflows/release.yml) 构建：推送 `v*` 标签会自动发版并上传安装包；
+也可以从源码构建，见下面。
 
 安装包**未做代码签名**（个人项目没有 Apple 开发者证书），首次打开会被系统拦一下：
 

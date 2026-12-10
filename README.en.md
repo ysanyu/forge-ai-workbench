@@ -30,10 +30,15 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 
 Direct download for the current release **v1.0.0**:
 
-- [macOS (Apple Silicon): Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg)
+| Platform | Direct download |
+| --- | --- |
+| macOS (Apple Silicon) | [Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.0.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.0.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.0.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_x64_en-US.msi) |
 
-Intel / Windows installers are not available yet — check [Releases](https://github.com/ysanyu/forge-ai-workbench/releases)
-for future builds, or build from source below.
+All installers are built by [GitHub Actions](.github/workflows/release.yml): pushing a `v*` tag
+triggers a release with the bundles uploaded automatically. You can also build from source below.
 
 The builds are **not code-signed** (no Apple Developer certificate for a personal project),
 so the first launch gets blocked once:
