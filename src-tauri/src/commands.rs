@@ -1522,30 +1522,25 @@ fn tapd_token(c: &Config) -> Result<String, String> {
         })
 }
 
-/// 当前生效的 TAPD 工作区：项目级绑定（.forge/project.json）优先，
-/// 没绑定的项目回落到全局配置——老用户的全局绑定继续可用。
+/// 当前生效的 TAPD 工作区：只认项目级绑定（.forge/project.json）。
+///
+/// 绑定必须跟着项目走：没绑定的项目就是没绑定，绝不能回落到全局残留配置。
+/// 否则新建/导入一个没选绑定的项目，会莫名指向上一次绑过的项目（见 v1.0.2 修复）。
+/// 全局 tapd_workspace_* 字段仅作为老配置反序列化兼容保留，不再参与任何绑定判定。
 /// 返回 (workspace_id, workspace_name)。
 fn effective_workspace(c: &Config) -> Option<(String, String)> {
-    if let Some(path) = c.active_project.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Some(meta) = generator::read_meta(std::path::Path::new(path)) {
-            if !meta.tapd_workspace_id.trim().is_empty() {
-                let name = if meta.tapd_workspace_name.trim().is_empty() {
-                    meta.tapd_workspace_id.clone()
-                } else {
-                    meta.tapd_workspace_name
-                };
-                return Some((meta.tapd_workspace_id, name));
-            }
-        }
+    let path = c.active_project.as_deref().filter(|s| !s.trim().is_empty())?;
+    let meta = generator::read_meta(std::path::Path::new(path))?;
+    let id = meta.tapd_workspace_id.trim();
+    if id.is_empty() {
+        return None;
     }
-    let id = c.tapd_workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let name = c
-        .tapd_workspace_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(id);
-    Some((id.to_string(), name.to_string()))
+    let name = if meta.tapd_workspace_name.trim().is_empty() {
+        id.to_string()
+    } else {
+        meta.tapd_workspace_name.trim().to_string()
+    };
+    Some((id.to_string(), name))
 }
 
 fn tapd_workspace(c: &Config) -> Result<String, String> {
@@ -1905,23 +1900,27 @@ mod tests {
     }
 
     #[test]
-    fn workspace_resolution_prefers_project_binding_over_global() {
+    fn unbound_project_never_falls_back_to_global_workspace() {
+        // 回归：v1.0.1 及以前，项目没绑定时会回落到全局残留的 workspace，
+        // 导致新建/导入一个没选绑定的项目，缺陷却指向上一次绑过的项目。
         let root = tmp();
-        let dir = make_project(&root, "绑定项目");
-        // 项目没绑定时用全局
+        let dir = make_project(&root, "未绑定项目");
         let mut c = Config {
             active_project: Some(dir.to_string_lossy().to_string()),
             tapd_workspace_id: Some("111".into()),
-            tapd_workspace_name: Some("全局项目".into()),
+            tapd_workspace_name: Some("上一个项目".into()),
             ..Default::default()
         };
+        // 关键断言：全局有值、项目没绑定，也必须视为未绑定
         assert_eq!(
-            effective_workspace(&c).unwrap(),
-            ("111".into(), "全局项目".into()),
-            "项目没绑定要回落全局"
+            effective_workspace(&c),
+            None,
+            "项目没绑定时绝不能回落全局残留配置"
         );
+        let err = tapd_workspace(&c).unwrap_err();
+        assert!(err.contains("绑定 TAPD 项目"), "{}", err);
 
-        // 写入项目级绑定后以项目为准，全局留着但不生效
+        // 写入项目级绑定后生效，全局始终不参与
         let mut meta = generator::read_meta(&dir).unwrap();
         meta.tapd_workspace_id = "222".into();
         meta.tapd_workspace_name = "项目专属".into();
@@ -1929,7 +1928,7 @@ mod tests {
         assert_eq!(
             effective_workspace(&c).unwrap(),
             ("222".into(), "项目专属".into()),
-            "项目绑定优先于全局"
+            "项目绑定生效"
         );
 
         // 项目绑定了但没存名字：显示名退回用 id
@@ -1937,11 +1936,14 @@ mod tests {
         generator::write_meta(&dir, &meta).unwrap();
         assert_eq!(effective_workspace(&c).unwrap().1, "222");
 
-        // 既没项目绑定也没全局：报错文案指向缺陷页的绑定按钮
+        // 解除绑定（写空）后，即使全局有值也仍是未绑定
+        meta.tapd_workspace_id = String::new();
+        generator::write_meta(&dir, &meta).unwrap();
+        assert_eq!(effective_workspace(&c), None, "解绑后不能重新回落到全局");
+
+        // 没有活跃项目时同样是未绑定
         c.active_project = None;
-        c.tapd_workspace_id = None;
-        let err = tapd_workspace(&c).unwrap_err();
-        assert!(err.contains("绑定 TAPD 项目"), "{}", err);
+        assert_eq!(effective_workspace(&c), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 

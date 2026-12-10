@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.0.2] - 2026-12-10
+
+### 修复
+- 新建 / 导入项目时未绑定 TAPD，缺陷列表不再错误指向上次绑过的项目。根因是项目级没绑定时会回落全局残留配置；现在绑定完全跟着项目走，没绑定就显示「还没绑定 TAPD 项目」。
+
 ## [1.0.1] - 2026-12-10
 
 ### 新增
@@ -54,6 +59,7 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2
 [1.0.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.0

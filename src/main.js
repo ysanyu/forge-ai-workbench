@@ -1763,7 +1763,8 @@ const T = {
   revertWs: null, // { id, name } | null（null 表示进来前项目未绑定）
 };
 
-/** 当前生效的 TAPD 绑定：项目级（.forge/project.json）优先，没绑定回落全局。
+/** 当前生效的 TAPD 绑定：只认项目级（.forge/project.json）。
+ *  没绑定就是没绑定——绝不回落全局残留，否则新建项目会指向上一个项目（v1.0.2 修复）。
  *  返回 { id, name, from } 或 null。 */
 function wsBinding() {
   if (S.active?.tapdWorkspaceId) {
@@ -1771,13 +1772,6 @@ function wsBinding() {
       id: S.active.tapdWorkspaceId,
       name: S.active.tapdWorkspaceName || S.active.tapdWorkspaceId,
       from: "project",
-    };
-  }
-  if (S.boot?.tapdWorkspaceId) {
-    return {
-      id: S.boot.tapdWorkspaceId,
-      name: S.boot.tapdWorkspaceName || S.boot.tapdWorkspaceId,
-      from: "global",
     };
   }
   return null;
