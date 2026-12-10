@@ -20,6 +20,12 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
+当前版本 **v1.0.0** 的直接下载：
+
+- [macOS（Apple Silicon）：Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg)
+
+Intel / Windows 安装包暂未提供，可到 [Releases](https://github.com/ysanyu/forge-ai-workbench/releases) 查看后续版本，或按下面的步骤从源码构建。
+
 安装包**未做代码签名**（个人项目没有 Apple 开发者证书），首次打开会被系统拦一下：
 
 - macOS：右键点图标 →「打开」→ 再点「打开」；或到「系统设置 → 隐私与安全性」里点「仍要打开」

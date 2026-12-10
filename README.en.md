@@ -28,6 +28,13 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
+Direct download for the current release **v1.0.0**:
+
+- [macOS (Apple Silicon): Forge_1.0.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.0/Forge_1.0.0_aarch64.dmg)
+
+Intel / Windows installers are not available yet — check [Releases](https://github.com/ysanyu/forge-ai-workbench/releases)
+for future builds, or build from source below.
+
 The builds are **not code-signed** (no Apple Developer certificate for a personal project),
 so the first launch gets blocked once:
 
