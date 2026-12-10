@@ -93,7 +93,7 @@ jobs:
           fi
 
       # 版本号取自已存在的 Release tag；手动触发时 tag 必须指向已发布的 Release。
-      # uploadUpdaterJson=false：本项目没启用 Tauri updater，不需要 latest.json。
+      # 从 v1.0.5 起启用 Tauri updater，必须产出 latest.json 与各平台 .sig。
       - name: 构建并上传到 Release
         uses: tauri-apps/tauri-action@v1
         env:
