@@ -28,15 +28,19 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.0.3** ([older v1.0.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2)):
+Direct download for the current release **v1.0.4** ([旧版 v1.0.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.3)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.0.3_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.0.3_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.0.3_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.0.3_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.3/Forge_1.0.3_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.0.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.0.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.0.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.0.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.4/Forge_1.0.4_x64_en-US.msi) |
 
+> New in v1.0.4: checks GitHub Releases on launch and offers the download (a version can be
+> skipped); the prototype preview has an inline prompt to edit the prototype, with changes
+> confined to the `prototype` folder; UI replication output is a typewriter view with syntax
+> highlighting and two independently scrolling panes.
 > Fixed in v1.0.3: Axure / Axhub prototype URLs are no longer mistaken for their player shell;
 > real pages and copy are fetched and reconstructed.
 > Fixed in v1.0.2: a newly created / imported project without a TAPD binding no longer shows
