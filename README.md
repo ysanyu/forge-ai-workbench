@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.1.4** 的直接下载（[旧版 v1.1.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3)）：
+当前版本 **v1.1.5** 的直接下载（[旧版 v1.1.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.1.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.1.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64.dmg) |
-| Windows（安装向导） | [Forge_1.1.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.1.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -191,16 +191,17 @@ xattr -cr /Applications/Forge.app
    - 移动端类型的 UI 只会给移动端组件库——桌面组件库（antd / element-plus）在服务端也会被换成该类型的默认 UI，不会生成一个「手机上跑桌面组件」的工程。
    - **原型页面不用手填**：填一句「原型描述」（如「电商后台，需要商品管理、订单处理和数据看板」），点生成时 Forge 先让 Claude 把这句话拆成**页面 + 每页的主要区块**，再按这个架构生成线框原型——每个页面画的就是规划出的区块（筛选栏 / 表格 / 分页……），不再是千篇一律的指标卡。规划结果存档在 `.forge/arch.json`，README 里也会写清「这些页面是按什么结构生成的」。Claude 不可用或超时会自动降级：按描述关键词拆页面，生成永远不失败。
    - **内置项目记忆体系**：每个新建项目都自带 `project-memory-system` 技能（落盘到项目的 `.claude/skills/`，Claude CLI 自动可用）——对话会按它把「当前状态/规则」记进 CLAUDE.md、需求问题记进「问题记录.md」、踩坑沉淀进「坑点记录.md」，跨会话不丢上下文。
+   - **内置 grilling + find-skills 技能**：同样落盘到 `.claude/skills/`，所有对话与一次性任务（原型 / UI / 缺陷修复）默认开启，并预授权 `Skill` 与 `npx skills`。遇到原型创建/修改、UI 复刻、写代码/选型时，Claude 先用 `find-skills` 搜索合适做法，再**替你挑出最合适的一个直接采用**；需求还有关键决策没定时，按 `grilling` 分轮追问并给出推荐答案。
 2. **导入已有项目**：左栏底部「导入已有项目」，选一个目录——Forge **浅层全扫（深度 2，跳过 node_modules / docs / dist 等）**识别架构（PC / 移动端 / 小程序 / uni-app、前端框架、UI 库、后端语言、数据库），代码藏在任意命名子目录（如 `biz-demo/`）也能找到；把**识别依据**列出来给你核对。弹窗里还有「**Claude 深度识别**」按钮：让模型真的去翻目录核实/推翻启发式结论（改判会写进识别依据，导入时随结论落盘）。同时会列出发现的**项目规范**（CLAUDE.md / AGENTS.md / 坑点记录等 + `.claude/skills` 技能数），确认后写入 `.forge/project.json` 并登记进来，原代码一行不动。
-   - **项目记忆体系同样补装**：导入时若项目没有 `project-memory-system` 技能（哪怕只有一个 zip 未解压也不算），会自动把内置版落盘到 `.claude/skills/project-memory-system/`；已有则原样保留、一行不覆盖。规范前导里会点名这个技能，要求按它维护 CLAUDE.md / 问题记录 / 坑点记录。
+   - **项目记忆体系同样补装**：导入时若项目没有 `project-memory-system` 技能（哪怕只有一个 zip 未解压也不算），会自动把内置版落盘到 `.claude/skills/project-memory-system/`；已有则原样保留、一行不覆盖。规范前导里会点名这个技能，要求按它维护 CLAUDE.md / 问题记录 / 坑点记录。`grilling` 与 `find-skills` 也按同样方式补齐（已有的不覆盖），升级后切到的老项目也会自动补上。
    - **规范驱动的对话**：项目里有规范文件时，每次对话（含一键修复）会自动注入规范前导——小规范（单文件 ≤ 1.2 万字、总量 ≤ 2.4 万字）全文随消息注入；大规范（如 19 万字的 CLAUDE.md）列清单并要求动手前先 Read 相关章节；`.claude/skills` 技能库也会提示按需加载。续接会话注入简短提醒压住行为。聊天页顶部有「📑 项目规范」徽标显示加载了什么。
 3. **TAPD 绑定跟着项目走**：新建/导入弹窗里有「绑定 TAPD 项目（选填）」，选了就把绑定写进该项目的 `.forge/project.json`；没绑定的项目在缺陷页会看到「绑定 TAPD 项目」按钮，点开内嵌列表选一个即可（可取消，Esc 同效）。绑定的查找顺序：项目级绑定 > 全局默认（老配置的全局绑定对未绑定项目继续生效）。设置页会标注当前绑定来源（项目绑定 / 全局默认）。
-4. **对话开发**：选中项目 → 在输入框输入指令。Claude 直接在该目录内读写代码。多轮对话通过 `session_id` 自动保持上下文。思考过程与正式回复都按**码字机**逐字输出，流式滚动时**默认跟随到底部**；一轮结束后自动收起思考块并滚到最下面。也可以直接 **⌘V / Ctrl+V 粘贴截图**（缩略图挂在输入框上方），发给 Claude 看图。手动往上翻会立刻停止跟随并浮出「↓ 回到底部」，点它或自己滚回底部就恢复跟随。
-5. **原型导入 / 预览**：切到「原型」Tab，**导入原型文件、整个文件夹或粘贴原型地址**，Claude 解析后生成项目内的预览文件，直接内嵌展示（见下节）。
+4. **对话开发**：选中项目 → 在输入框输入指令。Claude 直接在该目录内读写代码。多轮对话通过 `session_id` 自动保持上下文，**对话历史按项目永久保存在 `.forge/chat/history.jsonl`**，切项目 / 重启应用都会恢复；历史里默认收起思考过程，点开可看。思考过程与正式回复都按**码字机**逐字输出，流式滚动时**默认跟随到底部**；一轮结束后自动收起思考块并滚到最下面。每条消息带 `MM-DD HH:MM` 时间，右侧「提问记录」按 `YYYY-MM-DD` 分组（默认全部展开，点日期可单独收起）。**发送按钮在对话进行中变成「■ 停止」**，点一下只结束当前项目这一轮对话的 `claude` 子进程，不影响同项目其他任务与其他项目。也可以直接 **⌘V / Ctrl+V 粘贴截图**（缩略图挂在输入框上方），发给 Claude 看图。手动往上翻会立刻停止跟随并浮出「↓ 回到底部」，点它或自己滚回底部就恢复跟随。切项目时正在跑的那一轮仍写回**发起时的项目**，不会串到新项目；「提问记录」右上角的「清空」只删当前项目的对话历史并重置 Claude 会话。
+5. **原型导入 / 预览**：切到「原型」Tab，**导入原型文件、整个文件夹或粘贴原型地址**，Claude 解析后生成项目内的预览文件，直接内嵌展示（见下节）。解析 / 改原型进行中，进度面板右上角有「■ 停止」，可随时中断。
    - 顶部「🌐 浏览器打开」用浏览器打开 `prototype/index.html`
    - 「重新上传原型」清空旧产物，重新导入
-6. **UI 设计稿 → 代码**：切到「UI 设计」Tab，选平台（蓝湖 / CoDesign / Figma）→ 粘贴设计稿地址 → Claude 通过对应 MCP 读取设计并产出还原分析 → 点「⚡ 一键复刻」把设计写进当前项目源码（见下节）。
-7. **日志**：切到「日志」Tab 查看所有操作记录（生成/对话/切换项目/画布保存/导出原型），支持刷新与清空，同时落盘到应用日志目录。
+6. **UI 设计稿 → 代码**：切到「UI 设计」Tab，选平台（蓝湖 / CoDesign / Figma）→ 粘贴设计稿地址 → Claude 通过对应 MCP 读取设计并产出还原分析 → 点「⚡ 一键复刻」把设计写进当前项目源码（见下节）。分析与复刻进行中，进度面板右上角同样有「■ 停止」。
+7. **日志**：切到「日志」Tab 查看当前项目的操作记录（生成/对话/切换项目/画布保存/导出原型/MCP 调用），**最新在前**。日志跟着项目走：同时落盘到应用日志目录与当前项目 `.forge/logs/forge-YYYY-MM-DD.log`，永久保留、不自动清理；切项目不会看到别的项目的日志，点「清空」只删当前项目 `.forge/logs/` 下的日志文件。
 
 ## 菜单栏、项目列表与主题
 
@@ -400,13 +401,14 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 - 数据库：`backend != none` 时 `database` 留空即默认 MySQL。脚手架按库名生成驱动与连接串（MySQL / PostgreSQL），其它库直接报错而不是生成一个连不上的工程。
 - 导入识别（`import.rs`）：先看结构特征（`pages.json + manifest.json` → uni-app；`project.config.json + app.json + wxml` → 微信原生），再看 `package.json` 依赖（`@tarojs/*` → Taro；`vue` / `react` 定框架；`vant` / `@nutui/*` / `antd-mobile` → UI 与移动端信号；`user-scalable=no` 视口也算移动端信号），最后看后端构建文件（pom / requirements / express）与依赖里的数据库线索。每个结论都带一条 `evidence` 给用户核对，识别不准可以手动改类型；用户改过之后，桌面 UI 会被换成该类型的默认 UI。
 - 导入不覆盖：已有 `.forge/project.json` 的字段保留（用户确认过的 name 不会被目录名覆盖），只补空值，`session_id` 这类运行时状态原样留着；`.gitignore` 缺 `.forge/` 时自动补上。
-- 对话内核：`claude -p <prompt> --output-format stream-json --verbose --permission-mode acceptEdits --resume <session_id>`，通过 Tauri Channel 把流式事件（text / tool / result）推到前端。
+- 对话内核：`claude -p <prompt> --output-format stream-json --verbose --permission-mode acceptEdits --allowedTools Skill 'Bash(npx skills:*)' --resume <session_id>`，通过 Tauri Channel 把流式事件（text / tool / result）推到前端。`-p` 非交互模式没人能点「允许」，所以 `Skill` 与 `npx skills` 必须预授权，内置技能才真正调得起来。
 - 会话保持：生成项目时 `session_id` 留空；首次对话让 Claude 创建会话并从流中读取真实 `session_id` 回写 `project.json`，下一轮用 `--resume` 续接。
 - 会话自愈：若 `project.json` 里的 `session_id` 在 Claude 侧已不存在（会话被清理 / 换机器 / 旧版预置的假 ID），`--resume` 会失败；此时自动识别该错误（含 stdout 的 `startup_failure_reason=resume_target_not_found` 与 stderr 文本）、向前端推送提示，并用新会话重试一次，无需手动干预。
 - 防卡死：claude 进程的 stdout / stderr 同时被消费——stderr 由独立线程实时读取，避免"先读完 stdout 才读 stderr"导致的管道缓冲区死锁（claude 往 stderr 写超过 ~64KB 时会阻塞）；同时把 stdin 置空，防止 `-p` 模式等待 stdin EOF 挂起。
 - 思考过程：claude 的 `thinking` 内容块单独抽成 `Thinking` 事件推给前端，渲染为正文上方可折叠的「思考过程」块（默认收起，点击展开），不混入正文文本。
 - 对话区布局：`#viewContainer` 撑满剩余高度 → 消息区 `flex:1 + overflow-y:auto` 内部滚动，输入框固定贴底；消息区不可用 `scroll-behavior:smooth`（流式输出时连续设置 scrollTop 会互相打断、追不上底部）。
-- 提问记录：右侧栏列出本次会话的全部提问（单行省略），点击滚动定位到对应消息并高亮。
+- 提问记录：右侧栏按 `YYYY-MM-DD` 分组列出本次会话的全部提问，左边是问题（单行省略）、右边是时间；默认全部展开，点日期标题可单独收起。点击某条滚动定位到对应消息并高亮。
+- 停止任务：`stop_task(project, kind)` 只按 `kind|project` 找到对应的 `claude` 子进程并结束（Unix 走 `kill -TERM`，Windows 走 `taskkill /F`），同项目其他类任务、其他项目都不受影响；用户主动停止与真实报错分开记，界面提示「已停止」而不是抛一段 stderr。
 - 原型画布：`canvas.json` v4 采用「绝对坐标 + 可选 Flex 布局 + 元素状态 + 页面覆盖层」schema，由 `canvas.rs` 统一定义、生成默认线框、迁移旧数据并导出 HTML。编辑器与导出共用同一套样式规则，保证所见即所得。
 - Flex 布局：布局**不换算成坐标**，而是直接输出 `display:flex` 让浏览器算——所以画布所见、导出所得、将来生成的代码三者同构。容器节点带 `layout`（mode/gap/四向 padding/justify/align/wrap），子节点带 `grow`（主轴填充）与 `alignSelf`（交叉轴覆盖）。`node_style` 现在需要父节点上下文：父级 `mode=none` 才输出 `left/top`，否则输出 flex 尺寸规则。**有效交叉轴对齐 = 自身 alignSelf 覆盖父级 align**，拉伸时不输出交叉轴尺寸（否则会盖掉 `align-items:stretch`）。
 - Flex 下的几何：子元素坐标不再是真值，所以编辑器在每次渲染后实测一遍所有节点的盒模型（`measureGeom`，`getBoundingClientRect ÷ zoom`），选择框/参考线/框选/吸附全部改用实测值；拖拽中只改样式不重渲染时，对应节点的缓存失效并回退到坐标累加。拖动 Flex 子元素改为按指针越过兄弟中线做**顺序调整**（数组顺序 = flex 顺序 = 层序）。
@@ -420,17 +422,17 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 - 原型命令：`prototype_state`（是否已导入 / 来源 / 更新时间 / 复刻时间）、`read_prototype_html`（读成品 HTML 供 iframe）、`clear_prototype`（重新上传前清空）、`import_prototype`（落来源 → 调 Claude 用 `run_chat_collect` 解析并流式推事件 → 写 `index.html` 与 meta，Claude 没写文件就从回复里抠 HTML 兜底）、`prototype_replicate`（按项目 UI 规范把原型落成源码，注入规范 + 技术栈，产物归档 `.forge/prototype/replica.md`）。`prototype.rs` 统一定义产物路径与状态，均为 `async` + `spawn_blocking`。
 - 文件夹导入：`ProtoSource::Dir` 递归扫描目录（深度 ≤4、最多 80 个文件、总计 ≤30MB），跳过 `node_modules` / `dist` / `.git` 等垃圾目录与锁文件，保留子目录结构复制到 `prototype/source/<目录名>/`，文本内联进提示词、图片等静态资源复制供 Claude Read。主入口不再「谁叫 index.html 就用谁」（那样子目录的 `report/index.html` 会盖掉根 `index.html`），而是 `pick_main_entry` 打分：根目录 `index.html` > 最浅一层的 `index.html` > 最浅的任意 html > 清单里的第一个，同分时取路径短、字符集更常规的。
 - 原型解析的验收闭环（这条是「解析出来一片空白」的根因修复）：提示词里就把页面清单逐条列出来并要求**分批写入、每批写完立刻落盘**，同时禁掉 `__ROUTES__` / `TODO:` / `待补充` 这类占位符；产出后 `verify_preview` 三重验收——① 不许命中 9 类占位符标记，② 可见正文长度要够（`visible_text_len` 剥掉标签、`<script>`、`<style>`、注释后统计），③ 必须以 `</html>` 收尾（防截断）。不通过就带着「哪些页缺了、命中哪个标记」去自动补写，最多 `PROTO_REPAIR_ROUNDS = 2` 轮；仍不通过直接报错，**不再把空白页当成功交给前端**。`ensure_preview` 只做「Claude 没写文件」的兜底，失败也只记 notice 不掩盖。
-- 忙状态与退出拦截（`busy.rs`）：`BusyTracker` 维护一张在跑任务的登记表（id / kind / label / project / 起始秒数），长任务用 `BusyGuard` 的 RAII 自动摘除，claude 子进程 pid 也顺手登记（`add_pid` / `remove_pid`），退出时按 pid 逐个 `kill -TERM`（Windows `taskkill /F`）。前端 `busy_state` 轮询这份快照画页签转圈与退出清单；页签忙碌**由业务状态推导**（`tabBusyState()`），不跟着用户当前停在哪一页签跑，所以切到别的页签那个页签照样转。关窗走 `WindowEvent::CloseRequested` → `prevent_close()` + emit `forge://quit-request`，Dock 退出走 `RunEvent::ExitRequested { code: None }` → `prevent_exit()` + 同一个事件；`should_block_exit()` 保证 10 秒内最多拦 3 次，避免拦截逻辑把窗口变成关不掉的僵尸。
+- 忙状态与退出拦截（`busy.rs`）：`BusyTracker` 维护一张在跑任务的登记表（id / kind / label / project / 起始秒数），长任务用 `BusyGuard` 的 RAII 自动摘除，claude 子进程 pid 也顺手登记（`add_pid` / `remove_pid`），并按 `kind|project` 登记到任务表供「停止」精确命中；退出时按 pid 逐个 `kill -TERM`（Windows `taskkill /F`）。前端 `busy_state` 轮询这份快照画页签转圈与退出清单；页签忙碌**由业务状态推导**（`tabBusyState()`），不跟着用户当前停在哪一页签跑，所以切到别的页签那个页签照样转。关窗走 `WindowEvent::CloseRequested` → `prevent_close()` + emit `forge://quit-request`，Dock 退出走 `RunEvent::ExitRequested { code: None }` → `prevent_exit()` + 同一个事件；`should_block_exit()` 保证 10 秒内最多拦 3 次，避免拦截逻辑把窗口变成关不掉的僵尸。
 - 完成通知：对话 / 原型解析 / UI 解析收尾时用 `@tauri-apps/plugin-notification` 发系统通知，**只在窗口失焦时发**（正在看就不打扰），文案区分「完成」和「失败」。首次使用需在系统里授权。
 - 解析时长：原型与 UI 解析都从 `Instant::now()` 起算，收尾时把 `duration_ms` 写进各自的 `meta.json`；`list_projects` 现读现填 `proto_duration_ms` / `ui_duration_ms`（`ProjectMeta` 上这两个字段 `skip_serializing_if = "is_zero"`，不落盘），前端在项目行下方渲染成 `⏱ 原型 43 秒` / `⏱ UI 1 分 36 秒` 这样的小徽标。
 - 项目命令：`rename_project`（只改 `.forge/project.json` 的 `name` 显示名，**不动项目目录**）。
 - UI 设计稿命令：`ui_state` / `ui_read_analysis` / `ui_clear`（状态、分析正文、清空）、`ui_save_credentials`（蓝湖/CoDesign Cookie 与 Figma 模式，只写本机配置）、`ui_analyze`（写临时 MCP 配置 → 调 Claude 用 `run_chat_collect_mcp` 经对应平台 MCP 读设计 → 写 analysis → 删 MCP 配置）、`ui_replicate`（注入项目规范与技术栈，按分析写源码 → 写 replica）。`ui_design.rs` 统一定义三种平台的 MCP 配置与分析/复刻提示词，均为 `async` + `spawn_blocking`；`claude_runner` 新增 `run_chat_collect_mcp` 在收集正文的同时注入 MCP。
-- 配置与日志：配置存应用配置目录 `forge-config.json`，日志同时写入内存环（上限 500 条）和应用日志目录。
+- 配置、对话历史与日志：配置存应用配置目录 `forge-config.json`；对话历史存各项目 `.forge/chat/history.jsonl`；日志同时写入内存环（上限 500 条）、应用日志目录与项目 `.forge/logs/`（按项目过滤、最新在前、永久保留）。
 - 权限：Claude 以 `acceptEdits` 模式运行，可自动写文件；如需更严格可在 `claude_runner.rs` 调整 `permission-mode`。
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **190 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
+- `cargo build` 无警告；`cargo test --lib` **201 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源
@@ -443,6 +445,10 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 - UI「查看页面」在真实浏览器里验证：复刻完成后出现按钮，打开 VSCode 风格内嵌窗口（标题栏 / 页签 / 地址栏 / 状态栏 + iframe），关闭窗口后服务停止
 - 项目重命名 + 中文右键菜单在真实浏览器里验证（桩掉 Tauri IPC）：项目项右键弹出中文菜单（重命名 / 在访达中打开目录 / 切换到该项目），菜单不含英文项；点重命名弹出弹窗并预填当前名，保存后左侧列表即时显示新名，且只改显示名不改目录
 - 对话页输入区在真实浏览器里验证（桩掉 Tauri IPC）：四个预设按钮（生成原型 / 改前端 / 改后端 / 分析项目）齐全，点「改前端 / 改后端 / 分析项目」把对应指令模板填进输入框；上方的「项目路径」chip 已移除；输入框初始 `rows=3`（加高）
+- 日志页在真实浏览器里验证：标题带当前项目名，日志行按时间**倒序**（最新在第一条），「清空」弹确认框且只清当前项目；桩内断言最新一条时间与标题均正确
+- 对话历史持久化在真实浏览器里验证：桩返回历史消息后，切项目 / 重开应用能从 `chat_history_load` 恢复正文、工具标签与（默认收起的）思考过程；截图从 `.forge/paste/` 还原为缩略图
+- 对话停止、消息时间与提问分组在真实浏览器里验证（桩掉 Tauri IPC）：对话进行中发送按钮切到「■ 停止」并调 `stop_task(project, "chat")`；消息气泡显示 `MM-DD HH:MM`；右侧提问记录按 `YYYY-MM-DD` 分组、每条左问题右时间、默认全部展开、点日期标题只收起该组；原型 / UI 进度面板也带「■ 停止」并分别传 `prototype` / `ui`
+- 内置技能端到端验证：新建与导入都会把 `grilling` / `find-skills` 落盘到 `.claude/skills/` 且不覆盖已有；真实 headless Claude 在新允许列表下能读到技能并回复 `LOADED=grilling`，`permission_denials` 为空；一次性任务提示词里带「技能使用约定」，要求先 find-skills 搜索、再替用户挑一个直接采用
 - 跨项目切换不打断长任务在真实浏览器里验证（桩掉 Tauri IPC，15 项断言全过，A/B 两个项目）：UI 分析进行中切到 B，A 页进度不串到 B、后台继续 emit 的进度仍写回 A、完成后结果只落 A 不污染 B、切回 A 看到分析文档；原型解析进行中切到 B，同样不串进度、结果只落 A、切回 A 显示 iframe 预览。 analys/import 的 channel 均捕获发起项目与状态对象，重渲染前校验 `S.active.path` 与当前 tab
 - 导入「深度识别 + 规范」流程在真实浏览器里验证（11 项断言全过）：弹窗出现「Claude 深度识别」按钮与项目规范清单（含大文件「对话时要求先读」与小文件「全文随对话注入」的区分、技能数）、点按钮调 `analyze_project` 并把 Claude 改判合并进识别依据、导入调用带上 `kind + ai` 结论、聊天页顶部出现「📑 项目规范」徽标
 - 真实 Claude 端到端：对「电商后台」一句话规划出 6 页（首页/数据看板/商品列表/商品编辑/订单列表/订单详情，每页 5 个区块）；对一个真实的企业级仓库深度识别出 React+TS 前端（代码沉在业务命名的子目录里，用了自研私有组件库）+ Spring Cloud 微服务后端 + MySQL，summary 与 4 条依据全部解析合并成功
@@ -499,7 +505,6 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 优先级与时序依据见 [`docs/prototype-benchmark.md`](docs/prototype-benchmark.md)（与 Figma / Axure RP 11 / Penpot 的能力对标，含「明确不做」清单）。
 
 - 页面切换动画 / 过渡效果可配置
-- 对话历史本地持久化与回放
 - 多模型切换 / Claude 之外的内核
 - 项目模板市场
 

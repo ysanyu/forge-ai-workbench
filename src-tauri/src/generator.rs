@@ -233,6 +233,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
 
     // 项目记忆体系技能：所有新建项目默认装上（对话会按它管理 CLAUDE.md/问题记录/坑点记录）
     crate::memory_skill::ensure(&project_dir)?;
+    // grilling / find-skills：所有项目默认预装，对话里默认开启
+    crate::builtin_skills::ensure(&project_dir)?;
 
     let kind = normalize_kind(&opts.kind);
     let mut frontend = opts.frontend.trim().to_string();
@@ -1304,6 +1306,25 @@ fn generate_docs(
         ".forge/\nnode_modules/\ndist/\n__pycache__/\n.env\ntarget/\n*.log\n",
     )?;
     Ok(())
+}
+
+/// 确保项目 `.gitignore` 里有 `.forge/`（幂等）。
+///
+/// `.forge/` 下有会话、日志、截图和临时 MCP 令牌配置，绝不能进仓库。
+/// 新建项目会直接写完整 `.gitignore`；导入的老项目、以及后来才新增的
+/// 对话历史 / 项目日志，在写之前都要走这里补一次。
+pub fn ensure_forge_ignored(project_dir: &Path) {
+    let gi = project_dir.join(".gitignore");
+    let cur = fs::read_to_string(&gi).unwrap_or_default();
+    if cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
+        return;
+    }
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(".forge/\n");
+    let _ = fs::write(&gi, next);
 }
 
 /// 列出某个目录下所有项目（含 .forge/project.json 的目录）。用于老配置迁移。

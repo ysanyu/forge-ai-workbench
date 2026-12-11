@@ -5,6 +5,31 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [Unreleased]
+
+### 计划
+
+- UI 设计稿按图展示与单图复刻（见设计讨论）
+- 页面切换动画与过渡效果可配置
+- 多模型切换（Claude 之外的内核）
+- 项目模板市场
+
+## [1.1.5] - 2026-12-11
+
+### 新增
+
+- **对话 / 原型 / UI 任务可随时停止**：对话进行中发送按钮变成「■ 停止」，原型解析/复刻与 UI 分析/复刻的进度面板右上角也有「■ 停止」；只结束当前项目这一类任务的 `claude` 子进程，不会误杀同项目同时跑的别的任务，也不会影响其他项目。
+- **消息时间与提问记录按日期分组**：每条对话气泡显示 `MM-DD HH:MM`；右侧提问记录按 `YYYY-MM-DD` 分组，每条左边是问题、右边是时间，默认全部展开，点日期标题可单独收起。
+- **所有项目默认预装 grilling + find-skills 技能**：新建、导入以及升级后切到的老项目都会补齐 `.claude/skills/{grilling,find-skills}`；所有对话与一次性任务（原型 / UI / 缺陷修复）的提示词默认开启这两个技能，并预授权 `Skill` 与 `npx skills`。遇到原型创建/修改、UI 复刻、写代码/选型时，Claude 会先用 find-skills 搜索并**替用户挑最合适的方案直接采用**；关键决策未定时按 grilling 分轮追问并给推荐答案。
+- **对话历史按项目永久保存**：每轮对话（用户指令、Claude 正文、思考过程、工具名）追加到项目 `.forge/chat/history.jsonl`，切项目 / 重启应用自动恢复；历史里的截图从 `.forge/paste/` 还原成缩略图，不把 base64 写进历史文件。「提问记录」右上角新增「清空」，只删当前项目的对话记录并重置 Claude 会话。
+- **日志跟着项目走**：日志在写入应用日志目录的同时，按项目追加到 `<项目>/.forge/logs/forge-YYYY-MM-DD.log`，永久保留、不自动清理；日志页只展示当前项目的记录，切项目不会串。长任务（对话 / 原型 / UI / 缺陷修复）的日志按**发起时的项目**归属，跑到一半切项目也不会记到新项目。清空只删当前项目 `.forge/logs/` 下的日志文件，不动代码与产物。
+- **Claude 不跨项目污染**：对话仍以项目目录为 cwd、`session_id` 只存在各自 `.forge/project.json`；回复按「发起时的项目」落盘，中途切项目也不会把内容写进新项目的历史。
+
+### 变更
+
+- 日志页改为**最新在前**，刷新后停在顶部，不用再滚到底找刚发生的事。
+- 日志页标题显示当前项目名，并标明日志永久保存在 `.forge/logs/`。
+
 ## [1.1.4] - 2026-12-11
 
 ### 新增
@@ -99,15 +124,6 @@
 - **环境检测不再误报**：从 Finder / Dock / DMG 启动的 GUI 应用只继承系统 PATH，导致 `claude` / `node` / `npm` / `npx` 明明装了却被报「未安装」。启动时补全 `~/.local/bin`、`~/.npm-global/bin`、Homebrew、nvm、fnm 等常见目录，检测与调用都走候选路径兜底。
 - 现在能识别装在 `~/.npm-global/bin` 的 Claude CLI（旧版候选列表漏了这个最常见的 npm 全局位置）。
 
-## [Unreleased]
-
-### 计划
-
-- 页面切换动画与过渡效果可配置
-- 对话历史本地持久化与回放
-- 多模型切换（Claude 之外的内核）
-- 项目模板市场
-
 ## [1.0.0] - 2026-12-10
 
 首个公开版本。一个把「新建项目 → 生成骨架 → 对话开发 → 原型 / 设计稿落地 → 缺陷修复」
@@ -136,7 +152,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.5
 [1.1.4]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4
 [1.1.3]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3
 [1.1.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.2

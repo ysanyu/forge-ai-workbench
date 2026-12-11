@@ -225,6 +225,18 @@ export default router;`],
 
       case "app_version":
         return { version: "1.0.3", repo: "ysanyu/forge-ai-workbench", tauriVersion: "2", platform: "macOS" };
+      // 对话历史与日志都按项目走：桩里给空历史 / 三条倒序日志
+      case "stop_task": return true;
+      case "chat_history_load": return [];
+      case "chat_history_append": return null;
+      case "chat_history_clear": return null;
+      case "get_logs":
+        return [
+          { id: 3, time: "2026-12-11 10:20:03", level: "INFO", scope: "chat", message: "对话完成，session: stub" },
+          { id: 2, time: "2026-12-11 10:20:01", level: "INFO", scope: "prototype", message: "原型验收通过" },
+          { id: 1, time: "2026-12-11 10:19:58", level: "INFO", scope: "project", message: "切换当前项目" },
+        ];
+      case "clear_logs": return null;
       case "check_update":
         return {
           current: "1.0.5", latest: "1.1.0", has_update: true,
@@ -422,7 +434,7 @@ def main():
             atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 4,
             thinking: (think?.textContent || '').length,
             text: (bubble?.textContent || '').length,
-            busy: document.getElementById('sendBtn')?.disabled === true,
+            busy: document.getElementById('sendBtn')?.classList.contains('is-stop') === true,
           };
         }""")
         print(f"  · 流式中: 贴底={mid['atBottom']} 思考字数={mid['thinking']} 正文字数={mid['text']} 忙碌={mid['busy']}")
@@ -433,12 +445,28 @@ def main():
           const box = document.getElementById('messages');
           return think && !think.classList.contains('open')
             && bubble && bubble.textContent.includes('已经改好了')
-            && !document.getElementById('sendBtn')?.disabled
+            && !document.getElementById('sendBtn')?.classList.contains('is-stop')
             && box.scrollHeight - box.scrollTop - box.clientHeight < 4;
         }""", timeout=15000)
         page.wait_for_timeout(200)
         shot(page, "11-对话-完成自动收起并贴底")
         assert mid["atBottom"] and mid["thinking"] > 0 and mid["busy"], mid
+
+        # 消息时间 + 右侧提问记录按日期分组（默认展开，可收起）
+        date_label = page.eval_on_selector(".ai-date-head .ai-date-label", "el => el.textContent")
+        ask_time = page.eval_on_selector(".ai-item .ai-time", "el => el.textContent")
+        msg_time = page.eval_on_selector(".msg .msg-time", "el => el.textContent")
+        assert len(date_label) == 10 and date_label[4] == "-", date_label
+        assert ":" in ask_time, ask_time
+        assert ":" in msg_time, msg_time
+        page.click(".ai-date-head")
+        page.wait_for_timeout(120)
+        collapsed = page.eval_on_selector(".ai-date", "el => el.classList.contains('closed')")
+        assert collapsed, "点日期标题应能收起该日期"
+        page.click(".ai-date-head")
+        page.wait_for_timeout(120)
+        print(f"  · 提问记录: 日期={date_label} 条目时间={ask_time} 消息时间={msg_time} 可收起={collapsed}")
+        shot(page, "18-提问记录按日期分组")
 
         # 粘贴截图：缩略图挂到输入框上方，只发图也能发送，路径会进提示词
         page.evaluate("""() => {
@@ -459,7 +487,7 @@ def main():
         page.click("#sendBtn")
         page.wait_for_function("""() => {
           const imgs = document.querySelectorAll('.msg.user .msg-img');
-          return imgs.length === 1 && !document.getElementById('sendBtn')?.disabled;
+          return imgs.length === 1 && !document.getElementById('sendBtn')?.classList.contains('is-stop');
         }""", timeout=15000)
         prompt = page.evaluate("window.__lastChatPrompt")
         assert ".forge/paste/paste-stub.png" in prompt, prompt
@@ -482,6 +510,8 @@ def main():
 
         page.click("#uiReplicate")
         page.wait_for_timeout(1800)
+        stop_ui = page.eval_on_selector('[data-stop-task="ui"]', "el => !!el")
+        assert stop_ui, "UI 复刻进行中应出现「停止」按钮"
         shot(page, "07-UI页-码字机写入中")
         page.wait_for_timeout(1400)
         shot(page, "08-UI页-写入完成")
@@ -494,6 +524,16 @@ def main():
         shot(page, "12-UI页-查看页面")
         page.click("#pvClose")
         page.wait_for_timeout(200)
+
+        # 日志页：只看当前项目，且最新一条在最上面
+        page.click('.tab[data-tab="logs"]')
+        page.wait_for_selector(".log-row", timeout=5000)
+        first = page.eval_on_selector(".log-row .log-time", "el => el.textContent")
+        title = page.eval_on_selector(".log-toolbar .lt-title", "el => el.textContent")
+        print(f"  · 日志: 标题={title!r} 第一条时间={first!r}")
+        assert first == "2026-12-11 10:20:03", f"日志应倒序（最新在前），实际第一条={first}"
+        assert "示例商城" in title, title
+        shot(page, "17-日志-按项目倒序")
 
         browser.close()
 

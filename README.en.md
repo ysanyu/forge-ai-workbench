@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.1.4** ([旧版 v1.1.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3)):
+Direct download for the current release **v1.1.5** ([旧版 v1.1.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.1.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.1.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.1.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.1.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.1.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.1.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.1.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.1.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -171,15 +171,28 @@ the in-app updater reads.
   overturn the heuristics. Imports never touch your code.
 - **Develop by conversation** — streamed answer and collapsible reasoning, tool calls made
   visible, session persistence with auto-recovery when a session is gone, project
-  conventions injected automatically, question history, follow-scroll that stops when you
-  scroll up.
+  conventions injected automatically, timestamped messages, a question index grouped by
+  `YYYY-MM-DD` (all dates expanded, collapse one with a click), follow-scroll that stops when
+  you scroll up. **The send button turns into ■ Stop while a reply streams**, ending only that
+  task's CLI process, scoped by kind and project. **Chat history is saved per project** in
+  `.forge/chat/history.jsonl` and restored on switch / restart; a reply always lands in the
+  project it was started from.
+- **Built-in skills in every project** — `grilling`, `find-skills` and
+  `project-memory-system` are installed into `.claude/skills/` for new, imported and existing
+  projects (never overwriting your own). Every chat and one-shot task has them on: `find-skills`
+  searches for a suitable approach and **picks the best one instead of listing options**;
+  `grilling` asks round by round with recommended answers when key decisions are open.
+- **Logs follow the project** — each entry is written to the app log dir *and* to the
+  project's `.forge/logs/`, shown newest-first, never auto-pruned, and filtered to the active
+  project so one project's logs can't leak into another.
 - **Prototypes** — import a file, a folder, or a URL; it becomes a single self-contained
   `prototype/index.html` you can preview inline. Generation is **verified** (placeholder
   markers, visible text length, closing `</html>`) and repaired automatically; a blank page
   is reported as an error instead of being shown as success. Can also be turned into real
-  source code following the project's UI conventions.
+  source code following the project's UI conventions. Import / repair can be stopped at any
+  time from the progress panel.
 - **UI design hand-off** — Lanhu / CoDesign / Figma over MCP: analyze a design, then
-  replicate it into project source.
+  replicate it into project source. Both analysis and replication are stoppable.
 - **TAPD bugs** — per-project binding, bug list and filters, one-click fix
   (fetch detail → locate code → patch → archive).
 - **Environment check-up** — detects a missing Claude CLI and can install it; tests whether
@@ -207,10 +220,13 @@ forge-app/
 │   │   ├── import.rs       # existing-project detection
 │   │   ├── canvas.rs       # prototype canvas schema (v4) and HTML export
 │   │   ├── claude_runner.rs# streaming Claude CLI process management
-│   │   ├── busy.rs         # in-flight task registry + child pid tracking
+│   │   ├── chat_history.rs # per-project chat history (JSONL, image preview restore)
+│   │   ├── builtin_skills.rs# installs grilling / find-skills + prompt policy
+│   │   ├── logger.rs       # global + per-project logs (newest first)
+│   │   ├── busy.rs         # in-flight task registry + child pid tracking (kind|project)
 │   │   ├── update.rs       # version comparison + GitHub Releases lookup
 │   │   └── ...
-│   └── resources/          # skills copied into new/imported projects
+│   └── resources/          # grilling / find-skills / project-memory-system skills
 ├── scripts/version.mjs     # single-source version bump across the three files
 └── docs/                   # prototype capability benchmark
 ```
@@ -222,7 +238,7 @@ Generated projects look like this:
 ├── frontend/ | miniprogram/ | uniapp/
 ├── backend/                # optional: Express / FastAPI / Spring Boot / PHP
 ├── prototype/              # index.html + canvas.json + imported sources
-└── .forge/                 # metadata, session id, replica notes (git-ignored)
+└── .forge/                 # metadata, session id, chat history, logs, replica notes (git-ignored)
 ```
 
 ## Security and privacy

@@ -7,7 +7,7 @@
 //! 同时登记这些子进程的 pid，确认退出时把它们一并结束掉。
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -119,6 +119,25 @@ impl BusyTracker {
         }
     }
 
+    /// 登记某个项目正在跑的可停止任务子进程（停止时按 kind + 项目找）
+    pub fn register_task_pid(&self, kind: &str, project: &str, pid: u32) {
+        crate::busy::register_task_pid(kind, project, pid);
+    }
+
+    pub fn unregister_task_pid(&self, kind: &str, project: &str, pid: u32) {
+        crate::busy::unregister_task_pid(kind, project, pid);
+    }
+
+    /// 停止某个项目当前正在跑的某类任务
+    pub fn stop_task(&self, kind: &str, project: &str) -> bool {
+        crate::busy::stop_task(kind, project)
+    }
+
+    /// 子进程退出后取走「是否被用户停止」标记
+    pub fn take_stopped(&self, pid: u32) -> bool {
+        crate::busy::take_stopped(pid)
+    }
+
     /// 结束所有还在跑的 claude 子进程。
     ///
     /// 用系统命令而不是 `Child::kill()`：真正的 `Child` 所有权在读取循环的那个线程里，
@@ -127,24 +146,7 @@ impl BusyTracker {
         let pids = self.pids.lock().map(|g| g.clone()).unwrap_or_default();
         let mut killed = 0;
         for pid in &pids {
-            let ok = if cfg!(windows) {
-                std::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/F"])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            } else {
-                std::process::Command::new("kill")
-                    .args(["-TERM", &pid.to_string()])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            };
-            if ok {
+            if kill_pid(*pid) {
                 killed += 1;
             }
         }
@@ -153,6 +155,79 @@ impl BusyTracker {
         }
         killed
     }
+}
+
+/// 结束单个进程（Unix 发 TERM，Windows taskkill）。
+fn kill_pid(pid: u32) -> bool {
+    if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// 正在跑的「可停止任务」子进程：key 是 `kind|项目路径`。
+///
+/// 对话 / 原型解析 / UI 分析复刻共用 `pids` 列表（退出时统一结束），
+/// 但「停止」只能停用户当前看到的那一条，不能把同时跑的别的任务也杀掉。
+static TASK_PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+/// 被用户主动停止的 pid，用来把「SIGTERM 退出」和「真错误」区分开。
+static STOPPED_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn task_key(kind: &str, project: &str) -> String {
+    format!("{}|{}", kind, project)
+}
+
+fn task_pids() -> &'static Mutex<HashMap<String, u32>> {
+    TASK_PIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stopped_pids() -> &'static Mutex<HashSet<u32>> {
+    STOPPED_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn register_task_pid(kind: &str, project: &str, pid: u32) {
+    if let Ok(mut g) = task_pids().lock() {
+        g.insert(task_key(kind, project), pid);
+    }
+}
+
+pub fn unregister_task_pid(kind: &str, project: &str, pid: u32) {
+    let key = task_key(kind, project);
+    if let Ok(mut g) = task_pids().lock() {
+        if g.get(&key) == Some(&pid) {
+            g.remove(&key);
+        }
+    }
+}
+
+/// 停止某个项目当前正在跑的某类任务（chat / prototype / ui）。
+/// 返回是否真的找到了子进程。
+pub fn stop_task(kind: &str, project: &str) -> bool {
+    let key = task_key(kind, project);
+    let pid = task_pids().lock().ok().and_then(|mut g| g.remove(&key));
+    let Some(pid) = pid else { return false };
+    if let Ok(mut g) = stopped_pids().lock() {
+        g.insert(pid);
+    }
+    kill_pid(pid)
+}
+
+/// 子进程退出后取走「是否被用户停止」标记（取走即清除）。
+pub fn take_stopped(pid: u32) -> bool {
+    stopped_pids().lock().map(|mut g| g.remove(&pid)).unwrap_or(false)
 }
 
 /// RAII 守卫：出了作用域自动摘掉登记。
@@ -243,5 +318,29 @@ mod tests {
         t.remove_pid(4242);
         // 真去 kill 一个不存在的 pid：不 panic，返回 0
         assert_eq!(t.kill_children(), 0);
+    }
+
+    #[test]
+    fn task_pid_is_scoped_to_kind_and_project() {
+        let a = "/tmp/forge-chat-a";
+        let b = "/tmp/forge-chat-b";
+        register_task_pid("chat", a, 9001);
+        register_task_pid("ui", a, 9002);
+        register_task_pid("chat", b, 9003);
+        // 只摘自己那条：kind / pid 不匹配时不能误删
+        unregister_task_pid("chat", a, 9002);
+        unregister_task_pid("ui", a, 9001);
+        assert_eq!(task_pids().lock().unwrap().get(&task_key("chat", a)), Some(&9001));
+        assert_eq!(task_pids().lock().unwrap().get(&task_key("ui", a)), Some(&9002));
+        unregister_task_pid("chat", a, 9001);
+        assert!(!task_pids().lock().unwrap().contains_key(&task_key("chat", a)));
+        // 同项目另一个任务还在
+        assert!(task_pids().lock().unwrap().contains_key(&task_key("ui", a)));
+        unregister_task_pid("ui", a, 9002);
+        unregister_task_pid("chat", b, 9003);
+        // 停止标记只能取一次
+        stopped_pids().lock().unwrap().insert(9010);
+        assert!(take_stopped(9010));
+        assert!(!take_stopped(9010));
     }
 }

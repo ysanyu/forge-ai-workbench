@@ -213,11 +213,14 @@ pub fn discover(project: &Path) -> SpecPack {
 
 /// 把规范前导包在用户提示词外面。没有规范时原样返回。
 pub fn wrap(pack: &SpecPack, prompt: &str, full: bool) -> String {
+    // grilling / find-skills 是「默认开启」的内置技能，任何对话都要点名，
+    // 哪怕项目里没有任何规范文件也不能省。
+    let policy = crate::builtin_skills::policy_block();
     if pack.files.is_empty() && pack.skills == 0 {
-        return prompt.to_string();
+        return format!("{}\n\n---\n\n{}", policy, prompt);
     }
     let body = if full { &pack.preamble } else { &pack.short };
-    format!("{}\n\n---\n\n{}", body, prompt)
+    format!("{}\n\n{}\n\n---\n\n{}", body, policy, prompt)
 }
 
 #[cfg(test)]
@@ -244,8 +247,11 @@ mod tests {
         let pack = discover(&d);
         assert!(pack.files.is_empty());
         assert!(pack.preamble.is_empty());
-        // wrap 原样返回，不改写提示词
-        assert_eq!(wrap(&pack, "改一下首页", true), "改一下首页");
+        // 没有项目规范文件也要带上「内置技能默认开启」的约定，原文放在最后
+        let wrapped = wrap(&pack, "改一下首页", true);
+        assert!(wrapped.starts_with("【技能使用约定"));
+        assert!(wrapped.ends_with("改一下首页"));
+        assert!(wrapped.contains("find-skills"));
         fs::remove_dir_all(d).unwrap();
     }
 

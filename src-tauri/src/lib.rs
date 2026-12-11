@@ -1,6 +1,8 @@
 mod architect;
+mod builtin_skills;
 mod busy;
 mod canvas;
+mod chat_history;
 mod claude_runner;
 mod commands;
 mod config;
@@ -101,6 +103,10 @@ pub fn run() {
             commands::ui_analyze,
             commands::ui_replicate,
             commands::chat,
+            commands::stop_task,
+            commands::chat_history_load,
+            commands::chat_history_append,
+            commands::chat_history_clear,
             commands::save_paste_image,
             commands::get_logs,
             commands::clear_logs,

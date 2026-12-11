@@ -686,6 +686,8 @@ pub fn import(dir: &Path, kind_override: Option<&str>, ai: Option<&AiAnalysis>) 
 
     // 项目记忆体系技能：导入的项目没有就补装（已自带技能的项目已有则跳过）
     crate::memory_skill::ensure(&abs)?;
+    // grilling / find-skills：所有项目默认预装，对话里默认开启
+    crate::builtin_skills::ensure(&abs)?;
 
     generator::write_meta(&abs, &meta)?;
     Ok(meta)

@@ -17,9 +17,14 @@ const S = {
   tab: "chat",
   generating: false,
   chatting: false,
+  stopping: false, // 正在停止当前任务（防重复点）
   closedThinking: new Set(), // 被用户手动折叠的思考块 id（默认全部展开）
+  closedAskDates: new Set(), // 被用户收起的提问记录日期（默认全部展开）
   pastedImages: [], // 输入框里粘贴的截图：{path, name, dataUrl}
 };
+
+// 正在跑对话的项目路径：中途切项目后，停止按钮仍要停对项目
+let chatProject = "";
 
 // ---------- 工具函数 ----------
 function esc(s = "") {
@@ -39,6 +44,50 @@ function fmtDate(iso) {
   if (isNaN(d)) return "";
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+/** 消息气泡上的时间：MM-DD HH:MM（日期 + 时分） */
+function fmtMsgTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (isNaN(d)) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+/** 本地日期分组键：YYYY-MM-DD */
+function localDateKey(ts) {
+  if (!ts) return "未知日期";
+  const d = new Date(ts);
+  if (isNaN(d)) return "未知日期";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** 停止当前项目正在跑的某一类任务（chat / prototype / ui）。 */
+async function stopTask(kind) {
+  if (S.stopping) return;
+  const path = kind === "chat" ? chatProject || S.active?.path : S.active?.path;
+  if (!path) return;
+  const label = { chat: "对话", prototype: "原型任务", ui: "UI 任务" }[kind] || "任务";
+  S.stopping = true;
+  if (kind === "chat") updateComposerState();
+  try {
+    const stopped = await invoke("stop_task", { project: path, kind });
+    if (stopped) toast(`正在停止${label}…`);
+    else toast(`没有正在跑的${label}`, "error");
+  } catch (e) {
+    toast(`停止失败：${e}`, "error");
+  } finally {
+    S.stopping = false;
+    if (kind === "chat") updateComposerState();
+  }
+}
+
+// 原型 / UI 进度面板里的「停止」按钮（面板重绘频繁，用事件委托）
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-stop-task]");
+  if (!b) return;
+  e.preventDefault();
+  stopTask(b.dataset.stopTask);
+});
 function avatarColor(name = "") {
   const colors = ["#3a7bd5", "#5b8cff", "#7b5bff", "#2e9e7b", "#c9782a", "#b84b8a"];
   let h = 0;
@@ -666,6 +715,8 @@ async function boot() {
     }
     bindNativeMenu();
     render();
+    // 恢复上次项目的对话历史（消息跟着项目走，不跨项目串）
+    if (S.active) await loadChatHistory(S.active.path);
     // 首屏渲染完再查：别跟启动时的项目扫描抢时间，用户也可能一进来就点东西
     setTimeout(autoCheckUpdate, 2500);
   } catch (e) {
@@ -1506,7 +1557,7 @@ function protoProgressHtml(title = "Claude 正在解析原型…") {
   const open = P.collapsed ? "" : "open";
   return `
     <div class="pi-progress">
-      <div class="pip-head"><span class="spinner"></span> ${esc(title)}</div>
+      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="prototype">■ 停止</button></div>
       <details class="think-block" id="protoThink" ${open}>
         <summary>思考过程 <span class="think-caret">▾</span></summary>
         <div class="think-body" id="protoProgThink">${esc(P.thinking || "（暂无思考内容）")}</div>
@@ -1967,7 +2018,7 @@ function uProgressHtml(title, u = U) {
   const open = u.collapsed ? "" : "open";
   return `
     <div class="pi-progress">
-      <div class="pip-head"><span class="spinner"></span> ${esc(title)}</div>
+      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="ui">■ 停止</button></div>
       <details class="think-block" id="uiThink" ${open}>
         <summary>思考过程 <span class="think-caret">▾</span></summary>
         <div class="think-body" id="uiProgThink">${esc(u.thinking || "（暂无思考内容）")}</div>
@@ -3415,6 +3466,8 @@ function thinkHtml(m) {
 }
 
 function msgHtml(m) {
+  const when = fmtMsgTime(m.ts);
+  const timeHtml = when ? `<span class="msg-time">${esc(when)}</span>` : "";
   if (m.role === "user") {
     const imgs = (m.images || [])
       .map(
@@ -3423,12 +3476,12 @@ function msgHtml(m) {
       )
       .join("");
     const body = `${m.text ? esc(m.text) : ""}${imgs ? `<div class="msg-imgs">${imgs}</div>` : ""}`;
-    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">我</div><div class="msg-body"><div class="msg-name">你</div><div class="bubble">${body}</div></div></div>`;
+    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">我</div><div class="msg-body"><div class="msg-name">你${timeHtml}</div><div class="bubble">${body}</div></div></div>`;
   }
   const tools = (m.tools || []).map((t) => `<div class="tool-call">🔧 ${esc(t.name)}</div>`).join("");
   const shown = m.textShown ?? m.text;
   const body = m.pending && !shown ? '<span class="typing"></span>' : esc(shown);
-  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">✦</div><div class="msg-body"><div class="msg-name">Claude</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
+  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">✦</div><div class="msg-body"><div class="msg-name">Claude${timeHtml}</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
 }
 
 function emptyChatHtml(active) {
@@ -3521,7 +3574,7 @@ function renderChat(container) {
         </div>
       </div>
       <aside class="ask-index">
-        <div class="ai-head"><span>提问记录</span><span class="ai-count" id="askCount">0</span></div>
+        <div class="ai-head"><span>提问记录</span><span class="ai-count" id="askCount">0</span><button class="ai-clear" id="clearChatBtn" type="button" title="清空当前项目的对话历史">清空</button></div>
         <div class="ai-list" id="askList"></div>
       </aside>
     </div>`;
@@ -3529,9 +3582,11 @@ function renderChat(container) {
   bindChatEvents();
   renderPasteStrip();
   renderAskIndex();
+  document.getElementById("clearChatBtn")?.addEventListener("click", clearChatHistory);
   scrollMessages(true);
   // 首屏就把按钮状态摆对（新渲染的对话默认贴底，按钮不显示）
   updateScrollBtn();
+  updateComposerState();
 
   const input = document.getElementById("promptInput");
   const sendBtn = document.getElementById("sendBtn");
@@ -3602,7 +3657,11 @@ function renderChat(container) {
       toast(`截图保存失败: ${err}`, "error");
     }
   });
-  sendBtn?.addEventListener("click", sendMessage);
+  sendBtn?.addEventListener("click", () => {
+    // 对话进行中，同一个按钮变成「停止」，不用再放一个容易误点的按钮
+    if (S.chatting) stopTask("chat");
+    else sendMessage();
+  });
   input?.focus();
 }
 
@@ -3650,13 +3709,22 @@ function bindChatEvents() {
 
   const list = document.getElementById("askList");
   list?.addEventListener("click", (e) => {
+    const head = e.target.closest("[data-ask-date]");
+    if (head) {
+      const day = head.dataset.askDate;
+      const closed = !S.closedAskDates.has(day);
+      if (closed) S.closedAskDates.add(day);
+      else S.closedAskDates.delete(day);
+      head.closest(".ai-date")?.classList.toggle("closed", closed);
+      return;
+    }
     const item = e.target.closest("[data-target]");
     if (!item) return;
     focusMessage(Number(item.dataset.target));
   });
 }
 
-// 右侧提问记录
+// 右侧提问记录：按日期 YYYY-MM-DD 分组，默认全部展开；每条左边问题、右边时间
 function renderAskIndex() {
   const list = document.getElementById("askList");
   const count = document.getElementById("askCount");
@@ -3667,11 +3735,38 @@ function renderAskIndex() {
     list.innerHTML = `<div class="ai-empty">还没有提问<br>发出第一条指令试试</div>`;
     return;
   }
-  list.innerHTML = asks
-    .map(
-      (m, i) =>
-        `<button class="ai-item" type="button" data-target="${m.id}" title="${esc(m.text)}"><span class="ai-num">${i + 1}</span><span class="ai-text">${esc(m.text.split("\n")[0])}</span></button>`
-    )
+  // 先按消息顺序编号（与对话气泡一致），再按日期分组
+  const groups = new Map();
+  asks.forEach((m, i) => {
+    const day = localDateKey(m.ts);
+    if (!groups.has(day)) groups.set(day, []);
+    groups.get(day).push({ m, n: i + 1 });
+  });
+  // 日期倒序（最近的在前）；没有时间的旧记录放最后
+  const days = [...groups.keys()].sort((a, b) => {
+    if (a === "未知日期") return 1;
+    if (b === "未知日期") return -1;
+    return b.localeCompare(a);
+  });
+  list.innerHTML = days
+    .map((day) => {
+      const items = groups.get(day);
+      const closed = S.closedAskDates.has(day);
+      const rows = items
+        .map(
+          ({ m, n }) =>
+            `<button class="ai-item" type="button" data-target="${m.id}" title="${esc(m.text || "（截图）")}"><span class="ai-num">${n}</span><span class="ai-text">${esc((m.text || "（截图）").split("\n")[0])}</span><span class="ai-time">${esc(fmtMsgTime(m.ts).split(" ")[1] || "")}</span></button>`
+        )
+        .join("");
+      return `<div class="ai-date ${closed ? "closed" : ""}">
+        <button class="ai-date-head" type="button" data-ask-date="${esc(day)}">
+          <span class="ai-date-label">${esc(day)}</span>
+          <span class="ai-date-count">${items.length}</span>
+          <span class="ai-date-chev">▾</span>
+        </button>
+        <div class="ai-date-body">${rows}</div>
+      </div>`;
+    })
     .join("");
 }
 
@@ -3689,10 +3784,89 @@ function focusMessage(id) {
   updateScrollBtn();
 }
 
-async function loadChatHistory(name) {
-  // 会话上下文在 Claude 侧通过 session_id 保持，这里不重复存储历史
-  S.messages = [];
+async function loadChatHistory(path) {
+  if (!path) {
+    S.messages = [];
+    renderView();
+    return;
+  }
+  try {
+    const hist = await invoke("chat_history_load", { project: path });
+    // 加载期间用户可能已经切到别的项目：晚到的结果直接丢掉
+    if (S.active?.path !== path) return;
+    // id 从当前 SEQ 往后排：若另一个项目还有一轮对话在跑，它的 aid 不会被历史消息复用，
+    // 避免流式回调/打字机按 id 找到新项目的消息、把内容写串。
+    S.messages = hist.map((m) => ({
+      ...m,
+      id: ++SEQ,
+      // 后端只存工具名，渲染层要的是 {name}
+      tools: (m.tools || []).map((t) => (typeof t === "string" ? { name: t } : t)),
+      textShown: m.text || "",
+      thinkShown: m.thinking || "",
+      pending: false,
+      done: true,
+      visualDone: true,
+      chatDone: true,
+      persisted: true,
+    }));
+    // 历史里的思考过程默认收起，避免一进项目就被大段思考刷屏
+    S.closedThinking = new Set();
+    S.messages.forEach((m) => {
+      if (m.thinking) S.closedThinking.add(m.id);
+    });
+  } catch (e) {
+    S.messages = [];
+    toast(`读取对话历史失败：${e}`, "error");
+  }
   renderView();
+}
+
+/** 清空当前项目的对话历史（只删 .forge/chat/，并重置 Claude 会话）。 */
+async function clearChatHistory() {
+  const path = S.active?.path;
+  if (!path) return;
+  if (S.chatting) {
+    toast("Claude 正在回复，等这一轮结束再清空", "error");
+    return;
+  }
+  const ok = await confirmDialog({
+    title: "清空对话历史",
+    message: `会删除当前项目 \`.forge/chat/\` 里的对话记录，并重置 Claude 会话（下一条消息从新会话开始）。\n\n项目代码、原型和 UI 产物都不会动。`,
+    okText: "清空",
+    cancelText: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await invoke("chat_history_clear", { project: path });
+    if (S.active?.path !== path) return;
+    S.messages = [];
+    S.closedThinking = new Set();
+    SEQ = 0;
+    // 会话已重置，项目元数据里的 sessionId 也要刷新
+    S.projects = await invoke("list_projects");
+    const fresh = S.projects.find((p) => p.path === path);
+    if (fresh) S.active = fresh;
+    renderView();
+    toast("已清空当前项目的对话历史", "success");
+  } catch (e) {
+    toast(`清空失败：${e}`, "error");
+  }
+}
+
+/** 把一条消息追加到当前项目的历史文件（失败只记控制台，不影响对话）。 */
+function persistChatMessage(path, msg) {
+  if (!path || !msg || msg.persisted) return;
+  if (!msg.text && !msg.thinking && !(msg.tools || []).length && !(msg.images || []).length) return;
+  msg.persisted = true;
+  const payload = { role: msg.role, text: msg.text || "", ts: msg.ts || new Date().toISOString() };
+  if (msg.thinking) payload.thinking = msg.thinking;
+  if (msg.tools?.length) payload.tools = msg.tools.map((t) => ({ name: t.name }));
+  // 截图只记项目 .forge/paste/ 里的路径：base64 太大，读历史时再从文件还原
+  if (msg.images?.length) payload.images = msg.images.map((im) => ({ name: im.name, path: im.path }));
+  invoke("chat_history_append", { project: path, message: payload }).catch((e) => {
+    console.warn("保存对话历史失败", e);
+  });
 }
 
 async function sendMessage() {
@@ -3702,6 +3876,8 @@ async function sendMessage() {
   // 允许只发截图：一句话都不写也能让 Claude 看图
   if ((!text && !images.length) || S.chatting) return;
   if (!S.active) { toast("请先选择项目", "error"); return; }
+  // 对话跟着发起时的项目走：中途切项目也不能把回复写进新项目
+  const projectPath = S.active.path;
 
   const promptForClaude = images.length
     ? `${text || "请查看我粘贴的截图。"}\n\n【截图附件】\n${images
@@ -3711,18 +3887,23 @@ async function sendMessage() {
 
   input.value = "";
   input.style.height = "auto";
-  S.messages.push({
+  const userMsg = {
     role: "user",
     id: nextMsgId(),
     text,
-    images: images.map((im) => ({ name: im.name, dataUrl: im.dataUrl })),
-  });
+    ts: new Date().toISOString(),
+    images: images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, path: im.path })),
+  };
+  S.messages.push(userMsg);
+  persistChatMessage(projectPath, userMsg);
   S.pastedImages = [];
   renderPasteStrip();
   const aid = nextMsgId();
-  S.messages.push({
+  const assistantMsg = {
     role: "assistant",
     id: aid,
+    projectPath,
+    ts: new Date().toISOString(),
     text: "",
     thinking: "",
     tools: [],
@@ -3735,8 +3916,11 @@ async function sendMessage() {
     done: false,
     visualDone: false,
     chatDone: false,
-  });
+  };
+  S.messages.push(assistantMsg);
   S.chatting = true;
+  chatProject = projectPath;
+  S.stopping = false;
   updateComposerState();
   syncTabBusy();
   // 自己发的消息一定想看：强制恢复跟随并滚到底
@@ -3750,7 +3934,11 @@ async function sendMessage() {
 
   const channel = new Channel();
   channel.onmessage = (event) => {
-    const msg = S.messages.find((m) => m.id === aid);
+    // 中途切了项目：消息已不在当前列表里，但这一轮仍属于发起时的项目，
+    // 继续把内容收进 assistantMsg，结束时照样写回原项目的对话历史。
+    // 只有「当前列表里那条就是本轮对象」时才更新界面，避免按 id 命中别的项目的消息。
+    const live = S.messages.find((m) => m.id === aid);
+    const msg = live === assistantMsg ? live : assistantMsg;
     if (!msg) return;
     if (event.type === "text") {
       msg.text += event.text;
@@ -3778,7 +3966,7 @@ async function sendMessage() {
     } else if (event.type === "result") {
       msg.resultReceived = true;
       if (!msg.text && event.text) msg.text = event.text;
-      if (event.sessionId && S.active) S.active.sessionId = event.sessionId;
+      if (event.sessionId && S.active?.path === projectPath) S.active.sessionId = event.sessionId;
       startTypewriter(aid);
       // 没有待打字内容时直接收尾（例如只回了很短一句）
       if (!hasTypewriterBacklog(msg)) maybeFinishMessage(msg);
@@ -3795,38 +3983,33 @@ async function sendMessage() {
   };
 
   try {
-    await invoke("chat", { prompt: promptForClaude, project: S.active.path, channel });
-    const msg = S.messages.find((m) => m.id === aid);
-    if (msg) {
-      msg.done = true;
-      // 打字机还有积压就让它在 drain 后收尾；没有积压则立即收尾
-      maybeFinishMessage(msg);
-    }
+    await invoke("chat", { prompt: promptForClaude, project: projectPath, channel });
+    assistantMsg.done = true;
+    // 打字机还有积压就让它在 drain 后收尾；没有积压则立即收尾
+    maybeFinishMessage(assistantMsg);
     // 刷新项目元数据（session_id 已回写）
     S.projects = await invoke("list_projects");
-    const fresh = S.projects.find((p) => p.path === S.active.path);
-    if (fresh) S.active = fresh;
+    const fresh = S.projects.find((p) => p.path === projectPath);
+    if (fresh && S.active?.path === projectPath) S.active = fresh;
   } catch (e) {
-    const msg = S.messages.find((m) => m.id === aid);
-    if (msg) {
-      msg.pending = false;
-      msg.text += `\n\n⚠️ ${e}`;
-      startTypewriter(aid);
-      updateBubble(aid, msg);
-    }
+    assistantMsg.pending = false;
+    assistantMsg.text += `\n\n⚠️ ${e}`;
+    startTypewriter(aid);
+    updateBubble(aid, assistantMsg);
     toast(String(e), "error");
   } finally {
-    const msg = S.messages.find((m) => m.id === aid);
-    if (msg) {
-      msg.done = true;
-      maybeFinishMessage(msg);
-    } else {
-      // 极端情况（消息被清空）也要释放输入框
-      S.chatting = false;
-      updateComposerState();
-      syncTabBusy();
-      notifyDone("对话完成", `${projectName(S.active?.path)}：Claude 已回复，可以看结果了`);
+    assistantMsg.done = true;
+    chatProject = "";
+    // 中途切走项目时打字机不会跑（消息已不在当前列表），这里直接把定稿补上，
+    // 否则 S.chatting 会一直挂着，新项目的输入框永远不可用。
+    if (!S.messages.includes(assistantMsg)) {
+      assistantMsg.textShown = assistantMsg.text || "";
+      assistantMsg.thinkShown = assistantMsg.thinking || "";
     }
+    maybeFinishMessage(assistantMsg);
+    updateComposerState();
+    // 对话历史按「发起时的项目」落盘，切项目也不会写串
+    persistChatMessage(projectPath, assistantMsg);
   }
 }
 
@@ -3947,14 +4130,19 @@ function maybeFinishMessage(msg) {
     S.chatting = false;
     updateComposerState();
     syncTabBusy();
-    notifyDone("对话完成", `${projectName(S.active?.path)}：Claude 已回复，可以看结果了`);
+    notifyDone("对话完成", `${projectName(msg.projectPath || S.active?.path)}：Claude 已回复，可以看结果了`);
   }
 }
 
 function updateComposerState() {
   const btn = document.getElementById("sendBtn");
   const input = document.getElementById("promptInput");
-  if (btn) btn.disabled = S.chatting;
+  if (btn) {
+    btn.classList.toggle("is-stop", S.chatting);
+    btn.textContent = S.chatting ? (S.stopping ? "…" : "■") : "➤";
+    btn.title = S.chatting ? "停止本轮对话" : "发送";
+    btn.disabled = !!S.stopping;
+  }
   if (input) input.disabled = S.chatting;
 }
 
@@ -4036,38 +4224,60 @@ function updateScrollBtn() {
 
 // ---------- 日志 ----------
 async function renderLogs(container) {
+  const active = S.active;
   container.innerHTML = `
     <div class="log-view">
       <div class="log-toolbar">
-        <span class="lt-title">统一日志</span>
+        <span class="lt-title">${active ? `日志 · ${esc(active.name)}` : "日志"}</span>
+        <span class="lt-hint">${active ? "按项目保存，永久保留在 .forge/logs/" : "全局日志（选择项目后只看该项目）"}</span>
         <span class="lt-spacer"></span>
         <button class="btn-sm" id="refreshLogs">刷新</button>
-        <button class="btn-sm" id="clearLogs">清空</button>
+        ${active ? '<button class="btn-sm" id="clearLogs">清空</button>' : ""}
       </div>
       <div class="log-list" id="logList"><div style="padding:20px;color:var(--muted)"><span class="spinner"></span> 加载中…</div></div>
     </div>`;
   document.getElementById("refreshLogs").onclick = loadLogs;
-  document.getElementById("clearLogs").onclick = async () => {
-    await invoke("clear_logs");
-    loadLogs();
-  };
+  document.getElementById("clearLogs")?.addEventListener("click", async () => {
+    const path = S.active?.path;
+    if (!path) return;
+    const ok = await confirmDialog({
+      title: "清空日志",
+      message: `会删除当前项目 \`.forge/logs/\` 下的日志文件。项目代码、原型和 UI 产物都不会动。`,
+      okText: "清空",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await invoke("clear_logs", { project: path });
+      loadLogs();
+    } catch (e) {
+      toast(`清空失败：${e}`, "error");
+    }
+  });
   loadLogs();
 }
 
 async function loadLogs() {
   const el = document.getElementById("logList");
   if (!el) return;
+  const want = S.active?.path || null;
   try {
-    const logs = await invoke("get_logs", { limit: 300 });
+    // 后端已按最新在前返回；只看当前项目，避免 A 项目的日志串到 B 项目
+    const logs = await invoke("get_logs", { project: want, limit: 300 });
+    // 加载期间切了项目：晚到的结果不能渲染到新项目
+    if ((S.active?.path || null) !== want) return;
     el.innerHTML = logs.length
       ? logs
           .map(
             (l) => `<div class="log-row"><span class="log-time">${esc(l.time)}</span><span class="log-level ${esc(l.level)}">${esc(l.level)}</span><span class="log-scope">${esc(l.scope)}</span><span class="log-msg">${esc(l.message)}</span></div>`
           )
           .join("")
-      : `<div style="padding:20px;color:var(--muted)">暂无日志</div>`;
-    el.scrollTop = el.scrollHeight;
+      : `<div style="padding:20px;color:var(--muted)">${S.active ? "这个项目还没有日志" : "暂无日志"}</div>`;
+    // 倒序展示：最新的在最上面
+    el.scrollTop = 0;
   } catch (e) {
+    if ((S.active?.path || null) !== want) return;
     el.innerHTML = `<div style="padding:20px;color:var(--red)">${esc(String(e))}</div>`;
   }
 }

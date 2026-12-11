@@ -132,6 +132,7 @@ pub fn run_chat(
         session_id,
         model,
         mcp,
+        Some(("chat", project_path)),
         &|e| { let _ = channel.send(e); },
     )
 }
@@ -144,9 +145,10 @@ pub fn run_chat_collect(
     project_path: &str,
     prompt: &str,
     model: Option<&str>,
+    task: Option<(&str, &str)>,
     channel: &Channel<StreamEvent>,
 ) -> Result<(String, String), String> {
-    run_chat_collect_mcp(claude_bin, project_path, prompt, model, None, channel)
+    run_chat_collect_mcp(claude_bin, project_path, prompt, model, None, task, channel)
 }
 
 /// 与 `run_chat_collect` 相同，但可注入 MCP 配置。
@@ -157,17 +159,26 @@ pub fn run_chat_collect_mcp(
     prompt: &str,
     model: Option<&str>,
     mcp: Option<&McpOptions>,
+    task: Option<(&str, &str)>,
     channel: &Channel<StreamEvent>,
 ) -> Result<(String, String), String> {
     let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let text2 = text.clone();
+    // 原型 / UI / 缺陷修复这类「一次性任务」也要默认开启内置技能：
+    // find-skills 先搜合适的做法，grilling 在关键决策没定时追问。
+    let prompt = if prompt.contains("【技能使用约定") {
+        prompt.to_string()
+    } else {
+        format!("{}\n\n---\n\n{}", crate::builtin_skills::policy_block(), prompt)
+    };
     let session = run_chat_inner(
         claude_bin,
         project_path,
-        prompt,
+        &prompt,
         None,
         model,
         mcp,
+        task,
         &|e| {
             match &e {
                 StreamEvent::Text { text: t } => {
@@ -199,12 +210,13 @@ fn run_chat_inner(
     session_id: Option<&str>,
     model: Option<&str>,
     mcp: Option<&McpOptions>,
+    task: Option<(&str, &str)>,
     emit: &dyn Fn(StreamEvent),
 ) -> Result<String, String> {
     let sid = session_id.unwrap_or("");
 
     // 第一次尝试：按传入的 session_id 续接（或新建）
-    match run_once(claude_bin, project_path, prompt, sid, model, mcp, emit, false) {
+    match run_once(claude_bin, project_path, prompt, sid, model, mcp, task, emit, false) {
         Ok(final_sid) => return Ok(final_sid),
         Err((msg, recoverable)) => {
             if recoverable && !sid.is_empty() {
@@ -212,7 +224,7 @@ fn run_chat_inner(
                 emit(StreamEvent::Notice {
                     message: "检测到原会话已失效，已自动为你开启新会话继续对话。".to_string(),
                 });
-                match run_once(claude_bin, project_path, prompt, "", model, mcp, emit, true) {
+                match run_once(claude_bin, project_path, prompt, "", model, mcp, task, emit, true) {
                     Ok(new_sid) => return Ok(new_sid),
                     Err((msg2, _)) => return Err(msg2),
                 }
@@ -232,6 +244,7 @@ fn run_once(
     session_id: &str,
     model: Option<&str>,
     mcp: Option<&McpOptions>,
+    task: Option<(&str, &str)>,
     emit: &dyn Fn(StreamEvent),
     emit_error: bool,
 ) -> Result<String, (String, bool)> {
@@ -257,6 +270,9 @@ fn run_once(
             cmd.arg("--model").arg(m);
         }
     }
+    // -p 非交互模式没人能点「允许」：Skill 与 `npx skills` 必须预授权，
+    // 否则内置的 grilling / find-skills 实际调不起来。
+    let mut allowed: Vec<String> = vec!["Skill".to_string(), "Bash(npx skills:*)".to_string()];
     // MCP 注入：配置从文件读，工具按前缀预授权。
     // --strict-mcp-config 保证只加载我们给的那一份，不吃用户全局 ~/.claude.json 里
     // 已有的 MCP 配置——否则同一台机器上跑出来的行为会随用户环境漂移。
@@ -264,9 +280,10 @@ fn run_once(
         cmd.arg("--mcp-config").arg(&m.config_path);
         cmd.arg("--strict-mcp-config");
         if !m.allowed_tools.is_empty() {
-            cmd.arg("--allowedTools").arg(&m.allowed_tools);
+            allowed.push(m.allowed_tools.clone());
         }
     }
+    cmd.arg("--allowedTools").args(&allowed);
 
     let mut child = cmd.spawn().map_err(|e| {
         // 最常见的一种：npm 装的 CLI 里 bin/claude 是个 644 的占位脚本
@@ -288,6 +305,9 @@ fn run_once(
     // 否则关掉窗口它们还在后台跑（继续烧 token，而且没人能看到结果）。
     let child_pid = child.id();
     crate::busy::global().add_pid(child_pid);
+    if let Some((kind, task_project)) = task {
+        crate::busy::global().register_task_pid(kind, task_project, child_pid);
+    }
 
     // 关键：stderr 必须在读取 stdout 的同时被持续消费，否则 claude 往 stderr
     // 写入超过管道缓冲区（~64KB）时会阻塞，导致 stdout 读端与 stderr 写端互相等待 → 卡死。
@@ -383,9 +403,17 @@ fn run_once(
         .wait()
         .map_err(|e| (format!("等待 claude 结束失败: {}", e), false))?;
     crate::busy::global().remove_pid(child_pid);
+    if let Some((kind, task_project)) = task {
+        crate::busy::global().unregister_task_pid(kind, task_project, child_pid);
+    }
+    let stopped = crate::busy::global().take_stopped(child_pid);
     let stderr = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
+    if stopped {
+        // 用户主动停止：不要把 SIGTERM 后的 stderr 当成错误吓人
+        return Err(("已停止当前任务".to_string(), false));
+    }
     if !status.success() {
         let recoverable = startup_resume_not_found || is_session_not_found(&stderr);
         let msg = format!(
@@ -483,6 +511,7 @@ mod tests {
             &tmp.to_string_lossy(),
             "只回复两个字：收到",
             Some("bab30b1a-5bf5-46bd-8efc-c351d99e61c1"),
+            None,
             None,
             None,
             &|e| { events.lock().unwrap().push(e); },

@@ -13,9 +13,21 @@ fn cfg(app: &tauri::AppHandle) -> Config {
 
 /// 应用启动后返回当前配置与环境检测
 #[tauri::command]
-pub fn bootstrap(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub fn bootstrap(
+    app: tauri::AppHandle,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<serde_json::Value, String> {
     let c = load_migrated(&app);
     let claude_path = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
+    // 恢复上次的项目：日志从启动第一行起就归到该项目，和之后 select_project 保持一致
+    match c.active_project.as_deref() {
+        Some(p) if std::path::Path::new(p).is_dir() => {
+            // 启动即恢复的项目也补齐内置技能
+            let _ = crate::builtin_skills::ensure(std::path::Path::new(p));
+            logger.set_project(Some(std::path::PathBuf::from(p)));
+        }
+        _ => logger.set_project(None),
+    }
     Ok(serde_json::json!({
         // 项目不再集中存放，没有「总目录」这一层了
         "activeProject": c.active_project,
@@ -227,7 +239,7 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
     c.last_project_dir = if parent.trim().is_empty() { None } else { Some(parent) };
     config::save(app, &c)?;
 
-    logger.log("INFO", "generate", &format!("项目生成完成: {}", meta.path));
+    logger.log_for(std::path::Path::new(&meta.path), "INFO", "generate", &format!("项目生成完成: {}", meta.path));
     Ok(meta)
 }
 
@@ -584,6 +596,10 @@ pub fn select_project(
     config::register(&mut c, &dir);
     c.active_project = Some(dir.to_string_lossy().to_string());
     config::save(&app, &c)?;
+    // 老项目（升级前创建/导入）也补装内置技能：切到它就拥有 grilling / find-skills
+    let _ = crate::builtin_skills::ensure(&dir);
+    // 之后所有日志（对话 / 原型 / UI / 缺陷）都落到这个项目的 .forge/logs/
+    logger.set_project(Some(dir.clone()));
     logger.log("INFO", "project", &format!("切换当前项目: {}", dir.display()));
     Ok(())
 }
@@ -635,12 +651,17 @@ pub async fn import_project(
         } else {
             "project-memory-system 技能未装上（写入失败）"
         };
+        let skills_msg = if crate::builtin_skills::all_installed(std::path::Path::new(&meta.path)) {
+            "grilling / find-skills 已就绪"
+        } else {
+            "grilling / find-skills 未装上（写入失败）"
+        };
         let mut c = load_migrated(&app2);
         config::register(&mut c, std::path::Path::new(&meta.path));
         c.active_project = Some(meta.path.clone());
         config::save(&app2, &c)?;
         let l = app2.state::<crate::logger::Logger>();
-        l.log("INFO", "project", &format!("导入项目: {} ({}) | {}", meta.name, meta.path, pms_msg));
+        l.log_for(std::path::Path::new(&meta.path), "INFO", "project", &format!("导入项目: {} ({}) | {}；{}", meta.name, meta.path, pms_msg, skills_msg));
         Ok(meta)
     })
     .await
@@ -667,7 +688,7 @@ pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serd
         let bin = match claude_runner::find_claude(c.claude_bin.as_deref()) {
             Ok(b) => b,
             Err(e) => {
-                logger.log("WARN", "analyze", &format!("深度识别不可用: {}", e));
+                logger.log_for(&dir, "WARN", "analyze", &format!("深度识别不可用: {}", e));
                 return Ok(serde_json::json!({
                     "detection": det,
                     "summary": "",
@@ -676,7 +697,7 @@ pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serd
                 }));
             }
         };
-        logger.log("INFO", "analyze", &format!("Claude 深度识别项目: {}", path));
+        logger.log_for(&dir, "INFO", "analyze", &format!("Claude 深度识别项目: {}", path));
         let prompt = crate::import::analysis_prompt(&path, &det);
         let raw = match crate::architect::run_claude(
             &bin,
@@ -686,7 +707,7 @@ pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serd
         ) {
             Ok(r) => r,
             Err(e) => {
-                logger.log("WARN", "analyze", &format!("深度识别失败: {}", e));
+                logger.log_for(&dir, "WARN", "analyze", &format!("深度识别失败: {}", e));
                 return Ok(serde_json::json!({
                     "detection": det,
                     "summary": "",
@@ -700,7 +721,8 @@ pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serd
                 let mut merged = det;
                 crate::import::merge_ai(&mut merged, &ai);
                 let summary = ai.summary.clone();
-                logger.log(
+                logger.log_for(
+                    &dir,
                     "INFO",
                     "analyze",
                     &format!("深度识别完成: {} / {} / {}", merged.kind, merged.frontend, merged.backend),
@@ -1067,7 +1089,8 @@ fn import_prototype_blocking(
     let c = cfg(app);
     let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
 
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "prototype",
         &format!("导入原型（{}）: {} → {}", source.kind(), source.label(), dir.display()),
@@ -1098,6 +1121,7 @@ fn import_prototype_blocking(
         &dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
+        Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
 
@@ -1128,13 +1152,14 @@ fn import_prototype_blocking(
                 round
             ),
         });
-        logger.log(
+        logger.log_for(
+            &dir,
             "WARN",
             "prototype",
             &format!("原型成品验收未通过（第 {} 轮补写前）: {}", round, check.issues.join("；")),
         );
         let repair = crate::prototype::build_repair_prompt(&source, &prepared, &check.issues);
-        match claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), channel) {
+        match claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
             Ok((_, text)) => {
                 // 补写轮里 Claude 也可能只在回复里贴代码，兜底一次
                 let _ = crate::prototype::ensure_preview(&dir, &text);
@@ -1150,7 +1175,7 @@ fn import_prototype_blocking(
     }
 
     if !check.ok {
-        logger.log("ERROR", "prototype", &format!("原型解析失败: {}", check.issues.join("；")));
+        logger.log_for(&dir, "ERROR", "prototype", &format!("原型解析失败: {}", check.issues.join("；")));
         return Err(format!(
             "原型解析结果不可用：{}（已自动补写 {} 轮）\n可以在对话里让 Claude 继续补，或换一份更聚焦的原型来源",
             check.issues.join("；"),
@@ -1163,7 +1188,8 @@ fn import_prototype_blocking(
     if !state.exists {
         return Err("原型解析结束，但没有生成可预览的文件".to_string());
     }
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "prototype",
         &format!(
@@ -1340,7 +1366,8 @@ fn ui_analyze_blocking(
     let k = UiKind::parse(kind)?;
     crate::ui_design::validate_link(link)?;
 
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "ui",
         &format!("分析设计稿（{}）: {} → {}", k.label(), link, dir.display()),
@@ -1373,6 +1400,7 @@ fn ui_analyze_blocking(
         &full_prompt,
         c.model.as_deref(),
         Some(&mcp),
+        Some(("ui", &dir.to_string_lossy())),
         channel,
     );
 
@@ -1382,7 +1410,8 @@ fn ui_analyze_blocking(
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let state = crate::ui_design::finish_analysis(&dir, k, link, duration_ms)?;
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "ui",
         &format!("设计稿分析完成: {} | {}", k.label(), link),
@@ -1435,7 +1464,8 @@ fn ui_replicate_blocking(
         meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
     );
 
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "ui",
         &format!(
@@ -1487,6 +1517,7 @@ fn ui_replicate_blocking(
             &prompt,
             c.model.as_deref(),
             Some(&mcp),
+            Some(("ui", &dir.to_string_lossy())),
             channel,
         );
         crate::ui_design::remove_mcp_config(&dir, k);
@@ -1501,6 +1532,7 @@ fn ui_replicate_blocking(
             &dir.to_string_lossy(),
             &prompt,
             c.model.as_deref(),
+            Some(("ui", &dir.to_string_lossy())),
             channel,
         )
         .map(|(_, text)| (String::new(), text))
@@ -1508,7 +1540,7 @@ fn ui_replicate_blocking(
     result?;
 
     let state = crate::ui_design::finish_replica(&dir)?;
-    logger.log("INFO", "ui", &format!("复刻完成: {}", dir.display()));
+    logger.log_for(&dir, "INFO", "ui", &format!("复刻完成: {}", dir.display()));
     Ok(state)
 }
 
@@ -1553,7 +1585,7 @@ fn prototype_replicate_blocking(
         meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
     );
 
-    logger.log("INFO", "prototype", &format!("按 UI 规范生成代码 → {}", dir.display()));
+    logger.log_for(&dir, "INFO", "prototype", &format!("按 UI 规范生成代码 → {}", dir.display()));
     let _ = channel.send(StreamEvent::Notice {
         message: "正在按项目 UI 规范把原型落成源码（不照搬原型视觉），这一步会修改源码，可能需要一两分钟…"
             .to_string(),
@@ -1571,11 +1603,12 @@ fn prototype_replicate_blocking(
         &dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
+        Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
 
     let state = crate::prototype::finish_replica(&dir)?;
-    logger.log("INFO", "prototype", &format!("原型生成代码完成: {}", dir.display()));
+    logger.log_for(&dir, "INFO", "prototype", &format!("原型生成代码完成: {}", dir.display()));
     Ok(state)
 }
 
@@ -1617,7 +1650,8 @@ fn prototype_edit_blocking(
     // 关键：把工作目录限定在 prototype/ 内，Claude 的相对路径写入只能落在这里。
     let proto_dir = dir.join("prototype");
     let prompt = crate::prototype::build_edit_prompt(trimmed);
-    logger.log(
+    logger.log_for(
+        &dir,
         "INFO",
         "prototype",
         &format!("可视化修改原型（工作目录限定 prototype/）: {} → {}", project, proto_dir.display()),
@@ -1630,6 +1664,7 @@ fn prototype_edit_blocking(
         &proto_dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
+        Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
 
@@ -1639,7 +1674,7 @@ fn prototype_edit_blocking(
         return Err(format!("原型修改后验收未通过：{}", check.issues.join("；")));
     }
     crate::prototype::touch_updated(&dir)?;
-    logger.log("INFO", "prototype", &format!("原型修改完成: {}", project));
+    logger.log_for(&dir, "INFO", "prototype", &format!("原型修改完成: {}", project));
     Ok(crate::prototype::state(&dir))
 }
 
@@ -1680,7 +1715,7 @@ fn prototype_create_brief_blocking(
         url: "一句话描述".to_string(),
     };
     let prompt = crate::prototype::build_brief_prompt(trimmed);
-    logger.log("INFO", "prototype", &format!("一句话创建原型: {} → {}", project, dir.display()));
+    logger.log_for(&dir, "INFO", "prototype", &format!("一句话创建原型: {} → {}", project, dir.display()));
     let started = std::time::Instant::now();
     let _ = channel.send(StreamEvent::Notice {
         message: "Claude 正在按你的描述生成原型骨架…".to_string(),
@@ -1690,6 +1725,7 @@ fn prototype_create_brief_blocking(
         &dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
+        Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
     let _ = crate::prototype::ensure_preview(&dir, &collected);
@@ -1705,7 +1741,7 @@ fn prototype_create_brief_blocking(
             "继续补全 `prototype/index.html`，修掉这些问题：{}。用 Edit 逐处补齐，不要留占位符，每次改动保持文件可运行。",
             check.issues.join("；")
         );
-        if let Ok((_, text)) = claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), channel) {
+        if let Ok((_, text)) = claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
             let _ = crate::prototype::ensure_preview(&dir, &text);
         }
         check = crate::prototype::verify_preview(&dir);
@@ -1715,7 +1751,7 @@ fn prototype_create_brief_blocking(
     }
     let duration_ms = started.elapsed().as_millis() as u64;
     let state = crate::prototype::finish(&dir, &source, duration_ms, 0)?;
-    logger.log("INFO", "prototype", &format!("一句话原型创建完成: {}", project));
+    logger.log_for(&dir, "INFO", "prototype", &format!("一句话原型创建完成: {}", project));
     Ok(state)
 }
 
@@ -1741,7 +1777,8 @@ pub async fn rename_project(
         // 路径是项目唯一标识，重命名只动显示名
         meta.path = dir.to_string_lossy().to_string();
         generator::write_meta(&dir, &meta)?;
-        logger.log(
+        logger.log_for(
+            &dir,
             "INFO",
             "project",
             &format!("项目重命名: {} → {}（目录未变: {}）", old, trimmed, dir.display()),
@@ -1774,7 +1811,8 @@ pub async fn pin_project(
         };
         meta.path = dir.to_string_lossy().to_string();
         generator::write_meta(&dir, &meta)?;
-        logger.log(
+        logger.log_for(
+            &dir,
             "INFO",
             "project",
             &format!(
@@ -1810,13 +1848,10 @@ pub async fn remove_project(app: tauri::AppHandle, path: String) -> Result<bool,
         // 移的正好是当前项目：把 active 一并清掉，免得下次启动指向一个不在列表里的路径
         if c.active_project.as_deref() == Some(key.as_str()) {
             c.active_project = None;
+            logger.set_project(None);
         }
         config::save(&app2, &c)?;
-        logger.log(
-            "INFO",
-            "project",
-            &format!("从列表移除项目（磁盘文件保留）: {}", dir.display()),
-        );
+        logger.log_for(&dir, "INFO", "project", &format!("从列表移除项目（磁盘文件保留）: {}", dir.display()));
         Ok(true)
     })
     .await
@@ -1870,7 +1905,7 @@ fn chat_blocking(
     };
 
     let claude_bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
-    logger.log("INFO", "chat", &format!("对话 -> 项目 {} | prompt: {}", project, truncate(prompt, 60)));
+    logger.log_for(&project_path, "INFO", "chat", &format!("对话 -> 项目 {} | prompt: {}", project, truncate(prompt, 60)));
 
     let sid = meta.session_id.clone();
 
@@ -1878,7 +1913,7 @@ fn chat_blocking(
     // 新会话注入完整前导（含小规范全文）；续接会话历史里已有，只发简短提醒。
     let spec = crate::spec::discover(&project_path);
     if !spec.files.is_empty() || spec.skills > 0 {
-        logger.log("INFO", "chat", &format!("已加载项目规范: {}", spec.summary));
+        logger.log_for(&project_path, "INFO", "chat", &format!("已加载项目规范: {}", spec.summary));
     }
     let full_prompt = crate::spec::wrap(&spec, prompt, sid.is_empty());
 
@@ -1900,24 +1935,137 @@ fn chat_blocking(
     if let Ok(json) = serde_json::to_string_pretty(&updated) {
         let _ = std::fs::write(meta_file, json);
     }
-    logger.log("INFO", "chat", &format!("对话完成，session: {}", final_session));
+    logger.log_for(&project_path, "INFO", "chat", &format!("对话完成，session: {}", final_session));
     Ok(final_session)
 }
 
-/// 读取日志
+/// 停止当前项目正在跑的某一类任务（chat / prototype / ui）。
+/// 只结束这一类任务自己的 claude 子进程，不会误杀同项目同时进行的其他任务。
 #[tauri::command]
-pub fn get_logs(app: tauri::AppHandle, state: State<'_, crate::logger::Logger>, limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
-    let limit = limit.unwrap_or(200);
-    let mut entries = state.list(limit);
+pub fn stop_task(
+    app: tauri::AppHandle,
+    project: String,
+    kind: String,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<bool, String> {
+    let kind = kind.trim();
+    let (scope, label) = match kind {
+        "chat" => ("chat", "用户停止了本轮对话（claude 子进程已结束）"),
+        "prototype" => ("prototype", "用户停止了原型任务（claude 子进程已结束）"),
+        "ui" => ("ui", "用户停止了 UI 任务（claude 子进程已结束）"),
+        other => return Err(format!("不支持停止的任务类型: {}", other)),
+    };
+    let dir = project_dir(&app, &project)?;
+    let key = dir.to_string_lossy().to_string();
+    let stopped = crate::busy::global().stop_task(kind, &key);
+    if stopped {
+        logger.log_for(&dir, "WARN", scope, label);
+    }
+    Ok(stopped)
+}
+
+/// 读取日志（最新在前）。
+///
+/// `project` 有值时只返回该项目 `.forge/logs/` 里的日志——日志跟着项目走，
+/// 切项目不会看到别的项目的记录；同时把 Logger 的归属切到这个项目，
+/// 后续对话 / 原型 / UI / 缺陷产生的日志都会写进该项目。
+#[tauri::command]
+pub fn get_logs(
+    app: tauri::AppHandle,
+    state: State<'_, crate::logger::Logger>,
+    project: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<LogEntry>, String> {
+    let limit = limit.unwrap_or(300).clamp(1, 2000);
+    let dir = match project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => {
+            let d = project_dir(&app, p)?;
+            state.set_project(Some(d.clone()));
+            Some(d)
+        }
+        None => {
+            state.set_project(None);
+            None
+        }
+    };
+    // 落盘是同步的，磁盘版本永远不比内存旧；读不到再退回内存。
+    let mut entries = state.read_disk(&app, limit, dir.as_deref());
     if entries.is_empty() {
-        entries = state.read_disk(&app, limit);
+        entries = state.list(limit, dir.as_deref());
     }
     Ok(entries)
 }
 
+/// 清空日志。有项目时只删该项目 `.forge/logs/forge-*.log`，不动项目其他文件。
 #[tauri::command]
-pub fn clear_logs(state: State<'_, crate::logger::Logger>) -> Result<(), String> {
-    state.clear();
+pub fn clear_logs(
+    app: tauri::AppHandle,
+    state: State<'_, crate::logger::Logger>,
+    project: Option<String>,
+) -> Result<(), String> {
+    let dir = match project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => Some(project_dir(&app, p)?),
+        None => None,
+    };
+    state.clear(dir.as_deref());
+    Ok(())
+}
+
+/// 读取某个项目的对话历史（旧的在前，前端自己决定展示顺序）。
+#[tauri::command]
+pub async fn chat_history_load(
+    app: tauri::AppHandle,
+    project: String,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let dir = project_dir(&app, &project)?;
+    let limit = limit.unwrap_or(crate::chat_history::MAX_LOAD);
+    tauri::async_runtime::spawn_blocking(move || crate::chat_history::load(&dir, limit))
+        .await
+        .map_err(|e| format!("读取对话历史异常: {}", e))
+}
+
+/// 追加一条对话历史。写失败只记日志，不能让对话本身失败。
+#[tauri::command]
+pub async fn chat_history_append(
+    app: tauri::AppHandle,
+    project: String,
+    message: serde_json::Value,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<(), String> {
+    let dir = project_dir(&app, &project)?;
+    let log_dir = dir.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || crate::chat_history::append(&dir, &message))
+        .await
+        .map_err(|e| format!("保存对话历史异常: {}", e))?;
+    if let Err(e) = &result {
+        logger.log_for(&log_dir, "WARN", "chat", &format!("对话历史保存失败: {}", e));
+    }
+    result
+}
+
+/// 清空某个项目的对话历史，并重置 Claude 会话。
+///
+/// 只删 `.forge/chat/history.jsonl`，项目代码与原型 / UI 产物都不动。
+#[tauri::command]
+pub async fn chat_history_clear(
+    app: tauri::AppHandle,
+    project: String,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<(), String> {
+    let dir = project_dir(&app, &project)?;
+    let work = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::chat_history::clear(&work)?;
+        if let Some(mut meta) = generator::read_meta(&work) {
+            meta.session_id.clear();
+            generator::write_meta(&work, &meta)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("清空对话历史异常: {}", e))??;
+    logger.log_for(&dir, "INFO", "chat", "已清空当前项目的对话历史，并重置 Claude 会话");
     Ok(())
 }
 
@@ -2128,9 +2276,10 @@ pub async fn bind_project_tapd(
         let name = workspace_name.as_deref().map(str::trim).unwrap_or("").to_string();
         let logger = app2.state::<crate::logger::Logger>();
         if id.is_empty() {
-            logger.log("INFO", "tapd", &format!("项目 {} 解除 TAPD 绑定", meta.name));
+            logger.log_for(std::path::Path::new(path), "INFO", "tapd", &format!("项目 {} 解除 TAPD 绑定", meta.name));
         } else {
-            logger.log(
+            logger.log_for(
+                std::path::Path::new(path),
                 "INFO",
                 "tapd",
                 &format!("项目 {} 绑定 TAPD 工作区 {} ({})", meta.name, name, id),
@@ -2322,7 +2471,7 @@ fn fix_bug_blocking(
     let ws = tapd_workspace(&c)?;
     let project_path = project_dir(app, project)?;
 
-    logger.log("INFO", "tapd", &format!("一键修复缺陷 {} -> 项目 {}", bug_id, project));
+    logger.log_for(&project_path, "INFO", "tapd", &format!("一键修复缺陷 {} -> 项目 {}", bug_id, project));
 
     // 1) 拉详情：列表接口不含 description，修复必须带上复现步骤
     let bug = crate::tapd::fetch_bug_detail(&token, &ws, bug_id)?;
@@ -2347,8 +2496,8 @@ fn fix_bug_blocking(
     let _ = std::fs::remove_file(&mcp_path);
 
     match &result {
-        Ok(_) => logger.log("INFO", "tapd", &format!("缺陷 {} 修复流程结束", bug_id)),
-        Err(e) => logger.log("ERROR", "tapd", &format!("缺陷 {} 修复失败: {}", bug_id, e)),
+        Ok(_) => logger.log_for(&project_path, "INFO", "tapd", &format!("缺陷 {} 修复流程结束", bug_id)),
+        Err(e) => logger.log_for(&project_path, "ERROR", "tapd", &format!("缺陷 {} 修复失败: {}", bug_id, e)),
     }
     result
 }
