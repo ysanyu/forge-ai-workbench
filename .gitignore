@@ -23,6 +23,9 @@ src-tauri/gen/schemas/
 
 # ── 本地工作记忆：不对外发布 ────────────────────────────
 .workbuddy/
+# 本机 Claude Code 工作约定：只留本地，不随仓库发布
+CLAUDE.md
+.claude/settings.local.json
 
 # ── 系统 / 编辑器 ─────────────────────────────────────
 .DS_Store

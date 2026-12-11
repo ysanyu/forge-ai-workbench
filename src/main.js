@@ -19,6 +19,7 @@ const S = {
   generating: false,
   chatting: false,
   closedThinking: new Set(), // 被用户手动折叠的思考块 id（默认全部展开）
+  pastedImages: [], // 输入框里粘贴的截图：{path, name, dataUrl}
 };
 
 // ---------- 工具函数 ----------
@@ -901,6 +902,7 @@ async function selectProject(path) {
   await invoke("select_project", { project: path });
   S.active = S.projects.find((p) => p.path === path);
   S.messages = [];
+  S.pastedImages = [];
   // 换了项目：缺陷列表与打开中的详情都属于上一个项目，清干净
   resetBugState();
   // 原型/UI 状态按项目隔离：不清、不打断各自项目的解析与分析，
@@ -939,6 +941,7 @@ async function removeProjectFlow(p) {
     if (wasActive) {
       S.active = null;
       S.messages = [];
+      S.pastedImages = [];
       resetBugState();
     }
     renderApp();
@@ -1157,6 +1160,8 @@ function newProtoState() {
     tools: [],
     notices: [],
     collapsed: false,
+    versions: [], // 原型历史版本（新版本在前）
+    viewVersion: "", // 非空 = 正在预览某个历史版本
   };
 }
 const protoByPath = new Map();
@@ -1177,6 +1182,8 @@ function resetProtoImport(p) {
   p.notices = [];
   p.collapsed = false;
   p.importing = false;
+  p.viewVersion = "";
+  p.versions = [];
 }
 
 async function renderProto(container) {
@@ -1198,6 +1205,12 @@ async function renderProto(container) {
   } catch (e) {
     P.state = null;
   }
+  try {
+    P.versions = (await invoke("prototype_versions", { project: path })) || [];
+  } catch (e) {
+    P.versions = [];
+  }
+  if (P.viewVersion && !P.versions.some((v) => v.id === P.viewVersion)) P.viewVersion = "";
   if (P.view === "auto") P.view = P.state?.exists ? "preview" : "import";
 
   if (P.view === "import") {
@@ -1516,9 +1529,27 @@ async function doImportPrototype(container) {
   }
 }
 
+/**
+ * 给原型 iframe 填 HTML。
+ *
+ * 不能用 srcdoc：原型里常有 `if (!location.hash) location.replace('#/home')`，
+ * 在 srcdoc 文档里 replace 会把文档导航成 about:blank，预览直接变白。
+ * data: URL 会保留文档本身，hash 路由仍能正常工作；sandbox 照旧不加 allow-same-origin。
+ */
+function setProtoFrameHtml(frame, html) {
+  frame.removeAttribute("srcdoc");
+  frame.src = "data:text/html;charset=utf-8," + encodeURIComponent(html);
+}
+
 function renderProtoPreview(container) {
   const st = P.state || {};
   const done = !!st.replicaAt;
+  const versionOpts = (P.versions || [])
+    .map((v) => {
+      const when = (v.createdAt || "").slice(5, 16); // 12-10 18:30
+      return `<option value="${esc(v.id)}" ${P.viewVersion === v.id ? "selected" : ""}>${esc(when)} · ${esc(v.label)}</option>`;
+    })
+    .join("");
   container.innerHTML = `
     <div class="proto-view">
       <div class="proto-bar">
@@ -1529,6 +1560,10 @@ function renderProtoPreview(container) {
           ${done ? `<span class="pb-badge done" title="${esc(st.replicaAt)}">已按 UI 规范生成代码</span>` : ""}
         </div>
         <div class="pb-actions">
+          ${versionOpts ? `<select class="pb-version" id="protoVersion" title="查看原型历史版本">
+            <option value="">当前版本</option>${versionOpts}
+          </select>` : ""}
+          <button class="btn-sm" id="protoRestore" title="把当前原型恢复成选中的历史版本" ${P.viewVersion ? "" : "hidden"}>恢复此版本</button>
           <button class="btn-sm" id="protoReupload">重新上传原型</button>
           <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">⚡ 按 UI 规范生成代码</button>
           <button class="btn-sm" id="protoOpen">🌐 浏览器打开</button>
@@ -1561,6 +1596,10 @@ function renderProtoPreview(container) {
     doProtoReplicate(container);
   };
   document.getElementById("protoOpen").onclick = () => {
+    if (P.viewVersion) {
+      toast("正在看历史版本；先点「恢复此版本」再在浏览器打开", "error");
+      return;
+    }
     invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
   };
 
@@ -1577,11 +1616,54 @@ function renderProtoPreview(container) {
   document.getElementById("protoEditDo")?.addEventListener("click", () => doProtoEdit(container));
 
   const path = S.active.path;
-  invoke("read_prototype_html", { project: path })
+
+  const versionSel = document.getElementById("protoVersion");
+  if (versionSel) {
+    versionSel.onchange = async () => {
+      const id = versionSel.value;
+      P.viewVersion = id;
+      const restoreBtn = document.getElementById("protoRestore");
+      if (restoreBtn) restoreBtn.hidden = !id;
+      try {
+        const html = id
+          ? await invoke("read_prototype_version", { project: path, id })
+          : await invoke("read_prototype_html", { project: path });
+        if (S.active?.path !== path || S.tab !== "proto") return;
+        const frame = document.getElementById("protoFrame");
+        if (frame) setProtoFrameHtml(frame, html);
+        if (id) toast("正在预览历史版本；确认后可点「恢复此版本」", "success");
+      } catch (e) {
+        toast(`切换版本失败: ${e}`, "error");
+      }
+    };
+  }
+
+  document.getElementById("protoRestore")?.addEventListener("click", async () => {
+    const id = P.viewVersion;
+    if (!id) return;
+    const item = (P.versions || []).find((v) => v.id === id);
+    const when = item ? `${item.createdAt}（${item.label}）` : "该";
+    if (!confirm(`恢复到 ${when} 的版本？\n当前内容会先自动备份，之后仍可切回来。`)) return;
+    try {
+      const st = await invoke("restore_prototype_version", { project: path, id });
+      P.state = st;
+      P.viewVersion = "";
+      P.versions = (await invoke("prototype_versions", { project: path })) || [];
+      if (S.active?.path === path && S.tab === "proto") renderProtoPreview(container);
+      toast("已恢复到该历史版本", "success");
+    } catch (e) {
+      toast(`恢复失败: ${e}`, "error");
+    }
+  });
+
+  const load = P.viewVersion
+    ? invoke("read_prototype_version", { project: path, id: P.viewVersion })
+    : invoke("read_prototype_html", { project: path });
+  load
     .then((html) => {
       if (S.active?.path !== path || S.tab !== "proto") return;
       const frame = document.getElementById("protoFrame");
-      if (frame) frame.srcdoc = html;
+      if (frame) setProtoFrameHtml(frame, html);
     })
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
 }
@@ -1610,6 +1692,12 @@ async function doProtoEdit(container) {
     p.state = st;
     p.editing = false;
     p.editText = "";
+    p.viewVersion = "";
+    try {
+      p.versions = (await invoke("prototype_versions", { project: path })) || [];
+    } catch (e) {
+      p.versions = [];
+    }
     syncTabBusy();
     if (S.active?.path === path && S.tab === "proto") {
       renderProtoPreview(container);
@@ -2052,6 +2140,7 @@ async function renderUIWork(container) {
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
         </div>
         <div class="pb-actions">
+          ${st.hasReplica ? `<button class="btn-sm btn-preview" id="uiPreview">▶ 查看页面</button>` : ""}
           <button class="btn-sm" id="uiReanalyze">重新上传</button>
           <button class="btn btn-primary btn-sm" id="uiReplicate" ${U.replicating || (U.pages.length && !(U.selected || []).length) ? "disabled" : ""}>
             ${U.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
@@ -2090,6 +2179,7 @@ async function renderUIWork(container) {
     renderUI(container);
   };
   document.getElementById("uiReplicate").onclick = () => doUIReplicate(container);
+  document.getElementById("uiPreview")?.addEventListener("click", openUIPreview);
 
   // 复刻范围：只改 class 与计数，不整块重绘——重绘会丢左右两栏的滚动位置
   const scopeList = document.getElementById("uiScopeList");
@@ -2179,6 +2269,138 @@ async function doUIReplicate(container) {
     syncTabBusy();
     toast(`${projectLabel} 复刻失败: ${e}`, "error");
   }
+}
+
+// 页面预览窗口：启动项目前端的 dev server，用 VSCode 风格的内嵌窗口查看。
+// 服务按项目登记在 Rust 侧，关闭窗口时结束，不在后台留 vite。
+let uiPreview = { open: false, project: "", loading: false, url: "", port: 0, dir: "", error: "" };
+let uiPreviewEsc = null;
+// 关闭时停止服务是异步的；再次打开前先等它停完，避免「刚启动又被上一次的 stop 杀掉」
+let uiPreviewStop = Promise.resolve();
+
+async function openUIPreview() {
+  if (!S.active) return;
+  const path = S.active.path;
+  if (uiPreview.open && uiPreview.project === path) return;
+  if (uiPreview.open) closeUIPreview(true);
+  uiPreview = { open: true, project: path, loading: true, url: "", port: 0, dir: "", error: "" };
+  renderUIPreview();
+  uiPreviewEsc = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeUIPreview(true);
+    }
+  };
+  document.addEventListener("keydown", uiPreviewEsc, true);
+  startUIPreview(path);
+}
+
+async function startUIPreview(path) {
+  await uiPreviewStop;
+  try {
+    const r = await invoke("ui_preview_start", { project: path });
+    if (!uiPreview.open || uiPreview.project !== path) {
+      invoke("ui_preview_stop", { project: path }).catch(() => {});
+      return;
+    }
+    uiPreview.loading = false;
+    uiPreview.url = r.url;
+    uiPreview.port = r.port;
+    uiPreview.dir = r.dir;
+    uiPreview.error = "";
+    renderUIPreview();
+  } catch (e) {
+    if (!uiPreview.open || uiPreview.project !== path) return;
+    uiPreview.loading = false;
+    uiPreview.error = String(e);
+    renderUIPreview();
+  }
+}
+
+function closeUIPreview(stopServer = true) {
+  const project = uiPreview.project;
+  uiPreview.open = false;
+  document.getElementById("pvOverlay")?.remove();
+  if (uiPreviewEsc) {
+    document.removeEventListener("keydown", uiPreviewEsc, true);
+    uiPreviewEsc = null;
+  }
+  if (stopServer && project) {
+    uiPreviewStop = invoke("ui_preview_stop", { project }).catch(() => {});
+  }
+}
+
+function renderUIPreview() {
+  document.getElementById("pvOverlay")?.remove();
+  if (!uiPreview.open) return;
+  const overlay = document.createElement("div");
+  overlay.className = "pv-overlay";
+  overlay.id = "pvOverlay";
+  const loading = uiPreview.loading;
+  const err = uiPreview.error;
+  const url = uiPreview.url;
+  overlay.innerHTML = `
+    <div class="pv-window" role="dialog" aria-label="页面预览">
+      <div class="pv-titlebar">
+        <div class="pv-dots"><i></i><i></i><i></i></div>
+        <div class="pv-tabs"><span class="pv-tab active"><span class="pv-tab-dot"></span>页面预览</span></div>
+        <div class="pv-url" id="pvUrl" title="${esc(url || uiPreview.dir || "")}">${esc(url || (loading ? "正在启动本地开发服务…" : "预览"))}</div>
+        <div class="pv-actions">
+          <button class="pv-btn" id="pvReload" title="刷新" ${url ? "" : "disabled"}>↻</button>
+          <button class="pv-btn" id="pvBrowser" title="在浏览器打开" ${url ? "" : "disabled"}>↗</button>
+          <button class="pv-btn pv-close" id="pvClose" title="关闭并停止开发服务">✕</button>
+        </div>
+      </div>
+      <div class="pv-body">
+        ${loading ? `<div class="pv-loading"><span class="spinner"></span><div><b>正在启动前端开发服务</b><p>首次启动 Vite 可能需要几秒…</p></div></div>` : ""}
+        ${err ? `<div class="pv-error">
+          <div class="pv-error-icon">⚠</div>
+          <h3>没能启动页面预览</h3>
+          <pre>${esc(err)}</pre>
+          <p>确认前端依赖已安装（在 <code>frontend</code> 目录执行 <code>npm install</code>），再重试。</p>
+          <div class="pv-error-actions">
+            <button class="btn-sm" id="pvRetry">重试</button>
+            <button class="btn-sm" id="pvErrOpen">打开前端目录</button>
+          </div>
+        </div>` : ""}
+        ${url ? `<iframe id="pvFrame" class="pv-frame" src="${esc(url)}"
+          sandbox="allow-scripts allow-forms allow-popups allow-modals allow-same-origin"
+          title="页面预览"></iframe>` : ""}
+      </div>
+      <div class="pv-status">
+        <span>${url ? "前端开发服务已就绪 · 改代码自动热更新" : "Forge 页面预览"}</span>
+        <span class="pv-status-right">${url ? esc(`127.0.0.1:${uiPreview.port}`) : ""}</span>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) closeUIPreview(true);
+  });
+  document.getElementById("pvClose").onclick = () => closeUIPreview(true);
+  document.getElementById("pvReload").onclick = () => {
+    const frame = document.getElementById("pvFrame");
+    if (!frame || !uiPreview.url) return;
+    try {
+      frame.contentWindow.location.reload();
+    } catch (e) {
+      frame.src = uiPreview.url;
+    }
+  };
+  document.getElementById("pvBrowser").onclick = () => {
+    if (uiPreview.url) invoke("open_external", { url: uiPreview.url }).catch((e) => toast(String(e), "error"));
+  };
+  document.getElementById("pvRetry")?.addEventListener("click", async () => {
+    const path = uiPreview.project;
+    try { await invoke("ui_preview_stop", { project: path }); } catch (e) { /* 没在跑也无妨 */ }
+    uiPreview = { open: true, project: path, loading: true, url: "", port: 0, dir: "", error: "" };
+    renderUIPreview();
+    startUIPreview(path);
+  });
+  document.getElementById("pvErrOpen")?.addEventListener("click", () => {
+    const dir = uiPreview.dir || (S.active ? `${S.active.path}/frontend` : "");
+    if (dir) invoke("open_path", { path: dir }).catch((e) => toast(String(e), "error"));
+  });
 }
 
 function openUICredSettings(kind) {
@@ -3080,7 +3302,9 @@ function thinkHtml(m) {
   }
   // 默认展开：只有用户手动折叠过的消息才收起
   const open = S.closedThinking.has(m.id) ? "" : "open";
-  const chars = m.thinking.length;
+  // 打字机进行中只显示已经打出的部分，避免重绘时一下子跳到全文
+  const shown = m.thinkShown ?? m.thinking;
+  const chars = shown.length;
   return `<div class="think ${open}" id="think-${m.id}" data-id="${m.id}">
     <button class="think-head" type="button" data-think="${m.id}">
       <span class="think-icon">✧</span><span class="think-label">思考过程</span>
@@ -3088,16 +3312,24 @@ function thinkHtml(m) {
       ${m.pending ? '<span class="think-dots"><i></i><i></i><i></i></span>' : ""}
       <span class="think-chev">▸</span>
     </button>
-    <div class="think-body">${esc(m.thinking)}</div>
+    <div class="think-body">${esc(shown)}</div>
   </div>`;
 }
 
 function msgHtml(m) {
   if (m.role === "user") {
-    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">我</div><div class="msg-body"><div class="msg-name">你</div><div class="bubble">${esc(m.text)}</div></div></div>`;
+    const imgs = (m.images || [])
+      .map(
+        (im) =>
+          `<img class="msg-img" src="${esc(im.dataUrl || "")}" alt="${esc(im.name || "截图")}" />`
+      )
+      .join("");
+    const body = `${m.text ? esc(m.text) : ""}${imgs ? `<div class="msg-imgs">${imgs}</div>` : ""}`;
+    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">我</div><div class="msg-body"><div class="msg-name">你</div><div class="bubble">${body}</div></div></div>`;
   }
   const tools = (m.tools || []).map((t) => `<div class="tool-call">🔧 ${esc(t.name)}</div>`).join("");
-  const body = m.pending && !m.text ? '<span class="typing"></span>' : esc(m.text);
+  const shown = m.textShown ?? m.text;
+  const body = m.pending && !shown ? '<span class="typing"></span>' : esc(shown);
   return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">✦</div><div class="msg-body"><div class="msg-name">Claude</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
 }
 
@@ -3107,6 +3339,45 @@ function emptyChatHtml(active) {
     <h2>${esc(active.name)}</h2>
     <p>项目已就绪。直接告诉 Claude 你想做什么，例如「把首页改成深色卡片风格」或「给后端加一个用户列表接口」。</p>
   </div>`;
+}
+
+/** 读 File 为纯 base64（去掉 data: 前缀）。 */
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || "");
+      resolve(s.slice(s.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** 重绘输入框上方的截图缩略图条。移除某张后只重绘这一条，不动输入框内容。 */
+function renderPasteStrip() {
+  const host = document.getElementById("pasteStrip");
+  if (!host) return;
+  if (!S.pastedImages.length) {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = S.pastedImages
+    .map(
+      (im, i) => `<div class="paste-chip" title="${esc(im.path || im.name)}">
+        <img src="${esc(im.dataUrl || "")}" alt="${esc(im.name || "截图")}" />
+        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">×</button>
+      </div>`
+    )
+    .join("");
+  host.querySelectorAll("[data-paste-remove]").forEach((b) => {
+    b.onclick = () => {
+      S.pastedImages.splice(Number(b.dataset.pasteRemove), 1);
+      renderPasteStrip();
+    };
+  });
 }
 
 function renderChat(container) {
@@ -3143,11 +3414,12 @@ function renderChat(container) {
             <button class="preset-btn" data-preset="be">🧩 改后端</button>
             <button class="preset-btn" data-preset="analyze">🔍 分析项目</button>
           </div>
+          <div class="paste-strip" id="pasteStrip" hidden></div>
           <div class="composer-box">
-            <textarea id="promptInput" rows="3" placeholder="输入指令，让 Claude 直接在项目里开发…"></textarea>
+            <textarea id="promptInput" rows="3" placeholder="输入指令，让 Claude 直接在项目里开发…（可直接粘贴截图）"></textarea>
             <button class="send-btn" id="sendBtn" title="发送">➤</button>
           </div>
-          <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 默认使用 Claude CLI</div>
+          <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 可直接粘贴截图 · 默认使用 Claude CLI</div>
         </div>
       </div>
       <aside class="ask-index">
@@ -3157,6 +3429,7 @@ function renderChat(container) {
     </div>`;
 
   bindChatEvents();
+  renderPasteStrip();
   renderAskIndex();
   scrollMessages(true);
   // 首屏就把按钮状态摆对（新渲染的对话默认贴底，按钮不显示）
@@ -3196,6 +3469,41 @@ function renderChat(container) {
       sendMessage();
     }
   });
+  // 粘贴截图：有图片时拦住默认行为（否则会往输入框里塞一串文件名），
+  // 存到项目 .forge/paste/ 后以缩略图挂在输入框上方，发送时把路径交给 Claude Read。
+  input?.addEventListener("paste", async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const item = items.find((it) => it.kind === "file" && it.type.startsWith("image/"));
+    if (!item) return; // 普通文本粘贴保持原样
+    e.preventDefault();
+    if (!S.active) {
+      toast("请先选择项目，再粘贴截图", "error");
+      return;
+    }
+    const file = item.getAsFile();
+    if (!file) return;
+    const projectPath = S.active.path;
+    try {
+      const b64 = await fileToBase64(file);
+      const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const saved = await invoke("save_paste_image", {
+        project: projectPath,
+        data: b64,
+        ext,
+      });
+      // 保存期间切了项目：这张图属于上一个项目，不能挂到新项目的输入框
+      if (S.active?.path !== projectPath) return;
+      S.pastedImages.push({
+        path: saved.path,
+        name: saved.name,
+        dataUrl: `data:${file.type || "image/png"};base64,${b64}`,
+      });
+      renderPasteStrip();
+      toast("截图已附加，发送后会交给 Claude 查看", "success");
+    } catch (err) {
+      toast(`截图保存失败: ${err}`, "error");
+    }
+  });
   sendBtn?.addEventListener("click", sendMessage);
   input?.focus();
 }
@@ -3218,6 +3526,8 @@ function bindChatEvents() {
   msgs?.addEventListener(
     "scroll",
     () => {
+      // 流式输出期间强制贴底：用户上翻也不会被留在中途
+      if (S.chatting) { followScroll = true; updateScrollBtn(); return; }
       if (Date.now() - progScrollAt < 150) return; // 这是代码滚的，不算用户离开底部
       followScroll = isNearBottom(msgs);
       updateScrollBtn();
@@ -3228,6 +3538,7 @@ function bindChatEvents() {
   msgs?.addEventListener(
     "wheel",
     (e) => {
+      if (S.chatting) return; // 输出期间始终贴底
       if (e.deltaY < 0) {
         followScroll = false;
         updateScrollBtn();
@@ -3289,14 +3600,44 @@ async function loadChatHistory(name) {
 async function sendMessage() {
   const input = document.getElementById("promptInput");
   const text = input?.value.trim();
-  if (!text || S.chatting) return;
+  const images = S.pastedImages.slice();
+  // 允许只发截图：一句话都不写也能让 Claude 看图
+  if ((!text && !images.length) || S.chatting) return;
   if (!S.active) { toast("请先选择项目", "error"); return; }
+
+  const promptForClaude = images.length
+    ? `${text || "请查看我粘贴的截图。"}\n\n【截图附件】\n${images
+        .map((im, i) => `${i + 1}. ${im.path}`)
+        .join("\n")}\n请先用 Read 工具逐张打开这些图片，看清内容后再执行。`
+    : text;
 
   input.value = "";
   input.style.height = "auto";
-  S.messages.push({ role: "user", id: nextMsgId(), text });
+  S.messages.push({
+    role: "user",
+    id: nextMsgId(),
+    text,
+    images: images.map((im) => ({ name: im.name, dataUrl: im.dataUrl })),
+  });
+  S.pastedImages = [];
+  renderPasteStrip();
   const aid = nextMsgId();
-  S.messages.push({ role: "assistant", id: aid, text: "", thinking: "", tools: [], pending: true });
+  S.messages.push({
+    role: "assistant",
+    id: aid,
+    text: "",
+    thinking: "",
+    tools: [],
+    pending: true,
+    // 打字机：textShown / thinkShown 是「已经打到屏幕上的部分」，
+    // text / thinking 是 Claude 已经送到的全文。
+    textShown: "",
+    thinkShown: "",
+    resultReceived: false,
+    done: false,
+    visualDone: false,
+    chatDone: false,
+  });
   S.chatting = true;
   updateComposerState();
   syncTabBusy();
@@ -3316,6 +3657,8 @@ async function sendMessage() {
     if (event.type === "text") {
       msg.text += event.text;
       msg.pending = false;
+      if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
+      startTypewriter(aid);
     } else if (event.type === "thinking") {
       // 思考过程单独累积，不进入正文
       const t = String(event.text || "");
@@ -3327,44 +3670,182 @@ async function sendMessage() {
       } else {
         updateThinking(aid, msg);
       }
+      startTypewriter(aid);
       return;
     } else if (event.type === "tool") {
       msg.tools.push({ name: event.name });
       msg.pending = false;
       if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
+      scrollMessages(true);
     } else if (event.type === "result") {
-      msg.pending = false;
+      msg.resultReceived = true;
       if (!msg.text && event.text) msg.text = event.text;
       if (event.sessionId && S.active) S.active.sessionId = event.sessionId;
+      startTypewriter(aid);
+      // 没有待打字内容时直接收尾（例如只回了很短一句）
+      if (!hasTypewriterBacklog(msg)) maybeFinishMessage(msg);
     } else if (event.type === "notice") {
       // 会话失效等提示，作为轻量提示展示
       msg.text += (msg.text ? "\n\n" : "") + `ℹ️ ${event.message}`;
+      startTypewriter(aid);
     } else if (event.type === "error") {
       msg.pending = false;
       msg.text += `\n\n⚠️ ${event.message}`;
+      startTypewriter(aid);
     }
     updateBubble(aid, msg);
   };
 
   try {
-    await invoke("chat", { prompt: text, project: S.active.path, channel });
+    await invoke("chat", { prompt: promptForClaude, project: S.active.path, channel });
     const msg = S.messages.find((m) => m.id === aid);
-    if (msg) msg.pending = false;
-    updateBubble(aid, msg);
+    if (msg) {
+      msg.done = true;
+      // 打字机还有积压就让它在 drain 后收尾；没有积压则立即收尾
+      maybeFinishMessage(msg);
+    }
     // 刷新项目元数据（session_id 已回写）
     S.projects = await invoke("list_projects");
     const fresh = S.projects.find((p) => p.path === S.active.path);
     if (fresh) S.active = fresh;
   } catch (e) {
     const msg = S.messages.find((m) => m.id === aid);
-    if (msg) { msg.pending = false; msg.text += `\n\n⚠️ ${e}`; updateBubble(aid, msg); }
+    if (msg) {
+      msg.pending = false;
+      msg.text += `\n\n⚠️ ${e}`;
+      startTypewriter(aid);
+      updateBubble(aid, msg);
+    }
     toast(String(e), "error");
   } finally {
     const msg = S.messages.find((m) => m.id === aid);
     if (msg) {
-      msg.pending = false;
-      renderChatMessagesOnly(); // 收尾重绘，清掉“正在思考 / 输入中”状态
+      msg.done = true;
+      maybeFinishMessage(msg);
+    } else {
+      // 极端情况（消息被清空）也要释放输入框
+      S.chatting = false;
+      updateComposerState();
+      syncTabBusy();
+      notifyDone("对话完成", `${projectName(S.active?.path)}：Claude 已回复，可以看结果了`);
     }
+  }
+}
+
+// ---------- 对话打字机 ----------
+// Claude 的流式事件可能一次给一大段。把「已收到的全文」当目标，由定时器
+// 按积压量自适应地逐字打出来：少量积压时慢（像打字），大段思考积压时加速
+// 追上，避免 1.8 万字要打几分钟。
+const TYPE_INTERVAL = 16;
+const typewriter = { id: 0, timer: 0 };
+
+function hasTypewriterBacklog(msg) {
+  if (!msg) return false;
+  return (msg.thinkShown || "").length < (msg.thinking || "").length
+    || (msg.textShown || "").length < (msg.text || "").length;
+}
+
+/** 每 tick 打出的字数：积压越多越快，保证既像打字又不会永远追不上。 */
+function typewriterChunk(backlog) {
+  if (backlog <= 6) return 1;
+  if (backlog <= 24) return 2;
+  if (backlog <= 120) return 4;
+  if (backlog <= 600) return 12;
+  if (backlog <= 3000) return 32;
+  return Math.min(80, Math.ceil(backlog / 40));
+}
+
+/** 从 pos 开始取 n 个字符；不要把 emoji 的代理对劈开。 */
+function takeChars(s, pos, n) {
+  let end = Math.min(s.length, pos + n);
+  if (end < s.length) {
+    const code = s.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  if (end <= pos) end = Math.min(s.length, pos + 2);
+  return s.slice(pos, end);
+}
+
+function advanceTyped(msg, targetKey, shownKey) {
+  const target = msg[targetKey] || "";
+  const shown = msg[shownKey] || "";
+  if (shown.length >= target.length) return false;
+  const n = typewriterChunk(target.length - shown.length);
+  msg[shownKey] = shown + takeChars(target, shown.length, n);
+  return true;
+}
+
+/** 更新已打出的思考 / 正文，并把两处滚动都钉在底部。 */
+function updateTypedDom(msg) {
+  const thinkBody = document.querySelector(`#think-${msg.id} .think-body`);
+  if (thinkBody) {
+    thinkBody.textContent = msg.thinkShown || "";
+    thinkBody.scrollTop = thinkBody.scrollHeight; // 思考块内部也始终显示最新
+  }
+  const meta = document.querySelector(`#think-${msg.id} .think-meta`);
+  if (meta) meta.textContent = `${(msg.thinkShown || "").length} 字`;
+  const bubble = document.getElementById(`bubble-${msg.id}`);
+  if (bubble) {
+    const shown = msg.textShown || "";
+    if (!shown && msg.pending) bubble.innerHTML = '<span class="typing"></span>';
+    else bubble.textContent = shown;
+  }
+}
+
+function startTypewriter(id) {
+  const msg = S.messages.find((m) => m.id === id);
+  if (!msg || !hasTypewriterBacklog(msg)) return;
+  // 同一时间只跑一条消息的打字机；切换时把上一条直接补全，避免交错
+  if (typewriter.id && typewriter.id !== id) {
+    const prev = S.messages.find((m) => m.id === typewriter.id);
+    if (prev) {
+      prev.thinkShown = prev.thinking;
+      prev.textShown = prev.text;
+      maybeFinishMessage(prev);
+    }
+  }
+  typewriter.id = id;
+  if (!typewriter.timer) typewriter.timer = setInterval(typewriterTick, TYPE_INTERVAL);
+}
+
+function stopTypewriter() {
+  if (typewriter.timer) clearInterval(typewriter.timer);
+  typewriter.timer = 0;
+}
+
+function typewriterTick() {
+  const msg = S.messages.find((m) => m.id === typewriter.id);
+  if (!msg) { stopTypewriter(); return; }
+  let moved = advanceTyped(msg, "thinking", "thinkShown");
+  moved = advanceTyped(msg, "text", "textShown") || moved;
+  if (moved) {
+    updateTypedDom(msg);
+    scrollMessages(true); // 输出期间始终贴底
+    return;
+  }
+  stopTypewriter();
+  maybeFinishMessage(msg);
+}
+
+/** 打完后：自动收起思考过程、滚到底；等 invoke 真正结束再释放输入框。 */
+function maybeFinishMessage(msg) {
+  if (!msg || hasTypewriterBacklog(msg)) return;
+  msg.textShown = msg.text || "";
+  msg.thinkShown = msg.thinking || "";
+  msg.pending = false;
+  // 完整输出后自动收起思考过程（用户之后仍可手动展开）
+  if (msg.thinking && !msg.visualDone) {
+    msg.visualDone = true;
+    S.closedThinking.add(msg.id);
+    if (S.tab === "chat") {
+      followScroll = true;
+      renderChatMessagesOnly();
+    }
+  }
+  updateTypedDom(msg);
+  scrollMessages(true);
+  if (msg.done && !msg.chatDone) {
+    msg.chatDone = true;
     S.chatting = false;
     updateComposerState();
     syncTabBusy();
@@ -3405,16 +3886,17 @@ function renderChatMessagesOnly() {
 function updateBubble(id, msg) {
   const el = document.getElementById(`bubble-${id}`);
   if (!el) return;
-  if (msg.pending && !msg.text) el.innerHTML = '<span class="typing"></span>';
-  else el.textContent = msg.text;
+  // 只显示打字机已经打出的部分；全文由 typewriterTick 逐步补上
+  const shown = msg.textShown ?? msg.text;
+  if (msg.pending && !shown) el.innerHTML = '<span class="typing"></span>';
+  else el.textContent = shown;
   scrollMessages();
 }
 
 function updateThinking(id, msg) {
-  const body = document.querySelector(`#think-${id} .think-body`);
-  if (body) body.textContent = msg.thinking;
+  // 正文由打字机逐字更新，这里只维护「正在思考 → 思考过程」的标题状态
   const meta = document.querySelector(`#think-${id} .think-meta`);
-  if (meta) meta.textContent = `${msg.thinking.length} 字`;
+  if (meta) meta.textContent = `${(msg.thinkShown || "").length} 字`;
   const box = document.getElementById(`think-${id}`);
   if (box?.classList.contains("thinking")) {
     box.classList.remove("thinking");
@@ -3450,7 +3932,8 @@ function scrollMessages(force = false) {
 
 function updateScrollBtn() {
   const btn = document.getElementById("scrollBottom");
-  if (btn) btn.classList.toggle("show", !followScroll);
+  // 输出期间始终贴底，不显示「回到底部」
+  if (btn) btn.classList.toggle("show", !S.chatting && !followScroll);
 }
 
 // ---------- 日志 ----------

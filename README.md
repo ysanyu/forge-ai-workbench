@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.0.5** 的直接下载（[旧版 v1.0.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4)）：
+当前版本 **v1.1.0** 的直接下载（[旧版 v1.0.5](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.5)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.0.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.0.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64.dmg) |
-| Windows（安装向导） | [Forge_1.0.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.0.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.0.5/Forge_1.0.5_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -148,7 +148,7 @@ TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
    - **项目记忆体系同样补装**：导入时若项目没有 `project-memory-system` 技能（哪怕只有一个 zip 未解压也不算），会自动把内置版落盘到 `.claude/skills/project-memory-system/`；已有则原样保留、一行不覆盖。规范前导里会点名这个技能，要求按它维护 CLAUDE.md / 问题记录 / 坑点记录。
    - **规范驱动的对话**：项目里有规范文件时，每次对话（含一键修复）会自动注入规范前导——小规范（单文件 ≤ 1.2 万字、总量 ≤ 2.4 万字）全文随消息注入；大规范（如 19 万字的 CLAUDE.md）列清单并要求动手前先 Read 相关章节；`.claude/skills` 技能库也会提示按需加载。续接会话注入简短提醒压住行为。聊天页顶部有「📑 项目规范」徽标显示加载了什么。
 3. **TAPD 绑定跟着项目走**：新建/导入弹窗里有「绑定 TAPD 项目（选填）」，选了就把绑定写进该项目的 `.forge/project.json`；没绑定的项目在缺陷页会看到「绑定 TAPD 项目」按钮，点开内嵌列表选一个即可（可取消，Esc 同效）。绑定的查找顺序：项目级绑定 > 全局默认（老配置的全局绑定对未绑定项目继续生效）。设置页会标注当前绑定来源（项目绑定 / 全局默认）。
-4. **对话开发**：选中项目 → 在输入框输入指令。Claude 直接在该目录内读写代码。多轮对话通过 `session_id` 自动保持上下文。输出流式滚动时**默认跟随到底部**（思考过程与正式回复都在内）；手动往上翻会立刻停止跟随并浮出「↓ 回到底部」，点它或自己滚回底部就恢复跟随。
+4. **对话开发**：选中项目 → 在输入框输入指令。Claude 直接在该目录内读写代码。多轮对话通过 `session_id` 自动保持上下文。思考过程与正式回复都按**码字机**逐字输出，流式滚动时**默认跟随到底部**；一轮结束后自动收起思考块并滚到最下面。也可以直接 **⌘V / Ctrl+V 粘贴截图**（缩略图挂在输入框上方），发给 Claude 看图。手动往上翻会立刻停止跟随并浮出「↓ 回到底部」，点它或自己滚回底部就恢复跟随。
 5. **原型导入 / 预览**：切到「原型」Tab，**导入原型文件、整个文件夹或粘贴原型地址**，Claude 解析后生成项目内的预览文件，直接内嵌展示（见下节）。
    - 顶部「🌐 浏览器打开」用浏览器打开 `prototype/index.html`
    - 「重新上传原型」清空旧产物，重新导入
@@ -209,6 +209,7 @@ MCP 配置只在调用期间写到 `.forge/ui/mcp-<平台>.json`，结束即删�
 - **分析**：填设计稿地址后点「分析设计稿」，Claude 通过 MCP 读设计，把结构化分析写成 `.forge/ui/analysis.md`（页面清单、布局组件、设计令牌、切图、按本项目技术栈的复刻要点）。地址会按平台给出填写提示（Figma 建议指向具体 frame）。
 - **一键复刻**：基于分析文档 + 项目规范（CLAUDE.md / 技能）+ `.forge/project.json` 里登记的技术栈，Claude 直接新建/修改项目源码文件，并把改动清单写成 `.forge/ui/replica.md`。结果与更新时间在 UI 面板顶部标注（已分析 / 已复刻）。
 - **重新上传**：清空 `.forge/ui/` 下的分析与复刻产物，回到平台选择面板。
+- **查看页面**：复刻完成后工具栏出现「▶ 查看页面」，用 VSCode 风格的内嵌窗口打开项目前端。会自动在本机启动 Vite dev server（只监听 `127.0.0.1`，首次启动几秒），改代码热更新；也可一键转到浏览器打开。关闭窗口或退出应用会结束 dev server，不在后台留进程。
 - **分析/复刻与项目隔离**：每个项目的分析与复刻状态独立保存。分析或复刻进行中切到别的项目不会打断后台 Claude 进程，进度继续累积并写回原项目；切回后可看到进度或已完成的结果，并收到完成提示。
 
 ## 原型：导入 / 预览
@@ -221,7 +222,8 @@ MCP 配置只在调用期间写到 `.forge/ui/mcp-<平台>.json`，结束即删�
 - **Claude 解析**：点「解析并生成预览」后，来源先落到 `prototype/source/`，再交给 Claude。解析过程（思考默认展开 / 工具调用 / 正文）在面板内实时流式展示；解析完自动切到预览。
 - **项目规范生效**：解析同样注入 `CLAUDE.md` / 坑点记录 / `.claude/skills` 等项目规范，产物符合仓库约定（比如仓库自带的 `@corp/ui` 组件库）。
 - **产物**：Claude 把成品写成单文件、自包含的 `prototype/index.html`（CSS/JS 内联，图片用在线地址或 data URI）；若 Claude 只在回复里给了 ```html``` 代码块，会从回复中抠出 HTML 兜底写入。来源与更新时间记在 `prototype/meta.json`。
-- **预览**：成品用 iframe（`srcdoc`）内嵌在原型 Tab 里展示，可交互；顶部提供「重新上传原型」「⚡ 按 UI 规范生成代码」「🌐 浏览器打开」。
+- **预览**：成品用 iframe（`data:` URL 承载，保留 sandbox）内嵌在原型 Tab 里展示，可交互；顶部提供「重新上传原型」「⚡ 按 UI 规范生成代码」「🌐 浏览器打开」。
+- **历史版本**：导入、对话修改、画布导出都会自动在 `.forge/prototype/versions/` 存一版（内容没变不重复存，最多 30 版）。预览工具栏的下拉可切到任一历史版本查看；确认后点「恢复此版本」覆盖当前原型，恢复前会自动备份，点错了还能切回来。重新导入会清空旧历史。
 - **解析与项目隔离**：每个项目的原型解析状态独立保存。解析中切到别的项目不会打断后台 Claude 进程，进度继续累积并写回原项目；切回后可直接预览，不会串到别的项目。
 
 ### 按项目 UI 规范生成代码（非 1:1 还原）
@@ -381,13 +383,17 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **164 个单元测试全过**（上一轮 155，本轮 +9：原型 6 项——主入口打分的「根 index 优先于子目录」、`verify_preview` 三种拒收（带占位符的空壳 / 空白与截断 / 正文过短）与一种放行、`visible_text_len` 忽略标签与脚本、补写提示词复述缺失页面；busy 3 项——登记往返、多任务并列、pid 去重）。其余覆盖原型来源扫描、UI 三平台 MCP、生成器与导入识别、TAPD、画布迁移、凭证体检与 `mcp_probe` 握手等。
+- `cargo build` 无警告；`cargo test --lib` **185 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源
 - UI 设计稿 Tab 在真实浏览器里验证（桩掉 Tauri IPC）：三平台卡片（蓝湖 / CoDesign / Figma）正确渲染并可选中；选 Figma 后出现地址输入与「远程 / 桌面」模式切换；填地址点「分析设计稿」后按钮进入「分析中…」态，完成后进入工作区（已分析徽标 + 平台标签 + 分析文档正文）；点「⚡ 一键复刻」后徽标变「已复刻」；「重新上传」回到平台选择面板
-- 原型导入 / 预览在真实浏览器里验证（桩掉 Tauri IPC）：已导入时原型 Tab 直接 iframe 内嵌展示成品 HTML（srcdoc 生效、标题与正文渲染正确）；手绘编辑器入口已整体移除（预览工具栏与导入面板均无「手绘编辑器 / 手绘链接」）；「本地文件」下可切换「单个文件 / 整个文件夹」，选文件夹时 dialog 以 `directory:true` 打开，传给后端的 `source.kind=dir`、path 正确；「重新上传原型」回到导入面板（本地文件 / 原型地址）；「原型地址」输入 URL 点解析后进入进度态，思考过程**默认展开**、工具标签与正文实时流式渲染；解析完成回到预览（10 项断言全过）
+- 原型导入 / 预览在真实浏览器里验证（桩掉 Tauri IPC）：已导入时原型 Tab 直接内嵌展示成品 HTML（改用 `data:` URL 承载，hash 路由不再把文档导航成 `about:blank`，标题与正文渲染正确）；手绘编辑器入口已整体移除（预览工具栏与导入面板均无「手绘编辑器 / 手绘链接」）；「本地文件」下可切换「单个文件 / 整个文件夹」，选文件夹时 dialog 以 `directory:true` 打开，传给后端的 `source.kind=dir`、path 正确；「重新上传原型」回到导入面板（本地文件 / 原型地址）；「原型地址」输入 URL 点解析后进入进度态，思考过程**默认展开**、工具标签与正文实时流式渲染；解析完成回到预览（10 项断言全过）
 - 原型「按 UI 规范生成代码」在真实浏览器里验证（桩掉 Tauri IPC，10 项断言全过）：预览工具栏出现「⚡ 按 UI 规范生成代码」；点击进入复刻视图，说明文案明确「不是 1:1 还原原型视觉」并以项目 UI 规范为准；进度面板流式展示，完成后回到预览并出现「已按 UI 规范生成代码」徽标
+- 对话码字机在真实浏览器里验证（Playwright 桩流式事件）：流式过程中思考与正文逐字增长、消息区保持贴底、发送按钮处于忙碌态；结束后思考块自动收起、正文完整、滚动仍在底部（5 项断言全过）
+- 对话粘贴截图在真实浏览器里验证：构造 `ClipboardEvent` 后输入框上方出现缩略图；只发图不写字也能发送；发给后端的提示词包含 `.forge/paste/` 路径；用户消息气泡显示截图（4 项断言全过）
+- 原型历史版本在真实浏览器里验证：预览工具栏出现版本下拉；切到旧版后出现「恢复此版本」且 iframe 显示存档内容；切回「当前版本」按钮隐藏
+- UI「查看页面」在真实浏览器里验证：复刻完成后出现按钮，打开 VSCode 风格内嵌窗口（标题栏 / 页签 / 地址栏 / 状态栏 + iframe），关闭窗口后服务停止
 - 项目重命名 + 中文右键菜单在真实浏览器里验证（桩掉 Tauri IPC）：项目项右键弹出中文菜单（重命名 / 在访达中打开目录 / 切换到该项目），菜单不含英文项；点重命名弹出弹窗并预填当前名，保存后左侧列表即时显示新名，且只改显示名不改目录
 - 对话页输入区在真实浏览器里验证（桩掉 Tauri IPC）：四个预设按钮（生成原型 / 改前端 / 改后端 / 分析项目）齐全，点「改前端 / 改后端 / 分析项目」把对应指令模板填进输入框；上方的「项目路径」chip 已移除；输入框初始 `rows=3`（加高）
 - 跨项目切换不打断长任务在真实浏览器里验证（桩掉 Tauri IPC，15 项断言全过，A/B 两个项目）：UI 分析进行中切到 B，A 页进度不串到 B、后台继续 emit 的进度仍写回 A、完成后结果只落 A 不污染 B、切回 A 看到分析文档；原型解析进行中切到 B，同样不串进度、结果只落 A、切回 A 显示 iframe 预览。 analys/import 的 channel 均捕获发起项目与状态对象，重渲染前校验 `S.active.path` 与当前 tab

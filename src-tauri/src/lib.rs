@@ -13,15 +13,14 @@ mod mcp_probe;
 mod memory_skill;
 mod menu;
 mod path_ext;
+mod preview;
 mod prototype;
 mod spec;
-mod state;
 mod tapd;
 mod ui_design;
 mod update;
 
 use logger::Logger;
-use state::AppState;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -38,7 +37,6 @@ pub fn run() {
         // 应用内更新：下载 → 校验签名 → 替换 → 重启，全部由插件完成
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState::new())
         .manage(Logger::new())
         // 菜单项一律走这里：自己能做到就地做掉，剩下的转给前端
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
@@ -82,6 +80,9 @@ pub fn run() {
             commands::export_prototype,
             commands::prototype_state,
             commands::read_prototype_html,
+            commands::prototype_versions,
+            commands::read_prototype_version,
+            commands::restore_prototype_version,
             commands::clear_prototype,
             commands::import_prototype,
             commands::prototype_replicate,
@@ -91,6 +92,8 @@ pub fn run() {
             commands::pin_project,
             commands::remove_project,
             commands::ui_state,
+            commands::ui_preview_start,
+            commands::ui_preview_stop,
             commands::ui_read_analysis,
             commands::ui_pages,
             commands::ui_clear,
@@ -98,6 +101,7 @@ pub fn run() {
             commands::ui_analyze,
             commands::ui_replicate,
             commands::chat,
+            commands::save_paste_image,
             commands::get_logs,
             commands::clear_logs,
             commands::open_path,
@@ -123,6 +127,10 @@ pub fn run() {
     // app.exit(0) 会带着 code 进来（用户已确认），这里只拦「无 code」的退出请求：
     // 例如 ⌘Q / 菜单退出，此时同样要先问一句。
     app.run(|_app, event| {
+        // 退出前收掉 UI 页启动的 dev server，别在后台留 vite
+        if let tauri::RunEvent::Exit = event {
+            preview::stop_all();
+        }
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() && busy::should_block_exit() {
                 api.prevent_exit();

@@ -3,7 +3,6 @@ use crate::claude_runner::{self, StreamEvent};
 use crate::config::{self, Config};
 use crate::generator::{self, GenerateOptions, ProjectMeta};
 use crate::logger::LogEntry;
-use crate::state::AppState;
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
@@ -14,7 +13,7 @@ fn cfg(app: &tauri::AppHandle) -> Config {
 
 /// 应用启动后返回当前配置与环境检测
 #[tauri::command]
-pub fn bootstrap(app: tauri::AppHandle, _state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+pub fn bootstrap(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let c = load_migrated(&app);
     let claude_path = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
     Ok(serde_json::json!({
@@ -288,9 +287,10 @@ pub fn busy_state() -> Vec<crate::busy::Busy> {
     crate::busy::global().snapshot()
 }
 
-/// 用户点「检查更新」：拿 GitHub Releases 的 latest 跟当前版本比。
+/// 用户点「检查更新」/ 启动自动检查：拿 GitHub Releases 的 latest 跟当前版本比。
 ///
-/// 只做「检查 + 告知」，不下载、不替换二进制——真正的包由用户点链接自己下。
+/// 本命令只做「发现新版本」并返回更新说明与安装包直链；下载 / 验签 / 替换 / 重启
+/// 由前端 `tauri-plugin-updater` 完成（v1.0.5 起）。
 /// 断网 / 没发过版 / 被限流都会返回人话错误，前端直接显示，不弹系统级报错。
 #[tauri::command]
 pub async fn check_update(app: tauri::AppHandle) -> Result<crate::update::UpdateInfo, String> {
@@ -635,6 +635,8 @@ pub async fn export_prototype(
         }
         std::fs::write(&out, crate::canvas::export_html(&canvas))
             .map_err(|e| format!("写入原型失败: {}", e))?;
+        // 导出也是一次内容变更，存档后才能和后续修改对照
+        let _ = crate::prototype::snapshot_version(&dir, "画布导出");
         let l = app2.state::<crate::logger::Logger>();
         l.log("INFO", "prototype", &format!("导出成品原型: {}", out.display()));
         Ok(out.to_string_lossy().to_string())
@@ -659,7 +661,7 @@ pub async fn prototype_state(
     .map_err(|e| format!("读取原型状态异常: {}", e))?
 }
 
-/// 读取成品原型 HTML（供前端塞进 iframe 的 srcdoc）
+/// 读取成品原型 HTML（供前端转成 data: URL 填进 iframe）
 #[tauri::command]
 pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Result<String, String> {
     let app2 = app.clone();
@@ -669,6 +671,56 @@ pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Resu
     })
     .await
     .map_err(|e| format!("读取原型预览异常: {}", e))?
+}
+
+/// 原型历史版本列表（新版本在前）
+#[tauri::command]
+pub async fn prototype_versions(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::prototype::VersionEntry>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::prototype::list_versions(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取原型版本列表异常: {}", e))?
+}
+
+/// 读取某个历史版本的 HTML，用于在预览里切过去看
+#[tauri::command]
+pub async fn read_prototype_version(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::read_version(&dir, &id)
+    })
+    .await
+    .map_err(|e| format!("读取原型历史版本异常: {}", e))?
+}
+
+/// 恢复到某个历史版本（恢复前会自动备份当前内容）
+#[tauri::command]
+pub async fn restore_prototype_version(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let st = crate::prototype::restore_version(&dir, &id)?;
+        let l = app2.state::<crate::logger::Logger>();
+        l.log("INFO", "prototype", &format!("恢复原型历史版本: {}", id));
+        Ok(st)
+    })
+    .await
+    .map_err(|e| format!("恢复原型历史版本异常: {}", e))?
 }
 
 /// 清空已导入的原型（重新上传前调用）
@@ -685,6 +737,80 @@ pub async fn clear_prototype(
     })
     .await
     .map_err(|e| format!("清空原型异常: {}", e))?
+}
+
+/// 单张粘贴截图的大小上限（base64 解码后）
+const MAX_PASTE_BYTES: usize = 20 * 1024 * 1024;
+
+fn paste_ext(ext: &str) -> &'static str {
+    match ext.trim().trim_start_matches('.').to_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "gif" => "gif",
+        "webp" => "webp",
+        _ => "png",
+    }
+}
+
+fn looks_like_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF8")
+        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+/// 保存对话区粘贴的截图。
+///
+/// 只落到项目 `.forge/paste/`（已在 `.gitignore` 里），返回绝对路径交给 Claude Read；
+/// 不写任何日志内容、不碰项目源码。图片格式按文件头校验，避免把任意文件塞进来。
+#[tauri::command]
+pub async fn save_paste_image(
+    app: tauri::AppHandle,
+    project: String,
+    data: String,
+    ext: Option<String>,
+) -> Result<serde_json::Value, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        // 兼容前端误传 data:image/png;base64,... 的整串
+        let raw = data.rsplit(',').next().unwrap_or(&data).trim();
+        if raw.is_empty() {
+            return Err("粘贴的图片是空的".to_string());
+        }
+        let bytes = STANDARD
+            .decode(raw)
+            .map_err(|e| format!("图片数据解析失败: {}", e))?;
+        if bytes.is_empty() {
+            return Err("粘贴的图片是空的".to_string());
+        }
+        if bytes.len() > MAX_PASTE_BYTES {
+            return Err("截图太大（上限 20MB），请压缩后再试".to_string());
+        }
+        if !looks_like_image(&bytes) {
+            return Err("粘贴的内容不是可识别的图片（支持 PNG / JPG / GIF / WebP）".to_string());
+        }
+
+        let ext = paste_ext(ext.as_deref().unwrap_or("png"));
+        let out_dir = dir.join(".forge/paste");
+        std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建截图目录失败: {}", e))?;
+        ensure_forge_ignored(&dir);
+
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+        let short = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("paste-{}-{}.{}", stamp, &short[..8], ext);
+        let path = out_dir.join(&name);
+        std::fs::write(&path, &bytes).map_err(|e| format!("保存截图失败: {}", e))?;
+
+        Ok(serde_json::json!({
+            "path": path.to_string_lossy().to_string(),
+            "name": name,
+            "bytes": bytes.len(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("保存截图异常: {}", e))?
 }
 
 /// 导入原型（本地文件 / 在线地址），交给 Claude 解析成项目内预览文件。
@@ -854,6 +980,44 @@ pub async fn ui_state(
     })
     .await
     .map_err(|e| format!("读取 UI 状态异常: {}", e))?
+}
+
+/// 启动（或复用）项目前端 dev server，供 UI 页「查看页面」内嵌预览。
+#[tauri::command]
+pub async fn ui_preview_start(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let (url, port, frontend) = crate::preview::start(&dir)?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO",
+            "preview",
+            &format!("启动前端预览: {} -> {}", frontend.display(), url),
+        );
+        Ok(serde_json::json!({
+            "url": url,
+            "port": port,
+            "dir": frontend.to_string_lossy().to_string(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("启动前端预览异常: {}", e))?
+}
+
+/// 停止项目的前端 dev server（关闭预览窗口时调用）。
+#[tauri::command]
+pub async fn ui_preview_stop(app: tauri::AppHandle, project: String) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::preview::stop(&dir);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("停止前端预览异常: {}", e))?
 }
 
 /// 读取设计稿分析文档

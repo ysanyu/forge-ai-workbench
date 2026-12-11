@@ -96,14 +96,62 @@ STUB = r"""
           </div>
           <div class="tabbar"><div class="on">首页</div><div>分类</div><div>消息</div><div>我的</div></div>
         </div></body></html>`;
+      case "prototype_versions":
+        return [
+          { id: "20261210-164600-000", createdAt: "2026-12-10 16:46:00", label: "导入原型", size: 119000 },
+          { id: "20261210-170000-000", createdAt: "2026-12-10 17:00:00", label: "对话修改", size: 120500 },
+        ];
+      case "read_prototype_version":
+        return `<!doctype html><html><head><meta charset="utf-8"></head>
+          <body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;
+            font:16px/1.6 -apple-system,'PingFang SC',sans-serif;background:#f4f6fa;color:#1a1f2b">
+            <div style="text-align:center"><div style="font-size:28px;margin-bottom:8px">🕘</div>
+            <b>历史版本预览</b><p style="color:#8a93a6;font-size:13px">这是 ${args.id} 的存档内容</p></div>
+          </body></html>`;
+
+      // ---- 对话：模拟流式思考 / 正文，验证码字机与自动收起 ----
+      case "save_paste_image":
+        return {
+          path: `/Users/demo/Projects/shop/.forge/paste/paste-stub.${args.ext || "png"}`,
+          name: `paste-stub.${args.ext || "png"}`,
+          bytes: 1234,
+        };
+      case "chat": {
+        window.__lastChatPrompt = args.prompt;
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        const think = "先确认项目结构和现有页面，再决定改哪里。".repeat(14);
+        const reply = "已经改好了：首页标题换成深色卡片风格，任务列表按状态分组，并补上了空状态。你可以切到预览页确认效果。";
+        if (cb) {
+          const send = (i, message) => {
+            const fn = callbacks.get(chId);
+            // Channel 回调收 { index, message }，index 必须从 0 递增
+            if (fn) fn({ index: i, message });
+          };
+          setTimeout(() => send(0, { type: "thinking", text: think }), 80);
+          setTimeout(() => send(1, { type: "tool", name: "Read" }), 160);
+          setTimeout(() => send(2, { type: "tool", name: "Edit" }), 240);
+          setTimeout(() => send(3, { type: "text", text: reply }), 320);
+          setTimeout(() => send(4, { type: "result", text: reply, sessionId: "stub-session" }), 420);
+        }
+        // 必须等 result 之后再 resolve，才能模拟真实 invoke 在整段对话结束后才返回
+        return new Promise((resolve) => setTimeout(() => resolve({ sessionId: "stub-session" }), 450));
+      }
 
       // ---- UI 设计页 ----
       case "ui_state":
         return {
-          hasAnalysis: true, hasReplica: false, kind: "lanhu", kindLabel: "蓝湖",
+          hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
           link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
           analysisPath: "", replicaPath: "", durationMs: 32000,
         };
+      case "ui_preview_start":
+        // 相对路径：冒烟服务器会返回一个静态页面，验证 VSCode 风格预览窗口
+        return { url: "preview-demo.html", port: 5173, dir: "/tmp/demo/frontend" };
+      case "ui_preview_stop": return null;
       case "ui_pages":
         return [
           { name: "首页", id: "sec-home", note: "375x812，顶部通栏 + 任务列表" },
@@ -226,8 +274,41 @@ export default router;`],
 """
 
 
+DEMO_PAGE = """<!doctype html><html><head><meta charset="utf-8"><style>
+  body{margin:0;background:#f4f6fa;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#1a1f2b}
+  .head{height:56px;display:flex;align-items:center;padding:0 20px;background:#fff;border-bottom:1px solid #e8ecf3}
+  .head b{font-size:16px} .head span{margin-left:auto;color:#3a5bd9;font-size:12px}
+  .wrap{padding:20px;max-width:680px;margin:0 auto}
+  .hero{background:linear-gradient(135deg,#2b2f3a,#3d4454);color:#fff;border-radius:14px;padding:20px;margin-bottom:16px}
+  .hero h1{margin:0 0 6px;font-size:20px} .hero p{margin:0;opacity:.75;font-size:12px}
+  .card{display:flex;justify-content:space-between;background:#fff;border:1px solid #e8ecf3;border-radius:10px;padding:12px 14px;margin-top:10px}
+  .tag{color:#3a5bd9;background:#eef2ff;border-radius:4px;padding:1px 7px;font-size:11px}
+</style></head><body>
+  <div class="head"><b>测试项目</b><span>Vite 预览</span></div>
+  <div class="wrap">
+    <div class="hero"><h1>首页标题</h1><p>这是 UI 复刻后的页面预览（冒烟桩数据）</p></div>
+    <div class="card"><span>条目 1-1 基础框架</span><span class="tag">进行中</span></div>
+    <div class="card"><span>条目 1-2 数据展示</span><span class="tag">待开始</span></div>
+    <div class="card"><span>条目 1-3 交互反馈</span><span class="tag">已完成</span></div>
+  </div>
+</body></html>"""
+
+
+class DistHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?")[0] == "/preview-demo.html":
+            body = DEMO_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+
 def serve_dist():
-    handler = partial(SimpleHTTPRequestHandler, directory=str(DIST))
+    handler = partial(DistHandler, directory=str(DIST))
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
@@ -287,6 +368,73 @@ def main():
         page.wait_for_timeout(900)
         shot(page, "05-原型页-底部指令条")
 
+        # 原型历史版本：切到旧版后出现「恢复此版本」，再切回当前
+        page.select_option("#protoVersion", "20261210-164600-000")
+        page.wait_for_timeout(600)
+        restore_visible = page.eval_on_selector("#protoRestore", "el => !el.hidden")
+        assert restore_visible, "切到历史版本后应出现恢复按钮"
+        shot(page, "15-原型页-历史版本")
+        page.select_option("#protoVersion", "")
+        page.wait_for_timeout(300)
+
+        # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
+        page.click('.tab[data-tab="chat"]')
+        page.wait_for_timeout(300)
+        page.fill("#promptInput", "把首页标题换成深色卡片风格")
+        page.click("#sendBtn")
+        page.wait_for_timeout(350)
+        mid = page.evaluate("""() => {
+          const box = document.getElementById('messages');
+          const think = document.querySelector('.msg:not(.user) .think-body');
+          const bubble = document.querySelector('.msg:not(.user) .bubble');
+          return {
+            atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 4,
+            thinking: (think?.textContent || '').length,
+            text: (bubble?.textContent || '').length,
+            busy: document.getElementById('sendBtn')?.disabled === true,
+          };
+        }""")
+        print(f"  · 流式中: 贴底={mid['atBottom']} 思考字数={mid['thinking']} 正文字数={mid['text']} 忙碌={mid['busy']}")
+        shot(page, "10-对话-思考码字机")
+        page.wait_for_function("""() => {
+          const think = document.querySelector('.msg:not(.user) .think');
+          const bubble = document.querySelector('.msg:not(.user) .bubble');
+          const box = document.getElementById('messages');
+          return think && !think.classList.contains('open')
+            && bubble && bubble.textContent.includes('已经改好了')
+            && !document.getElementById('sendBtn')?.disabled
+            && box.scrollHeight - box.scrollTop - box.clientHeight < 4;
+        }""", timeout=15000)
+        page.wait_for_timeout(200)
+        shot(page, "11-对话-完成自动收起并贴底")
+        assert mid["atBottom"] and mid["thinking"] > 0 and mid["busy"], mid
+
+        # 粘贴截图：缩略图挂到输入框上方，只发图也能发送，路径会进提示词
+        page.evaluate("""() => {
+          const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n0kAAAAASUVORK5CYII=";
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          const file = new File([arr], "shot.png", { type: "image/png" });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const input = document.getElementById("promptInput");
+          input.dispatchEvent(new ClipboardEvent("paste", {
+            clipboardData: dt, bubbles: true, cancelable: true,
+          }));
+        }""")
+        page.wait_for_selector("#pasteStrip img", timeout=5000)
+        shot(page, "13-对话-粘贴截图")
+        page.click("#sendBtn")
+        page.wait_for_function("""() => {
+          const imgs = document.querySelectorAll('.msg.user .msg-img');
+          return imgs.length === 1 && !document.getElementById('sendBtn')?.disabled;
+        }""", timeout=15000)
+        prompt = page.evaluate("window.__lastChatPrompt")
+        assert ".forge/paste/paste-stub.png" in prompt, prompt
+        print(f"  · 粘贴截图: 缩略图已挂载，提示词含路径")
+        shot(page, "14-对话-截图消息")
+
         # UI 设计页：点一键复刻，停在写入过程中看码字机
         page.click('.tab[data-tab="ui"]')
         page.wait_for_timeout(700)
@@ -306,6 +454,15 @@ def main():
         shot(page, "07-UI页-码字机写入中")
         page.wait_for_timeout(1400)
         shot(page, "08-UI页-写入完成")
+
+        # 复刻完成后「查看页面」：VSCode 风格内嵌预览窗口
+        page.wait_for_selector("#uiPreview", timeout=5000)
+        page.click("#uiPreview")
+        page.wait_for_selector("#pvOverlay", timeout=5000)
+        page.wait_for_timeout(900)
+        shot(page, "12-UI页-查看页面")
+        page.click("#pvClose")
+        page.wait_for_timeout(200)
 
         browser.close()
 

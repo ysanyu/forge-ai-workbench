@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 pub const PREVIEW_REL: &str = "prototype/index.html";
 const META_REL: &str = "prototype/meta.json";
 const SOURCE_REL: &str = "prototype/source";
+const VERSIONS_REL: &str = ".forge/prototype/versions";
+/// 历史版本最多保留几个（原型单文件通常几百 KB，30 个约十几 MB）
+const MAX_VERSIONS: usize = 30;
 
 /// 内联进提示词的源文件字符上限（再长就让 Claude 自己 Read 文件）
 const MAX_INLINE_CHARS: usize = 120_000;
@@ -288,6 +291,158 @@ fn is_text(name: &str) -> bool {
     TEXT_EXT.contains(&ext.as_str())
 }
 
+/// 一条原型历史版本记录。正文单独存 `prototype/versions/<id>.html`，
+/// 索引统一放 `prototype/versions/index.json`（新版本在前）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionEntry {
+    pub id: String,
+    pub created_at: String,
+    pub label: String,
+    pub size: u64,
+}
+
+fn versions_dir(dir: &Path) -> PathBuf {
+    dir.join(VERSIONS_REL)
+}
+
+/// 历史版本放在 `.forge/` 下，写之前确保它被 git 忽略（老项目可能没有这一条）。
+fn ensure_forge_ignored(dir: &Path) {
+    let gi = dir.join(".gitignore");
+    let cur = fs::read_to_string(&gi).unwrap_or_default();
+    if cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
+        return;
+    }
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(".forge/\n");
+    let _ = fs::write(&gi, next);
+}
+fn version_index(dir: &Path) -> PathBuf {
+    versions_dir(dir).join("index.json")
+}
+fn version_file(dir: &Path, id: &str) -> PathBuf {
+    versions_dir(dir).join(format!("{}.html", id))
+}
+
+/// 历史版本只有 id 是前端传进来的，必须严格限制字符，防止 `../` 之类的路径穿越。
+fn valid_version_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn load_versions(dir: &Path) -> Vec<VersionEntry> {
+    fs::read_to_string(version_index(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<VersionEntry>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| valid_version_id(&v.id) && version_file(dir, &v.id).is_file())
+        .collect()
+}
+
+fn save_versions(dir: &Path, list: &[VersionEntry]) -> Result<(), String> {
+    ensure_forge_ignored(dir);
+    let vd = versions_dir(dir);
+    fs::create_dir_all(&vd).map_err(|e| format!("创建原型版本目录失败: {}", e))?;
+    fs::write(
+        version_index(dir),
+        serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("写入原型版本索引失败: {}", e))
+}
+
+/// 把当前 `prototype/index.html` 存一份历史版本。
+///
+/// 内容和最新一版完全一样时直接跳过（避免「点一次保存就多一条」）。
+/// 返回新版本；没有可存内容或内容没变时返回 `None`。
+pub fn snapshot_version(dir: &Path, label: &str) -> Result<Option<VersionEntry>, String> {
+    let bytes = match fs::read(preview_path(dir)) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return Ok(None),
+    };
+    let mut list = load_versions(dir);
+    if let Some(first) = list.first() {
+        if fs::read(version_file(dir, &first.id))
+            .map(|b| b == bytes)
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+    }
+
+    let now = chrono::Local::now();
+    let base = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+    let mut id = base.clone();
+    let mut n = 1;
+    while version_file(dir, &id).exists() {
+        n += 1;
+        id = format!("{}-{}", base, n);
+    }
+
+    let vd = versions_dir(dir);
+    ensure_forge_ignored(dir);
+    fs::create_dir_all(&vd).map_err(|e| format!("创建原型版本目录失败: {}", e))?;
+    fs::write(version_file(dir, &id), &bytes)
+        .map_err(|e| format!("写入原型历史版本失败: {}", e))?;
+
+    let entry = VersionEntry {
+        id,
+        created_at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        label: if label.trim().is_empty() {
+            "自动保存".to_string()
+        } else {
+            label.trim().to_string()
+        },
+        size: bytes.len() as u64,
+    };
+    list.insert(0, entry.clone());
+    while list.len() > MAX_VERSIONS {
+        if let Some(old) = list.pop() {
+            let _ = fs::remove_file(version_file(dir, &old.id));
+        }
+    }
+    save_versions(dir, &list)?;
+    Ok(Some(entry))
+}
+
+/// 历史版本列表（新版本在前）。索引损坏时返回空列表，不影响当前原型。
+pub fn list_versions(dir: &Path) -> Vec<VersionEntry> {
+    load_versions(dir)
+}
+
+/// 读某个历史版本的 HTML，用于前端在预览里切换查看。
+pub fn read_version(dir: &Path, id: &str) -> Result<String, String> {
+    if !valid_version_id(id) {
+        return Err("版本标识不合法".to_string());
+    }
+    let p = version_file(dir, id);
+    if !p.is_file() {
+        return Err("这个历史版本不存在（可能已被清理）".to_string());
+    }
+    fs::read_to_string(&p).map_err(|e| format!("读取历史版本失败: {}", e))
+}
+
+/// 恢复到某个历史版本。
+///
+/// 恢复前先把当前内容存一份「恢复前自动备份」，所以点错了还能再切回来。
+pub fn restore_version(dir: &Path, id: &str) -> Result<PrototypeState, String> {
+    let html = read_version(dir, id)?;
+    let _ = snapshot_version(dir, "恢复前自动备份");
+    let p = preview_path(dir);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建原型目录失败: {}", e))?;
+    }
+    fs::write(&p, html).map_err(|e| format!("恢复原型版本失败: {}", e))?;
+    refresh_updated_at(dir)?;
+    Ok(state(dir))
+}
+
 /// 读取当前原型状态。没有导入过（或成品被删）时返回 exists=false。
 pub fn state(dir: &Path) -> PrototypeState {
     let exists = preview_path(dir)
@@ -314,7 +469,7 @@ pub fn state(dir: &Path) -> PrototypeState {
     }
 }
 
-/// 读成品原型 HTML。前端用它填 iframe 的 srcdoc。
+/// 读成品原型 HTML。前端把它转成 data: URL 填进 iframe（不能用 srcdoc，见前端注释）。
 pub fn read_html(dir: &Path) -> Result<String, String> {
     let p = preview_path(dir);
     if !p.is_file() {
@@ -330,6 +485,11 @@ pub fn clear(dir: &Path) -> Result<(), String> {
     let sd = source_dir(dir);
     if sd.is_dir() {
         let _ = fs::remove_dir_all(&sd);
+    }
+    // 重新导入 = 新原型，旧版本没有对照价值
+    let vd = versions_dir(dir);
+    if vd.is_dir() {
+        let _ = fs::remove_dir_all(&vd);
     }
     Ok(())
 }
@@ -1005,14 +1165,20 @@ pub fn ensure_preview(dir: &Path, final_text: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 完成：写元信息并返回状态。
+/// 完成：写元信息、存一版历史，并返回状态。
 pub fn finish(dir: &Path, source: &ProtoSource, duration_ms: u64, page_count: u32) -> Result<PrototypeState, String> {
     write_meta(dir, source, duration_ms, page_count)?;
+    let label = if source.kind() == "url" && source.label() == "一句话描述" {
+        "一句话原型"
+    } else {
+        "导入原型"
+    };
+    let _ = snapshot_version(dir, label);
     Ok(state(dir))
 }
 
-/// 只刷新「上次更新时间」，保留来源等其它元信息。用于可视化修改后更新戳。
-pub fn touch_updated(dir: &Path) -> Result<(), String> {
+/// 只刷新「上次更新时间」，保留来源等其它元信息。
+fn refresh_updated_at(dir: &Path) -> Result<(), String> {
     let mut meta: ProtoMeta = fs::read_to_string(meta_path(dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -1026,6 +1192,13 @@ pub fn touch_updated(dir: &Path) -> Result<(), String> {
         serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("更新原型元信息失败: {}", e))
+}
+
+/// 刷新更新时间，并把修改后的成品存一版历史。用于可视化修改后更新戳。
+pub fn touch_updated(dir: &Path) -> Result<(), String> {
+    refresh_updated_at(dir)?;
+    let _ = snapshot_version(dir, "对话修改");
+    Ok(())
 }
 
 /// 复刻产物：改动清单归档到 `.forge/prototype/replica.md`
@@ -1537,5 +1710,46 @@ return _();})());"#;
     fn url_path_encoding_handles_chinese() {
         assert_eq!(urlencoding("首页"), "%E9%A6%96%E9%A1%B5");
         assert_eq!(urlencoding("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn version_snapshot_dedupes_and_restores() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-ver-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("prototype")).unwrap();
+        let preview = dir.join(PREVIEW_REL);
+        std::fs::write(&preview, "<html><body>v1</body></html>").unwrap();
+
+        let first = snapshot_version(&dir, "导入原型").unwrap().expect("首版应存档");
+        assert_eq!(first.label, "导入原型");
+        // 内容没变不重复存
+        assert!(snapshot_version(&dir, "再次保存").unwrap().is_none());
+
+        std::fs::write(&preview, "<html><body>v2</body></html>").unwrap();
+        let second = snapshot_version(&dir, "对话修改").unwrap().expect("第二版应存档");
+        let list = list_versions(&dir);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, second.id);
+        assert_eq!(read_version(&dir, &second.id).unwrap(), "<html><body>v2</body></html>");
+
+        // 恢复旧版：当前内容已经是最新一版，备份会去重，不会多出一条
+        restore_version(&dir, &first.id).unwrap();
+        assert_eq!(read_html(&dir).unwrap(), "<html><body>v1</body></html>");
+        assert_eq!(list_versions(&dir).len(), 2);
+
+        // 重新导入会清空历史
+        clear(&dir).unwrap();
+        assert!(list_versions(&dir).is_empty());
+        assert!(!dir.join(VERSIONS_REL).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_id_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-ver-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(VERSIONS_REL)).unwrap();
+        assert!(read_version(&dir, "../index").is_err());
+        assert!(read_version(&dir, "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

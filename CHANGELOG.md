@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.0] - 2026-12-11
+
+### 新增
+
+- **对话打字机与贴底滚动**：思考过程与正文都逐字输出，流式过程中消息区始终贴底；一轮结束后自动收起思考块并滚到最下面，不再手动往下拖。
+- **对话粘贴截图**：输入框直接 ⌘V / Ctrl+V 粘贴截图，缩略图挂在输入框上方，可逐张移除；发送时截图落到项目 `.forge/paste/`（已被 git 忽略），路径交给 Claude 用 Read 查看，也支持只发图不写字。
+- **原型历史版本**：导入、对话修改、画布导出都会自动存一版（内容没变不重复存，最多 30 版）；预览工具栏可切换查看历史版本，确认后一键恢复，恢复前自动备份当前内容；重新导入会清空旧历史。
+- **UI 复刻后查看页面**：复刻完成后多一个「▶ 查看页面」，用 VSCode 风格的内嵌窗口打开项目前端，自动启动本机 Vite dev server（只监听 127.0.0.1），改代码热更新，也可在浏览器打开；关闭窗口或退出应用会结束 dev server。
+
+### 修复
+
+- **一句话原型在应用内白屏**：原型顶部脚本用 `location.replace('#/...')` 做路由时，`srcdoc` iframe 会被导航成 `about:blank`，正文全丢；现在改用 `data:` URL 承载 HTML，hash 路由与 sandbox 都保持不变，浏览器里正常的内容在应用内也能正常显示。
+
 ## [1.0.5] - 2026-12-10
 
 ### 新增
@@ -85,7 +98,10 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0
+[1.0.5]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.5
+[1.0.4]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4
 [1.0.3]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.3
 [1.0.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.2
 [1.0.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.1
