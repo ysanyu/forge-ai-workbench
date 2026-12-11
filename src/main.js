@@ -379,7 +379,7 @@ function showUpdateDialog(info, manual = false) {
           </div>
         </div>
         ${notes ? `<div class="upd-sub">更新说明</div><div class="upd-notes">${renderNotes(notes)}</div>` : ""}
-        <div class="upd-hint">下载后手动覆盖安装即可，项目目录与配置不受影响。</div>
+        <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。若该版本还没生成自动更新包，会退回发布页。</div>
       </div>
       <div class="modal-foot upd-foot">
         ${
@@ -388,7 +388,7 @@ function showUpdateDialog(info, manual = false) {
                <div class="upd-foot-right">
                  <button class="btn" id="updLater">稍后</button>
                  <button class="btn" id="updPage">发布页</button>
-                 ${info.asset_url ? `<button class="btn btn-primary" id="updDl">立即更新</button>` : ""}
+                 <button class="btn btn-primary" id="updDl">立即更新</button>
                </div>`
             : `<span></span><div class="upd-foot-right"><button class="btn btn-primary" id="updLater">知道了</button></div>`
         }

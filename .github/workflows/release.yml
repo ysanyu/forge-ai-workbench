@@ -92,6 +92,26 @@ jobs:
             gh release view "$RELEASE_TAG" >/dev/null
           fi
 
+      # 签名私钥在网页/终端里复制时容易带一个结尾的 %（zsh 的无换行提示符）
+      # 或换行；base64 的字母表里没有 %，这里清掉后再交给 tauri-action。
+      # 私钥本身仍只存在 GitHub Secrets，不落盘、不打印。
+      - name: 规范化 updater 签名私钥
+        id: updater_key
+        shell: bash
+        env:
+          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          key=$(printf '%s' "$RAW_KEY" | tr -d ' \r\n\t')
+          case "$key" in
+            *%) key="${key%\%}" ;;
+          esac
+          if [ -z "$key" ]; then
+            echo "::error::未配置 TAURI_SIGNING_PRIVATE_KEY，无法生成应用内更新包"
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          echo "value=$key" >> "$GITHUB_OUTPUT"
+
       # 版本号取自已存在的 Release tag；手动触发时 tag 必须指向已发布的 Release。
       # 从 v1.0.5 起启用 Tauri updater，必须产出 latest.json 与各平台 .sig。
       - name: 构建并上传到 Release
@@ -100,7 +120,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # 应用内更新包的签名私钥。没有它 createUpdaterArtifacts 会直接构建失败，
           # 所以这两个 Secret 是发版的前置条件（生成方式见 README「自动更新」一节）。
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater_key.outputs.value }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ env.RELEASE_TAG }}
