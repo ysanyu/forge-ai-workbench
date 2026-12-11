@@ -271,16 +271,36 @@ pub fn apply_release_download_urls(manifest: &mut serde_json::Value, release: &s
     }
 }
 
-/// 应用内更新的下载通道，按顺序尝试：先官方地址，再第三方反代。
-///
+/// 下载线路。默认走 GitHub 官方地址；用户可在更新弹窗里自主选加速线路。
 /// 反代只当传输通道用；`Update::install` 会校验 minisign 签名，改过的包装不上。
-pub fn download_candidates(primary: &str) -> Vec<String> {
-    let mut out = vec![primary.to_string()];
-    if primary.starts_with("https://github.com/") {
-        out.push(format!("https://ghfast.top/{}", primary));
-        out.push(format!("https://gh-proxy.com/{}", primary));
+pub const UPDATE_CHANNELS: &[(&str, &str)] = &[
+    ("github", "GitHub 官方"),
+    ("ghfast", "ghfast 加速"),
+    ("ghproxy", "gh-proxy 加速"),
+];
+
+/// 归一化前端传来的线路名，未知值一律回落到 GitHub 官方。
+pub fn normalize_channel(raw: Option<&str>) -> &'static str {
+    let s = raw.unwrap_or("").trim();
+    UPDATE_CHANNELS
+        .iter()
+        .find(|(id, _)| *id == s)
+        .map(|(id, _)| *id)
+        .unwrap_or("github")
+}
+
+/// 按用户选择的线路生成下载地址。只返回一条，不再自动切换。
+pub fn download_candidates(primary: &str, channel: Option<&str>) -> Vec<String> {
+    match normalize_channel(channel) {
+        "ghfast" if primary.starts_with("https://github.com/") => {
+            vec![format!("https://ghfast.top/{}", primary)]
+        }
+        "ghproxy" if primary.starts_with("https://github.com/") => {
+            vec![format!("https://gh-proxy.com/{}", primary)]
+        }
+        // 官方线路走原地址；非 GitHub 地址（自有 CDN）也原样使用
+        _ => vec![primary.to_string()],
     }
-    out
 }
 
 /// 取应用内更新用的清单（`latest.json`）。
@@ -487,14 +507,22 @@ mod tests {
     }
 
     #[test]
-    fn download_candidates_add_mirrors_only_for_github_hosts() {
+    fn download_channels_follow_user_choice() {
         let gh = "https://github.com/o/r/releases/download/v1/F.tar.gz";
-        let list = download_candidates(gh);
-        assert_eq!(list[0], gh);
-        assert!(list.iter().any(|u| u.starts_with("https://ghfast.top/")));
-        // 自有 CDN（R2 等）不需要再套反代
+        // 默认或未知值都走 GitHub 官方，且只给一条，不再自动换线路
+        assert_eq!(download_candidates(gh, None), vec![gh.to_string()]);
+        assert_eq!(download_candidates(gh, Some("bogus")), vec![gh.to_string()]);
+        assert_eq!(
+            download_candidates(gh, Some("ghfast")),
+            vec!["https://ghfast.top/https://github.com/o/r/releases/download/v1/F.tar.gz".to_string()]
+        );
+        assert_eq!(
+            download_candidates(gh, Some("ghproxy")),
+            vec!["https://gh-proxy.com/https://github.com/o/r/releases/download/v1/F.tar.gz".to_string()]
+        );
+        // 自有 CDN（R2 等）没有代理选项，原样使用
         let cdn = "https://pub-x.r2.dev/v1/F.tar.gz";
-        assert_eq!(download_candidates(cdn), vec![cdn.to_string()]);
+        assert_eq!(download_candidates(cdn, Some("ghfast")), vec![cdn.to_string()]);
     }
 
     #[test]

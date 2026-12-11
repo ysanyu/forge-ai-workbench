@@ -136,6 +136,25 @@ STUB = r"""
             <div style="text-align:center"><div style="font-size:28px;margin-bottom:8px">🕘</div>
             <b>历史版本预览</b><p style="color:#8a93a6;font-size:13px">这是 ${args.id} 的存档内容</p></div>
           </body></html>`;
+      case "prototype_edit": {
+        window.__lastProtoEdit = args.instruction;
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        setTimeout(() => send(0, { type: "thinking", text: "梳理页面结构，再决定怎么改。".repeat(30) }), 60);
+        setTimeout(() => send(1, { type: "tool", name: "Edit" }), 120);
+        setTimeout(() => send(2, { type: "text", text: "原型已按指令修改。" }), 180);
+        setTimeout(() => send(3, { type: "result", text: "原型已按指令修改。" }), 240);
+        return new Promise((resolve) => setTimeout(() => resolve({
+          exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
+          previewPath: "prototype/index.html", pageCount: 5,
+        }), 280));
+      }
 
       // ---- 对话：模拟流式思考 / 正文，验证码字机与自动收起 ----
       case "save_paste_image":
@@ -354,6 +373,7 @@ export default router;`],
       case "prepare_update":
         return { version: "1.1.0", notes: "", pub_date: "", platforms: {} };
       case "install_update": {
+        window.__lastUpdateChannel = args.channel || null;
         const emit = (payload) => window.__forge.emit("forge://update-progress", payload);
         return new Promise((resolve, reject) => {
           setTimeout(() => emit({ event: "Started", version: "1.1.0" }), 30);
@@ -481,12 +501,16 @@ def main():
             page.wait_for_selector(".upd-overlay", timeout=6000)
             page.wait_for_timeout(300)
             has_inapp = page.eval_on_selector("#updDl", "el => !!el")
-            print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}")
+            channel_default = page.eval_on_selector("#updChannel", "el => el.value")
+            print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}，默认线路={channel_default}")
             assert has_inapp, "应用内更新按钮不应依赖 Release 是否已附安装包"
+            assert channel_default == "github", f"默认应为 GitHub: {channel_default}"
             shot(page, "03-自动更新弹窗")
-            # 点「立即更新」：桩里没有 updater 包，应显示进度区并给出明确失败提示，而不是卡住
+            # 用户可自主选择线路，选择结果原样传给 Rust，不再自动切换
+            page.select_option("#updChannel", "ghfast")
             page.click("#updDl")
-            page.wait_for_timeout(500)
+            page.wait_for_function("() => window.__lastUpdateChannel != null", timeout=5000)
+            assert page.evaluate("window.__lastUpdateChannel") == "ghfast", "应按用户所选线路更新"
             prog_visible = page.eval_on_selector("#updProg", "el => !el.hidden")
             prog_text = page.eval_on_selector("#updProgText", "el => el.textContent")
             print(f"  · 更新进度区可见={prog_visible} 文案={prog_text}")
@@ -494,8 +518,9 @@ def main():
             shot(page, "16-自动更新-进度与失败提示")
             page.click("#updLater")
             page.wait_for_timeout(200)
-        except Exception:
-            print("  ! 自动更新弹窗没出现")
+        except Exception as e:
+            print("  ! 自动更新弹窗测试失败:", repr(e))
+            raise
 
         # 从菜单触发手动检查，验证无新版时也弹（这里桩仍返回有新版，看的是入口通不通）
         page.evaluate("window.__forge.emit('forge://menu', 'check-update')")
@@ -519,6 +544,33 @@ def main():
         shot(page, "15-原型页-历史版本")
         page.select_option("#protoVersion", "")
         page.wait_for_timeout(300)
+
+        # 原型修改过程浮窗：落在预览框内左侧，不占文档流，思考内容自动贴底
+        page.fill("#protoEditInput", "增加更多页面")
+        page.click("#protoEditDo")
+        page.wait_for_selector("#protoProgressOverlay", timeout=5000)
+        page.wait_for_timeout(200)
+        geom = page.evaluate("""() => {
+          const stage = document.querySelector('.proto-stage').getBoundingClientRect();
+          const overlay = document.getElementById('protoProgressOverlay').getBoundingClientRect();
+          const frame = document.getElementById('protoFrame').getBoundingClientRect();
+          return {
+            insideLeft: overlay.left >= stage.left && overlay.left < frame.left + frame.width / 2,
+            insideVertical: overlay.top >= stage.top - 1 && overlay.bottom <= stage.bottom + 1,
+            frameUnchanged: Math.round(frame.height) === Math.round(stage.height - 32),
+            stick: (() => {
+              const el = document.getElementById('protoProgThink');
+              return el.scrollHeight <= el.clientHeight || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+            })(),
+          };
+        }""")
+        assert geom["insideLeft"] and geom["insideVertical"] and geom["frameUnchanged"], geom
+        assert geom["stick"], f"思考内容应自动贴底: {geom}"
+        shot(page, "22-原型页-修改过程浮窗")
+        page.wait_for_function(
+            "() => !document.getElementById('protoProgressOverlay') && window.__lastProtoEdit === '增加更多页面'",
+            timeout=5000,
+        )
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
         page.click('.tab[data-tab="chat"]')
@@ -623,14 +675,16 @@ def main():
         print(f"  · UI 单页修改: index={task['index']} mode={task['mode']} 状态已回写")
         shot(page, "19-UI页-单页修改")
 
-        # 勾选区：清空后复刻按钮必须置灰（不能让人点了个空范围）
-        page.click("#uiScopeNone")
-        page.wait_for_timeout(250)
-        disabled = page.eval_on_selector("#uiReplicate", "el => el.disabled")
-        print(f"  · 清空范围后复刻按钮 disabled={disabled}")
-        shot(page, "09-UI页-清空范围")
-        page.click("#uiScopeAll")
-        page.wait_for_timeout(250)
+        # 右上角分析报告弹窗：工作区不再常驻分析长文，点按钮才显示
+        assert page.eval_on_selector_all("#uiAnalysisText", "els => els.length") == 0, "分析长文不应常驻工作区"
+        page.click("#uiOpenReport")
+        page.wait_for_selector("#uiReportText", timeout=5000)
+        report = page.eval_on_selector("#uiReportText", "el => el.textContent")
+        assert "页面结构" in report, report
+        shot(page, "21-UI页-分析报告弹窗")
+        page.click("#urOk")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector_all("#uiReportText", "els => els.length") == 0, "弹窗关闭后不应残留"
 
         page.click("#uiReplicate")
         page.wait_for_timeout(1800)
@@ -639,6 +693,9 @@ def main():
         shot(page, "07-UI页-码字机写入中")
         page.wait_for_timeout(1400)
         shot(page, "08-UI页-写入完成")
+        dock_open = page.eval_on_selector(".ui-code-dock", "el => el.open")
+        assert not dock_open, "复刻完成后「本次改动」应自动收起"
+        print("  · 复刻完成后本次改动面板已自动收起")
 
         # 复刻完成后「查看页面」：VSCode 风格内嵌预览窗口
         page.wait_for_selector("#uiPreview", timeout=5000)

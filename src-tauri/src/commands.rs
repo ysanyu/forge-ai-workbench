@@ -370,6 +370,7 @@ pub async fn prepare_update(app: tauri::AppHandle) -> Result<serde_json::Value, 
 pub async fn install_update(
     app: tauri::AppHandle,
     manifest: serde_json::Value,
+    channel: Option<String>,
 ) -> Result<(), String> {
     use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
@@ -384,11 +385,16 @@ pub async fn install_update(
         .map_err(|e| format!("更新清单不可用：{}", e))?
         .ok_or_else(|| "当前已是最新版本，不需要更新".to_string())?;
     let version = update.version.clone();
-    let urls = crate::update::download_candidates(update.download_url.as_str());
+    let urls = crate::update::download_candidates(update.download_url.as_str(), channel.as_deref());
+    let channel_label = crate::update::UPDATE_CHANNELS
+        .iter()
+        .find(|(id, _)| *id == crate::update::normalize_channel(channel.as_deref()))
+        .map(|(_, label)| *label)
+        .unwrap_or("GitHub 官方");
     logger.log(
         "INFO",
         "update",
-        &format!("开始应用内更新到 v{}（{} 个下载通道）", version, urls.len()),
+        &format!("开始应用内更新到 v{}（线路：{}）", version, channel_label),
     );
     let _ = app.emit(
         "forge://update-progress",
@@ -412,11 +418,10 @@ pub async fn install_update(
     Ok(())
 }
 
-/// 依次尝试各下载通道（官方 → ghfast → gh-proxy），成功一个就返回。
+/// 按用户选中的单条线路下载；失败就明确报错，不再自动换线路。
 ///
 /// 判定「卡住」：连接 10 秒超时、单次请求最长 120 秒；前 12 秒还下不到 512 KB
-/// 也换通道（国内直连 objects.githubusercontent.com 常见只有十几 KB/s）。
-/// 下载结果不做校验，交给 `Update::install` 验签。
+/// 就报错，让用户自己换线路重试。下载结果不做校验，交给 `Update::install` 验签。
 fn download_update_package(
     app: &tauri::AppHandle,
     urls: &[String],
@@ -428,7 +433,8 @@ fn download_update_package(
 
     let logger = app.state::<crate::logger::Logger>();
     let mut errors: Vec<String> = Vec::new();
-    for (i, url) in urls.iter().enumerate() {
+    // 单条线路：只在请求失败或不完整时记下原因，交给上层明确报错，不自动换线路
+    for url in urls.iter() {
         let host = reqwest::Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(|h| h.to_string()))
@@ -436,7 +442,7 @@ fn download_update_package(
         logger.log(
             "INFO",
             "update",
-            &format!("更新包下载通道 {}/{}: {}", i + 1, urls.len(), host),
+            &format!("更新包下载线路: {}", host),
         );
         let client = match reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -493,12 +499,12 @@ fn download_update_package(
                             }),
                         );
                     }
-                    // 前 12 秒还不到 512 KB：别在这里干等，换下一个通道
+                    // 前 12 秒还不到 512 KB：不再偷偷换线路，报错让用户自己选
                     if start.elapsed() >= Duration::from_secs(12)
                         && buf.len() < 512 * 1024
                     {
                         failure = Some(format!(
-                            "{} 前 12 秒只下了 {} KB，换通道",
+                            "{} 前 12 秒只下了 {} KB，可到更新弹窗换一条线路重试",
                             host,
                             buf.len() / 1024
                         ));
@@ -512,17 +518,7 @@ fn download_update_package(
             }
         }
         if let Some(msg) = failure {
-            errors.push(msg);
-            if i + 1 < urls.len() {
-                let _ = app.emit(
-                    "forge://update-progress",
-                    serde_json::json!({
-                        "event": "Notice",
-                        "message": "官方通道太慢或连不上，正在切换加速通道…"
-                    }),
-                );
-            }
-            continue;
+            return Err(msg);
         }
         if total > 0 && buf.len() as u64 != total {
             errors.push(format!(

@@ -388,7 +388,7 @@ function fmtBytes(n) {
  * 获取清单最多等 20 秒，避免弱网时按钮永远停在「检查安装包…」；失败时明确报错，
  * 发布页按钮始终还在，可以手动下载。
  */
-async function installUpdate(btn, info) {
+async function installUpdate(btn, info, channel) {
   const label = btn.textContent;
   const overlay = btn.closest(".upd-overlay");
   const prog = document.getElementById("updProg");
@@ -428,15 +428,15 @@ async function installUpdate(btn, info) {
 
     let total = 0;
     let got = 0;
-    let channel = "";
+    let downloadHost = "";
     // Rust 侧下载时逐块发进度；事件名是应用私有前缀，不用通配
     unlisten = await listen("forge://update-progress", (e) => {
       const p = e.payload || {};
       if (p.event === "Progress") {
         got = p.got || got + (p.chunk || 0);
         if (p.total) total = p.total;
-        if (p.channel) channel = p.channel;
-        const via = channel ? ` · ${channel}` : "";
+        if (p.channel) downloadHost = p.channel;
+        const via = downloadHost ? ` · ${downloadHost}` : "";
         if (total) {
           const percent = Math.min(99, Math.round((got / total) * 100));
           btn.textContent = `下载中 ${percent}%`;
@@ -453,7 +453,7 @@ async function installUpdate(btn, info) {
       }
     });
 
-    await invoke("install_update", { manifest });
+    await invoke("install_update", { manifest, channel: channel || "github" });
     btn.textContent = "重启生效…";
     setProg("安装完成，正在重启应用…", 100);
     // 替换完必须重启，旧进程还在跑老的二进制
@@ -495,7 +495,19 @@ function showUpdateDialog(info, manual = false) {
           </div>
         </div>
         ${notes ? `<div class="upd-sub">更新说明</div><div class="upd-notes">${renderNotes(notes)}</div>` : ""}
-        <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。若该版本还没生成自动更新包，会退回发布页。</div>
+        ${
+          info.has_update
+            ? `<div class="upd-channel">
+                 <label for="updChannel">下载线路</label>
+                 <select id="updChannel">
+                   <option value="github" selected>GitHub 官方（默认）</option>
+                   <option value="ghfast">ghfast 加速</option>
+                   <option value="ghproxy">gh-proxy 加速</option>
+                 </select>
+               </div>`
+            : ""
+        }
+        <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。下载慢或连不上时，可在上面换一条线路重试。若该版本还没生成自动更新包，会退回发布页。</div>
         <div class="upd-progress" id="updProg" hidden>
           <div class="upd-progress-head">
             <span id="updProgText">准备下载…</span>
@@ -540,8 +552,11 @@ function showUpdateDialog(info, manual = false) {
   if (page) page.onclick = () => openUrl(info.url);
   const dl = overlay.querySelector("#updDl");
   if (dl) {
-    // 优先走应用内更新；拿不到更新包时 installUpdate 自己会退回下载页
-    dl.onclick = () => installUpdate(dl, info);
+    // 用户选的线路直接传给 Rust；默认 GitHub，下载失败不会再偷偷自动切换
+    dl.onclick = () => {
+      const sel = overlay.querySelector("#updChannel");
+      installUpdate(dl, info, sel ? sel.value : "github");
+    };
   }
   const skip = overlay.querySelector("#updSkip");
   if (skip) {
@@ -1527,6 +1542,23 @@ function parseWriteTool(t) {
   return { path: String(path), lang: langMap[ext] || ext || "text", content: String(content), op: name };
 }
 
+/** 把进度浮窗内的滚动区钉在最下面（思考内容/正文/通知各自独立）。 */
+function stickProgressToBottom(root) {
+  if (!root) return;
+  for (const id of ["protoProgThink", "protoProgText", "protoProgNotices"]) {
+    const el = root.querySelector(`#${id}`);
+    if (el && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+  }
+}
+
+/**
+ * 原型预览页里的过程浮窗：浮在预览框左侧空白处，不占布局高度、不压缩 iframe。
+ * 分析文案与代码区沿用的 .pi-progress 样式在这里复用，只是位置和宽度不同。
+ */
+function protoOverlayProgressHtml(title) {
+  return `<div class="proto-progress-overlay" id="protoProgressOverlay">${protoProgressHtml(title)}</div>`;
+}
+
 /** 给代码做极简语法高亮（转义 + 关键字/字符串/注释/标签着色）。
  *  用占位符先把字符串与注释保护起来，避免后面的关键字/标签正则命中 span 属性造成嵌套错乱。 */
 function highlightCode(code, lang) {
@@ -1603,6 +1635,8 @@ function updateProtoProgress(p = P) {
   if (tools) tools.innerHTML = (p.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("protoProgNotices");
   if (nt) nt.innerHTML = (p.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
+  // 像对话一样，新内容来了始终显示最下面
+  stickProgressToBottom(document.getElementById("protoProgressOverlay"));
 }
 
 async function doImportPrototype(container) {
@@ -1706,6 +1740,7 @@ function renderProtoPreview(container) {
       <div class="proto-stage">
         <iframe id="protoFrame" class="proto-frame" title="原型预览"
           sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
+        ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : ""}
       </div>
       <div class="proto-edit-bar">
         <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
@@ -1717,7 +1752,6 @@ function renderProtoPreview(container) {
           </button>
         </div>
       </div>
-      ${P.editing ? protoProgressHtml("Claude 正在修改原型…") : ""}
     </div>`;
 
   document.getElementById("protoReupload").onclick = () => {
@@ -2351,33 +2385,6 @@ async function doPrototypeToUI(container) {
   }
 }
 
-/**
- * 复刻范围勾选区。
- *
- * 只认分析阶段产出的 pages.json：没有清单（老分析结果 / 平台没给页面信息）时
- * 整块不渲染——给一个空的勾选框比不给更让人困惑。
- */
-function uiScopeHtml() {
-  if (!U.pages.length) return "";
-  const sel = new Set(U.selected || []);
-  const chips = U.pages
-    .map(
-      (p) => `<button class="ui-page-chip ${sel.has(p.name) ? "on" : ""}" data-page="${esc(p.name)}"
-        title="${esc(p.note || p.id || p.name)}"><span class="chip-tick">${sel.has(p.name) ? "✓" : ""}</span>${esc(p.name)}</button>`
-    )
-    .join("");
-  return `
-    <div class="ui-scope" id="uiScope">
-      <div class="ui-scope-head">
-        <span class="ui-scope-title">复刻范围</span>
-        <span class="ui-scope-count" id="uiScopeCount">已选 ${sel.size}/${U.pages.length}</span>
-        <button class="link-btn" id="uiScopeAll">全选</button>
-        <button class="link-btn" id="uiScopeNone">清空</button>
-      </div>
-      <div class="ui-scope-list" id="uiScopeList">${chips}</div>
-    </div>`;
-}
-
 function uiStatusLabel(s) {
   return s === "done" ? "已复刻" : s === "modified" ? "已修改" : "未复刻";
 }
@@ -2680,6 +2687,32 @@ async function pickPageImage(container, path, cur) {
   }
 }
 
+/** 右上角「分析报告」：整份分析文档放在弹窗里看，工作区不再常驻这块长文。 */
+async function openUIReport(path, u) {
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal ui-report-modal" role="dialog" aria-label="设计稿分析报告">
+      <div class="modal-head"><h2>设计稿分析报告</h2><button class="icon-btn" id="urClose">✕</button></div>
+      <div class="modal-body"><div class="ui-analysis-text" id="uiReportText">正在读取分析文档…</div></div>
+      <div class="modal-foot"><button class="btn btn-primary" id="urOk">关闭</button></div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  document.getElementById("urClose").onclick = close;
+  document.getElementById("urOk").onclick = close;
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  try {
+    const text = await invoke("ui_read_analysis", { project: path });
+    u.analysisText = text;
+    const el = document.getElementById("uiReportText");
+    if (el) el.textContent = text || "（暂无分析内容）";
+  } catch (e) {
+    const el = document.getElementById("uiReportText");
+    if (el) el.textContent = `读取分析失败: ${e}`;
+  }
+}
+
 async function renderUIWork(container) {
   const st = U.state || {};
   const kindMeta = UI_TYPES.find((t) => t.id === st.kind) || UI_TYPES.find((t) => t.id === U.kind) || UI_TYPES[2];
@@ -2712,6 +2745,7 @@ async function renderUIWork(container) {
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
         </div>
         <div class="pb-actions">
+          <button class="btn-sm" id="uiOpenReport" title="查看完整设计稿分析报告">📄 分析报告</button>
           ${st.hasReplica ? `<button class="btn-sm btn-preview" id="uiPreview">▶ 查看页面</button>` : ""}
           <button class="btn-sm" id="uiReanalyze">重新上传</button>
           <button class="btn-sm" id="uiFromPrototype" title="重新整理原型页面清单" ${working ? "disabled" : ""}>◫ 原型转 UI</button>
@@ -2719,24 +2753,21 @@ async function renderUIWork(container) {
             ${cur.designing ? '<span class="spinner"></span> 生成中…' : "✨ 生成 UI 设计稿"}
           </button>
           <button class="btn btn-primary btn-sm" id="uiReplicate" title="把 UI 设计稿复刻成项目源码"
-            ${working || (pages.length && !(cur.selected || []).length) ? "disabled" : ""}>
+            ${working ? "disabled" : ""}>
             ${cur.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
           </button>
         </div>
       </div>
-      ${uiScopeHtml()}
       <div class="ui-work-body">
         <div class="ui-pane ui-left-pane">
           ${uiGalleryHtml()}
-          <div class="ui-pane-head">设计稿分析</div>
-          <div class="ui-analysis-text" id="uiAnalysisText">${cur.analysisText ? esc(cur.analysisText) : "正在读取分析文档…"}</div>
           ${working ? uProgressHtml(progressTitle, cur) : cur.error ? uiErrorHtml(cur.error) : ""}
           ${cur.pageError ? uiErrorHtml(cur.pageError) : ""}
         </div>
         <div class="ui-pane ui-right-pane">
           ${uiStageHtml(page, img, st.kind === "prototype")}
           ${uiComposerHtml(page, img, cur, working, st.kind === "prototype")}
-          <details class="ui-code-dock" ${(cur.writes || []).length ? "open" : ""}>
+          <details class="ui-code-dock" ${working && (cur.writes || []).length ? "open" : ""}>
             <summary>本次改动 <span class="ui-code-count">${(cur.writes || []).length ? `${cur.writes.length} 个文件` : "等待写入"}</span></summary>
             <div class="ui-pane-head code-pane-head">
               <span class="cph-title" id="codeFileTitle">${cur.activeFile ? esc(cur.activeFile) : "代码写入"}</span>
@@ -2772,6 +2803,7 @@ async function renderUIWork(container) {
   document.getElementById("uiFromPrototype")?.addEventListener("click", () => doPrototypeToUI(container));
   document.getElementById("uiRedesign")?.addEventListener("click", () => doUIRedesign(container));
   document.getElementById("uiPreview")?.addEventListener("click", openUIPreview);
+  document.getElementById("uiOpenReport")?.addEventListener("click", () => openUIReport(path, cur));
 
   // 页面画廊：点一页就在右侧大图 + 底部指令条里操作
   container.querySelectorAll(".ui-gcard").forEach((b) => {
@@ -2823,60 +2855,9 @@ async function renderUIWork(container) {
   document.getElementById("uiPageReplicate")?.addEventListener("click", () => doUIPageTask(container, "replicate"));
   document.getElementById("uiPageModify")?.addEventListener("click", () => doUIPageTask(container, "modify"));
 
-  // 复刻范围：只改 class 与计数，不整块重绘——重绘会丢左右两栏的滚动位置
-  const scopeList = document.getElementById("uiScopeList");
-  if (scopeList) {
-    const refreshScope = () => {
-      const chosen = new Set(cur.selected || []);
-      scopeList.querySelectorAll(".ui-page-chip").forEach((c) => {
-        const on = chosen.has(c.dataset.page);
-        c.classList.toggle("on", on);
-        const tick = c.querySelector(".chip-tick");
-        if (tick) tick.textContent = on ? "✓" : "";
-      });
-      const cnt = document.getElementById("uiScopeCount");
-      if (cnt) cnt.textContent = `已选 ${chosen.size}/${cur.pages.length}`;
-      const btn = document.getElementById("uiReplicate");
-      if (btn && !cur.replicating && !cur.pageWorking) btn.disabled = chosen.size === 0;
-    };
-    scopeList.onclick = (e) => {
-      const chip = e.target.closest(".ui-page-chip");
-      if (!chip) return;
-      const set = new Set(cur.selected || []);
-      const name = chip.dataset.page;
-      if (set.has(name)) set.delete(name);
-      else set.add(name);
-      cur.selected = [...set];
-      refreshScope();
-    };
-    document.getElementById("uiScopeAll").onclick = () => {
-      cur.selected = cur.pages.map((p) => p.name);
-      refreshScope();
-    };
-    document.getElementById("uiScopeNone").onclick = () => {
-      cur.selected = [];
-      refreshScope();
-    };
-  }
-
   hydratePageImages(container, path, cur);
   hydratePrototypeThumbs(container, path, cur);
   hydratePrototypeFrame(container, path, cur, page, st.kind === "prototype");
-
-  if (!cur.analysisText) {
-    invoke("ui_read_analysis", { project: path })
-      .then((text) => {
-        if (S.active?.path !== path || S.tab !== "ui" || cur !== U) return;
-        cur.analysisText = text;
-        const el = document.getElementById("uiAnalysisText");
-        if (el) el.textContent = text;
-      })
-      .catch((e) => {
-        if (S.active?.path !== path || S.tab !== "ui" || cur !== U) return;
-        const el = document.getElementById("uiAnalysisText");
-        if (el) el.textContent = `读取分析失败: ${e}`;
-      });
-  }
 }
 
 /** 生成 / 重绘 UI 设计稿：`index` 为空 = 全部页面。 */
