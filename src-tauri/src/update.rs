@@ -100,11 +100,11 @@ fn truncate_chars(s: &str, max: usize) -> String {
     out
 }
 
-/// 真正发请求的那一层（阻塞）。命令行与测试都可直接调用。
-pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
+/// 拉 GitHub Releases 的 latest（走 `api.github.com`，在多数网络下都能通）。
+fn fetch_release_json(current: &str) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", UPDATE_REPO);
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| format!("创建网络客户端失败: {}", e))?;
     let resp = client
@@ -127,7 +127,75 @@ pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
         return Err(format!("GitHub 返回 {}", resp.status()));
     }
 
-    let v: serde_json::Value = resp.json().map_err(|e| format!("解析 GitHub 响应失败: {}", e))?;
+    resp.json()
+        .map_err(|e| format!("解析 GitHub 响应失败: {}", e))
+}
+
+/// Release 里 `latest.json` 的 API 资产地址。
+///
+/// 应用内更新不读 `github.com/.../releases/latest/download/latest.json`（部分网络连不上
+/// github.com），而是用 API 把清单取回来。纯函数，方便单测。
+pub fn manifest_asset_url(release: &serde_json::Value) -> Result<String, String> {
+    let tag = release
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("这个版本");
+    let id = release
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|a| {
+                a.get("name").and_then(|n| n.as_str()) == Some("latest.json")
+            })
+        })
+        .and_then(|a| a.get("id"))
+        .and_then(|i| i.as_u64())
+        .ok_or_else(|| {
+            format!(
+                "{} 还没有自动更新包（latest.json），请到发布页手动下载安装包",
+                tag
+            )
+        })?;
+    Ok(format!(
+        "https://api.github.com/repos/{}/releases/assets/{}",
+        UPDATE_REPO, id
+    ))
+}
+
+/// 取应用内更新用的清单（`latest.json`）。
+///
+/// 清单里的下载地址本身就是 `api.github.com` 的资产接口（tauri-action 生成时如此），
+/// 所以从这里开始整条链路都不依赖 github.com。返回原始 JSON，安装时交给
+/// `Updater::restore_update`，不用再联网。
+pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
+    let release = fetch_release_json(current)?;
+    let url = manifest_asset_url(&release)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+    let resp = client
+        .get(&url)
+        // 资产接口必须显式要二进制，否则回的是资产的 JSON 元信息
+        .header("Accept", "application/octet-stream")
+        .header("User-Agent", format!("Forge/{}", current))
+        .send()
+        .map_err(|e| format!("下载更新清单失败：{}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载更新清单失败：GitHub 返回 {}", resp.status()));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .map_err(|e| format!("更新清单格式不对：{}", e))?;
+    if v.get("version").and_then(|x| x.as_str()).is_none() {
+        return Err("更新清单里没有版本号，可能没传完整，请到发布页手动下载".into());
+    }
+    Ok(v)
+}
+
+/// 真正发请求的那一层（阻塞）。命令行与测试都可直接调用。
+pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
+    let v = fetch_release_json(current)?;
     let tag = v
         .get("tag_name")
         .and_then(|x| x.as_str())
@@ -214,6 +282,67 @@ mod tests {
         assert!(!is_newer("1.2.3", "1.2.3"));
         assert!(!is_newer("1.2.3", "1.2.4"));
         assert!(is_newer("v1.2.4", "1.2.3"));
+    }
+
+    #[test]
+    fn finds_latest_json_asset_for_in_app_update() {
+        let release = serde_json::json!({
+            "tag_name": "v1.2.0",
+            "assets": [
+                { "id": 11, "name": "Forge_1.2.0_aarch64.app.tar.gz" },
+                { "id": 42, "name": "latest.json" }
+            ]
+        });
+        assert_eq!(
+            manifest_asset_url(&release).unwrap(),
+            format!(
+                "https://api.github.com/repos/{}/releases/assets/42",
+                UPDATE_REPO
+            )
+        );
+    }
+
+    #[test]
+    fn explains_missing_manifest_instead_of_silent_spinner() {
+        let release = serde_json::json!({ "tag_name": "v1.2.0", "assets": [] });
+        let err = manifest_asset_url(&release).unwrap_err();
+        assert!(err.contains("v1.2.0"), "错误信息要带上版本号：{}", err);
+        assert!(err.contains("latest.json"), "错误信息要说清缺什么：{}", err);
+    }
+
+    /// 真实网络端到端：取一次线上 latest.json，确认格式能被 updater 解析、
+    /// 且下载地址是 api.github.com（不经过 github.com）。
+    /// 平时不跑（`cargo test --lib -- --ignored` 才跑），发版前手动验一次。
+    #[test]
+    #[ignore]
+    fn e2e_manifest_is_parseable_and_stays_on_api_github() {
+        let manifest = fetch_manifest("1.0.5").expect("线上应能取到 latest.json");
+        let release: tauri_plugin_updater::RemoteRelease =
+            serde_json::from_value(manifest).expect("latest.json 应能被 updater 解析");
+        assert!(!release.version.to_string().is_empty());
+        let url = release
+            .download_url(platform_tag_for_test())
+            .expect("当前平台应有下载地址");
+        assert_eq!(
+            url.host_str(),
+            Some("api.github.com"),
+            "下载地址不应依赖 github.com：{}",
+            url
+        );
+    }
+
+    fn platform_tag_for_test() -> &'static str {
+        if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "darwin-aarch64"
+            } else {
+                "darwin-x86_64"
+            }
+        } else if cfg!(target_os = "windows") {
+            "windows-x86_64"
+        } else {
+            "linux-x86_64"
+        }
     }
 
     #[test]

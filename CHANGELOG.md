@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.1] - 2026-12-11
+
+### 新增
+
+- **应用内更新显示真实进度**：更新弹窗里显示已下载 / 总大小和进度条，下载、安装、重启各阶段都有明确状态，不再只在按钮上跳一个百分比。
+
+### 修复
+
+- **「检查安装包」不再无限转圈**：原来 updater 直接读 `github.com/.../releases/latest/download/latest.json`，在连不上 github.com 的网络（国内常见）会一直卡住。现在改由应用自己从 `api.github.com` 取更新清单，清单里的下载地址本来也是 `api.github.com`，整条链路都不依赖 github.com。
+- **更新失败会给出原因**：获取更新清单最多等 20 秒，超时 / 限流 / 该版本还没生成 `latest.json` 都会说清是哪一步出了问题，并保留「发布页」按钮可以手动下载。
+- **下载中不会误关弹窗**：安装过程中点 ✕、按 Esc 或点遮罩会提示「正在下载 / 安装更新」，避免中途打断把应用留在半更新状态。
+
 ## [1.1.0] - 2026-12-11
 
 ### 新增
@@ -100,7 +112,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0
 [1.0.5]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.5
 [1.0.4]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4

@@ -119,6 +119,8 @@ pub fn run() {
             commands::busy_state,
             commands::app_version,
             commands::check_update,
+            commands::prepare_update,
+            commands::install_update,
             commands::quit_app,
         ])
         .build(tauri::generate_context!())

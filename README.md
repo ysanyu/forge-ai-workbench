@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.1.0** 的直接下载（[旧版 v1.0.5](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.5)）：
+当前版本 **v1.1.1** 的直接下载（[旧版 v1.1.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.1.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.1.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64.dmg) |
-| Windows（安装向导） | [Forge_1.1.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.1.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.0/Forge_1.1.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.1/Forge_1.1.1_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.1/Forge_1.1.1_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.1/Forge_1.1.1_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.1/Forge_1.1.1_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -93,7 +93,7 @@ npm run ver:check           # 只校验，不一致退出码 1（发版前 / CI 
 
 两套并存，优先走前者：
 
-1. **应用内更新（热更新）**：启动时静默检查 GitHub Releases，有新版弹窗列出「当前 → 最新」、发布日期与更新说明。点「立即更新」由 updater 插件下载安装包、校验签名、替换并重启，按钮上直接显示下载百分比；下载失败或拿不到更新包时退回「打开下载页」，不会把人卡在弹窗里。点「忽略此版本」后同一版本不再自动提示。
+1. **应用内更新（热更新）**：启动时静默检查 GitHub Releases，有新版弹窗列出「当前 → 最新」、发布日期与更新说明。点「立即更新」后应用自己从 `api.github.com` 取更新清单（不经过 `github.com`，弱网 / 国内网络也能用），下载、校验签名、替换并重启都在应用内完成，弹窗里显示已下载大小与进度条；获取清单超时、限流或该版本还没生成更新包时会说清原因并保留「发布页」，不会无限转圈。点「忽略此版本」后同一版本不再自动提示。
 2. **手动下载**：到 [Releases](https://github.com/ysanyu/forge-ai-workbench/releases/latest) 按平台挑安装包覆盖安装。
 
 检查更新的三个入口共用同一套逻辑：启动自动检查、设置页脚的「检查更新」、菜单栏「Forge → 检查更新…」。
@@ -383,7 +383,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **185 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
+- `cargo build` 无警告；`cargo test --lib` **187 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源

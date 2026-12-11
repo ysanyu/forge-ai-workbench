@@ -1659,6 +1659,29 @@ input, textarea, select { font-family: inherit; }
   background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;
 }
 .upd-hint { margin-top: 14px; font-size: 11.5px; line-height: 1.6; color: var(--muted-2); }
+.upd-progress { margin-top: 14px; }
+.upd-progress[hidden] { display: none; }
+.upd-progress-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  margin-bottom: 7px; font-size: 12px; color: var(--text);
+}
+.upd-progress-head span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upd-progress-head span:last-child { flex-shrink: 0; color: var(--accent); font-variant-numeric: tabular-nums; }
+.upd-progress-track {
+  height: 7px; border-radius: 99px; overflow: hidden; background: var(--sunken);
+  border: 1px solid var(--border);
+}
+.upd-progress-bar {
+  height: 100%; width: 0; border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent), #7b5bff);
+  transition: width .18s ease;
+}
+.upd-progress-bar.indet { width: 35%; animation: updIndet 1.1s ease-in-out infinite; }
+.upd-progress-bar.err { background: var(--red); }
+@keyframes updIndet {
+  0% { margin-left: -35%; }
+  100% { margin-left: 100%; }
+}
 .upd-foot { justify-content: space-between; align-items: center; }
 .upd-foot-right { display: flex; gap: 10px; align-items: center; }
 /* 设置页脚左侧：版本号与检查更新入口（用户找版本号第一反应是设置） */

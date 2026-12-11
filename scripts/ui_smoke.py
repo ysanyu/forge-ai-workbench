@@ -238,6 +238,18 @@ export default router;`],
       case "open_external":
         (window.__forge.opened ||= []).push(args && args.url);
         return null;
+      // 应用内更新：清单走 api.github.com（桩里只给版本号）；
+      // 安装时模拟 Rust 侧推进度事件，随后失败，验证「进度条 + 失败提示」都不缺。
+      case "prepare_update":
+        return { version: "1.1.0", notes: "", pub_date: "", platforms: {} };
+      case "install_update": {
+        const emit = (payload) => window.__forge.emit("forge://update-progress", payload);
+        return new Promise((resolve, reject) => {
+          setTimeout(() => emit({ event: "Started", version: "1.1.0" }), 30);
+          setTimeout(() => emit({ event: "Progress", got: 2 * 1024 * 1024, total: 8 * 1024 * 1024 }), 120);
+          setTimeout(() => reject(new Error("下载或安装更新失败：网络中断（桩数据）")), 450);
+        });
+      }
       case "plugin:event|listen": {
         const cb = callbacks.get(args.handler);
         if (cb) (listeners[args.event] ||= []).push(cb);
@@ -256,6 +268,11 @@ export default router;`],
     },
   };
 
+  // listen() 的 unlisten 由事件插件内部调用，缺了会报 undefined
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: () => {},
+  };
+
   window.__TAURI_INTERNALS__ = {
     callbacks,
     transformCallback(cb) {
@@ -264,6 +281,8 @@ export default router;`],
       return id;
     },
     unregisterCallback(id) { callbacks.delete(id); },
+    // listen() 返回的 unlisten 会调它；缺了会在卸载监听时报 undefined
+    unregisterListener: () => {},
     convertFileSrc: (p) => p,
     invoke: (cmd, args) => Promise.resolve(mock(cmd, args || {})).then((v) => {
       if (v === undefined || v === null) return null;
@@ -354,6 +373,14 @@ def main():
             print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}")
             assert has_inapp, "应用内更新按钮不应依赖 Release 是否已附安装包"
             shot(page, "03-自动更新弹窗")
+            # 点「立即更新」：桩里没有 updater 包，应显示进度区并给出明确失败提示，而不是卡住
+            page.click("#updDl")
+            page.wait_for_timeout(500)
+            prog_visible = page.eval_on_selector("#updProg", "el => !el.hidden")
+            prog_text = page.eval_on_selector("#updProgText", "el => el.textContent")
+            print(f"  · 更新进度区可见={prog_visible} 文案={prog_text}")
+            assert prog_visible and prog_text, "点击立即更新后必须显示进度/状态"
+            shot(page, "16-自动更新-进度与失败提示")
             page.click("#updLater")
             page.wait_for_timeout(200)
         except Exception:

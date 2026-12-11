@@ -318,6 +318,94 @@ pub async fn check_update(app: tauri::AppHandle) -> Result<crate::update::Update
     res
 }
 
+/// 取应用内更新清单（`latest.json`）。
+///
+/// 不走 `github.com/.../releases/latest/download/latest.json` —— 部分网络（国内常见）
+/// 连不上 github.com，会一直卡在「检查安装包」。这里改走 `api.github.com` 的资产接口，
+/// 拿到的清单里下载地址本来也是 api.github.com，整条链路不依赖 github.com。
+///
+/// 前端用 20 秒超时兜底，弱网时能明确报错，而不是无限转圈。
+#[tauri::command]
+pub async fn prepare_update(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let current = app.package_info().version.to_string();
+    let res = tauri::async_runtime::spawn_blocking({
+        let current = current.clone();
+        move || crate::update::fetch_manifest(&current)
+    })
+    .await
+    .map_err(|e| format!("获取更新清单任务异常: {}", e))?;
+    let logger = app.state::<crate::logger::Logger>();
+    match &res {
+        Ok(v) => logger.log(
+            "INFO",
+            "update",
+            &format!(
+                "取到更新清单：v{}",
+                v.get("version").and_then(|x| x.as_str()).unwrap_or("?")
+            ),
+        ),
+        Err(e) => logger.log("WARN", "update", &format!("取更新清单失败: {}", e)),
+    }
+    res
+}
+
+/// 下载并安装应用内更新。进度通过 `forge://update-progress` 事件推给前端。
+///
+/// 签名校验由 updater 插件完成（`restore_update` 会强制校验签名里的版本号），
+/// 前端拿到 `Ok` 后调用 `relaunch()`；Windows 上安装器拉起后进程会自行退出。
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    manifest: serde_json::Value,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tauri::Emitter;
+    use tauri_plugin_updater::UpdaterExt;
+
+    let logger = app.state::<crate::logger::Logger>();
+    let updater = app
+        .updater_builder()
+        .build()
+        .map_err(|e| format!("初始化更新器失败：{}", e))?;
+    let update = updater
+        .restore_update(manifest)
+        .map_err(|e| format!("更新清单不可用：{}", e))?
+        .ok_or_else(|| "当前已是最新版本，不需要更新".to_string())?;
+    let version = update.version.clone();
+    logger.log("INFO", "update", &format!("开始应用内更新到 v{}", version));
+
+    let handle = app.clone();
+    let handle_progress = app.clone();
+    let got = std::sync::Arc::new(AtomicU64::new(0));
+    let got_progress = got.clone();
+    let _ = app.emit(
+        "forge://update-progress",
+        serde_json::json!({ "event": "Started", "version": version }),
+    );
+
+    update
+        .download_and_install(
+            move |chunk, total| {
+                let n = got_progress.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
+                let _ = handle_progress.emit(
+                    "forge://update-progress",
+                    serde_json::json!({ "event": "Progress", "got": n, "total": total }),
+                );
+            },
+            move || {
+                let _ = handle.emit(
+                    "forge://update-progress",
+                    serde_json::json!({ "event": "Finished" }),
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("下载或安装更新失败：{}", e))?;
+
+    logger.log("INFO", "update", &format!("v{} 安装完成，等待重启", version));
+    Ok(())
+}
+
 /// 应用自身信息：设置页「关于」用它显示版本，顺带告诉前端发布仓库地址。
 #[tauri::command]
 pub fn app_version(app: tauri::AppHandle) -> serde_json::Value {

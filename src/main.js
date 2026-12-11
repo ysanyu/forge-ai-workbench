@@ -3,7 +3,6 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
-import { check as checkUpdaterUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import appIcon from "./assets/app-icon.png";
 
@@ -309,45 +308,108 @@ function renderNotes(md) {
   return out.join("");
 }
 
+/** 把 Promise 包一层超时，避免「检查更新包」在弱网/404 时无限转圈。 */
+function withTimeout(promise, ms, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
+function fmtBytes(n) {
+  if (!n || n < 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 /**
- * 应用内更新：下载、校验签名、替换、重启都交给 updater 插件。
+ * 应用内更新：清单和安装包都从 `api.github.com` 取（不经过 github.com），
+ * 下载 / 验签 / 替换由 Rust 侧 updater 完成，进度用 `forge://update-progress` 推过来。
  *
- * 任何一步失败都退回「打开下载页」——热更新坏了不能让用户卡在弹窗里出不去。
- * 老版本（没有 latest.json）也会走到这条回退路径。
+ * 获取清单最多等 20 秒，避免弱网时按钮永远停在「检查安装包…」；失败时明确报错，
+ * 发布页按钮始终还在，可以手动下载。
  */
 async function installUpdate(btn, info) {
   const label = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = "检查安装包…";
-  try {
-    const update = await checkUpdaterUpdate();
-    if (!update) {
-      toast("这个版本还没有自动更新包，已为你打开下载页", "error");
-      invoke("open_external", { url: info.asset_url || info.url }).catch(() => {});
-      btn.disabled = false;
-      btn.textContent = label;
-      return;
+  const overlay = btn.closest(".upd-overlay");
+  const prog = document.getElementById("updProg");
+  const bar = document.getElementById("updProgBar");
+  const pct = document.getElementById("updProgPct");
+  const text = document.getElementById("updProgText");
+  const setProg = (msg, percent = null, indeterminate = false, failed = false) => {
+    if (prog) prog.hidden = false;
+    if (text) text.textContent = msg;
+    if (pct) pct.textContent = failed ? "失败" : percent == null ? "" : `${Math.round(percent)}%`;
+    if (bar) {
+      bar.classList.toggle("indet", indeterminate && !failed);
+      bar.classList.toggle("err", failed);
+      bar.style.width = failed ? "100%" : indeterminate ? "" : `${Math.max(0, Math.min(100, percent || 0))}%`;
     }
+  };
+  const finish = () => {
+    btn.disabled = false;
+    btn.textContent = label;
+    if (overlay) delete overlay.dataset.installing;
+  };
+
+  btn.disabled = true;
+  btn.textContent = "检查更新包…";
+  setProg("正在获取更新清单…", null, true);
+  if (overlay) overlay.dataset.installing = "1";
+
+  let unlisten = null;
+  try {
+    const manifest = await withTimeout(
+      invoke("prepare_update"),
+      20000,
+      "获取更新清单超时：网络或 GitHub 响应太慢，请稍后重试，或点「发布页」手动下载"
+    );
+    setProg("准备下载…", 0);
+    btn.textContent = "下载中…";
+
     let total = 0;
     let got = 0;
-    await update.downloadAndInstall((e) => {
-      if (e.event === "Started") {
-        total = e.data?.contentLength || 0;
-        btn.textContent = total ? "下载中 0%" : "下载中…";
-      } else if (e.event === "Progress") {
-        got += e.data?.chunkLength || 0;
-        if (total) btn.textContent = `下载中 ${Math.min(99, Math.round((got / total) * 100))}%`;
-      } else if (e.event === "Finished") {
+    // Rust 侧下载时逐块发进度；事件名是应用私有前缀，不用通配
+    unlisten = await listen("forge://update-progress", (e) => {
+      const p = e.payload || {};
+      if (p.event === "Progress") {
+        got = p.got || got + (p.chunk || 0);
+        if (p.total) total = p.total;
+        if (total) {
+          const percent = Math.min(99, Math.round((got / total) * 100));
+          btn.textContent = `下载中 ${percent}%`;
+          setProg(`正在下载 ${fmtBytes(got)} / ${fmtBytes(total)}`, percent);
+        } else {
+          btn.textContent = `下载中 · ${fmtBytes(got)}`;
+          setProg(`正在下载 · ${fmtBytes(got)}`, null, true);
+        }
+      } else if (p.event === "Finished") {
         btn.textContent = "正在安装…";
+        setProg("下载完成，正在安装…", 100);
       }
     });
+
+    await invoke("install_update", { manifest });
     btn.textContent = "重启生效…";
+    setProg("安装完成，正在重启应用…", 100);
     // 替换完必须重启，旧进程还在跑老的二进制
     await relaunch();
   } catch (e) {
-    btn.disabled = false;
-    btn.textContent = label;
+    setProg(`更新失败：${e}`, null, false, true);
+    finish();
     toast(`自动更新失败：${e}`, "error");
+  } finally {
+    if (unlisten) unlisten();
   }
 }
 
@@ -380,6 +442,13 @@ function showUpdateDialog(info, manual = false) {
         </div>
         ${notes ? `<div class="upd-sub">更新说明</div><div class="upd-notes">${renderNotes(notes)}</div>` : ""}
         <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。若该版本还没生成自动更新包，会退回发布页。</div>
+        <div class="upd-progress" id="updProg" hidden>
+          <div class="upd-progress-head">
+            <span id="updProgText">准备下载…</span>
+            <span id="updProgPct"></span>
+          </div>
+          <div class="upd-progress-track"><div class="upd-progress-bar" id="updProgBar"></div></div>
+        </div>
       </div>
       <div class="modal-foot upd-foot">
         ${
@@ -396,7 +465,13 @@ function showUpdateDialog(info, manual = false) {
     </div>`;
   document.body.appendChild(overlay);
 
-  const close = () => overlay.remove();
+  const close = () => {
+    if (overlay.dataset.installing === "1") {
+      toast("正在下载 / 安装更新，请等待完成", "error");
+      return;
+    }
+    overlay.remove();
+  };
   const openUrl = (url) => {
     if (!url) return;
     invoke("open_external", { url }).catch((e) => toast(String(e), "error"));
@@ -422,11 +497,13 @@ function showUpdateDialog(info, manual = false) {
       toast(`已忽略 v${info.latest}，该版本不再提示`, "success");
     };
   }
-  // Esc 关掉：自动弹的窗不该拦住用户干活
+  // Esc 关掉：自动弹的窗不该拦住用户干活；下载/安装中不允许关闭
   const onKey = (e) => {
     if (e.key === "Escape") {
-      document.removeEventListener("keydown", onKey, true);
       close();
+      if (overlay.dataset.installing !== "1") {
+        document.removeEventListener("keydown", onKey, true);
+      }
     }
   };
   document.addEventListener("keydown", onKey, true);
