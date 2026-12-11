@@ -128,6 +128,47 @@ TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
 
 > 只有装了 **1.0.5 及以后**版本的用户才有内置 updater；1.0.4 及更早只能手动装一次。
 
+### 下载加速（Cloudflare R2，可选）
+
+GitHub Release 在国内部分网络下载慢、甚至连不上。CI 可以把安装包和改写过的 `latest.json`
+同步一份到 Cloudflare R2（免费额度 10 GB 存储、出站不计费），应用内更新优先走 CDN；
+没配置时仍走 `api.github.com`，不影响更新。
+
+一次性配置：
+
+1. Cloudflare → R2 → 新建 bucket（如 `forge-releases`），打开 Public access（或绑自定义域名）。
+2. 创建 R2 API Token：权限 Object Read & Write，范围限定这个 bucket，记下 Access Key ID / Secret Access Key。
+3. 仓库 `Settings → Secrets and variables → Actions` 里加：
+
+   | 类型 | 名称 | 值 |
+   | --- | --- | --- |
+   | Variable | `R2_PUBLIC_BASE` | `https://pub-xxxx.r2.dev` 或自定义域名（**末尾不要 `/`**） |
+   | Variable | `R2_BUCKET` | bucket 名 |
+   | Secret | `R2_ENDPOINT` | `https://<accountid>.r2.cloudflarestorage.com` |
+   | Secret | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | R2 API Token 的 Key / Secret |
+
+4. 把 `src-tauri/src/update.rs` 里的 `UPDATE_MIRROR_MANIFEST` 改成
+   `"<R2_PUBLIC_BASE>/latest.json"` 再发一版，应用就会优先读 CDN 清单。
+
+配好后每次发 tag，`mirror` job 会自动上传 `v<版本>/` 下的安装包、`.sig` 与 `latest.json`；
+根目录的 `latest.json` 是应用读取的清单，里面的下载地址会被改写成 CDN（`scripts/r2_manifest.mjs`）。
+安装包签名校验不变，CDN 即使被换包也装不上。
+
+### macOS 提示「已损坏，无法打开」
+
+从浏览器下载的 DMG 会被 Gatekeeper 打上隔离标记，未做 Apple 公证（notarization）的应用会被报成
+「已损坏」。文件本身没坏（`hdiutil verify` 能过），只是签名只有 ad-hoc：
+
+```bash
+xattr -dr com.apple.quarantine ~/Downloads/Forge_<版本>_aarch64.dmg
+# 或者装好之后
+xattr -cr /Applications/Forge.app
+```
+
+要彻底去掉这个提示，需要 Apple Developer ID（$99/年）并在 CI 里配置 `APPLE_CERTIFICATE` /
+`APPLE_ID` / `APPLE_TEAM_ID` 做签名 + 公证。应用内更新直接替换二进制、不经过浏览器下载，不受此影响。
+
+
 ## 使用流程
 
 1. **新建项目**：点左侧「新建项目」，填名称、选**存放位置**（默认带出上次用的目录）和**项目类型**，再选技术栈：
@@ -383,7 +424,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **187 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
+- `cargo build` 无警告；`cargo test --lib` **188 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记等）。
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源

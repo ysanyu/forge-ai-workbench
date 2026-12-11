@@ -9,6 +9,12 @@
 /// 发布仓库。改 fork 时只改这里。
 pub const UPDATE_REPO: &str = "ysanyu/forge-ai-workbench";
 
+/// 可选的 CDN 镜像清单（Cloudflare R2 等），由发版 CI 同步。
+///
+/// 配了就先走镜像：比 GitHub API 快、不占每小时 60 次的限流额度；镜像不可用时
+/// 自动回落到 `api.github.com`。空串表示没配，行为和以前一致。
+pub const UPDATE_MIRROR_MANIFEST: &str = "";
+
 /// 解析语义化版本。允许前缀 `v`，预发布后缀（`-beta.1`）与构建元数据（`+sha`）忽略。
 ///
 /// 返回 `(major, minor, patch)`；不是版本号就返回 `None`（用来拒绝脏 tag）。
@@ -162,12 +168,90 @@ pub fn manifest_asset_url(release: &serde_json::Value) -> Result<String, String>
     ))
 }
 
+/// 平台在更新清单里的键（`darwin-aarch64` / `windows-x86_64` …）。
+pub fn manifest_target() -> &'static str {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "darwin-aarch64"
+        } else {
+            "darwin-x86_64"
+        }
+    } else if cfg!(target_os = "windows") {
+        "windows-x86_64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+/// 从 CDN 镜像取清单；没配或取失败返回 `None`，由调用方回落 GitHub API。
+fn fetch_mirror_manifest(current: &str) -> Option<serde_json::Value> {
+    if UPDATE_MIRROR_MANIFEST.is_empty() {
+        return None;
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(UPDATE_MIRROR_MANIFEST)
+        .header("User-Agent", format!("Forge/{}", current))
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().ok()?;
+    // 格式不对（比如 CDN 返回了错误页）就当没有镜像，别把坏数据交给 updater
+    v.get("version").and_then(|x| x.as_str())?;
+    Some(v)
+}
+
+/// 由 `latest.json` 直接组装检查结果（镜像路径用，不再请求 GitHub API）。
+fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo, String> {
+    let raw = v
+        .get("version")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| "更新清单里没有版本号".to_string())?;
+    let latest = parse_semver(raw)
+        .ok_or_else(|| format!("更新清单里的版本号「{}」不合法", raw))?;
+    let latest_str = format!("{}.{}.{}", latest.0, latest.1, latest.2);
+    let entry = v.get("platforms").and_then(|p| p.get(manifest_target()));
+    let asset_url = entry
+        .and_then(|e| e.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+    let asset_name = asset_url
+        .as_deref()
+        .and_then(|u| u.rsplit('/').next())
+        .map(|s| s.to_string());
+    Ok(UpdateInfo {
+        current: current.to_string(),
+        has_update: is_newer(&latest_str, current),
+        latest: latest_str,
+        // 清单里没有 Release 页面地址；浏览器打开的是发布页，不影响应用内更新
+        url: format!("https://github.com/{}/releases", UPDATE_REPO),
+        asset_url,
+        asset_name,
+        notes: truncate_chars(v.get("notes").and_then(|x| x.as_str()).unwrap_or(""), 1200),
+        published_at: v
+            .get("pub_date")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        repo: UPDATE_REPO.to_string(),
+    })
+}
+
 /// 取应用内更新用的清单（`latest.json`）。
 ///
-/// 清单里的下载地址本身就是 `api.github.com` 的资产接口（tauri-action 生成时如此），
-/// 所以从这里开始整条链路都不依赖 github.com。返回原始 JSON，安装时交给
-/// `Updater::restore_update`，不用再联网。
+/// 优先 CDN 镜像（`UPDATE_MIRROR_MANIFEST`），没配或不可用时走 `api.github.com`。
+/// 清单里的下载地址在镜像模式下指向 CDN；GitHub API 模式下本来就是
+/// `api.github.com` 的资产接口。两条路都不依赖 github.com。
+/// 返回原始 JSON，安装时交给 `Updater::restore_update`，不用再联网。
 pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
+    if let Some(v) = fetch_mirror_manifest(current) {
+        return Ok(v);
+    }
     let release = fetch_release_json(current)?;
     let url = manifest_asset_url(&release)?;
     let client = reqwest::blocking::Client::builder()
@@ -195,6 +279,10 @@ pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
 
 /// 真正发请求的那一层（阻塞）。命令行与测试都可直接调用。
 pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
+    // 配了 CDN 镜像就先走镜像，拿不到再问 GitHub API
+    if let Some(v) = fetch_mirror_manifest(current) {
+        return info_from_manifest(current, &v);
+    }
     let v = fetch_release_json(current)?;
     let tag = v
         .get("tag_name")
@@ -331,18 +419,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn manifest_info_carries_version_notes_and_asset() {
+        let mut platforms = serde_json::Map::new();
+        platforms.insert(
+            manifest_target().to_string(),
+            serde_json::json!({
+                "signature": "sig",
+                "url": "https://pub-xxx.r2.dev/v1.2.0/Forge_1.2.0_aarch64.app.tar.gz"
+            }),
+        );
+        let manifest = serde_json::json!({
+            "version": "1.2.0",
+            "notes": "修复了更新卡住的问题",
+            "pub_date": "2026-12-11T02:39:16Z",
+            "platforms": platforms
+        });
+        let info = info_from_manifest("1.1.1", &manifest).unwrap();
+        assert_eq!(info.latest, "1.2.0");
+        assert!(info.has_update);
+        assert!(info.notes.contains("更新卡住"));
+        assert_eq!(
+            info.asset_url.as_deref(),
+            Some("https://pub-xxx.r2.dev/v1.2.0/Forge_1.2.0_aarch64.app.tar.gz")
+        );
+        assert_eq!(info.asset_name.as_deref(), Some("Forge_1.2.0_aarch64.app.tar.gz"));
+    }
+
     fn platform_tag_for_test() -> &'static str {
-        if cfg!(target_os = "macos") {
-            if cfg!(target_arch = "aarch64") {
-                "darwin-aarch64"
-            } else {
-                "darwin-x86_64"
-            }
-        } else if cfg!(target_os = "windows") {
-            "windows-x86_64"
-        } else {
-            "linux-x86_64"
-        }
+        manifest_target()
     }
 
     #[test]

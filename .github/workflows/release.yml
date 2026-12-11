@@ -137,3 +137,69 @@ jobs:
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: true
           retryAttempts: 2
+
+  # 把安装包与改写后的 latest.json 同步到 Cloudflare R2（可选，配了才跑）。
+  # R2 只做「加速副本」：下载地址在清单里改写成 CDN，安装包签名仍由 updater 校验，
+  # 所以 CDN 即使被换包也装不上。
+  mirror:
+    name: 同步到 R2
+    needs: build
+    runs-on: ubuntu-latest
+    # 没配 R2 的仓库（fork / 本地测试）直接跳过，别让发版失败
+    if: ${{ vars.R2_PUBLIC_BASE != '' && vars.R2_BUCKET != '' }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: 下载本版产物
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-assets mirror
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D release-assets
+          # latest.json 里的 url 是 assets/<id>，需要 assets 列表做 id → 文件名映射
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-assets/release.json
+
+      - name: 改写清单指向 R2
+        env:
+          R2_PUBLIC_BASE: ${{ vars.R2_PUBLIC_BASE }}
+        run: |
+          node scripts/r2_manifest.mjs \
+            release-assets/latest.json release-assets/release.json \
+            "$R2_PUBLIC_BASE" "$RELEASE_TAG" mirror
+
+      - name: 上传到 R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 不支持 AWS CLI 新版默认的 CRC64NVME 校验
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ENDPOINT:-}" ]; then
+            echo "::error::缺少 secret R2_ENDPOINT（https://<accountid>.r2.cloudflarestorage.com）"
+            exit 1
+          fi
+          # 安装包与 .sig 内容不变，长缓存
+          aws s3 cp release-assets "s3://$R2_BUCKET/$RELEASE_TAG" --recursive \
+            --exclude "*.json" --endpoint-url "$R2_ENDPOINT" \
+            --cache-control "public, max-age=31536000, immutable"
+          # 清单必须短缓存，否则发新版后还指向旧包
+          aws s3 cp mirror/latest.json "s3://$R2_BUCKET/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json" --cache-control "no-cache"
+          aws s3 cp mirror/latest.json "s3://$R2_BUCKET/$RELEASE_TAG/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json" --cache-control "no-cache"
+          echo "✓ 已同步到 $R2_BUCKET/$RELEASE_TAG"
