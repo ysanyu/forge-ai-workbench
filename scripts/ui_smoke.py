@@ -36,6 +36,34 @@ STUB = r"""
   const listeners = {};
   let nextId = 1;
 
+  // UI 页面画廊的桩数据：第一页有图，第二页故意没有图（验证兜底占位）
+  let uiPages = [
+    { name: "首页", id: "sec-home", note: "375x812，顶部通栏 + 任务列表", image: "pages/01-home.png", width: 375, height: 812, status: "done", updatedAt: "12/10 16:03", report: "page-首页.md" },
+    { name: "分类", id: "sec-cate", note: "375x812，二级导航 + 商品栅格", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+    { name: "详情页", id: "sec-detail", note: "375x812，图文详情 + 底部操作栏", image: "pages/03-detail.png", width: 375, height: 812, status: "modified", updatedAt: "12/10 16:20", report: "page-详情页.md" },
+    { name: "我的", id: "sec-mine", note: "375x812，资料卡 + 设置项", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+  ];
+  let uiStateStub = {
+    hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
+    link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
+    analysisPath: "", replicaPath: "", durationMs: 32000,
+  };
+  const PNG_DATA = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="375" height="812">' +
+    '<rect width="375" height="812" fill="#f4f6fa"/>' +
+    '<rect width="375" height="72" fill="#3a5bd9"/>' +
+    '<text x="20" y="45" fill="#fff" font-size="18" font-family="sans-serif">示例商城</text>' +
+    '<rect x="16" y="92" width="343" height="120" rx="12" fill="#fff"/>' +
+    '<rect x="32" y="112" width="180" height="16" rx="8" fill="#3a5bd9" opacity=".8"/>' +
+    '<rect x="32" y="140" width="260" height="10" rx="5" fill="#c9d3e6"/>' +
+    '<rect x="32" y="160" width="220" height="10" rx="5" fill="#dfe6f2"/>' +
+    '<rect x="16" y="228" width="166" height="150" rx="12" fill="#fff"/>' +
+    '<rect x="193" y="228" width="166" height="150" rx="12" fill="#fff"/>' +
+    '<rect x="32" y="352" width="343" height="72" rx="12" fill="#fff"/>' +
+    '<rect x="32" y="440" width="343" height="72" rx="12" fill="#fff"/>' +
+    '</svg>'
+  );
+
   const PROJECT = {
     name: "示例商城", kind: "pc", frontend: "react", ui: "antd",
     backend: "node", database: "mysql",
@@ -143,22 +171,93 @@ STUB = r"""
 
       // ---- UI 设计页 ----
       case "ui_state":
-        return {
-          hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
-          link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
-          analysisPath: "", replicaPath: "", durationMs: 32000,
+        return uiStateStub;
+      case "prototype_to_ui": {
+        uiStateStub = {
+          hasAnalysis: true, hasReplica: false, kind: "prototype", kindLabel: "原型",
+          link: "prototype/index.html", updatedAt: "12/11 15:00",
+          analysisPath: "", replicaPath: "", durationMs: 18000,
         };
+        uiPages = [
+          { name: "首页", id: "home", route: "#/home", design: "designs/首页.html", note: "375x812，原型首页", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+          { name: "分类", id: "category", route: "", target: '.bar [data-p="1"]', note: "375x812，分类列表", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+        ];
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        const send = (i, message) => cb && cb({ index: i, message });
+        setTimeout(() => send(0, { type: "thinking", text: "识别原型的 hash 路由与页面结构。" }), 60);
+        setTimeout(() => send(1, { type: "text", text: "已整理出首页与分类页。" }), 140);
+        return new Promise((resolve) => setTimeout(() => resolve(uiStateStub), 260));
+      }
       case "ui_preview_start":
         // 相对路径：冒烟服务器会返回一个静态页面，验证 VSCode 风格预览窗口
         return { url: "preview-demo.html", port: 5173, dir: "/tmp/demo/frontend" };
       case "ui_preview_stop": return null;
-      case "ui_pages":
-        return [
-          { name: "首页", id: "sec-home", note: "375x812，顶部通栏 + 任务列表" },
-          { name: "分类", id: "sec-cate", note: "375x812，二级导航 + 商品栅格" },
-          { name: "详情页", id: "sec-detail", note: "375x812，图文详情 + 底部操作栏" },
-          { name: "我的", id: "sec-mine", note: "375x812，资料卡 + 设置项" },
-        ];
+      case "ui_pages": return uiPages;
+      case "ui_page_image": return PNG_DATA;
+      case "ui_save_page_image": {
+        const i = Number(args.index) || 0;
+        if (uiPages[i]) {
+          uiPages[i].image = "pages/uploaded.png";
+          uiPages[i].status = "todo";
+        }
+        return uiPages;
+      }
+      case "ui_page_task": {
+        window.__lastUiPageTask = {
+          project: args.project, index: Number(args.index) || 0,
+          mode: args.mode, instruction: args.instruction || "",
+        };
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        const send = (i, message) => cb && cb({ index: i, message });
+        setTimeout(() => send(0, { type: "thinking", text: "先看这一页的分析与截图。" }), 80);
+        setTimeout(() => send(1, { type: "tool", name: "Read", input: "{}" }), 150);
+        setTimeout(() => send(2, { type: "tool", name: "Edit", input: "{\"file_path\":\"src/views/CategoryView.vue\"}" }), 220);
+        setTimeout(() => send(3, { type: "text", text: "已按这一页完成改动。" }), 300);
+        setTimeout(() => send(4, { type: "result", text: "已按这一页完成改动。", sessionId: "stub-session" }), 360);
+        const i = Number(args.index) || 0;
+        if (uiPages[i]) {
+          uiPages[i].status = args.mode === "modify" ? "modified" : "done";
+          uiPages[i].updatedAt = "12/11 14:00";
+        }
+        return new Promise((resolve) => setTimeout(() => resolve({
+          hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
+          link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/11 14:00",
+          analysisPath: "", replicaPath: "", durationMs: 32000,
+        }), 420));
+      }
+      case "ui_page_design":
+        return `<!doctype html><html><head><meta charset="utf-8">
+          <style>:root{--ink:#1b2130;--muted:#7b8499;--brand:#3a5bd9;--line:#e6eaf2}
+          body{margin:0;background:#eef1f7;color:var(--ink);font:14px/1.6 -apple-system,"PingFang SC",sans-serif}
+          .ui{max-width:340px;margin:20px auto;background:#fff;border-radius:20px;padding:20px;box-shadow:0 12px 30px rgba(31,42,70,.12)}
+          h2{margin:0 0 6px;font-size:20px} .meta{color:var(--muted);font-size:12px}
+          .card{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:14px;display:flex;gap:10px;align-items:center}
+          .dot{width:36px;height:36px;border-radius:12px;background:#eef2ff;color:var(--brand);display:grid;place-items:center}
+          .dot svg{width:18px;height:18px}</style>
+          </head><body><div class="ui"><div class="meta">UI 设计稿 · 按项目规范重绘</div><h2>租赁首页</h2>
+          <div class="card"><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="首页"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg></span><div><b>统一 8pt 栅格</b><div class="meta">标准卡片 · 12px 圆角 · 轻阴影</div></div></div>
+          <div class="card"><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-label="搜索"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><div><b>真实图标资产</b><div class="meta">Lucide 本地 SVG 切图，不使用 emoji</div></div></div>
+          </div></body></html>`
+      case "ui_redesign": {
+        uiPages.forEach((p) => { if (!p.design) p.design = `designs/${p.name}.html`; });
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        const send = (i, message) => cb && cb({ index: i, message });
+        setTimeout(() => send(0, { type: "thinking", text: "按 4/8pt 栅格和项目组件规范重绘。" }), 60);
+        setTimeout(() => send(1, { type: "text", text: "已生成 UI 设计稿。" }), 140);
+        return new Promise((resolve) => setTimeout(() => resolve(uiStateStub), 260));
+      }
       case "ui_read_analysis": return "页面结构：顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n组件：按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n配色：主色 #3a5bd9，错误色 #d93a3a，背景 #f4f6fa。\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
       case "ui_replicate": {
         // 模拟流式写入：往 channel 推 tool 事件，前端据此渲染码字机
@@ -409,6 +508,7 @@ def main():
         page.wait_for_timeout(700)
         page.click('.tab[data-tab="proto"]')
         page.wait_for_timeout(900)
+        assert page.eval_on_selector("#protoToUi", "el => !!el"), "原型页应有「生成 UI 设计页」入口"
         shot(page, "05-原型页-底部指令条")
 
         # 原型历史版本：切到旧版后出现「恢复此版本」，再切回当前
@@ -499,6 +599,30 @@ def main():
         page.wait_for_timeout(700)
         shot(page, "06-UI页-分析")
 
+        # 页面画廊：4 页卡片、第一页有预览图（data URL）、点第二页进入无图兜底
+        page.wait_for_selector(".ui-gcard", timeout=5000)
+        assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 4, "应画出 4 张页面卡片"
+        page.wait_for_selector('.ui-gcard[data-index="0"] .ui-gthumb img', timeout=5000)
+        page.click('.ui-gcard[data-index="1"]')
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector(".ui-stage-img .ui-stage-ph", "el => !!el"), "无图页面应显示上传兜底"
+        attach = page.eval_on_selector(".ui-composer-attach", "el => el.textContent")
+        assert "分类" in attach, attach
+        page.fill("#uiPageInput", "把分类页改成两列")
+        page.wait_for_timeout(120)
+        assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"
+        page.click("#uiPageModify")
+        page.wait_for_function("() => window.__lastUiPageTask && window.__lastUiPageTask.mode === 'modify'", timeout=5000)
+        task = page.evaluate("window.__lastUiPageTask")
+        assert task["index"] == 1, task
+        assert "两列" in task["instruction"], task
+        page.wait_for_function(
+            """() => document.querySelector('.ui-gcard[data-index="1"] .ui-gstatus')?.textContent.includes('已修改')""",
+            timeout=5000,
+        )
+        print(f"  · UI 单页修改: index={task['index']} mode={task['mode']} 状态已回写")
+        shot(page, "19-UI页-单页修改")
+
         # 勾选区：清空后复刻按钮必须置灰（不能让人点了个空范围）
         page.click("#uiScopeNone")
         page.wait_for_timeout(250)
@@ -524,6 +648,30 @@ def main():
         shot(page, "12-UI页-查看页面")
         page.click("#pvClose")
         page.wait_for_timeout(200)
+
+        # 原型转 UI：从 UI 页直接生成，画廊显示原型页，右侧用原型 iframe 预览
+        page.click("#uiFromPrototype")
+        page.wait_for_timeout(700)
+        assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 2, "原型转 UI 后应画出 2 个页面"
+        assert page.eval_on_selector(".ui-kind-tag", "el => el.textContent").strip() == "原型"
+        page.wait_for_selector(".ui-stage-frame", timeout=5000)
+        frame_src = page.eval_on_selector(".ui-stage-frame", "el => el.src")
+        assert frame_src.startswith("data:text/html"), frame_src
+        assert "%3Csvg" in frame_src or "<svg" in frame_src, "首页应渲染重绘后的 UI 设计稿"
+        # 当前页没有静态图，画廊缩略图用原型 iframe 实时渲染
+        assert page.eval_on_selector_all('.ui-gthumb-live .ui-gframe', "els => els.length") == 2, "设计稿/原型缩略图应实时渲染"
+        thumb_src = page.eval_on_selector('.ui-gthumb-live .ui-gframe', "el => el.src")
+        assert thumb_src.startswith("data:text/html"), thumb_src
+        assert "%3Csvg" in thumb_src or "<svg" in thumb_src, "UI 设计稿应带本地 SVG 切图"
+        badge = page.eval_on_selector('.ui-gcard[data-index="0"] .ui-gthumb-tag', "el => el.textContent")
+        assert badge == "UI", badge
+        shot(page, "20-UI页-原型转UI")
+        # 没有 hash 路由的页面靠 target 注入点击脚本切页
+        page.click('.ui-gcard[data-index="1"]')
+        page.wait_for_timeout(300)
+        target_src = page.eval_on_selector(".ui-stage-frame", "el => el.src")
+        assert "querySelector" in target_src, target_src
+        print("  · 原型转 UI: 2 个页面，设计稿 / target 预览都正常")
 
         # 日志页：只看当前项目，且最新一条在最上面
         page.click('.tab[data-tab="logs"]')

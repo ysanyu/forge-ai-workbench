@@ -73,7 +73,8 @@ pub fn policy_block() -> &'static str {
      本项目已内置 grilling 与 find-skills 两个技能，任何对话都要主动使用：\n\
      - find-skills：当任务涉及原型创建/修改、UI 设计稿复刻、写代码/选型/实现方案时，\
      先按该技能说明搜索（`npx skills find <关键词>`）适合的做法/技能；从结果里替用户挑出最合适的一个并直接采用，\
-     不要只罗列选项让用户自己选。没有合适的就按项目现有规范动手，并在回复里说明已查过。\n\
+     不要只罗列选项让用户自己选。没有合适的就按项目现有规范动手，并在回复里说明已查过。\
+     执行搜索时必须保持单条命令：不要用 `;`、`&&`、`|` 拼别的命令，也不要加 `echo`（权限规则只放行完整的 `npx skills …`）。\n\
      - grilling：需求或方案还有关键决策未定时，按 grilling 的方式分轮追问——每轮列出当前能问的问题并给出你的推荐答案，\
      等用户确认后再进入下一轮；用户明确说“直接做/别问了”时不要反复追问。\n"
 }
@@ -127,5 +128,7 @@ mod tests {
         assert!(p.contains("find-skills"));
         assert!(p.contains("grilling"));
         assert!(p.contains("直接采用"), "必须要求模型替用户选方案");
+        assert!(p.contains("单条命令"), "必须提醒不要拼 shell 命令，否则权限规则匹配不到");
+        assert!(p.contains("npx skills find"), "要给出具体可执行的搜索命令");
     }
 }

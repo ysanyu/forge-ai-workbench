@@ -1275,20 +1275,104 @@ pub async fn ui_read_analysis(app: tauri::AppHandle, project: String) -> Result<
     .map_err(|e| format!("读取分析结果异常: {}", e))?
 }
 
-/// 读分析阶段产出的页面清单，前端据此让用户勾选只复刻哪几页。
+/// 读分析阶段产出的页面清单（含预览图状态），前端据此画页面画廊。
 /// 老项目没有 pages.json 时返回空数组（界面回落到「整份复刻」）。
 #[tauri::command]
 pub async fn ui_pages(
     app: tauri::AppHandle,
     project: String,
-) -> Result<Vec<crate::ui_design::UiPage>, String> {
+) -> Result<Vec<crate::ui_design::UiPageInfo>, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
-        Ok(crate::ui_design::pages(&dir))
+        Ok(crate::ui_design::pages_with_status(&dir))
     })
     .await
     .map_err(|e| format!("读取页面清单异常: {}", e))?
+}
+
+/// 读某一页的预览图，返回 data URL 给前端展示。
+#[tauri::command]
+pub async fn ui_page_image(
+    app: tauri::AppHandle,
+    project: String,
+    index: usize,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::ui_design::page_image_data_url(&dir, index)
+    })
+    .await
+    .map_err(|e| format!("读取页面预览图异常: {}", e))?
+}
+
+/// 读取某一页按 UI 规范重绘的设计稿 HTML，前端用 iframe 渲染。
+#[tauri::command]
+pub async fn ui_page_design(
+    app: tauri::AppHandle,
+    project: String,
+    index: usize,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::ui_design::read_design(&dir, index)
+    })
+    .await
+    .map_err(|e| format!("读取 UI 设计稿异常: {}", e))?
+}
+
+/// 上传 / 粘贴某一页的设计截图。`data_url` 与 `source_path` 二选一。
+#[tauri::command]
+pub async fn ui_save_page_image(
+    app: tauri::AppHandle,
+    project: String,
+    index: usize,
+    data_url: Option<String>,
+    source_path: Option<String>,
+) -> Result<Vec<crate::ui_design::UiPageInfo>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let pages = crate::ui_design::save_page_image(
+            &dir,
+            index,
+            data_url.as_deref(),
+            source_path.as_deref(),
+        )?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "ui",
+            &format!(
+                "更新设计稿页面截图：第 {} 页（{}）",
+                index + 1,
+                pages.get(index).map(|p| p.name.as_str()).unwrap_or("未知")
+            ),
+        );
+        Ok(pages)
+    })
+    .await
+    .map_err(|e| format!("保存页面截图异常: {}", e))?
+}
+
+/// 单页复刻 / 修改：只处理这一页，带图 + 分析文档 + 项目规范，支持停止。
+#[tauri::command]
+pub async fn ui_page_task(
+    app: tauri::AppHandle,
+    project: String,
+    index: usize,
+    mode: String,
+    instruction: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ui_page_task_blocking(&app2, &project, index, &mode, &instruction, &channel)
+    })
+    .await
+    .map_err(|e| format!("单页任务异常: {}", e))?
 }
 
 /// 清空 UI 面板产物（换设计稿 / 重新分析前调用）
@@ -1347,6 +1431,138 @@ pub async fn ui_analyze(
     })
     .await
     .map_err(|e| format!("分析设计稿异常: {}", e))?
+}
+
+fn ui_page_task_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    index: usize,
+    mode: &str,
+    instruction: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    use crate::ui_design::UiKind;
+
+    let mode = match mode.trim() {
+        "replicate" => "replicate",
+        "modify" => "modify",
+        other => return Err(format!("不支持的单页任务模式: {}（只支持 replicate / modify）", other)),
+    };
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    // 没分析过就不能做单页任务
+    let _ = crate::ui_design::read_analysis(&dir)?;
+    let pages = crate::ui_design::pages_with_status(&dir);
+    let page = pages
+        .get(index)
+        .ok_or_else(|| format!("页面序号 {} 不存在，请重新分析设计稿", index))?
+        .clone();
+    if mode == "modify" && instruction.trim().is_empty() {
+        return Err("要修改这一页，请先写清楚想改什么".to_string());
+    }
+    let st = crate::ui_design::state(&dir);
+    let kind = UiKind::parse(&st.kind).map_err(|_| {
+        "还没有设计稿来源信息，请先在 UI 页重新分析一次设计稿".to_string()
+    })?;
+
+    let label = if mode == "modify" { "修改" } else { "复刻" };
+    let _busy = crate::busy::BusyGuard::new("ui", &format!("{}「{}」", label, page.name), project);
+    logger.log_for(
+        &dir,
+        "INFO",
+        "ui",
+        &format!(
+            "单页{label}：{}（第 {} 页，预览图：{}）",
+            page.name,
+            index + 1,
+            if page.image.is_empty() { "无" } else { &page.image }
+        ),
+    );
+    let _ = channel.send(StreamEvent::Notice {
+        message: if mode == "modify" {
+            format!("正在修改「{}」这一页，只改这一页涉及的源码…", page.name)
+        } else {
+            format!("正在复刻「{}」这一页…", page.name)
+        },
+    });
+
+    // 设计稿来源需要 MCP 取切图 / 视觉对照；原型转 UI 则直接读本地原型，不写 MCP 配置。
+    let (mcp, wrote_mcp) = if kind == UiKind::Prototype {
+        (None, false)
+    } else {
+        let (mcp_path, allowed) = crate::ui_design::write_mcp_config(
+            &dir,
+            kind,
+            c.ui_lanhu_cookie.as_deref().unwrap_or(""),
+            c.ui_codesign_cookie.as_deref().unwrap_or(""),
+            c.ui_figma_mode.as_deref().unwrap_or("remote"),
+        )?;
+        (
+            Some(claude_runner::McpOptions {
+                config_path: mcp_path.to_string_lossy().to_string(),
+                allowed_tools: allowed,
+            }),
+            true,
+        )
+    };
+
+    let meta_file = dir.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        ProjectMeta::default()
+    };
+    let meta_hint = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+
+    let spec = crate::spec::discover(&dir);
+    let base = crate::ui_design::build_page_prompt(&page, &page.image, mode, instruction);
+    let prompt = crate::ui_design::with_project_meta(
+        crate::spec::wrap(&spec, &base, true),
+        &meta_hint,
+    );
+    let result = if let Some(ref mcp) = mcp {
+        claude_runner::run_chat_collect_mcp(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(mcp),
+            Some(("ui", &dir.to_string_lossy())),
+            channel,
+        )
+    } else {
+        claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("ui", &dir.to_string_lossy())),
+            channel,
+        )
+        .map(|(_, text)| (String::new(), text))
+    };
+    // 无论成败都删掉含令牌的临时 MCP 配置
+    if wrote_mcp {
+        crate::ui_design::remove_mcp_config(&dir, kind);
+    }
+    result?;
+
+    let _ = crate::ui_design::finish_page_task(&dir, &page.name, mode)?;
+    let state = crate::ui_design::state(&dir);
+    logger.log_for(
+        &dir,
+        "INFO",
+        "ui",
+        &format!("单页{label}完成：{}", page.name),
+    );
+    Ok(state)
 }
 
 fn ui_analyze_blocking(
@@ -1410,6 +1626,13 @@ fn ui_analyze_blocking(
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let state = crate::ui_design::finish_analysis(&dir, k, link, duration_ms)?;
+    // 把各平台已经落盘的预览图 / pages.json 里的 imageUrl 补进页面状态
+    crate::ui_design::harvest_images(
+        &dir,
+        k,
+        c.ui_lanhu_cookie.as_deref().unwrap_or(""),
+        c.ui_codesign_cookie.as_deref().unwrap_or(""),
+    );
     logger.log_for(
         &dir,
         "INFO",
@@ -1417,6 +1640,315 @@ fn ui_analyze_blocking(
         &format!("设计稿分析完成: {} | {}", k.label(), link),
     );
     Ok(state)
+}
+
+/// 原型转 UI 设计页：把项目内原型整理成 `.forge/ui/` 的页面清单，
+/// 之后就能在 UI 页画廊里逐页预览、复刻、修改。不需要 MCP。
+#[tauri::command]
+pub async fn prototype_to_ui(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prototype_to_ui_blocking(&app2, &project, &channel)
+    })
+    .await
+    .map_err(|e| format!("原型转 UI 异常: {}", e))?
+}
+
+fn prototype_to_ui_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    use crate::ui_design::UiKind;
+
+    let _busy = crate::busy::BusyGuard::new("ui", "原型转 UI 设计页", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    // 没有原型就没有可整理的内容
+    crate::prototype::read_html(&dir)
+        .map_err(|e| format!("{}；请先在原型页导入原型，或用一句话生成一个原型", e))?;
+
+    // 转换可能失败：先备份现有 UI 产物，失败时原样恢复，不破坏已经做过的分析。
+    // 同时清掉旧的 analysis / pages.json，确保这一轮拿到的是按新原型重新整理的结果。
+    let snapshot = snapshot_ui_files(&dir);
+    let _ = std::fs::remove_file(dir.join(".forge/ui/analysis.md"));
+    let _ = std::fs::remove_file(dir.join(".forge/ui/pages.json"));
+    logger.log_for(&dir, "INFO", "ui", "原型 → UI 设计页：开始整理页面清单");
+    let _ = channel.send(StreamEvent::Notice {
+        message: "正在把原型整理成 UI 设计页（识别页面、路由与组件）…".to_string(),
+    });
+
+    let meta_file = dir.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        ProjectMeta::default()
+    };
+    let meta_hint = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+
+    let started = std::time::Instant::now();
+    let spec = crate::spec::discover(&dir);
+    let base = crate::ui_design::build_prototype_ui_prompt();
+    let prompt = crate::ui_design::with_project_meta(
+        crate::spec::wrap(&spec, &base, true),
+        &meta_hint,
+    );
+
+    let run = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        Some(("ui", &dir.to_string_lossy())),
+        channel,
+    );
+
+    let outcome = (|| -> Result<crate::ui_design::UiState, String> {
+        run?;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        crate::ui_design::finish_analysis(
+            &dir,
+            UiKind::Prototype,
+            "prototype/index.html",
+            duration_ms,
+        )?;
+        if crate::ui_design::pages(&dir).is_empty() {
+            return Err(
+                "原型分析完成，但 Claude 没有写出可用的页面清单（.forge/ui/pages.json），请重试"
+                    .to_string(),
+            );
+        }
+        // 新清单生效：清掉旧页面状态、预览图、设计稿与旧复刻说明，避免状态串页
+        crate::ui_design::reset_page_assets(&dir);
+        let page_list = crate::ui_design::pages_with_status(&dir);
+        // 第二阶段：按项目 UI 规范把原型重绘成静态设计稿。
+        // 失败不回滚分析结果：页面清单已经可用，用户可以单独重试生成设计稿。
+        match generate_designs_blocking(app, &dir, &page_list, channel) {
+            Ok(n) => {
+                logger.log_for(&dir, "INFO", "ui", &format!("UI 设计稿生成完成：{} 页", n));
+                Ok(crate::ui_design::state(&dir))
+            }
+            Err(e) => {
+                logger.log_for(&dir, "ERROR", "ui", &format!("UI 设计稿生成失败：{}", e));
+                let _ = channel.send(StreamEvent::Notice {
+                    message: format!(
+                        "页面清单已生成，但 UI 设计稿生成失败：{}。可以点「✨ 生成 UI 设计稿」重试",
+                        e
+                    ),
+                });
+                Ok(crate::ui_design::state(&dir))
+            }
+        }
+    })();
+
+    match outcome {
+        Ok(state) => {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "ui",
+                &format!(
+                    "原型 → UI 完成：{} 个页面",
+                    crate::ui_design::pages(&dir).len()
+                ),
+            );
+            Ok(state)
+        }
+        Err(e) => {
+            restore_ui_files(&dir, snapshot);
+            logger.log_for(&dir, "ERROR", "ui", &format!("原型转 UI 失败：{}", e));
+            Err(e)
+        }
+    }
+}
+
+/// 备份 UI 面板的关键文件（返回相对路径与内容；不存在则为 None）。
+fn snapshot_ui_files(dir: &std::path::Path) -> Vec<(&'static str, Option<Vec<u8>>)> {
+    [
+        ".forge/ui/analysis.md",
+        ".forge/ui/pages.json",
+        ".forge/ui/meta.json",
+        ".forge/ui/page-status.json",
+    ]
+    .into_iter()
+    .map(|rel| (rel, std::fs::read(dir.join(rel)).ok()))
+    .collect()
+}
+
+fn restore_ui_files(dir: &std::path::Path, snapshot: Vec<(&'static str, Option<Vec<u8>>)>) {
+    for (rel, bytes) in snapshot {
+        let p = dir.join(rel);
+        match bytes {
+            Some(b) => {
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(p, b);
+            }
+            None => {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// 按项目 UI 规范把指定页面重绘成静态设计稿（.forge/ui/designs/*.html）。
+/// 返回成功生成的页数；缺文件会明确报错。
+fn generate_designs_blocking(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    pages: &[crate::ui_design::UiPageInfo],
+    channel: &Channel<StreamEvent>,
+) -> Result<usize, String> {
+    if pages.is_empty() {
+        return Err("没有可生成的页面，请先分析设计稿 / 原型".to_string());
+    }
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+
+    let meta_file = dir.join(".forge/project.json");
+    let meta: ProjectMeta = if meta_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap_or_default())
+            .unwrap_or_default()
+    } else {
+        ProjectMeta::default()
+    };
+    let meta_hint = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+
+    let spec = crate::spec::discover(dir);
+    let base = crate::ui_design::build_design_prompt(pages);
+    let prompt = crate::ui_design::with_project_meta(
+        crate::spec::wrap(&spec, &base, true),
+        &meta_hint,
+    );
+
+    let _ = channel.send(StreamEvent::Notice {
+        message: format!(
+            "正在按 UI 规范重绘 {} 个页面，生成静态设计稿（图标用 Lucide/Heroicons 等免费图标集）…",
+            pages.len()
+        ),
+    });
+    logger.log_for(
+        dir,
+        "INFO",
+        "ui",
+        &format!(
+            "生成 UI 设计稿：{}（{} 页）",
+            pages
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、"),
+            pages.len()
+        ),
+    );
+
+    claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        Some(("ui", &dir.to_string_lossy())),
+        channel,
+    )?;
+
+    let issues = crate::ui_design::design_issues(dir, pages);
+    if !issues.is_empty() {
+        let detail = issues
+            .iter()
+            .map(|(name, why)| format!("{}（{}）", name, why))
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "设计稿没有按规范生成：{}。可以再点一次「✨ 生成 UI 设计稿」，或补上项目 UI 库后再试。",
+            detail
+        ));
+    }
+
+    // 切图：把 Iconify 图标下载成本地 SVG 并内联，预览离线也能显示，
+    // 复刻时也有 assets/icons/ 可用。网络失败只降级，不影响设计稿本身。
+    let (replaced, failed) = crate::ui_design::inline_design_icons(dir, pages);
+    if replaced > 0 || failed > 0 {
+        let msg = if failed == 0 {
+            format!("已切出 {} 个本地 SVG 图标（.forge/ui/designs/assets/icons/）", replaced)
+        } else {
+            format!(
+                "已切出 {} 个本地 SVG 图标，{} 个暂时保留在线图标（网络不可用时可再生成一次）",
+                replaced, failed
+            )
+        };
+        let _ = channel.send(StreamEvent::Notice { message: msg.clone() });
+        logger.log_for(dir, "INFO", "ui", &msg);
+    }
+    Ok(pages.len())
+}
+
+/// 生成 / 重新生成 UI 设计稿。`index` 为空 = 全部页面。
+#[tauri::command]
+pub async fn ui_redesign(
+    app: tauri::AppHandle,
+    project: String,
+    index: Option<usize>,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ui_redesign_blocking(&app2, &project, index, &channel)
+    })
+    .await
+    .map_err(|e| format!("生成 UI 设计稿异常: {}", e))?
+}
+
+fn ui_redesign_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    index: Option<usize>,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::ui_design::UiState, String> {
+    let _busy = crate::busy::BusyGuard::new("ui", "生成 UI 设计稿", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let _ = crate::ui_design::read_analysis(&dir)?;
+
+    let all = crate::ui_design::pages_with_status(&dir);
+    if all.is_empty() {
+        return Err("还没有页面清单，请先分析设计稿或点「原型转 UI」".to_string());
+    }
+    let pages = match index {
+        Some(i) => vec![
+            all.get(i)
+                .cloned()
+                .ok_or_else(|| format!("页面序号 {} 不存在", i))?,
+        ],
+        None => all.clone(),
+    };
+    let names = pages.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+
+    generate_designs_blocking(app, &dir, &pages, channel)?;
+    // 设计稿变了，这些页面对应的旧代码不再算「已复刻」
+    crate::ui_design::mark_designs_updated(&dir, &names);
+    logger.log_for(
+        &dir,
+        "INFO",
+        "ui",
+        &format!("UI 设计稿已更新：{} 页", pages.len()),
+    );
+    Ok(crate::ui_design::state(&dir))
 }
 
 /// 一键复刻：带上项目规范，让 Claude 按分析文档把设计落到代码里。
@@ -1498,13 +2030,17 @@ fn ui_replicate_blocking(
     let state0 = crate::ui_design::state(&dir);
     let k = crate::ui_design::UiKind::parse(&state0.kind)
         .unwrap_or(crate::ui_design::UiKind::Figma);
-    let mcp_result = crate::ui_design::write_mcp_config(
-        &dir,
-        k,
-        c.ui_lanhu_cookie.as_deref().unwrap_or(""),
-        c.ui_codesign_cookie.as_deref().unwrap_or(""),
-        c.ui_figma_mode.as_deref().unwrap_or("remote"),
-    );
+    let mcp_result = if k == crate::ui_design::UiKind::Prototype {
+        Err("原型转 UI 不需要 MCP".to_string())
+    } else {
+        crate::ui_design::write_mcp_config(
+            &dir,
+            k,
+            c.ui_lanhu_cookie.as_deref().unwrap_or(""),
+            c.ui_codesign_cookie.as_deref().unwrap_or(""),
+            c.ui_figma_mode.as_deref().unwrap_or("remote"),
+        )
+    };
 
     let result = if let Ok((mcp_path, allowed)) = mcp_result {
         let mcp = claude_runner::McpOptions {
@@ -1525,7 +2061,11 @@ fn ui_replicate_blocking(
     } else {
         // 凭证失效也不阻断复刻：分析文档已足够，退回无 MCP 调用
         let _ = channel.send(StreamEvent::Notice {
-            message: "未能重建设计平台连接，将仅依据分析文档复刻".to_string(),
+            message: if k == crate::ui_design::UiKind::Prototype {
+                "将直接依据原型与分析文档复刻".to_string()
+            } else {
+                "未能重建设计平台连接，将仅依据分析文档复刻".to_string()
+            },
         });
         claude_runner::run_chat_collect(
             &bin,
@@ -1540,6 +2080,8 @@ fn ui_replicate_blocking(
     result?;
 
     let state = crate::ui_design::finish_replica(&dir)?;
+    // 本次范围里的页面标成「已复刻」，页面画廊能直接看到进度
+    crate::ui_design::mark_pages_done(&dir, selected);
     logger.log_for(&dir, "INFO", "ui", &format!("复刻完成: {}", dir.display()));
     Ok(state)
 }

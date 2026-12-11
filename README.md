@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.1.5** 的直接下载（[旧版 v1.1.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4)）：
+当前版本 **v1.1.6** 的直接下载（[旧版 v1.1.5](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.5)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.1.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.1.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64.dmg) |
-| Windows（安装向导） | [Forge_1.1.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.1.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.6_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.6_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.6_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.6_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -200,7 +200,7 @@ xattr -cr /Applications/Forge.app
 5. **原型导入 / 预览**：切到「原型」Tab，**导入原型文件、整个文件夹或粘贴原型地址**，Claude 解析后生成项目内的预览文件，直接内嵌展示（见下节）。解析 / 改原型进行中，进度面板右上角有「■ 停止」，可随时中断。
    - 顶部「🌐 浏览器打开」用浏览器打开 `prototype/index.html`
    - 「重新上传原型」清空旧产物，重新导入
-6. **UI 设计稿 → 代码**：切到「UI 设计」Tab，选平台（蓝湖 / CoDesign / Figma）→ 粘贴设计稿地址 → Claude 通过对应 MCP 读取设计并产出还原分析 → 点「⚡ 一键复刻」把设计写进当前项目源码（见下节）。分析与复刻进行中，进度面板右上角同样有「■ 停止」。
+6. **UI 设计稿 → 代码**：切到「UI 设计」Tab，选平台（蓝湖 / CoDesign / Figma）→ 粘贴设计稿地址 → Claude 通过对应 MCP 读取设计并产出还原分析 → 点「⚡ 一键复刻」把设计写进当前项目源码（见下节）。分析完成后左栏是**页面画廊**：每页一张设计图和「未复刻 / 已复刻 / 已修改」状态，点开某页后底部指令条会**自动带上这张图**，可以「⚡ 复刻此页」，也可以写一句「主按钮改成橙色」再点「➤ 修改」——只改这一页涉及的源码。没有设计稿时，原型页的「◫ 生成 UI 设计页」或 UI 页的「原型转 UI」也能把 `prototype/index.html` 按页整理进同一个画廊，并**按项目 UI 规范重绘成独立设计稿** `.forge/ui/designs/<页面>.html`；画廊优先显示重绘稿（带「UI」徽标），没有重绘稿的页才回落到原型预览。拿不到预览图的页面可以上传或直接粘贴截图；分析与单页任务进行中都有「■ 停止」。
 7. **日志**：切到「日志」Tab 查看当前项目的操作记录（生成/对话/切换项目/画布保存/导出原型/MCP 调用），**最新在前**。日志跟着项目走：同时落盘到应用日志目录与当前项目 `.forge/logs/forge-YYYY-MM-DD.log`，永久保留、不自动清理；切项目不会看到别的项目的日志，点「清空」只删当前项目 `.forge/logs/` 下的日志文件。
 
 ## 菜单栏、项目列表与主题
@@ -238,7 +238,7 @@ xattr -cr /Applications/Forge.app
 - **解析时长**：原型与 UI 解析的用时写进各自 `meta.json`，左侧项目行下方显示 `⏱ 原型 43 秒` / `⏱ UI 1 分 36 秒`，重开应用仍在。
 - **掉电式退出会被拦**：关窗口或从 Dock 退出时，如果还有任务在跑，先弹确认框，逐条列出「哪类任务 / 哪个项目 / 已经跑了多久」，并说明**退出会中止这些任务**（包括正在进行的解析与对话，Claude 子进程会被一起结束，不会在后台继续烧 token）。点「取消」或按 Esc 继续干活；确认才真正退出。防死锁：10 秒内最多拦 3 次，之后的关闭请求直接放行，不会出现「窗口关不掉」。
 
-## UI 设计稿：蓝湖 / CoDesign / Figma → 代码
+## UI 设计稿：蓝湖 / CoDesign / Figma / 原型 → 代码
 
 「UI」Tab 把设计平台的设计稿经 Claude 转成项目里的真实代码，分「分析」和「一键复刻」两步，过程全部流式展示（思考默认展开 / 工具调用 / 正文）。
 
@@ -256,7 +256,9 @@ MCP 配置只在调用期间写到 `.forge/ui/mcp-<平台>.json`，结束即删�
 
 - **分析**：填设计稿地址后点「分析设计稿」，Claude 通过 MCP 读设计，把结构化分析写成 `.forge/ui/analysis.md`（页面清单、布局组件、设计令牌、切图、按本项目技术栈的复刻要点）。地址会按平台给出填写提示（Figma 建议指向具体 frame）。
 - **一键复刻**：基于分析文档 + 项目规范（CLAUDE.md / 技能）+ `.forge/project.json` 里登记的技术栈，Claude 直接新建/修改项目源码文件，并把改动清单写成 `.forge/ui/replica.md`。结果与更新时间在 UI 面板顶部标注（已分析 / 已复刻）。
-- **重新上传**：清空 `.forge/ui/` 下的分析与复刻产物，回到平台选择面板。
+- **原型也能变成 UI 设计页（重绘，不是嵌原型）**：原型页点「◫ 生成 UI 设计页」，或 UI 页点「原型转 UI」，Claude 会读 `prototype/index.html`，识别页面、hash 路由与切页选择器，写出 `.forge/ui/analysis.md` 与带 `route` / `target` 的 `pages.json`；随后按项目登记的技术栈与 UI 库规范，把每页重绘成独立的 `.forge/ui/designs/<页面>.html`——丢掉原型的 class / 内联样式 / 配色，从零用设计令牌、4/8pt 栅格、统一组件形态与交互状态重建。页面画廊和右侧大预览优先显示重绘稿（带「UI」徽标），没有重绘稿的页才用原型 iframe 兜底；工具栏的「✨ 生成 UI 设计稿」可全量重绘，单页可「重绘本页」。生成后会校验设计稿不是直接 `<iframe>` 嵌原型、必须有内联样式与令牌，否则明确报错。设计稿里的 Iconify 图标（Lucide / Heroicons / Material Symbols 等免费图标集）会被 Forge 下载为本地 SVG，落到 `.forge/ui/designs/assets/icons/` 并内联进 HTML，离线预览也有真实图标；复刻时优先按设计稿与本地切图落地，不需要 MCP，也不依赖设计平台链接。转换失败会恢复原分析，不会把已有产物弄丢。
+- **页面画廊 + 单页复刻/修改**：分析时顺带产出 `.forge/ui/pages.json`（页面名、画板 id、尺寸、预览图地址）。预览图由 Forge 自己下载到 `.forge/ui/pages/`（CoDesign 的 `get_artboard_image(download:true)` 落盘文件也会被自动收集），不靠 Claude 执行 `curl` / `cp`。点某一页后右侧显示大图，底部指令条默认带上这张图：点「⚡ 复刻此页」按这一页的设计实现；写一句修改要求再点「➤ 修改」，只改这一页涉及的源码。每页状态（未复刻 / 已复刻 / 已修改）与最近一次改动说明存 `.forge/ui/page-status.json`。没拿到预览图的页面可以上传或粘贴截图。
+- **重新上传**：清空 `.forge/ui/` 下的分析、页面预览图、状态、重绘稿与切图（含 `.codesign-mcp/artifacts/` 缓存），回到平台选择面板。
 - **查看页面**：复刻完成后工具栏出现「▶ 查看页面」，用 VSCode 风格的内嵌窗口打开项目前端。会自动在本机启动 Vite dev server（只监听 `127.0.0.1`，首次启动几秒），改代码热更新；也可一键转到浏览器打开。关闭窗口或退出应用会结束 dev server，不在后台留进程。
 - **分析/复刻与项目隔离**：每个项目的分析与复刻状态独立保存。分析或复刻进行中切到别的项目不会打断后台 Claude 进程，进度继续累积并写回原项目；切回后可看到进度或已完成的结果，并收到完成提示。
 
@@ -426,13 +428,13 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 - 完成通知：对话 / 原型解析 / UI 解析收尾时用 `@tauri-apps/plugin-notification` 发系统通知，**只在窗口失焦时发**（正在看就不打扰），文案区分「完成」和「失败」。首次使用需在系统里授权。
 - 解析时长：原型与 UI 解析都从 `Instant::now()` 起算，收尾时把 `duration_ms` 写进各自的 `meta.json`；`list_projects` 现读现填 `proto_duration_ms` / `ui_duration_ms`（`ProjectMeta` 上这两个字段 `skip_serializing_if = "is_zero"`，不落盘），前端在项目行下方渲染成 `⏱ 原型 43 秒` / `⏱ UI 1 分 36 秒` 这样的小徽标。
 - 项目命令：`rename_project`（只改 `.forge/project.json` 的 `name` 显示名，**不动项目目录**）。
-- UI 设计稿命令：`ui_state` / `ui_read_analysis` / `ui_clear`（状态、分析正文、清空）、`ui_save_credentials`（蓝湖/CoDesign Cookie 与 Figma 模式，只写本机配置）、`ui_analyze`（写临时 MCP 配置 → 调 Claude 用 `run_chat_collect_mcp` 经对应平台 MCP 读设计 → 写 analysis → 删 MCP 配置）、`ui_replicate`（注入项目规范与技术栈，按分析写源码 → 写 replica）。`ui_design.rs` 统一定义三种平台的 MCP 配置与分析/复刻提示词，均为 `async` + `spawn_blocking`；`claude_runner` 新增 `run_chat_collect_mcp` 在收集正文的同时注入 MCP。
+- UI 设计稿命令：`ui_state` / `ui_read_analysis` / `ui_clear`（状态、分析正文、清空）、`ui_pages`（页面清单 + 预览图/状态/原型路由/设计稿）、`ui_page_image`（读某页预览图为 data URL）、`ui_page_design`（读重绘后的设计稿 HTML 供预览）、`ui_save_page_image`（上传/粘贴替换截图）、`ui_page_task`（单页复刻 / 修改，带设计稿 + 分析 + 规范，支持停止；原型来源不写 MCP）、`prototype_to_ui`（读 `prototype/index.html` → 写 analysis + 带 `route`/`target` 的 pages.json → 重绘设计稿，失败回滚旧产物）、`ui_redesign`（全量或单页重绘设计稿）、`ui_save_credentials`（蓝湖/CoDesign Cookie 与 Figma 模式，只写本机配置）、`ui_analyze`（写临时 MCP 配置 → 调 Claude 用 `run_chat_collect_mcp` 经对应平台 MCP 读设计 → 写 analysis → 删 MCP 配置）、`ui_replicate`（注入项目规范与技术栈，按设计稿写源码 → 写 replica）。单页状态存在 `.forge/ui/page-status.json`，预览图存 `.forge/ui/pages/`，重绘稿与切图存 `.forge/ui/designs/`（都跟着 `.forge/` 被 git 忽略）。`ui_design.rs` 统一定义三种设计平台的 MCP 配置、原型来源分析、设计稿重绘与复刻/单页提示词，以及图标切图内联，均为 `async` + `spawn_blocking`。
 - 配置、对话历史与日志：配置存应用配置目录 `forge-config.json`；对话历史存各项目 `.forge/chat/history.jsonl`；日志同时写入内存环（上限 500 条）、应用日志目录与项目 `.forge/logs/`（按项目过滤、最新在前、永久保留）。
 - 权限：Claude 以 `acceptEdits` 模式运行，可自动写文件；如需更严格可在 `claude_runner.rs` 调整 `permission-mode`。
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **201 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
+- `cargo build` 无警告；`cargo test --lib` **214 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源
@@ -443,6 +445,8 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 - 对话粘贴截图在真实浏览器里验证：构造 `ClipboardEvent` 后输入框上方出现缩略图；只发图不写字也能发送；发给后端的提示词包含 `.forge/paste/` 路径；用户消息气泡显示截图（4 项断言全过）
 - 原型历史版本在真实浏览器里验证：预览工具栏出现版本下拉；切到旧版后出现「恢复此版本」且 iframe 显示存档内容；切回「当前版本」按钮隐藏
 - UI「查看页面」在真实浏览器里验证：复刻完成后出现按钮，打开 VSCode 风格内嵌窗口（标题栏 / 页签 / 地址栏 / 状态栏 + iframe），关闭窗口后服务停止
+- UI 页面画廊与单页修改在真实浏览器里验证（桩掉 Tauri IPC）：4 张页面卡片正确渲染，有图页显示缩略图、无图页显示上传兜底；点第二页后右侧切到「分类」并自动挂上该页；输入「把分类页改成两列」后「修改」按钮可用，调用 `ui_page_task(index=1, mode=modify)` 且指令原样带上；完成后页面卡片状态变「已修改」；全量复刻与停止按钮保持可用
+- 原型转 UI 同样有桩验证：点「原型转 UI」后页面画廊变成 2 个页面；第一页已有重绘设计稿，右侧与缩略图用 `data:text/html` 渲染设计稿并带「UI」徽标、内联 SVG 切图；第二页没有设计稿，回落到原型 iframe 并按 `target` 注入点击脚本切页。转换后设计稿页数、重绘提示与单页复刻入口都正确
 - 项目重命名 + 中文右键菜单在真实浏览器里验证（桩掉 Tauri IPC）：项目项右键弹出中文菜单（重命名 / 在访达中打开目录 / 切换到该项目），菜单不含英文项；点重命名弹出弹窗并预填当前名，保存后左侧列表即时显示新名，且只改显示名不改目录
 - 对话页输入区在真实浏览器里验证（桩掉 Tauri IPC）：四个预设按钮（生成原型 / 改前端 / 改后端 / 分析项目）齐全，点「改前端 / 改后端 / 分析项目」把对应指令模板填进输入框；上方的「项目路径」chip 已移除；输入框初始 `rows=3`（加高）
 - 日志页在真实浏览器里验证：标题带当前项目名，日志行按时间**倒序**（最新在第一条），「清空」弹确认框且只清当前项目；桩内断言最新一条时间与标题均正确

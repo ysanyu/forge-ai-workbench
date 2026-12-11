@@ -199,7 +199,7 @@ function tabBusyState() {
   return {
     chat: !!S.chatting || !!S.generating,
     proto: !!(p && (p.importing || p.editing || p.replicating)),
-    ui: !!(u && (u.analyzing || u.replicating)),
+    ui: !!(u && (u.analyzing || u.replicating || u.pageWorking || u.designing)),
   };
 }
 
@@ -1698,6 +1698,7 @@ function renderProtoPreview(container) {
           </select>` : ""}
           <button class="btn-sm" id="protoRestore" title="把当前原型恢复成选中的历史版本" ${P.viewVersion ? "" : "hidden"}>恢复此版本</button>
           <button class="btn-sm" id="protoReupload">重新上传原型</button>
+          <button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">◫ 生成 UI 设计页</button>
           <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">⚡ 按 UI 规范生成代码</button>
           <button class="btn-sm" id="protoOpen">🌐 浏览器打开</button>
         </div>
@@ -1727,6 +1728,15 @@ function renderProtoPreview(container) {
   document.getElementById("protoReplicate").onclick = () => {
     P.view = "replicate";
     doProtoReplicate(container);
+  };
+  document.getElementById("protoToUi").onclick = () => {
+    const path = S.active.path;
+    switchTab("ui");
+    setTimeout(() => {
+      if (S.active?.path === path && S.tab === "ui") {
+        doPrototypeToUI(document.getElementById("viewContainer"));
+      }
+    }, 80);
   };
   document.getElementById("protoOpen").onclick = () => {
     if (P.viewVersion) {
@@ -1930,6 +1940,8 @@ const UI_TYPES = [
   { id: "lanhu", icon: "湖", name: "蓝湖", desc: "lanhuapp.com 设计稿", cls: "lanhu" },
   { id: "codesign", icon: "Co", name: "CoDesign", desc: "腾讯 CoDesign 设计稿", cls: "codesign" },
   { id: "figma", icon: "F", name: "Figma", desc: "Figma 设计文件", cls: "figma" },
+  // 不出现在平台卡片里：由「从原型生成」入口进入
+  { id: "prototype", icon: "◫", name: "原型", desc: "项目内原型", cls: "prototype", hidden: true },
 ];
 
 // UI 分析状态：按项目隔离，切项目不会打断进行中的分析/复刻，切回来能看到进度/结果
@@ -1937,7 +1949,7 @@ function newUIState() {
   return {
     view: "auto", // auto | picker | work
     state: null,
-    kind: "", // lanhu | codesign | figma
+    kind: "", // lanhu | codesign | figma | prototype
     link: "",
     analyzing: false,
     replicating: false,
@@ -1949,8 +1961,17 @@ function newUIState() {
     notices: [],
     collapsed: false,
     analysisText: "",
-    pages: [], // 分析阶段产出的页面/画板清单 [{name,id,note}]
+    pages: [], // 分析阶段产出的页面/画板清单 [{name,id,note,image,width,height,status,updatedAt,report}]
     selected: null, // 勾选了哪几页；null = 还没挑过（视作全选），[] = 用户全取消了
+    activePage: 0, // 页面画廊里当前预览/操作的是哪一页
+    pageImages: {}, // 页面名 → 预览图 data URL（按项目状态缓存）
+    pageWorking: false, // 单页复刻/修改是否在进行
+    pageMode: "", // replicate | modify
+    pageInstruction: "", // 单页指令框内容（重渲染不丢）
+    pageError: "", // 单页任务失败原因
+    protoHtml: "", // 原型 HTML 缓存：还没生成 UI 设计稿时的兜底预览
+    pageDesigns: {}, // 页面名 → { rel, html }：按 UI 规范重绘的设计稿缓存
+    designing: false, // 是否正在生成 UI 设计稿
   };
 }
 const uiByPath = new Map();
@@ -2117,13 +2138,16 @@ async function renderUI(container) {
   if (U.pages.length && U.selected === null) {
     U.selected = U.pages.map((p) => p.name); // 默认全选
   }
+  if (U.pages.length) {
+    U.activePage = Math.min(Math.max(0, U.activePage || 0), U.pages.length - 1);
+  }
 
   if (U.view === "picker") renderUIPicker(container);
   else renderUIWork(container);
 }
 
 function renderUIPicker(container) {
-  const types = UI_TYPES.map((t) => `
+  const types = UI_TYPES.filter((t) => !t.hidden).map((t) => `
     <button class="ui-type-card ${U.kind === t.id ? "selected" : ""} ${t.cls}" data-kind="${t.id}">
       <span class="utc-icon">${esc(t.icon)}</span>
       <span class="utc-name">${esc(t.name)}</span>
@@ -2139,7 +2163,7 @@ function renderUIPicker(container) {
       <div class="pi-head">
         <div class="pi-icon">◈</div>
         <h2>UI 设计稿 → 代码</h2>
-        <p>先选设计平台，粘贴设计稿地址。Claude 会通过对应 MCP 读取设计，产出还原分析，再一键复刻到当前项目。</p>
+        <p>先选设计平台，粘贴设计稿地址。Claude 会通过对应 MCP 读取设计，产出还原分析与页面清单，再按项目组件库和大厂 UI 规范复刻到当前项目。</p>
       </div>
       <div class="pi-card">
         <div class="ui-type-grid">${types}</div>
@@ -2173,7 +2197,14 @@ function renderUIPicker(container) {
             </div>
           </div>` : ""}
       </div>
-      ${U.analyzing ? uProgressHtml("Claude 正在通过 MCP 读取设计稿…") : ""}
+      <div class="pi-card ui-from-proto">
+        <div class="ufp-text">
+          <b>已有原型？</b>
+          <span>把原型里的页面整理成 UI 设计页，之后可以逐页预览、复刻、修改，不用重新分析设计稿。</span>
+        </div>
+        <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>◫ 从原型生成</button>
+      </div>
+      ${U.analyzing ? uProgressHtml("Claude 正在整理原型页面…") : ""}
     </div>`;
 
   container.querySelectorAll(".ui-type-card").forEach((b) => {
@@ -2198,6 +2229,7 @@ function renderUIPicker(container) {
     };
   });
   document.getElementById("uiDoAnalyze")?.addEventListener("click", () => doUIAnalyze(container));
+  document.getElementById("uiFromPrototype")?.addEventListener("click", () => doPrototypeToUI(container));
 }
 
 async function doUIAnalyze(container) {
@@ -2225,6 +2257,15 @@ async function doUIAnalyze(container) {
     u.analyzing = false;
     u.view = "work";
     u.analysisText = "";
+    // 分析可能产出了新的页面清单和预览图，重新拉一次
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => []);
+    u.selected = null;
+    u.activePage = 0;
+    u.pageImages = {};
+    u.pageDesigns = {};
+    u.protoHtml = "";
+    u.pageInstruction = "";
+    u.pageError = "";
     syncTabBusy();
     await refreshProjects();
     const took = fmtDuration(state?.durationMs);
@@ -2240,6 +2281,73 @@ async function doUIAnalyze(container) {
     updateUIProgress(u, path);
     syncTabBusy();
     toast(`${projectLabel} 分析失败: ${e}`, "error");
+  }
+}
+
+/** 原型 → UI 设计页：整理页面清单后直接进 UI 工作区，可逐页预览/复刻/修改。 */
+async function doPrototypeToUI(container) {
+  const path = S.active?.path;
+  if (!path) return;
+  const projectLabel = projectName(path);
+  const u = uiState(path);
+  if (u.analyzing || u.replicating || u.pageWorking || u.designing) {
+    toast("当前有 UI 任务在跑，等它结束再试", "error");
+    return;
+  }
+  u.analyzing = true;
+  u.error = "";
+  u.pageError = "";
+  u.pageInstruction = "";
+  resetUIProgress(u);
+  const view = container || document.getElementById("viewContainer");
+  if (u === U && S.tab === "ui") renderUI(view);
+  syncTabBusy();
+
+  const channel = uProgressChannel(u, path);
+  try {
+    const state = await invoke("prototype_to_ui", { project: path, channel });
+    u.state = state;
+    u.analyzing = false;
+    u.view = "work";
+    u.analysisText = "";
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => []);
+    u.selected = null;
+    u.activePage = 0;
+    u.pageImages = {};
+    u.protoHtml = "";
+    u.pageDesigns = {};
+    u.pageInstruction = "";
+    u.pageError = "";
+    syncTabBusy();
+    await refreshProjects();
+    const designed = u.pages.filter((p) => p.design).length;
+    const msg = designed > 0
+      ? `已从原型生成 ${designed} 页 UI 设计稿，可以逐页复刻或修改`
+      : "页面清单已生成，但 UI 设计稿没生成成功，可点「✨ 生成 UI 设计稿」重试";
+    if (S.active?.path === path && S.tab === "ui") {
+      renderUI(view);
+      toast(msg, designed > 0 ? "success" : "error");
+    } else {
+      toast(`${projectLabel}：${msg}`, designed > 0 ? "success" : "error");
+    }
+    notifyDone(
+      "原型转 UI 完成",
+      `${projectLabel}：${designed > 0 ? `已生成 ${designed} 页 UI 设计稿` : "页面清单已生成，设计稿待重试"}`
+    );
+  } catch (e) {
+    u.analyzing = false;
+    const msg = String(e);
+    const stopped = msg.includes("已停止当前任务");
+    if (stopped) {
+      u.notices.push("已停止当前任务");
+      toast(`${projectLabel}：已停止原型转 UI`, "info");
+    } else {
+      u.error = msg;
+      toast(`${projectLabel} 原型转 UI 失败: ${msg}`, "error");
+    }
+    updateUIProgress(u, path);
+    syncTabBusy();
+    if (u === U && S.active?.path === path && S.tab === "ui") renderUI(view);
   }
 }
 
@@ -2270,9 +2378,330 @@ function uiScopeHtml() {
     </div>`;
 }
 
+function uiStatusLabel(s) {
+  return s === "done" ? "已复刻" : s === "modified" ? "已修改" : "未复刻";
+}
+
+/** 左侧页面画廊：按分析产出的 pages.json 画出每页缩略图 + 状态。 */
+function uiGalleryHtml() {
+  if (!U.pages.length) return "";
+  const done = U.pages.filter((p) => p.status === "done" || p.status === "modified").length;
+  const designed = U.pages.filter((p) => p.design).length;
+  const protoSource = U.state?.kind === "prototype";
+  const hint = designed === 0
+    ? (protoSource
+      ? "当前显示的是原型预览。点右上角「✨ 生成 UI 设计稿」，Claude 会按项目 UI 规范重新设计页面，而不是复制原型。"
+      : "还没有生成 UI 设计稿，点右上角「✨ 生成 UI 设计稿」按项目规范重绘页面。")
+    : designed < U.pages.length
+      ? `还有 ${U.pages.length - designed} 页没生成 UI 设计稿，点「✨ 生成 UI 设计稿」补齐；缩略图带「UI」的才是按规范重绘的版本。`
+      : done === 0
+        ? "UI 设计稿已生成，点右上角「⚡ 一键复刻」把设计写进项目源码；也可以先点某一页单独复刻。"
+        : "";
+  return `
+    <div class="ui-gallery">
+      <div class="ui-gallery-head">
+        <span>设计稿页面</span>
+        <span class="ui-gallery-count">${designed}/${U.pages.length} 设计稿 · ${done}/${U.pages.length} 已复刻</span>
+      </div>
+      ${hint ? `<div class="ui-gallery-hint">${hint}</div>` : ""}
+      <div class="ui-gallery-grid">
+        ${U.pages
+          .map((p, i) => {
+            const img = U.pageImages[p.name];
+            const live = !img && (p.design || p.route || p.target || protoSource);
+            return `<button class="ui-gcard ${i === U.activePage ? "active" : ""}" data-index="${i}" title="${esc(p.note || p.name)}">
+              <span class="ui-gthumb ${live ? "ui-gthumb-live" : ""}" data-page="${esc(p.name)}"
+                data-design="${esc(p.design || "")}"
+                data-route="${esc(p.route || "")}" data-target="${esc(p.target || "")}"
+                data-w="${Number(p.width) || 390}" data-h="${Number(p.height) || 844}"
+                ${live ? `style="aspect-ratio:${Number(p.width) || 390}/${Number(p.height) || 844}"` : ""}>${
+                  img
+                    ? `<img src="${img}" alt="">`
+                    : live
+                      ? `<iframe class="ui-gframe" sandbox="allow-scripts allow-forms allow-popups allow-modals"
+                           loading="lazy" title="${esc(p.name)}"></iframe><span class="ui-gthumb-tag ${p.design ? "design" : ""}">${p.design ? "UI" : "原型"}</span>`
+                      : `<span class="ui-gph">🖼</span>`
+                }</span>
+              <span class="ui-gmeta">
+                <b>${esc(p.name)}</b>
+                <span class="ui-gstatus ${esc(p.status || "")}">${uiStatusLabel(p.status)}</span>
+              </span>
+            </button>`;
+          })
+          .join("")}
+      </div>
+    </div>`;
+}
+
+function uiStageHtml(page, img, protoSource) {
+  if (!page) {
+    return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>◫</span><p>分析完成后，这里按页展示设计图</p></div></div>`;
+  }
+  const canFrame = !img && (page.design || page.route || page.target || protoSource);
+  const frameTip = page.design
+    ? "UI 设计稿 · 已按项目 UI 规范重绘"
+    : page.route
+      ? `原型实时预览 · ${page.route}`
+      : page.target
+        ? "原型实时预览 · 已定位到本页"
+        : "原型默认页 · 还没生成 UI 设计稿";
+  return `
+    <div class="ui-stage">
+      <div class="ui-stage-head">
+        <b>${esc(page.name)}</b>
+        ${page.design ? `<span class="ui-src-tag design">UI 设计稿</span>` : protoSource ? `<span class="ui-src-tag proto">原型预览</span>` : ""}
+        <span class="ui-stage-note">${esc(page.note || "")}</span>
+        <button class="btn-sm" id="uiRedesignPage">${page.design ? "重绘本页" : "生成本页设计"}</button>
+        <button class="btn-sm" id="uiUploadImage">${img ? "更换截图" : "上传截图"}</button>
+      </div>
+      <div class="ui-stage-img ${canFrame ? "has-frame" : ""}" data-page="${esc(page.name)}">${
+        img
+          ? `<img src="${img}" alt="${esc(page.name)}">`
+          : canFrame
+            ? `<iframe class="ui-stage-frame" data-page="${esc(page.name)}"
+                 sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
+               <div class="ui-stage-frame-tip">${esc(frameTip)}</div>`
+            : `<div class="ui-stage-ph"><span>🖼</span><p>这一页还没有预览图</p><small>可以上传或粘贴设计截图，再用它复刻 / 修改</small></div>`
+      }</div>
+    </div>`;
+}
+
+function uiComposerHtml(page, img, cur, working, protoSource) {
+  if (!page) return "";
+  const designPage = !img && page.design;
+  const protoPage = !img && !designPage && (page.route || page.target || protoSource);
+  return `
+    <div class="ui-composer">
+      <div class="ui-composer-attach" data-page="${esc(page.name)}">
+        ${img ? `<img src="${img}" alt="">` : `<span class="ui-ca-ph">${designPage || protoPage ? "◫" : "🖼"}</span>`}
+        <span class="ui-ca-name">${esc(page.name)}</span>
+        ${designPage ? `<span class="ui-ca-hint design">UI 设计稿</span>` : protoPage ? `<span class="ui-ca-hint">原型页</span>` : ""}
+      </div>
+      <textarea id="uiPageInput" class="ui-composer-input" rows="2"
+        placeholder="这一页要怎么改？留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
+      <div class="ui-composer-actions">
+        <button class="btn-sm" id="uiPageModify" ${!String(cur.pageInstruction || "").trim() || working ? "disabled" : ""}>➤ 修改</button>
+        <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${working ? "disabled" : ""}>⚡ 复刻此页</button>
+      </div>
+    </div>`;
+}
+
+/** 图片是二进制，不走渲染模板：按需从后端读成 data URL，再填到对应 <img>。 */
+const uiImgPending = new Set();
+function hydratePageImages(container, path, cur) {
+  (cur.pages || []).forEach((p, i) => {
+    if (!p.image || cur.pageImages[p.name]) return;
+    const key = `${path}|${p.name}|${p.image}`;
+    if (uiImgPending.has(key)) return;
+    uiImgPending.add(key);
+    invoke("ui_page_image", { project: path, index: i })
+      .then((url) => {
+        cur.pageImages[p.name] = url;
+        if (S.active?.path === path && S.tab === "ui" && cur === U) {
+          setPageImageDom(container, p.name, url);
+        }
+      })
+      .catch(() => {})
+      .finally(() => uiImgPending.delete(key));
+  });
+}
+
+/** 原型页没有静态图：把 `prototype/index.html` 塞进 iframe，再追加该页的 hash 路由。 */
+function protoRouteHash(route) {
+  const r = String(route || "").trim();
+  if (!r) return "";
+  if (r.startsWith("#")) return r;
+  if (r.startsWith("/")) return `#${r}`;
+  return `#/${r.replace(/^#?\/+/, "")}`;
+}
+
+/** 只允许 CSS 选择器：注入一小段点击脚本，让 iframe 自己切到这一页。 */
+function injectPrototypeTarget(html, target) {
+  const sel = String(target || "").trim();
+  if (!sel) return html;
+  const lit = JSON.stringify(sel).replace(/</g, "\\u003c");
+  const script = `<script>(function(){function go(){try{var el=document.querySelector(${lit});if(el)el.click();}catch(e){}}` +
+    `if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",function(){setTimeout(go,80);setTimeout(go,500);});}` +
+    `else{setTimeout(go,80);setTimeout(go,500);}})();<\/script>`;
+  return /<\/body\s*>/i.test(html)
+    ? html.replace(/<\/body\s*>/i, () => script + "</body>")
+    : html + script;
+}
+
+const uiProtoLoads = new Map();
+function loadProtoHtml(path, cur) {
+  if (cur.protoHtml) return Promise.resolve(cur.protoHtml);
+  if (!uiProtoLoads.has(path)) {
+    const p = invoke("read_prototype_html", { project: path })
+      .then((html) => {
+        cur.protoHtml = html;
+        return html;
+      })
+      .finally(() => uiProtoLoads.delete(path));
+    uiProtoLoads.set(path, p);
+  }
+  return uiProtoLoads.get(path);
+}
+
+const uiDesignLoads = new Map();
+function loadDesignHtml(path, cur, page) {
+  const cached = cur.pageDesigns[page.name];
+  if (cached && cached.rel === page.design) return Promise.resolve(cached.html);
+  const idx = (cur.pages || []).findIndex((p) => p.name === page.name);
+  const key = `${path}|${page.name}|${page.design}`;
+  if (!uiDesignLoads.has(key)) {
+    const p = invoke("ui_page_design", { project: path, index: idx })
+      .then((html) => {
+        cur.pageDesigns[page.name] = { rel: page.design, html };
+        return html;
+      })
+      .finally(() => uiDesignLoads.delete(key));
+    uiDesignLoads.set(key, p);
+  }
+  return uiDesignLoads.get(key);
+}
+
+function hydratePrototypeFrame(container, path, cur, page, protoSource) {
+  if (!page || page.image) return;
+  if (!page.design && !page.route && !page.target && !protoSource) return;
+  const frame = container.querySelector(".ui-stage-frame");
+  if (!frame) return;
+  const apply = (html, isDesign) => {
+    if (S.active?.path !== path || S.tab !== "ui" || cur !== U) return;
+    // 加载期间可能已经切到别的页：只把结果填回它自己那一页
+    if (cur.pages[cur.activePage]?.name !== page.name) return;
+    const live = container.querySelector(".ui-stage-frame");
+    if (!live) return;
+    const doc = isDesign ? html : (page.target ? injectPrototypeTarget(html, page.target) : html);
+    live.src = "data:text/html;charset=utf-8," + encodeURIComponent(doc) + (isDesign ? "" : protoRouteHash(page.route));
+  };
+  const load = page.design ? loadDesignHtml(path, cur, page).then((h) => apply(h, true)) : loadProtoHtml(path, cur).then((h) => apply(h, false));
+  load.catch((e) => {
+    // 设计稿坏了但还有原型可看：先回落原型，别让右侧直接变错误占位
+    if (page.design && (page.route || page.target || protoSource)) {
+      return loadProtoHtml(path, cur).then((h) => apply(h, false)).catch(() => showFrameError(e));
+    }
+    showFrameError(e);
+  });
+  function showFrameError(e) {
+    if (cur.pages[cur.activePage]?.name !== page.name) return;
+    const live = container.querySelector(".ui-stage-frame");
+    if (live) live.replaceWith(Object.assign(document.createElement("div"), {
+      className: "ui-stage-ph",
+      innerHTML: `<span>⚠️</span><p>${page.design ? "UI 设计稿" : "原型"}加载失败</p><small>${esc(String(e))}</small>`,
+    }));
+  }
+}
+
+/** 画廊缩略图也用原型 iframe 实时渲染：按页面尺寸缩放，只加载可见卡片。 */
+function scaleProtoThumb(thumb) {
+  const frame = thumb.querySelector(".ui-gframe");
+  const w = Number(thumb.dataset.w) || 390;
+  const avail = thumb.clientWidth;
+  if (!frame || !w || !avail) return;
+  frame.style.width = `${w}px`;
+  frame.style.height = `${Number(thumb.dataset.h) || 844}px`;
+  frame.style.transform = `scale(${avail / w})`;
+}
+
+function hydratePrototypeThumbs(container, path, cur) {
+  const thumbs = [...container.querySelectorAll(".ui-gthumb-live")];
+  if (!thumbs.length) return;
+  thumbs.forEach((thumb) => {
+    const page = (cur.pages || []).find((p) => p.name === thumb.dataset.page);
+    const frame = thumb.querySelector(".ui-gframe");
+    if (!page || !frame) return;
+    const apply = (html, isDesign) => {
+      if (!thumb.isConnected) return;
+      const doc = isDesign ? html : (page.target ? injectPrototypeTarget(html, page.target) : html);
+      frame.src = "data:text/html;charset=utf-8," + encodeURIComponent(doc) + (isDesign ? "" : protoRouteHash(page.route));
+      requestAnimationFrame(() => scaleProtoThumb(thumb));
+    };
+    const load = page.design ? loadDesignHtml(path, cur, page).then((h) => apply(h, true)) : loadProtoHtml(path, cur).then((h) => apply(h, false));
+    load.catch(() => {
+      if (page.design && (page.route || page.target)) {
+        return loadProtoHtml(path, cur).then((h) => apply(h, false)).catch(showThumbPlaceholder);
+      }
+      showThumbPlaceholder();
+    });
+    function showThumbPlaceholder() {
+      if (thumb.isConnected) thumb.innerHTML = `<span class="ui-gph ui-gph-proto">◫<small>${page.design ? "设计稿" : "原型页"}</small></span>`;
+    }
+  });
+}
+
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".ui-gthumb-live").forEach(scaleProtoThumb);
+});
+
+function setPageImageDom(container, name, url) {
+  container.querySelectorAll(".ui-gthumb[data-page]").forEach((el) => {
+    if (el.dataset.page === name) el.innerHTML = `<img src="${url}" alt="">`;
+  });
+  const stage = container.querySelector(".ui-stage-img[data-page]");
+  if (stage && stage.dataset.page === name) {
+    stage.innerHTML = `<img src="${url}" alt="${esc(name)}">`;
+    const btn = container.querySelector("#uiUploadImage");
+    if (btn) btn.textContent = "更换截图";
+  }
+  const attach = container.querySelector(".ui-composer-attach");
+  if (attach && attach.dataset.page === name) {
+    const ph = attach.querySelector(".ui-ca-ph");
+    if (ph) {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "";
+      ph.replaceWith(img);
+    }
+  }
+}
+
+async function pickPageImage(container, path, cur) {
+  try {
+    const src = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!src) return;
+    const before = cur.pages[cur.activePage]?.name;
+    const pages = await invoke("ui_save_page_image", {
+      project: path,
+      index: cur.activePage,
+      dataUrl: null,
+      sourcePath: String(src),
+    });
+    cur.pages = pages;
+    if (before) delete cur.pageImages[before];
+    if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
+    toast("已更新这一页的预览图", "success");
+  } catch (e) {
+    toast(String(e), "error");
+  }
+}
+
 async function renderUIWork(container) {
   const st = U.state || {};
   const kindMeta = UI_TYPES.find((t) => t.id === st.kind) || UI_TYPES.find((t) => t.id === U.kind) || UI_TYPES[2];
+  const cur = U;
+  const path = S.active.path;
+  const pages = cur.pages || [];
+  if (pages.length) {
+    cur.activePage = Math.min(Math.max(0, cur.activePage || 0), pages.length - 1);
+  }
+  const page = pages[cur.activePage];
+  const img = page ? cur.pageImages[page.name] : "";
+  const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
+  const progressTitle = cur.designing
+    ? "Claude 正在按 UI 规范重绘页面…"
+    : cur.analyzing
+    ? "Claude 正在分析原型并生成 UI 设计稿…"
+    : cur.pageWorking
+      ? cur.pageMode === "modify"
+        ? `Claude 正在修改「${page?.name || ""}」…`
+        : `Claude 正在复刻「${page?.name || ""}」…`
+      : "Claude 正在把设计复刻进项目…";
+
   container.innerHTML = `
     <div class="ui-work">
       <div class="ui-bar">
@@ -2285,44 +2714,114 @@ async function renderUIWork(container) {
         <div class="pb-actions">
           ${st.hasReplica ? `<button class="btn-sm btn-preview" id="uiPreview">▶ 查看页面</button>` : ""}
           <button class="btn-sm" id="uiReanalyze">重新上传</button>
-          <button class="btn btn-primary btn-sm" id="uiReplicate" ${U.replicating || (U.pages.length && !(U.selected || []).length) ? "disabled" : ""}>
-            ${U.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
+          <button class="btn-sm" id="uiFromPrototype" title="重新整理原型页面清单" ${working ? "disabled" : ""}>◫ 原型转 UI</button>
+          <button class="btn-sm" id="uiRedesign" title="按项目 UI 规范重绘静态设计稿" ${working ? "disabled" : ""}>
+            ${cur.designing ? '<span class="spinner"></span> 生成中…' : "✨ 生成 UI 设计稿"}
+          </button>
+          <button class="btn btn-primary btn-sm" id="uiReplicate" title="把 UI 设计稿复刻成项目源码"
+            ${working || (pages.length && !(cur.selected || []).length) ? "disabled" : ""}>
+            ${cur.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
           </button>
         </div>
       </div>
       ${uiScopeHtml()}
       <div class="ui-work-body">
         <div class="ui-pane ui-left-pane">
+          ${uiGalleryHtml()}
           <div class="ui-pane-head">设计稿分析</div>
-          <div class="ui-analysis-text" id="uiAnalysisText">${U.analysisText ? esc(U.analysisText) : "正在读取分析文档…"}</div>
-          ${U.replicating ? uProgressHtml("Claude 正在把设计复刻进项目…") : U.error ? uiErrorHtml(U.error) : ""}
+          <div class="ui-analysis-text" id="uiAnalysisText">${cur.analysisText ? esc(cur.analysisText) : "正在读取分析文档…"}</div>
+          ${working ? uProgressHtml(progressTitle, cur) : cur.error ? uiErrorHtml(cur.error) : ""}
+          ${cur.pageError ? uiErrorHtml(cur.pageError) : ""}
         </div>
-        <div class="ui-pane ui-code-pane" id="uiCodePane">
-          <div class="ui-pane-head code-pane-head">
-            <span class="cph-title" id="codeFileTitle">${U.activeFile ? esc(U.activeFile) : "代码写入"}</span>
-            <span class="cph-badge" id="codeFileBadge">${U.writes?.length ? `${U.writes.length} 个文件` : "等待 Claude 写入"}</span>
-          </div>
-          <div class="code-typewriter" id="codeTypewriter"></div>
+        <div class="ui-pane ui-right-pane">
+          ${uiStageHtml(page, img, st.kind === "prototype")}
+          ${uiComposerHtml(page, img, cur, working, st.kind === "prototype")}
+          <details class="ui-code-dock" ${(cur.writes || []).length ? "open" : ""}>
+            <summary>本次改动 <span class="ui-code-count">${(cur.writes || []).length ? `${cur.writes.length} 个文件` : "等待写入"}</span></summary>
+            <div class="ui-pane-head code-pane-head">
+              <span class="cph-title" id="codeFileTitle">${cur.activeFile ? esc(cur.activeFile) : "代码写入"}</span>
+              <span class="cph-badge" id="codeFileBadge">${cur.writes?.length ? `${cur.writes.length} 个文件` : "等待 Claude 写入"}</span>
+            </div>
+            <div class="code-typewriter" id="codeTypewriter"></div>
+          </details>
         </div>
       </div>
     </div>`;
   // 初次渲染时把已记录的写文件填进码字机（复刻进行中切回来也能看到）
-  renderCodeTypewriter(U);
+  renderCodeTypewriter(cur);
 
-  const cur = U;
-  const path = S.active.path;
   document.getElementById("uiReanalyze").onclick = async () => {
     try { await invoke("ui_clear", { project: path }); } catch (e) { /* 忽略：马上重新分析也会覆盖 */ }
     if (S.active?.path !== path) return;
-    cur.kind = st.kind || cur.kind;
+    cur.kind = st.kind === "prototype" ? "" : st.kind || cur.kind;
     cur.link = "";
+    cur.protoHtml = "";
     cur.view = "picker";
     cur.analysisText = "";
+    cur.pages = [];
+    cur.selected = null;
+    cur.activePage = 0;
+    cur.pageImages = {};
+    cur.pageDesigns = {};
+    cur.pageInstruction = "";
+    cur.pageError = "";
     resetUIProgress(cur);
     renderUI(container);
   };
   document.getElementById("uiReplicate").onclick = () => doUIReplicate(container);
+  document.getElementById("uiFromPrototype")?.addEventListener("click", () => doPrototypeToUI(container));
+  document.getElementById("uiRedesign")?.addEventListener("click", () => doUIRedesign(container));
   document.getElementById("uiPreview")?.addEventListener("click", openUIPreview);
+
+  // 页面画廊：点一页就在右侧大图 + 底部指令条里操作
+  container.querySelectorAll(".ui-gcard").forEach((b) => {
+    b.onclick = () => {
+      const i = Number(b.dataset.index);
+      if (!Number.isFinite(i)) return;
+      cur.activePage = i;
+      renderUIWork(container);
+    };
+  });
+  document.getElementById("uiUploadImage")?.addEventListener("click", () => pickPageImage(container, path, cur));
+  document.getElementById("uiRedesignPage")?.addEventListener("click", () => doUIRedesign(container, cur.activePage));
+
+  const pageInput = document.getElementById("uiPageInput");
+  if (pageInput) {
+    pageInput.oninput = () => {
+      cur.pageInstruction = pageInput.value;
+      const modify = document.getElementById("uiPageModify");
+      if (modify) modify.disabled = working || !pageInput.value.trim();
+    };
+    // 设计截图也支持直接粘贴到指令框：不打断正在输入的文本
+    pageInput.addEventListener("paste", (e) => {
+      const item = [...(e.clipboardData?.items || [])].find((x) => x.type.startsWith("image/"));
+      if (!item) return;
+      e.preventDefault();
+      const file = item.getAsFile();
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const before = cur.pages[cur.activePage]?.name;
+          const pages = await invoke("ui_save_page_image", {
+            project: path,
+            index: cur.activePage,
+            dataUrl: String(reader.result),
+            sourcePath: null,
+          });
+          cur.pages = pages;
+          if (before) delete cur.pageImages[before];
+          if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
+          toast("已更新这一页的预览图", "success");
+        } catch (err) {
+          toast(String(err), "error");
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  document.getElementById("uiPageReplicate")?.addEventListener("click", () => doUIPageTask(container, "replicate"));
+  document.getElementById("uiPageModify")?.addEventListener("click", () => doUIPageTask(container, "modify"));
 
   // 复刻范围：只改 class 与计数，不整块重绘——重绘会丢左右两栏的滚动位置
   const scopeList = document.getElementById("uiScopeList");
@@ -2338,7 +2837,7 @@ async function renderUIWork(container) {
       const cnt = document.getElementById("uiScopeCount");
       if (cnt) cnt.textContent = `已选 ${chosen.size}/${cur.pages.length}`;
       const btn = document.getElementById("uiReplicate");
-      if (btn && !cur.replicating) btn.disabled = chosen.size === 0;
+      if (btn && !cur.replicating && !cur.pageWorking) btn.disabled = chosen.size === 0;
     };
     scopeList.onclick = (e) => {
       const chip = e.target.closest(".ui-page-chip");
@@ -2360,6 +2859,10 @@ async function renderUIWork(container) {
     };
   }
 
+  hydratePageImages(container, path, cur);
+  hydratePrototypeThumbs(container, path, cur);
+  hydratePrototypeFrame(container, path, cur, page, st.kind === "prototype");
+
   if (!cur.analysisText) {
     invoke("ui_read_analysis", { project: path })
       .then((text) => {
@@ -2373,6 +2876,118 @@ async function renderUIWork(container) {
         const el = document.getElementById("uiAnalysisText");
         if (el) el.textContent = `读取分析失败: ${e}`;
       });
+  }
+}
+
+/** 生成 / 重绘 UI 设计稿：`index` 为空 = 全部页面。 */
+async function doUIRedesign(container, index = null) {
+  const path = S.active?.path;
+  if (!path) return;
+  const projectLabel = projectName(path);
+  const u = uiState(path);
+  if (u.analyzing || u.replicating || u.pageWorking || u.designing) {
+    toast("当前有 UI 任务在跑，等它结束再试", "error");
+    return;
+  }
+  const label = index === null ? "全部页面" : u.pages[index]?.name || "这一页";
+  u.designing = true;
+  u.error = "";
+  u.pageError = "";
+  resetUIProgress(u);
+  if (u === U && S.tab === "ui") renderUIWork(container);
+  syncTabBusy();
+
+  const channel = uProgressChannel(u, path);
+  try {
+    const state = await invoke("ui_redesign", { project: path, index, channel });
+    u.state = state;
+    u.designing = false;
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
+    u.pageDesigns = {};
+    syncTabBusy();
+    const designed = u.pages.filter((p) => p.design).length;
+    if (S.active?.path === path && S.tab === "ui") {
+      renderUIWork(container);
+      toast(`已生成 ${designed} 页 UI 设计稿`, "success");
+    } else {
+      toast(`${projectLabel}：已生成 ${designed} 页 UI 设计稿，切回 UI 页可查看`, "success");
+    }
+    notifyDone("UI 设计稿完成", `${projectLabel}：${label}已按 UI 规范重绘`);
+  } catch (e) {
+    u.designing = false;
+    const msg = String(e);
+    const stopped = msg.includes("已停止当前任务");
+    if (stopped) {
+      u.notices.push("已停止当前任务");
+      toast(`${projectLabel}：已停止生成设计稿`, "info");
+    } else {
+      u.error = msg;
+      toast(`生成 UI 设计稿失败: ${msg}`, "error");
+    }
+    updateUIProgress(u, path);
+    syncTabBusy();
+    if (u === U && S.active?.path === path && S.tab === "ui") renderUIWork(container);
+  }
+}
+
+/** 单页复刻 / 修改：底部指令条默认携带当前页的预览图。 */
+async function doUIPageTask(container, mode) {
+  const path = S.active.path;
+  const projectLabel = projectName(path);
+  const u = U;
+  const page = u.pages[u.activePage];
+  if (!page) {
+    toast("先选一个页面", "error");
+    return;
+  }
+  const instruction = String(u.pageInstruction || "").trim();
+  if (mode === "modify" && !instruction) {
+    toast("要修改这一页，请先写清楚想改什么", "error");
+    return;
+  }
+  u.pageWorking = true;
+  u.pageMode = mode;
+  u.pageError = "";
+  u.error = "";
+  resetUIProgress(u);
+  if (u === U) renderUIWork(container);
+  syncTabBusy();
+  const channel = uProgressChannel(u, path);
+  const label = mode === "modify" ? "修改" : "复刻";
+  try {
+    const state = await invoke("ui_page_task", {
+      project: path,
+      index: u.activePage,
+      mode,
+      instruction,
+      channel,
+    });
+    u.state = state;
+    u.pageWorking = false;
+    u.pageMode = "";
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
+    syncTabBusy();
+    if (S.active?.path === path && S.tab === "ui") {
+      renderUIWork(container);
+      toast(`「${page.name}」已${label}`, "success");
+    } else {
+      toast(`${projectLabel}：「${page.name}」已${label}，切回 UI 页可查看`, "success");
+    }
+    notifyDone(`UI 单页${label}完成`, `${projectLabel}：「${page.name}」已${label}`);
+  } catch (e) {
+    u.pageWorking = false;
+    u.pageMode = "";
+    const msg = String(e);
+    if (msg.includes("已停止当前任务")) {
+      u.notices.push("已停止当前任务");
+      toast(`${projectLabel}：已停止「${page.name}」`, "info");
+    } else {
+      u.pageError = msg;
+      toast(`「${page.name}」${label}失败: ${msg}`, "error");
+    }
+    updateUIProgress(u, path);
+    syncTabBusy();
+    if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
   }
 }
 
@@ -2400,6 +3015,7 @@ async function doUIReplicate(container) {
     u.state = state;
     u.replicating = false;
     u.error = "";
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
     syncTabBusy();
     if (S.active?.path === path && S.tab === "ui") {
       renderUI(container);
@@ -2410,13 +3026,16 @@ async function doUIReplicate(container) {
     notifyDone("UI 复刻完成", `${projectLabel}：设计稿已复刻进项目源码`);
   } catch (e) {
     u.replicating = false;
-    u.error = String(e);
+    const msg = String(e);
+    const stopped = msg.includes("已停止当前任务");
+    u.error = stopped ? "" : msg;
+    if (stopped) u.notices.push("已停止当前任务");
     updateUIProgress(u, path);
     syncTabBusy();
     // 只更新进度区不够：按钮还停在「复刻中…」，看起来像卡死。整块重绘一次，
     // 把错误留在左栏，用户能看清原因并直接重试。
     if (u === U && S.active?.path === path && S.tab === "ui") renderUI(container);
-    toast(`${projectLabel} 复刻失败: ${e}`, "error");
+    toast(stopped ? `${projectLabel}：已停止复刻` : `${projectLabel} 复刻失败: ${msg}`, stopped ? "info" : "error");
   }
 }
 

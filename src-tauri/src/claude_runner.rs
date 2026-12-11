@@ -234,6 +234,18 @@ fn run_chat_inner(
     }
 }
 
+/// `-p` 非交互模式没人能点「允许」：这些工具必须预授权。
+/// `npx skills` 有的模型会写成 `npx -y skills` / `npx --yes skills`，三种都放行；
+/// 注意权限规则只匹配单条命令，提示词里已要求不要用 `;` / `&&` / `|` 拼接。
+fn base_allowed_tools() -> Vec<String> {
+    vec![
+        "Skill".to_string(),
+        "Bash(npx skills:*)".to_string(),
+        "Bash(npx -y skills:*)".to_string(),
+        "Bash(npx --yes skills:*)".to_string(),
+    ]
+}
+
 /// 单次执行。成功返回最终 session_id。
 /// 失败返回 (错误信息, 是否为"会话失效"可恢复错误)。
 /// emit_error 控制是否推送 Error 事件（失效重试的第一次不推，避免误导）。
@@ -272,7 +284,7 @@ fn run_once(
     }
     // -p 非交互模式没人能点「允许」：Skill 与 `npx skills` 必须预授权，
     // 否则内置的 grilling / find-skills 实际调不起来。
-    let mut allowed: Vec<String> = vec!["Skill".to_string(), "Bash(npx skills:*)".to_string()];
+    let mut allowed = base_allowed_tools();
     // MCP 注入：配置从文件读，工具按前缀预授权。
     // --strict-mcp-config 保证只加载我们给的那一份，不吃用户全局 ~/.claude.json 里
     // 已有的 MCP 配置——否则同一台机器上跑出来的行为会随用户环境漂移。
@@ -489,6 +501,15 @@ mod tests {
             events.lock().unwrap().push(e)
         });
         assert!(events.lock().unwrap().is_empty(), "空白思考块不应推送事件");
+    }
+
+    #[test]
+    fn allows_skill_and_npx_skills_variants() {
+        let allowed = base_allowed_tools();
+        assert!(allowed.iter().any(|a| a == "Skill"));
+        assert!(allowed.iter().any(|a| a == "Bash(npx skills:*)"));
+        assert!(allowed.iter().any(|a| a == "Bash(npx -y skills:*)"));
+        assert!(allowed.iter().any(|a| a == "Bash(npx --yes skills:*)"));
     }
 
     /// 真实端到端：传入一个不存在的 session_id，应自动重建并返回有效 session。

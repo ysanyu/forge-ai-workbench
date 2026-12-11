@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.1.5** ([旧版 v1.1.4](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4)):
+Direct download for the current release **v1.1.6** ([旧版 v1.1.5](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.5)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.1.5_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.1.5_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.1.5_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.1.5_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.5/Forge_1.1.5_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.1.6_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.1.6_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.1.6_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.1.6_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.6/Forge_1.1.6_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -192,7 +192,24 @@ the in-app updater reads.
   source code following the project's UI conventions. Import / repair can be stopped at any
   time from the progress panel.
 - **UI design hand-off** — Lanhu / CoDesign / Figma over MCP: analyze a design, then
-  replicate it into project source. Both analysis and replication are stoppable.
+  replicate it into project source. Analysis produces a **page gallery** with one preview image
+  and a per-page status (todo / done / modified); selecting a page opens a large preview and a
+  bottom composer that carries that image by default, with **Replicate this page** and
+  **Modify** (the instruction is scoped to that page's files). Full / selected-scope replication
+  is still there, image-less pages accept an uploaded or pasted screenshot, and every task can
+  be stopped. An existing prototype can feed the same gallery: **Generate UI pages** on the
+  Prototype tab (or **Prototype → UI** on the UI tab) indexes `prototype/index.html` by page,
+  hash route or page-switch selector, then **redraws each page into a standalone design page**
+  under `.forge/ui/designs/<page>.html` instead of embedding the prototype. The gallery and
+  large preview show the redrawn page (badge "UI") and fall back to the prototype iframe only
+  when a design page is missing. The prompts follow the project's UI library conventions plus
+  big-company specs (Ant Design / Element Plus / Vant / NutUI / Material 3 / Apple HIG,
+  concrete tokens for common libraries, 4/8pt spacing, design tokens, interaction states,
+  WCAG AA, 44px targets) and use mature free icon sets such as iconfont, Lucide, Heroicons
+  and Material Symbols. Iconify icons are downloaded as SVG into
+  `.forge/ui/designs/assets/icons/` and inlined into the HTML, so previews keep real icons
+  offline; generated pages without inline styles/tokens or pages that just iframe the
+  prototype are rejected.
 - **TAPD bugs** — per-project binding, bug list and filters, one-click fix
   (fetch detail → locate code → patch → archive).
 - **Environment check-up** — detects a missing Claude CLI and can install it; tests whether
