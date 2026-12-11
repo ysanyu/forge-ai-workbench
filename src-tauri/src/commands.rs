@@ -455,7 +455,9 @@ fn download_update_package(
         let total = resp.content_length().unwrap_or(0);
         let _ = app.emit(
             "forge://update-progress",
-            serde_json::json!({ "event": "Progress", "got": 0, "total": total }),
+            serde_json::json!({
+                "event": "Progress", "got": 0, "total": total, "channel": host
+            }),
         );
         let mut buf: Vec<u8> = Vec::with_capacity(total as usize);
         let mut chunk = [0u8; 64 * 1024];
@@ -474,7 +476,8 @@ fn download_update_package(
                             serde_json::json!({
                                 "event": "Progress",
                                 "got": buf.len(),
-                                "total": total
+                                "total": total,
+                                "channel": host
                             }),
                         );
                     }
@@ -498,6 +501,15 @@ fn download_update_package(
         }
         if let Some(msg) = failure {
             errors.push(msg);
+            if i + 1 < urls.len() {
+                let _ = app.emit(
+                    "forge://update-progress",
+                    serde_json::json!({
+                        "event": "Notice",
+                        "message": "官方通道太慢或连不上，正在切换加速通道…"
+                    }),
+                );
+            }
             continue;
         }
         if total > 0 && buf.len() as u64 != total {

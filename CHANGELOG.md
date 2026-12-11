@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.4] - 2026-12-11
+
+### 新增
+
+- **更新弹窗显示当前下载通道**：进度条旁边会显示正在从哪个地址下载（如 `ghfast.top`），官方通道太慢自动切换时会提示「正在切换加速通道」，方便确认加速是否生效。
+
 ## [1.1.3] - 2026-12-11
 
 ### 修复
@@ -130,7 +136,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.4
 [1.1.3]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3
 [1.1.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.1

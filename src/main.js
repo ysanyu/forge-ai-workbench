@@ -379,20 +379,25 @@ async function installUpdate(btn, info) {
 
     let total = 0;
     let got = 0;
+    let channel = "";
     // Rust 侧下载时逐块发进度；事件名是应用私有前缀，不用通配
     unlisten = await listen("forge://update-progress", (e) => {
       const p = e.payload || {};
       if (p.event === "Progress") {
         got = p.got || got + (p.chunk || 0);
         if (p.total) total = p.total;
+        if (p.channel) channel = p.channel;
+        const via = channel ? ` · ${channel}` : "";
         if (total) {
           const percent = Math.min(99, Math.round((got / total) * 100));
           btn.textContent = `下载中 ${percent}%`;
-          setProg(`正在下载 ${fmtBytes(got)} / ${fmtBytes(total)}`, percent);
+          setProg(`正在下载 ${fmtBytes(got)} / ${fmtBytes(total)}${via}`, percent);
         } else {
           btn.textContent = `下载中 · ${fmtBytes(got)}`;
-          setProg(`正在下载 · ${fmtBytes(got)}`, null, true);
+          setProg(`正在下载 · ${fmtBytes(got)}${via}`, null, true);
         }
+      } else if (p.event === "Notice") {
+        setProg(String(p.message || ""), null, true);
       } else if (p.event === "Finished") {
         btn.textContent = "正在安装…";
         setProg("下载完成，正在安装…", 100);

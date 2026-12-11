@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.1.3** 的直接下载（[旧版 v1.1.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.2)）：
+当前版本 **v1.1.4** 的直接下载（[旧版 v1.1.3](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.1.3_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.3/Forge_1.1.3_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.1.3_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.3/Forge_1.1.3_x64.dmg) |
-| Windows（安装向导） | [Forge_1.1.3_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.3/Forge_1.1.3_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.1.3_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.3/Forge_1.1.3_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.4_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.4_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.4_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.4_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.4/Forge_1.1.4_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
