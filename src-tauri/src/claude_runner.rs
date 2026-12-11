@@ -268,9 +268,20 @@ fn run_once(
         }
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| (format!("启动 claude 失败: {}", e), false))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        // 最常见的一种：npm 装的 CLI 里 bin/claude 是个 644 的占位脚本
+        // （postinstall 没跑完），GUI 一 spawn 就是 Permission denied。
+        let msg = if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!(
+                "启动 claude 失败：{}（CLI 文件不可执行，通常是 npm 安装残留的占位脚本）。\
+                 请在终端运行 `claude --version` 确认，必要时重装 Claude Code。",
+                e
+            )
+        } else {
+            format!("启动 claude 失败: {}", e)
+        };
+        (msg, false)
+    })?;
     let stdout = child.stdout.take().ok_or(("无法读取 claude 输出".to_string(), false))?;
 
     // 登记 pid：用户确认退出时要把这些 claude 子进程一起结束掉，

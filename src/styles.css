@@ -1209,6 +1209,15 @@ input, textarea, select { font-family: inherit; }
   white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto;
 }
 .pip-notices { margin-top: 10px; color: var(--muted-2); font-size: 12px; line-height: 1.7; }
+/* 复刻失败：把错误留在页面上，不要只闪一条 toast 让人以为还在跑 */
+.pip-fail {
+  width: 100%; max-width: 560px; margin-top: 18px;
+  background: var(--panel); border: 1px solid var(--red);
+  border-radius: 14px; padding: 16px 18px;
+  color: var(--text); font-size: 13px; line-height: 1.7;
+}
+.pip-fail b { color: var(--danger-text); }
+.pip-fail-hint { color: var(--muted-2); font-size: 12px; margin-top: 8px; }
 .think-block {
   border: 1px solid var(--border); border-radius: 9px;
   background: var(--think-bg); margin-bottom: 10px;

@@ -1913,6 +1913,7 @@ function resetUIProgress(u) {
   u.activeFile = "";
   u.notices = [];
   u.collapsed = false;
+  u.error = "";
 }
 
 function uProgressChannel(u, path) {
@@ -1946,6 +1947,15 @@ function uProgressChannel(u, path) {
     updateCodeTypewriter(u);
   };
   return channel;
+}
+
+/** 复刻失败时留在左栏的提示：比一闪而过的 toast 更容易看清原因。 */
+function uiErrorHtml(msg) {
+  return `<div class="pip-fail">
+    <b>⚠️ 复刻没有完成</b>
+    <div>${esc(msg)}</div>
+    <div class="pip-fail-hint">修好上面的问题后再点「⚡ 一键复刻」；已经写入的文件不会回滚。</div>
+  </div>`;
 }
 
 function uProgressHtml(title, u = U) {
@@ -2229,7 +2239,7 @@ async function renderUIWork(container) {
         <div class="ui-pane ui-left-pane">
           <div class="ui-pane-head">设计稿分析</div>
           <div class="ui-analysis-text" id="uiAnalysisText">${U.analysisText ? esc(U.analysisText) : "正在读取分析文档…"}</div>
-          ${U.replicating ? uProgressHtml("Claude 正在把设计复刻进项目…") : ""}
+          ${U.replicating ? uProgressHtml("Claude 正在把设计复刻进项目…") : U.error ? uiErrorHtml(U.error) : ""}
         </div>
         <div class="ui-pane ui-code-pane" id="uiCodePane">
           <div class="ui-pane-head code-pane-head">
@@ -2324,6 +2334,7 @@ async function doUIReplicate(container) {
   // 全选时按「整份」传，让提示词走全量分支（避免把 8 个页面名逐个列一遍）
   const scope = chosen.length === all.length ? [] : chosen;
   u.replicating = true;
+  u.error = "";
   resetUIProgress(u);
   if (u === U) renderUIWork(container);
   syncTabBusy();
@@ -2332,6 +2343,7 @@ async function doUIReplicate(container) {
     const state = await invoke("ui_replicate", { project: path, pages: scope, channel });
     u.state = state;
     u.replicating = false;
+    u.error = "";
     syncTabBusy();
     if (S.active?.path === path && S.tab === "ui") {
       renderUI(container);
@@ -2342,8 +2354,12 @@ async function doUIReplicate(container) {
     notifyDone("UI 复刻完成", `${projectLabel}：设计稿已复刻进项目源码`);
   } catch (e) {
     u.replicating = false;
+    u.error = String(e);
     updateUIProgress(u, path);
     syncTabBusy();
+    // 只更新进度区不够：按钮还停在「复刻中…」，看起来像卡死。整块重绘一次，
+    // 把错误留在左栏，用户能看清原因并直接重试。
+    if (u === U && S.active?.path === path && S.tab === "ui") renderUI(container);
     toast(`${projectLabel} 复刻失败: ${e}`, "error");
   }
 }

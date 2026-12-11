@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.2] - 2026-12-11
+
+### 新增
+
+- **发版产物可镜像到 Cloudflare R2（可选）**：仓库配好 `R2_*` 变量和密钥后，每次发版会自动把安装包与改写过的 `latest.json` 同步到 CDN，应用内更新优先走 CDN；没配置时保持原样。配置步骤见 README「下载加速」。
+
+### 修复
+
+- **UI 复刻失败不再看起来像卡死**：以前出错只闪一条 toast，按钮还停在「复刻中…」、左栏一直停在「Claude 正在把设计复刻进项目…」。现在按钮会恢复，失败原因留在左栏，可以直接重试。
+- **claude CLI 不可执行时给出人话提示**：npm 安装残留的占位脚本（`bin/claude` 权限 644）会让 GUI 里启动 claude 直接失败；现在会提示「CLI 文件不可执行，通常是 npm 安装残留」，而不是只抛 `Permission denied`。
+
 ## [1.1.1] - 2026-12-11
 
 ### 新增
@@ -112,7 +123,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0
 [1.0.5]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.5
