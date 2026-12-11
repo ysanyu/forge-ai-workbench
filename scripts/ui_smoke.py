@@ -227,12 +227,13 @@ export default router;`],
         return { version: "1.0.3", repo: "ysanyu/forge-ai-workbench", tauriVersion: "2", platform: "macOS" };
       case "check_update":
         return {
-          current: "1.0.3", latest: "1.0.4", has_update: true,
-          url: "https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.0.4",
-          asset_url: "https://example.invalid/Forge_1.0.4_aarch64.dmg",
-          asset_name: "Forge_1.0.4_aarch64.dmg",
+          current: "1.0.5", latest: "1.1.0", has_update: true,
+          url: "https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0",
+          // 故意不给 asset_url：应用内更新只依赖 latest.json，弹窗仍应提供「立即更新」
+          asset_url: null,
+          asset_name: "",
           notes: "## 新增\n\n- 原型页底部可以直接对话改原型，改动只落在 prototype 目录\n- 导入原型支持一句话生成骨架\n- UI 复刻页输出改成码字机效果，左右两栏各自独立滚动\n\n## 修复\n\n- 新建项目未绑定 TAPD 时会指向上一个项目\n- Axure 原型按真实页面清单解析\n",
-          published_at: "2026-12-10T08:00:00Z", repo: "ysanyu/forge-ai-workbench",
+          published_at: "2026-12-11T08:00:00Z", repo: "ysanyu/forge-ai-workbench",
         };
       case "open_external":
         (window.__forge.opened ||= []).push(args && args.url);
@@ -349,6 +350,9 @@ def main():
         try:
             page.wait_for_selector(".upd-overlay", timeout=6000)
             page.wait_for_timeout(300)
+            has_inapp = page.eval_on_selector("#updDl", "el => !!el")
+            print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}")
+            assert has_inapp, "应用内更新按钮不应依赖 Release 是否已附安装包"
             shot(page, "03-自动更新弹窗")
             page.click("#updLater")
             page.wait_for_timeout(200)
