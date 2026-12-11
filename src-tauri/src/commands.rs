@@ -351,14 +351,14 @@ pub async fn prepare_update(app: tauri::AppHandle) -> Result<serde_json::Value, 
 
 /// 下载并安装应用内更新。进度通过 `forge://update-progress` 事件推给前端。
 ///
-/// 签名校验由 updater 插件完成（`restore_update` 会强制校验签名里的版本号），
+/// 下载自己做（而不是 `download_and_install`），为了能设置连接 / 首包超时并在
+/// 「官方地址十几 KB/s」时自动换反代通道；下完仍交给 `Update::install` 验签安装。
 /// 前端拿到 `Ok` 后调用 `relaunch()`；Windows 上安装器拉起后进程会自行退出。
 #[tauri::command]
 pub async fn install_update(
     app: tauri::AppHandle,
     manifest: serde_json::Value,
 ) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
 
@@ -372,38 +372,155 @@ pub async fn install_update(
         .map_err(|e| format!("更新清单不可用：{}", e))?
         .ok_or_else(|| "当前已是最新版本，不需要更新".to_string())?;
     let version = update.version.clone();
-    logger.log("INFO", "update", &format!("开始应用内更新到 v{}", version));
-
-    let handle = app.clone();
-    let handle_progress = app.clone();
-    let got = std::sync::Arc::new(AtomicU64::new(0));
-    let got_progress = got.clone();
+    let urls = crate::update::download_candidates(update.download_url.as_str());
+    logger.log(
+        "INFO",
+        "update",
+        &format!("开始应用内更新到 v{}（{} 个下载通道）", version, urls.len()),
+    );
     let _ = app.emit(
         "forge://update-progress",
         serde_json::json!({ "event": "Started", "version": version }),
     );
 
+    let bytes = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        let version = version.clone();
+        move || download_update_package(&app, &urls, &version)
+    })
+    .await
+    .map_err(|e| format!("下载更新任务异常: {}", e))??;
+
+    // 验签 + 替换；签名不对会在这里失败，不会装半个包
     update
-        .download_and_install(
-            move |chunk, total| {
-                let n = got_progress.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
-                let _ = handle_progress.emit(
-                    "forge://update-progress",
-                    serde_json::json!({ "event": "Progress", "got": n, "total": total }),
-                );
-            },
-            move || {
-                let _ = handle.emit(
-                    "forge://update-progress",
-                    serde_json::json!({ "event": "Finished" }),
-                );
-            },
-        )
-        .await
-        .map_err(|e| format!("下载或安装更新失败：{}", e))?;
+        .install(&bytes)
+        .map_err(|e| format!("安装更新失败：{}", e))?;
 
     logger.log("INFO", "update", &format!("v{} 安装完成，等待重启", version));
     Ok(())
+}
+
+/// 依次尝试各下载通道（官方 → ghfast → gh-proxy），成功一个就返回。
+///
+/// 判定「卡住」：连接 10 秒超时、单次请求最长 120 秒；前 12 秒还下不到 512 KB
+/// 也换通道（国内直连 objects.githubusercontent.com 常见只有十几 KB/s）。
+/// 下载结果不做校验，交给 `Update::install` 验签。
+fn download_update_package(
+    app: &tauri::AppHandle,
+    urls: &[String],
+    version: &str,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    use tauri::Emitter;
+
+    let logger = app.state::<crate::logger::Logger>();
+    let mut errors: Vec<String> = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_else(|| url.clone());
+        logger.log(
+            "INFO",
+            "update",
+            &format!("更新包下载通道 {}/{}: {}", i + 1, urls.len(), host),
+        );
+        let client = match reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                errors.push(format!("创建下载客户端失败: {}", e));
+                continue;
+            }
+        };
+        let mut resp = match client
+            .get(url)
+            .header("User-Agent", format!("Forge/{}", version))
+            .send()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("{}: {}", host, e));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            errors.push(format!("{}: HTTP {}", host, resp.status()));
+            continue;
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let _ = app.emit(
+            "forge://update-progress",
+            serde_json::json!({ "event": "Progress", "got": 0, "total": total }),
+        );
+        let mut buf: Vec<u8> = Vec::with_capacity(total as usize);
+        let mut chunk = [0u8; 64 * 1024];
+        let start = Instant::now();
+        let mut last_emit = Instant::now();
+        let mut failure: Option<String> = None;
+        loop {
+            match resp.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if last_emit.elapsed() >= Duration::from_millis(150) {
+                        last_emit = Instant::now();
+                        let _ = app.emit(
+                            "forge://update-progress",
+                            serde_json::json!({
+                                "event": "Progress",
+                                "got": buf.len(),
+                                "total": total
+                            }),
+                        );
+                    }
+                    // 前 12 秒还不到 512 KB：别在这里干等，换下一个通道
+                    if start.elapsed() >= Duration::from_secs(12)
+                        && buf.len() < 512 * 1024
+                    {
+                        failure = Some(format!(
+                            "{} 前 12 秒只下了 {} KB，换通道",
+                            host,
+                            buf.len() / 1024
+                        ));
+                        break;
+                    }
+                }
+                Err(e) => {
+                    failure = Some(format!("{}: {}", host, e));
+                    break;
+                }
+            }
+        }
+        if let Some(msg) = failure {
+            errors.push(msg);
+            continue;
+        }
+        if total > 0 && buf.len() as u64 != total {
+            errors.push(format!(
+                "{}: 下载不完整（{}/{} 字节）",
+                host,
+                buf.len(),
+                total
+            ));
+            continue;
+        }
+        logger.log(
+            "INFO",
+            "update",
+            &format!("更新包下载完成：{} 字节（{}）", buf.len(), host),
+        );
+        let _ = app.emit(
+            "forge://update-progress",
+            serde_json::json!({ "event": "Finished" }),
+        );
+        return Ok(buf);
+    }
+    Err(format!("所有下载通道都失败了：{}", errors.join("；")))
 }
 
 /// 应用自身信息：设置页「关于」用它显示版本，顺带告诉前端发布仓库地址。

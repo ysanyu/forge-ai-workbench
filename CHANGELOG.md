@@ -5,6 +5,13 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.3] - 2026-12-11
+
+### 修复
+
+- **应用内更新下载卡在 0% / 十几 KB/s**：官方下载地址（`objects.githubusercontent.com`）在部分网络只有十几 KB/s，甚至会卡在重定向。现在下载自己做：连接 10 秒超时，前 12 秒下不到 512 KB 就自动切换到加速通道（`ghfast.top` → `gh-proxy.com`），实测同样的包 3.6 秒下完。安装包仍由 updater 校验 minisign 签名，加速通道改不了包，签名不对直接拒绝安装。
+- 下载过程会记录实际使用的通道和字节数到应用日志，出问题时能看出卡在哪一步。
+
 ## [1.1.2] - 2026-12-11
 
 ### 新增
@@ -123,7 +130,8 @@
 - **版本**：语义化版本 + 三处单一来源 + `npm run ver` 统一改版本 + 内置「检查更新」
   （对比 GitHub Releases latest，给出下载地址，不自动替换二进制）。
 
-[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/ysanyu/forge-ai-workbench/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.3
 [1.1.2]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.2
 [1.1.1]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.0

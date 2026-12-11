@@ -242,6 +242,47 @@ fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo
     })
 }
 
+/// 把清单里的 `api.github.com/.../assets/<id>` 换成 Release 资产的
+/// `browser_download_url`（`github.com/.../download/<tag>/<file>`）。
+///
+/// 原因：api 资产地址在部分网络会卡在重定向、速度只有十几 KB/s；而
+/// `github.com/.../download/...` 是标准下载地址，第三方反代（ghfast 等）
+/// 也认这个形式，可以做加速兜底。包仍然由 updater 校验签名，代理改不了包。
+pub fn apply_release_download_urls(manifest: &mut serde_json::Value, release: &serde_json::Value) {
+    let mut by_api = std::collections::HashMap::new();
+    if let Some(assets) = release.get("assets").and_then(|a| a.as_array()) {
+        for a in assets {
+            if let (Some(api), Some(web)) = (
+                a.get("url").and_then(|x| x.as_str()),
+                a.get("browser_download_url").and_then(|x| x.as_str()),
+            ) {
+                by_api.insert(api.to_string(), web.to_string());
+            }
+        }
+    }
+    if let Some(platforms) = manifest.get_mut("platforms").and_then(|p| p.as_object_mut()) {
+        for entry in platforms.values_mut() {
+            if let Some(url) = entry.get("url").and_then(|u| u.as_str()) {
+                if let Some(web) = by_api.get(url) {
+                    entry["url"] = serde_json::Value::String(web.clone());
+                }
+            }
+        }
+    }
+}
+
+/// 应用内更新的下载通道，按顺序尝试：先官方地址，再第三方反代。
+///
+/// 反代只当传输通道用；`Update::install` 会校验 minisign 签名，改过的包装不上。
+pub fn download_candidates(primary: &str) -> Vec<String> {
+    let mut out = vec![primary.to_string()];
+    if primary.starts_with("https://github.com/") {
+        out.push(format!("https://ghfast.top/{}", primary));
+        out.push(format!("https://gh-proxy.com/{}", primary));
+    }
+    out
+}
+
 /// 取应用内更新用的清单（`latest.json`）。
 ///
 /// 优先 CDN 镜像（`UPDATE_MIRROR_MANIFEST`），没配或不可用时走 `api.github.com`。
@@ -268,12 +309,14 @@ pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
     if !resp.status().is_success() {
         return Err(format!("下载更新清单失败：GitHub 返回 {}", resp.status()));
     }
-    let v: serde_json::Value = resp
+    let mut v: serde_json::Value = resp
         .json()
         .map_err(|e| format!("更新清单格式不对：{}", e))?;
     if v.get("version").and_then(|x| x.as_str()).is_none() {
         return Err("更新清单里没有版本号，可能没传完整，请到发布页手动下载".into());
     }
+    // 换成标准下载地址（github.com/.../download/...），既能直连，也能走反代加速
+    apply_release_download_urls(&mut v, &release);
     Ok(v)
 }
 
@@ -417,6 +460,41 @@ mod tests {
             "下载地址不应依赖 github.com：{}",
             url
         );
+    }
+
+    #[test]
+    fn rewrites_asset_api_urls_to_browser_download_urls() {
+        let release = serde_json::json!({
+            "assets": [{
+                "url": "https://api.github.com/repos/o/r/releases/assets/42",
+                "browser_download_url": "https://github.com/o/r/releases/download/v1.2.0/F.app.tar.gz"
+            }]
+        });
+        let mut manifest = serde_json::json!({
+            "version": "1.2.0",
+            "platforms": {
+                "darwin-aarch64": {
+                    "signature": "sig",
+                    "url": "https://api.github.com/repos/o/r/releases/assets/42"
+                }
+            }
+        });
+        apply_release_download_urls(&mut manifest, &release);
+        assert_eq!(
+            manifest["platforms"]["darwin-aarch64"]["url"],
+            "https://github.com/o/r/releases/download/v1.2.0/F.app.tar.gz"
+        );
+    }
+
+    #[test]
+    fn download_candidates_add_mirrors_only_for_github_hosts() {
+        let gh = "https://github.com/o/r/releases/download/v1/F.tar.gz";
+        let list = download_candidates(gh);
+        assert_eq!(list[0], gh);
+        assert!(list.iter().any(|u| u.starts_with("https://ghfast.top/")));
+        // 自有 CDN（R2 等）不需要再套反代
+        let cdn = "https://pub-x.r2.dev/v1/F.tar.gz";
+        assert_eq!(download_candidates(cdn), vec![cdn.to_string()]);
     }
 
     #[test]
