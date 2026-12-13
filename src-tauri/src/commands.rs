@@ -2269,6 +2269,11 @@ fn prototype_create_brief_blocking(
     let _ = crate::prototype::ensure_preview(&dir, &collected);
 
     let mut check = crate::prototype::verify_preview(&dir);
+    // 一句话原型还要核对页面：描述里没提的通用 tab（分类/消息等）不能混进来
+    if let Ok(html) = std::fs::read_to_string(crate::prototype::preview_path(&dir)) {
+        check.issues.extend(crate::prototype::verify_brief_pages(&html, trimmed));
+        check.ok = check.issues.is_empty();
+    }
     let mut round = 0usize;
     while !check.ok && round < PROTO_REPAIR_ROUNDS {
         round += 1;
@@ -2283,6 +2288,10 @@ fn prototype_create_brief_blocking(
             let _ = crate::prototype::ensure_preview(&dir, &text);
         }
         check = crate::prototype::verify_preview(&dir);
+        if let Ok(html) = std::fs::read_to_string(crate::prototype::preview_path(&dir)) {
+            check.issues.extend(crate::prototype::verify_brief_pages(&html, trimmed));
+            check.ok = check.issues.is_empty();
+        }
     }
     if !check.ok {
         return Err(format!("原型骨架生成不完整：{}", check.issues.join("；")));

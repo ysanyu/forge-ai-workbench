@@ -268,7 +268,7 @@ struct ProtoMeta {
     page_count: u32,
 }
 
-fn preview_path(dir: &Path) -> PathBuf {
+pub fn preview_path(dir: &Path) -> PathBuf {
     dir.join(PREVIEW_REL)
 }
 fn meta_path(dir: &Path) -> PathBuf {
@@ -1092,6 +1092,34 @@ pub fn verify_preview(dir: &Path) -> PreviewCheck {
     }
 }
 
+/// 一句话原型专用验收：检查成品有没有套描述里没提到的通用底栏 tab。
+///
+/// 普通 `verify_preview` 查不出这类「多出来的 tab」——它结构完整、正文也够。
+/// 只有 brief 生成才有明确页面清单，所以单独查一次：描述里没提的分类/消息等
+/// 通用 tab 出现在成品里，就要求补写轮次去掉。
+pub fn verify_brief_pages(html: &str, brief: &str) -> Vec<String> {
+    let expected = brief_page_names(brief);
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    let mut issues = Vec::new();
+    // 通用底栏项：用户没明确列出这些名字，成品里出现就是模型套模板
+    for tab in ["分类", "消息", "发现", "购物车"] {
+        if expected.iter().any(|n| n.contains(tab)) {
+            continue; // 用户明确要了，合法
+        }
+        // 只把「可见文字」里的 tab 当导航项；JS 变量/注释里可能有同名字符串，
+        // 用 >文本< 的紧贴形式过滤，误报时补写轮次也只是去掉一个多余入口
+        if html.contains(&format!(">{}<", tab)) {
+            issues.push(format!(
+                "成品里出现了描述中没有的通用 tab「{}」，请删掉这个入口及其页面",
+                tab
+            ));
+        }
+    }
+    issues
+}
+
 /// 构造「补齐 / 修补」提示词。
 ///
 /// 一次 `-p` 调用结束后上下文就断了，所以这里把失败原因、页面清单和硬要求
@@ -1264,27 +1292,75 @@ pub fn build_edit_prompt(instruction: &str) -> String {
     )
 }
 
+/// 从一句话描述里抽出用户明确列出的页面名。
+///
+/// 用户写「首页/地图/我的三个页面」时，页面清单就是这三页；不能再让模型自由发挥
+/// 加一整套「首页/分类/消息/我的」通用底栏。用 architect 的启发式拆法，优先级：
+/// 顿号/斜杠/逗号显式列举 > 「包含/需要」等前缀 > 兜底空（空就交给模型，但提示词仍约束）。
+pub fn brief_page_names(brief: &str) -> Vec<String> {
+    // 「首页/地图/我的三个页面」这种写法里的「三个页面」是量词，不是页面名；
+    // 先剥掉尾部的「N个页面 / N页 / 页面」再交给 architect 的启发式拆法。
+    let trimmed = brief.trim();
+    let target = if let Some(i) = trimmed.rfind("三个页面") {
+        &trimmed[..i]
+    } else if let Some(i) = trimmed.rfind("两个页面") {
+        &trimmed[..i]
+    } else if let Some(i) = trimmed.rfind("四个页面") {
+        &trimmed[..i]
+    } else if let Some(i) = trimmed.rfind("五个页面") {
+        &trimmed[..i]
+    } else {
+        trimmed
+    };
+    let mut names = crate::architect::heuristic_plan(target, "")
+        .pages
+        .into_iter()
+        .map(|p| p.name)
+        .collect::<Vec<_>>();
+    // 只留用户真正写出来的名字：heuristic 会自动补「首页」，这里按原文再过滤一次，
+    // 免得把「一个给运营用的后台」之类描述词也算成页面
+    names.retain(|n| n == "首页" || target.contains(n.as_str()));
+    names.dedup();
+    names
+}
+
 /// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
 pub fn build_brief_prompt(brief: &str) -> String {
+    let pages = brief_page_names(brief);
+    let page_lock = if pages.is_empty() {
+        "按描述里明确提到的页面做；没明确列页面时，最多 5 页，宁少勿多。".to_string()
+    } else {
+        format!(
+            "页面清单已锁定为这 {} 页（顺序不变）：{}。\n\
+             只允许这些页面，**禁止增加任何额外页面或 tab**（尤其是「分类」「消息」这类通用底栏项）。\n\
+             所有导航入口都必须指向上面这几页；不要套用「首页/分类/消息/我的」的通用模板底栏。",
+            pages.len(),
+            pages.join(" / ")
+        )
+    };
     format!(
         r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
 【用户的一句话】
 {}
 
+【页面清单（硬性要求）】
+{}
+
 【产出】
 把成品写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，所有 JS 放进 `<script>`；不引用本地相对路径资源，图片用可靠在线地址或 data URI 或纯 CSS 图形。
-- 根据描述合理推断页面清单（通常 4~8 个核心页面即可），做一个顶部/侧边导航把它们串起来，每个导航项都能点进去。
+- 顶部/侧边导航串起锁定的页面，导航项数量必须与页面清单完全一致；每个导航项都能点进去。
+- **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的入口，数量严格等于页面数。
 - 每个页面要有真实文案与数据（表格行、表单字段、卡片标题等），首页与各核心页首屏做完整，其余用统一的「列表 + 筛选 + 分页」或「表单」骨架，不要空壳。
 - 用响应式布局：桌面宽屏；如果描述明显是移动端产品则用 375~430px 手机画幅居中展示。
 - **严禁占位符**（`/* __ROUTES__ */`、`TODO`、`待补充`、空函数、只有导航没内容的空壳）。
 - 分批写入：先写骨架 + 首页，再用 Edit 逐批追加其余页面，每次改动后文件都保持可运行。
 - 成品控制在 2500 行以内。
-- 写完后用 Read 自检：无占位符、导航都能跳转、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
+- 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
-        brief
+        brief, page_lock
     )
 }
 
@@ -1561,6 +1637,30 @@ mod tests {
         // 非 html 才走兜底第一个
         let assets: Vec<PathBuf> = ["a/shot.png", "z/logo.png"].iter().map(PathBuf::from).collect();
         assert_eq!(pick_main_entry(&assets).unwrap(), "a/shot.png");
+    }
+
+    #[test]
+    fn brief_prompt_locks_explicit_pages_and_forbids_generic_tabs() {
+        let pages = brief_page_names("首页/地图/我的三个页面");
+        assert!(pages.contains(&"首页".to_string()), "{:?}", pages);
+        assert!(pages.contains(&"地图".to_string()), "{:?}", pages);
+        assert!(pages.contains(&"我的".to_string()), "{:?}", pages);
+        let prompt = build_brief_prompt("首页/地图/我的三个页面");
+        assert!(prompt.contains("首页 / 地图 / 我的"), "应把页面清单明确写进提示词");
+        assert!(prompt.contains("禁止增加任何额外页面或 tab"), "应明令禁止额外 tab");
+    }
+
+    #[test]
+    fn verify_brief_pages_flags_generic_tabs_not_in_brief() {
+        let brief = "首页/地图/我的三个页面";
+        let html = "<div class=tabbar><span>首页</span><span>分类</span><span>消息</span><span>我的</span></div>";
+        let issues = verify_brief_pages(html, brief);
+        assert!(issues.iter().any(|i| i.contains("分类")), "{:?}", issues);
+        assert!(issues.iter().any(|i| i.contains("消息")), "{:?}", issues);
+        assert!(!issues.iter().any(|i| i.contains("我的")), "{:?}", issues);
+        // 用户明确要的 tab 不算问题
+        let html2 = "<div class=tabbar><span>首页</span><span>地图</span><span>我的</span></div>";
+        assert!(verify_brief_pages(html2, brief).is_empty());
     }
 
     #[test]
