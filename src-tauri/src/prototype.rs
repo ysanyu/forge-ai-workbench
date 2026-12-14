@@ -247,6 +247,14 @@ pub struct Clue {
     /// 是否已经据此优化过原型
     #[serde(default)]
     pub applied: bool,
+    /// 线索状态：done | running | queued。
+    /// 落盘的线索都是 done；running / queued 由前端在修改队列里临时展示。
+    #[serde(default = "clue_status_done")]
+    pub status: String,
+}
+
+fn clue_status_done() -> String {
+    "done".to_string()
 }
 
 /// 线索清单，落盘在 `.forge/prototype/clues.json`，切项目 / 重启后仍在。
@@ -304,6 +312,7 @@ pub fn seed_clue_from_brief(dir: &Path, brief: &str) -> Result<(), String> {
             text,
             page: String::new(),
             applied: true,
+            status: "done".to_string(),
         },
     );
     list.clues.truncate(50);
@@ -345,6 +354,7 @@ pub fn parse_clues(raw: &str) -> Vec<Clue> {
                 text: text.chars().take(80).collect(),
                 page: v.get("page").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                 applied: true, // 这轮已经按它改过原型
+                status: "done".to_string(),
             })
         })
         .take(20)
@@ -1918,7 +1928,18 @@ mod tests {
         assert_eq!(clues[0].text, "首页卡片三列布局");
         assert_eq!(clues[0].page, "首页");
         assert!(clues[0].applied);
+        assert_eq!(clues[0].status, "done");
         assert!(parse_clues("普通回复没有标记").is_empty());
+    }
+
+    #[test]
+    fn legacy_clue_without_status_reads_as_done() {
+        // 老版本 clues.json 没有 status 字段，读出来要当作已完成
+        let clue: Clue = serde_json::from_str(
+            r#"{"id":"c1","createdAt":"2026-12-01 10:00","source":"","text":"首页三列","applied":true}"#,
+        )
+        .unwrap();
+        assert_eq!(clue.status, "done");
     }
 
     #[test]

@@ -1430,6 +1430,82 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pc-empty { padding: 10px 4px; font-size: 11.5px; line-height: 1.7; color: var(--muted-2); }
+.pc-main { min-width: 0; }
+.pc-foot {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+}
+.pc-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; line-height: 1; padding: 3px 7px;
+  border-radius: 999px; border: 1px solid var(--border);
+  white-space: nowrap; color: var(--muted);
+}
+.pc-badge.done {
+  color: var(--success-text);
+  background: rgba(52, 199, 123, .12);
+  border-color: rgba(52, 199, 123, .28);
+}
+.pc-badge.running {
+  color: var(--accent-text);
+  background: rgba(91, 140, 255, .13);
+  border-color: rgba(91, 140, 255, .32);
+}
+.pc-badge.queued {
+  color: var(--yellow);
+  background: rgba(240, 180, 41, .12);
+  border-color: rgba(240, 180, 41, .3);
+}
+.pc-spin { width: 9px; height: 9px; border-width: 1.5px; }
+.pc-item-running .pc-idx .spinner { width: 12px; height: 12px; border-width: 2px; }
+.pc-item-running {
+  border-color: rgba(91, 140, 255, .45);
+  box-shadow: 0 0 0 1px rgba(91, 140, 255, .12) inset;
+}
+.pc-item-queued { opacity: .9; }
+.pc-item-done { opacity: .82; }
+.pc-queue-group > .pc-group-head .pc-group-name { color: var(--accent-text); }
+.pc-think-btn {
+  margin-left: auto; padding: 2px 5px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--accent-text);
+  font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.pc-think-btn:hover { background: var(--hover); color: var(--accent-hover); }
+.pc-foot .pc-src { margin-top: 0; flex: 1; }
+
+/* 线索「思考过程」弹窗 */
+.proto-think-modal {
+  width: min(760px, 92vw); max-width: 760px;
+  max-height: min(78vh, 760px);
+}
+.proto-think-body {
+  display: flex; flex-direction: column; gap: 12px;
+}
+.pt-status {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--muted); min-height: 20px;
+}
+.pt-status .pt-stop { margin-left: auto; }
+.pt-ended.ok { color: var(--success-text); }
+.pt-ended.fail { color: var(--danger-text); }
+.pt-section { display: flex; flex-direction: column; gap: 5px; }
+.pt-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em;
+  color: var(--muted-2); text-transform: uppercase;
+}
+.pt-think, .pt-text {
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 12px; line-height: 1.65; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 9px 10px;
+  max-height: 220px; overflow: auto;
+}
+.pt-think {
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 11.5px; color: var(--muted);
+}
+.pt-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.pt-empty { font-size: 11px; color: var(--muted-2); }
+.pt-notices { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
 
 /* ============ UI 设计稿：类型选择 / 分析 / 复刻 ============ */
 .ui-import-view {

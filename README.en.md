@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v1.1.14** ([旧版 v1.1.13](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.13)):
+Direct download for the current release **v1.1.15** ([旧版 v1.1.14](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.14)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_1.1.14_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_aarch64.dmg) |
-| macOS (Intel) | [Forge_1.1.14_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64.dmg) |
-| Windows (installer wizard) | [Forge_1.1.14_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64-setup.exe) |
-| Windows (MSI) | [Forge_1.1.14_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_1.1.15_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_aarch64.dmg) |
+| macOS (Intel) | [Forge_1.1.15_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64.dmg) |
+| Windows (installer wizard) | [Forge_1.1.15_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64-setup.exe) |
+| Windows (MSI) | [Forge_1.1.15_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -190,7 +190,10 @@ the in-app updater reads.
   markers, visible text length, closing `</html>`) and repaired automatically; a blank page
   is reported as an error instead of being shown as success. Can also be turned into real
   source code following the project's UI conventions. Import / repair can be stopped at any
-  time from the progress panel.
+  time from the progress panel. One-sentence project briefs produce a page/block plan and a
+  Claude-written first-pass skeleton instead of a fixed template; prototype clues show
+  **Done / Running / Queued**, edits submitted during a run are queued and executed in order,
+  and the running clue has a live thinking popup.
 - **UI design hand-off** — Lanhu / CoDesign / Figma over MCP: analyze a design, then
   replicate it into project source. Analysis produces a **page gallery** with one preview image
   and a per-page status (todo / done / modified); selecting a page opens a large preview and a

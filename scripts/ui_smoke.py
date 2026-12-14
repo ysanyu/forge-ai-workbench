@@ -159,10 +159,11 @@ STUB = r"""
           text: "首页卡片改为 **三列**，主色用 `#f97316`，==不要加搜索框==",
           page: "首页", applied: true,
         }];
+        const delay = window.__protoEditDelay || 280;
         return new Promise((resolve) => setTimeout(() => resolve({
           exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
           previewPath: "prototype/index.html", pageCount: 5,
-        }), 280));
+        }), delay));
       }
 
       // ---- 对话：模拟流式思考 / 正文，验证码字机与自动收起 ----
@@ -582,7 +583,9 @@ def main():
         )
         # 线索目录：修改完成后在原型左侧像目录一样列出，Markdown 渲染并高亮关键约束
         page.wait_for_selector("#protoClues .pc-item", timeout=5000)
-        clue_text = page.eval_on_selector("#protoClues .pc-text", "el => el.textContent")
+        clue_text = page.eval_on_selector_all(
+            "#protoClues .pc-text", "els => els.map((el) => el.textContent).join('\\n')"
+        )
         assert "三列" in clue_text, clue_text
         marks = page.eval_on_selector_all("#protoClues mark.md-hl", "els => els.length")
         assert marks >= 1, "线索里的 ==高亮== 应渲染成 mark"
@@ -619,6 +622,53 @@ def main():
         shot(page, "23b-原型页-线索目录收起")
         page.click("#protoCluesToggle")
         page.wait_for_timeout(260)
+
+        # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」；
+        # 实现中的线索右侧可打开思考过程弹窗
+        page.evaluate("window.__protoEditDelay = 1200")
+        page.fill("#protoEditInput", "第一条：加搜索框")
+        page.click("#protoEditDo")
+        page.wait_for_selector(".pc-item-running", timeout=3000)
+        page.fill("#protoEditInput", "第二条：主色换成橙色")
+        page.click("#protoEditDo")
+        page.wait_for_selector(".pc-item-queued", timeout=3000)
+        queue_state = page.evaluate("""() => {
+          const running = document.querySelector('.pc-item-running');
+          const queued = document.querySelector('.pc-item-queued');
+          return {
+            runningText: running?.textContent || "",
+            queuedText: queued?.textContent || "",
+            spinning: !!running?.querySelector('.spinner'),
+            thinkBtn: !!running?.querySelector('.pc-think-btn'),
+          };
+        }""")
+        assert "实现中" in queue_state["runningText"], queue_state
+        assert "队列中" in queue_state["queuedText"], queue_state
+        assert queue_state["spinning"], "实现中的线索应显示转圈"
+        assert queue_state["thinkBtn"], "实现中的线索右侧应有思考过程入口"
+        shot(page, "24-原型页-线索状态与队列")
+        page.click(".pc-item-running .pc-think-btn")
+        page.wait_for_selector("#protoThinkOverlay", timeout=2000)
+        popup = page.evaluate("""() => {
+          const el = document.getElementById('protoThinkOverlay');
+          return {
+            hasThinking: !!el.querySelector('#ptThinking'),
+            thinking: el.querySelector('#ptThinking')?.textContent || "",
+            hasStop: !!el.querySelector('[data-stop-task="prototype"]'),
+          };
+        }""")
+        assert popup["hasThinking"], popup
+        assert popup["hasStop"], "思考弹窗里应保留停止入口"
+        shot(page, "25-原型页-线索思考弹窗")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+        page.wait_for_function(
+            "() => !document.querySelector('.pc-item-running') && !document.querySelector('.pc-item-queued')",
+            timeout=8000,
+        )
+        done_badges = page.eval_on_selector_all("#protoClues .pc-badge.done", "els => els.length")
+        assert done_badges >= 1, "完成后的线索应显示「已完成」"
+        page.evaluate("window.__protoEditDelay = 280")
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
         page.click('.tab[data-tab="chat"]')

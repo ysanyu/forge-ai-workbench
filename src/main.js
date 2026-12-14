@@ -133,6 +133,16 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   stopTask(b.dataset.stopTask);
 });
+// 线索目录里的「思考过程」按钮：线索列表会局部重绘，同样用事件委托
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-proto-think]");
+  if (!b) return;
+  e.preventDefault();
+  openProtoThinkingPopup(b.dataset.protoThink);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.getElementById("protoThinkOverlay")) closeProtoThinkingPopup();
+});
 function avatarColor(name = "") {
   const colors = ["#3a7bd5", "#5b8cff", "#7b5bff", "#2e9e7b", "#c9782a", "#b84b8a"];
   let h = 0;
@@ -195,6 +205,8 @@ function themeBtnIcon() {
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
   if (!["chat", "proto", "ui", "bugs", "logs"].includes(name)) return;
+  // 离开原型页时收起线索思考弹窗，避免它悬在别的页面上
+  if (name !== "proto") closeProtoThinkingPopup();
   S.tab = name;
   // 点页签视作「离开当前面板」，下次回来直接看列表/预览而不是停留在子页面
   T.settings = false;
@@ -1092,6 +1104,7 @@ function bindProjectRow(row, list) {
 
 async function selectProject(path) {
   if (S.active?.path === path) return;
+  closeProtoThinkingPopup();
   await invoke("select_project", { project: path });
   S.active = S.projects.find((p) => p.path === path);
   S.pastedImages = [];
@@ -1352,6 +1365,9 @@ function newProtoState() {
     viewVersion: "", // 非空 = 正在预览某个历史版本
     clues: [], // 每次修改原型后由 Claude 提炼的线索
     cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
+    editQueue: [], // 修改队列：{id,text,status:"running"|"queued",createdAt}
+    editSeq: 0,
+    editPumping: false, // 正在串行处理队列（同一时间只跑一条修改）
   };
 }
 const protoByPath = new Map();
@@ -1720,19 +1736,74 @@ function renderClueMarkdown(md = "") {
   return out.join("");
 }
 
-/** 左侧线索目录：按页面分组，像文件树一样列出；文本按 Markdown 渲染并高亮关键约束。 */
+/** 线索总数：已完成线索 + 正在实现 / 排队的修改。 */
+function protoClueCount(p = P) {
+  return (p.clues || []).length + (p.editQueue || []).length;
+}
+
+/** 线索状态徽标：已完成 / 实现中 / 队列中（多条时带序号）。 */
+function clueStatusBadge(status, queueNo = 0) {
+  if (status === "running") {
+    return `<span class="pc-badge running"><span class="spinner pc-spin"></span>实现中</span>`;
+  }
+  if (status === "queued") {
+    return `<span class="pc-badge queued">队列中${queueNo > 1 ? ` ${queueNo}` : ""}</span>`;
+  }
+  return `<span class="pc-badge done">已完成</span>`;
+}
+
+/** 左侧线索目录：按页面分组，像文件树一样列出；文本按 Markdown 渲染并高亮关键约束。
+ *  正在跑的修改排在最上面，带实现中 / 队列中状态；已完成的线索带「已完成」徽标。 */
 function protoCluesHtml(p) {
   const clues = p.clues || [];
-  if (!clues.length) {
+  const queue = p.editQueue || [];
+  if (!clues.length && !queue.length) {
     return `<div class="pc-empty">还没有线索。每次让 Claude 修改原型后，这里会自动列出从你的要求里提炼出的关键点，供后续修改延续。</div>`;
   }
+
+  // 修改队列：实现中的排最前，其次排队，已完成沉底；多条排队时带「队列中 1/2/3」
+  const queueRank = (e) => (e.status === "running" ? 0 : e.status === "queued" ? 1 : 2);
+  const queueView = [...queue].sort((a, b) => queueRank(a) - queueRank(b) || a.createdAt - b.createdAt);
+  const queueHtml = queue.length
+    ? (() => {
+        let queuedNo = 0;
+        return `
+        <details class="pc-group pc-queue-group" open>
+          <summary class="pc-group-head">
+            <span class="pc-folder">▾</span>
+            <span class="pc-group-name">本次修改</span>
+            <span class="pc-count">${queue.length}</span>
+          </summary>
+          <ul class="pc-list">
+            ${queueView
+              .map((e) => {
+                const running = e.status === "running";
+                const queued = e.status === "queued";
+                if (queued) queuedNo += 1;
+                return `<li class="pc-item ${running ? "pc-item-running" : queued ? "pc-item-queued" : "pc-item-done"}">
+                  <span class="pc-idx">${running ? '<span class="spinner pc-spin"></span>' : queued ? "⏳" : "✓"}</span>
+                  <div class="pc-main">
+                    <div class="pc-text md">${renderClueMarkdown(e.text)}</div>
+                    <div class="pc-foot">
+                      ${clueStatusBadge(e.status, queuedNo)}
+                      ${running ? `<button class="pc-think-btn" type="button" data-proto-think="${esc(e.id)}">🧠 思考过程</button>` : ""}
+                    </div>
+                  </div>
+                </li>`;
+              })
+              .join("")}
+          </ul>
+        </details>`;
+      })()
+    : "";
+
   const groups = new Map();
   clues.forEach((c, i) => {
     const page = (c.page || "").trim() || "全局";
     if (!groups.has(page)) groups.set(page, []);
     groups.get(page).push({ c, i });
   });
-  return `<div class="pc-tree">${[...groups]
+  const doneHtml = [...groups]
     .map(
       ([page, items]) => `
       <details class="pc-group" open>
@@ -1746,15 +1817,32 @@ function protoCluesHtml(p) {
             .map(
               ({ c, i }) => `<li class="pc-item">
                 <span class="pc-idx">${String(i + 1).padStart(2, "0")}</span>
-                <div class="pc-text md">${renderClueMarkdown(c.text)}</div>
-                ${c.source ? `<div class="pc-src" title="${esc(c.source)}">↳ ${esc(c.source)}</div>` : ""}
+                <div class="pc-main">
+                  <div class="pc-text md">${renderClueMarkdown(c.text)}</div>
+                  <div class="pc-foot">
+                    ${clueStatusBadge(c.status || "done")}
+                    ${c.source ? `<span class="pc-src" title="${esc(c.source)}">↳ ${esc(c.source)}</span>` : ""}
+                  </div>
+                </div>
               </li>`
             )
             .join("")}
         </ul>
       </details>`
     )
-    .join("")}</div>`;
+    .join("");
+  return `<div class="pc-tree">${queueHtml}${doneHtml}</div>`;
+}
+
+/** 只重绘左侧线索目录，不打断输入框和预览 iframe。 */
+function updateProtoCluesDom(p = P) {
+  if (p !== P || S.tab !== "proto") return;
+  const box = document.getElementById("protoClues");
+  if (box) box.innerHTML = protoCluesHtml(p);
+  // 只改顶部的总数与收起后的竖排计数，不要碰各分组自己的 pc-count
+  document
+    .querySelectorAll("#protoSidebar .ps-head .pc-count, #protoCluesRail .pc-count")
+    .forEach((el) => { el.textContent = String(protoClueCount(p)); });
 }
 
 /**
@@ -1831,6 +1919,8 @@ function protoProgressChannel(p, path) {
 }
 
 function updateProtoProgress(p = P) {
+  // 线索上的「思考过程」弹窗如果开着，跟着流式事件实时更新
+  updateProtoThinkingPopup(p);
   // 只刷新当前正在展示的项目，切到别的项目后不覆盖别处 DOM
   if (p !== P || S.tab !== "proto") return;
   const think = document.getElementById("protoProgThink");
@@ -1843,6 +1933,105 @@ function updateProtoProgress(p = P) {
   if (nt) nt.innerHTML = (p.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
   // 像对话一样，新内容来了始终显示最下面
   stickProgressToBottom(document.getElementById("protoProgressOverlay"));
+}
+
+// ---------- 线索「思考过程」弹窗 ----------
+let protoThinkPath = "";
+
+function closeProtoThinkingPopup() {
+  document.getElementById("protoThinkOverlay")?.remove();
+  protoThinkPath = "";
+}
+
+/** 打开某条正在实现的线索的思考过程；流式内容由 updateProtoThinkingPopup 更新。 */
+function openProtoThinkingPopup(editId) {
+  const path = S.active?.path || "";
+  const p = protoState(path);
+  const entry = (p.editQueue || []).find((e) => e.id === editId);
+  if (!entry) return;
+  closeProtoThinkingPopup();
+  protoThinkPath = path;
+  const title = entry.text.length > 24 ? `${entry.text.slice(0, 24)}…` : entry.text;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.id = "protoThinkOverlay";
+  overlay.dataset.editId = editId;
+  overlay.dataset.path = path;
+  overlay.innerHTML = `
+    <div class="modal proto-think-modal">
+      <div class="modal-head">
+        <h2>思考过程 · ${esc(title)}</h2>
+        <button class="icon-btn" id="ptClose">✕</button>
+      </div>
+      <div class="modal-body proto-think-body">
+        <div class="pt-status" id="ptStatus"></div>
+        <div class="pt-section">
+          <div class="pt-label">思考过程</div>
+          <div class="pt-think" id="ptThinking"></div>
+        </div>
+        <div class="pt-section">
+          <div class="pt-label">工具调用</div>
+          <div class="pt-tools" id="ptTools"></div>
+        </div>
+        <div class="pt-section">
+          <div class="pt-label">输出</div>
+          <div class="pt-text" id="ptText"></div>
+        </div>
+        <div class="pt-notices" id="ptNotices"></div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) closeProtoThinkingPopup();
+  });
+  overlay.querySelector("#ptClose").onclick = closeProtoThinkingPopup;
+  updateProtoThinkingPopup(p);
+}
+
+/** 实时刷新思考弹窗；这条线索结束后冻结内容，不再被下一条的流式内容覆盖。 */
+function updateProtoThinkingPopup(p = P) {
+  const overlay = document.getElementById("protoThinkOverlay");
+  if (!overlay) return;
+  if (overlay.dataset.path !== (S.active?.path || "")) return;
+  // p 必须是弹窗对应项目的状态对象，避免切项目后拿错内容
+  if (p !== protoState(overlay.dataset.path)) return;
+  const entry = (p.editQueue || []).find((e) => e.id === overlay.dataset.editId);
+  const status = overlay.querySelector("#ptStatus");
+  if (!entry || entry.status !== "running") {
+    // 已经收尾的弹窗保持「已完成 / 失败」和最后一次内容，不被下一条的流式内容覆盖
+    if (status && !status.querySelector(".pt-ended") && entry) {
+      status.innerHTML = clueStatusBadge(entry.status);
+    } else if (status && !status.querySelector(".pt-ended")) {
+      status.innerHTML = `<span class="pt-ended">这条线索已结束</span>`;
+    }
+    return;
+  }
+  const running = entry.status === "running";
+  if (status) {
+    status.innerHTML = running
+      ? `<span class="spinner"></span><span>正在按这条线索修改原型…</span><button class="btn-sm pt-stop" type="button" data-stop-task="prototype">■ 停止</button>`
+      : clueStatusBadge(entry.status);
+  }
+  const think = overlay.querySelector("#ptThinking");
+  if (think) {
+    think.textContent = p.thinking || "（暂无思考内容）";
+    think.scrollTop = think.scrollHeight;
+  }
+  const tools = overlay.querySelector("#ptTools");
+  if (tools) {
+    tools.innerHTML = (p.tools || [])
+      .map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`)
+      .join("") || `<span class="pt-empty">暂无</span>`;
+  }
+  const txt = overlay.querySelector("#ptText");
+  if (txt) {
+    txt.textContent = p.progress || "（暂无输出）";
+    txt.scrollTop = txt.scrollHeight;
+  }
+  const notices = overlay.querySelector("#ptNotices");
+  if (notices) {
+    notices.innerHTML = (p.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
+  }
 }
 
 async function doImportPrototype(container) {
@@ -1947,14 +2136,14 @@ function renderProtoPreview(container) {
         <aside class="proto-sidebar ${P.cluesOpen === false ? "is-collapsed" : ""}" id="protoSidebar">
           <div class="ps-head">
             <span class="ps-title">原型线索</span>
-            <span class="pc-count">${(P.clues || []).length}</span>
+            <span class="pc-count">${protoClueCount(P)}</span>
             <button class="ps-toggle" id="protoCluesToggle" type="button"
               title="${P.cluesOpen === false ? "展开线索目录" : "收起线索目录（往左）"}">${P.cluesOpen === false ? "›" : "‹"}</button>
           </div>
           <div class="ps-body" id="protoClues">${protoCluesHtml(P)}</div>
           <div class="ps-rail" id="protoCluesRail" title="展开线索目录">
             <span class="ps-rail-text">原型线索</span>
-            <span class="pc-count">${(P.clues || []).length}</span>
+            <span class="pc-count">${protoClueCount(P)}</span>
           </div>
         </aside>
         <div class="proto-canvas">
@@ -1966,10 +2155,10 @@ function renderProtoPreview(container) {
       <div class="proto-edit-bar">
         <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
         <div class="peb-row">
-          <input class="peb-input" id="protoEditInput" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…"
+          <input class="peb-input" id="protoEditInput" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（修改进行中时提交会加入队列）"
             value="${esc(P.editText || "")}" />
-          <button class="btn btn-primary btn-sm" id="protoEditDo" ${P.editing ? "disabled" : ""}>
-            ${P.editing ? '<span class="spinner"></span> 修改中…' : "修改原型"}
+          <button class="btn btn-primary btn-sm" id="protoEditDo">
+            ${P.editing ? "＋ 加入队列" : "修改原型"}
           </button>
         </div>
       </div>
@@ -2086,30 +2275,97 @@ function renderProtoPreview(container) {
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
 }
 
-/** 可视化修改原型：Claude 只改 prototype/index.html，完成后自动刷新 iframe。 */
-async function doProtoEdit(container) {
-  const path = S.active.path;
-  const projectLabel = projectName(path);
-  const p = P;
-  const instruction = (p.editText || "").trim();
+/** 提交一条修改；如果上一条还在实现中，就排进队列，由 pumpProtoEditQueue 串行执行。 */
+function doProtoEdit(container) {
+  const path = S.active?.path;
+  if (!path) return;
+  const p = protoState(path);
+  const input = document.getElementById("protoEditInput");
+  const instruction = ((input?.value ?? p.editText) || "").trim();
   if (!instruction) {
     toast("请先输入想改什么", "error");
     return;
   }
+  p.editSeq += 1;
+  p.editQueue.push({
+    id: `edit-${p.editSeq}`,
+    text: instruction,
+    status: "queued",
+    createdAt: Date.now(),
+  });
+  p.editText = "";
+  if (input) input.value = "";
+  updateProtoCluesDom(p);
+  updateProtoEditButton(p);
+  pumpProtoEditQueue(path);
+}
+
+/** 输入框右侧按钮：空闲时「修改原型」，有任务在跑时「加入队列」。 */
+function updateProtoEditButton(p = P) {
+  const btn = document.getElementById("protoEditDo");
+  if (!btn) return;
+  btn.innerHTML = p.editing ? "＋ 加入队列" : "修改原型";
+  btn.disabled = false;
+}
+
+/** 修改进行中时，把预览区左侧的实时进度浮窗补上（切回项目时也会调用）。 */
+function ensureProtoEditOverlay(p = P) {
+  if (p !== P || S.tab !== "proto" || !p.editing) return;
+  const canvas = document.querySelector(".proto-canvas");
+  if (!canvas || document.getElementById("protoProgressOverlay")) return;
+  canvas.insertAdjacentHTML("beforeend", protoOverlayProgressHtml("Claude 正在修改原型…"));
+}
+
+function removeProtoEditOverlay() {
+  document.getElementById("protoProgressOverlay")?.remove();
+}
+
+/** 某条修改结束后更新思考弹窗状态；内容保持最后收到的快照。 */
+function finishProtoThinkingPopup(editId, ok) {
+  const overlay = document.getElementById("protoThinkOverlay");
+  if (!overlay || overlay.dataset.editId !== editId) return;
+  const status = overlay.querySelector("#ptStatus");
+  if (status) {
+    status.innerHTML = ok
+      ? `<span class="pt-ended ok">✓ 这条线索已完成</span>`
+      : `<span class="pt-ended fail">✕ 这条线索修改失败</span>`;
+  }
+}
+
+/** 串行处理修改队列：同一时间只跑一条，跑完自动接上下一条。 */
+async function pumpProtoEditQueue(path) {
+  const p = protoState(path);
+  if (!p || p.editPumping) return;
+  const next = (p.editQueue || []).find((e) => e.status === "queued");
+  if (!next) {
+    p.editing = false;
+    syncTabBusy();
+    updateProtoCluesDom(p);
+    updateProtoEditButton(p);
+    removeProtoEditOverlay();
+    return;
+  }
+
+  p.editPumping = true;
+  next.status = "running";
   p.editing = true;
   p.progress = "";
   p.thinking = "";
   p.tools = [];
   p.notices = [];
   p.collapsed = false;
-  if (p === P) renderProtoPreview(container);
   syncTabBusy();
+  updateProtoCluesDom(p);
+  updateProtoEditButton(p);
+  ensureProtoEditOverlay(p);
+
+  const projectLabel = projectName(path);
+  let ok = false;
   const channel = protoProgressChannel(p, path);
   try {
-    const st = await invoke("prototype_edit", { project: path, instruction, channel });
+    const st = await invoke("prototype_edit", { project: path, instruction: next.text, channel });
+    ok = true;
     p.state = st;
-    p.editing = false;
-    p.editText = "";
     p.viewVersion = "";
     try {
       p.versions = (await invoke("prototype_versions", { project: path })) || [];
@@ -2121,19 +2377,43 @@ async function doProtoEdit(container) {
     } catch (e) {
       // 线索读取失败不影响原型本身
     }
-    syncTabBusy();
+    // 只刷新 iframe 与顶栏时间，保留用户正在输入的队列草稿
     if (S.active?.path === path && S.tab === "proto") {
-      renderProtoPreview(container);
+      const html = await invoke("read_prototype_html", { project: path });
+      if (S.active?.path === path && S.tab === "proto") {
+        const frame = document.getElementById("protoFrame");
+        if (frame) setProtoFrameHtml(frame, html);
+        const time = document.querySelector(".pb-time");
+        if (time) time.textContent = p.state?.updatedAt || "";
+      }
       toast("原型已更新，预览已同步", "success");
     } else {
       toast(`${projectLabel}：原型已更新`, "success");
     }
     notifyDone("原型修改完成", `${projectLabel}：Claude 已更新原型预览`);
   } catch (e) {
-    p.editing = false;
-    updateProtoProgress(p);
+    // 失败后不再连续跑后面的队列，避免一串报错；剩余排队项一并取消
+    const dropped = (p.editQueue || []).filter((x) => x.status === "queued").length;
+    p.editQueue = p.editQueue.filter((x) => x.id === next.id);
+    if (dropped) toast(`修改失败，已取消队列中剩余 ${dropped} 条`, "error");
+    else toast(`${projectLabel} 修改失败: ${e}`, "error");
+  } finally {
+    if (ok) {
+      // 成功的修改保留在「本次修改」里，状态从实现中变成已完成；
+      // 只留最近 30 条，避免长期运行后列表无限增长
+      next.status = "done";
+      p.editQueue = p.editQueue.slice(-30);
+    } else {
+      p.editQueue = (p.editQueue || []).filter((x) => x.id !== next.id);
+    }
+    p.editPumping = false;
+    finishProtoThinkingPopup(next.id, ok);
+    p.editing = (p.editQueue || []).some((x) => x.status === "running" || x.status === "queued");
+    updateProtoCluesDom(p);
+    updateProtoEditButton(p);
     syncTabBusy();
-    toast(`${projectLabel} 修改失败: ${e}`, "error");
+    if (!p.editing) removeProtoEditOverlay();
+    if (p.editing) void pumpProtoEditQueue(path);
   }
 }
 

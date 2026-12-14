@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v1.1.14** 的直接下载（[旧版 v1.1.13](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.13)）：
+当前版本 **v1.1.15** 的直接下载（[旧版 v1.1.14](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v1.1.14)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_1.1.14_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_aarch64.dmg) |
-| macOS（Intel） | [Forge_1.1.14_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64.dmg) |
-| Windows（安装向导） | [Forge_1.1.14_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64-setup.exe) |
-| Windows（MSI） | [Forge_1.1.14_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.14/Forge_1.1.14_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_1.1.15_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_aarch64.dmg) |
+| macOS（Intel） | [Forge_1.1.15_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64.dmg) |
+| Windows（安装向导） | [Forge_1.1.15_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64-setup.exe) |
+| Windows（MSI） | [Forge_1.1.15_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v1.1.15/Forge_1.1.15_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -189,7 +189,7 @@ xattr -cr /Applications/Forge.app
    - 后端：Node(Express) / Python(FastAPI) / **Java(Spring Boot)** / **PHP(原生，无需框架)** / 无。**只要后端不是「无」，数据库默认就是 MySQL**，连接串与驱动会一起写进后端配置；选「无」则不生成数据库。
    - **选 UI 组件库会锁框架**：Element Plus / Vant / NutUI 只出 Vue，Ant Design / Ant Design Mobile 只出 React；点完 UI 那排按钮，框架自动切过去并锁住，下面有一行提示说明原因。Tailwind 与「无」不干预框架。
    - 移动端类型的 UI 只会给移动端组件库——桌面组件库（antd / element-plus）在服务端也会被换成该类型的默认 UI，不会生成一个「手机上跑桌面组件」的工程。
-   - **原型页面不用手填**：填一句「原型骨架」（如「电商后台，需要商品管理、订单处理和数据看板」），点生成时 Forge 先让 Claude 把这句话拆成**页面 + 每页的主要区块**，再按这个架构生成线框原型——每个页面画的就是规划出的区块（筛选栏 / 表格 / 分页……），不再是千篇一律的指标卡。明确写「单页 / 无 tab」时只出单页、不画底部导航；这句话也会归档成第一条原型线索，后续修改原型时继续带上。规划结果存档在 `.forge/arch.json`，README 里也会写清「这些页面是按什么结构生成的」。Claude 不可用或超时会自动降级：按描述关键词拆页面，生成永远不失败。
+   - **原型页面不用手填**：填一句「原型骨架」（如「电商后台，需要商品管理、订单处理和数据看板」），点生成时 Forge 先让 Claude 把这句话拆成**页面 + 每页的主要区块**；项目生成后，再让 Claude 按同一句话在后台快速写一版**结构随产品而变**的首版原型（可编辑线框只作失败兜底），不再所有项目都长成同一套模板。明确写「单页 / 无 tab」时只出单页、不画底部导航；明确列了「三个tab：首页、订单、我的」时只允许这些页面。这句话也会归档成第一条原型线索，后续修改原型时继续带上。**线索带状态**（已完成 / 实现中 / 队列中）：修改进行中仍可继续提交，后续要求按顺序排队、串行执行；实现中的线索右侧可打开**思考过程弹窗**，实时看思考、工具调用与输出。规划结果存档在 `.forge/arch.json`，README 里也会写清「这些页面是按什么结构生成的」。Claude 不可用或超时会自动降级：按描述关键词拆页面，生成永远不失败。
    - **内置项目记忆体系**：每个新建项目都自带 `project-memory-system` 技能（落盘到项目的 `.claude/skills/`，Claude CLI 自动可用）——对话会按它把「当前状态/规则」记进 CLAUDE.md、需求问题记进「问题记录.md」、踩坑沉淀进「坑点记录.md」，跨会话不丢上下文。
    - **内置 grilling + find-skills 技能**：同样落盘到 `.claude/skills/`，所有对话与一次性任务（原型 / UI / 缺陷修复）默认开启，并预授权 `Skill` 与 `npx skills`。遇到原型创建/修改、UI 复刻、写代码/选型时，Claude 先用 `find-skills` 搜索合适做法，再**替你挑出最合适的一个直接采用**；需求还有关键决策没定时，按 `grilling` 分轮追问并给出推荐答案。
 2. **导入已有项目**：左栏底部「导入已有项目」，选一个目录——Forge **浅层全扫（深度 2，跳过 node_modules / docs / dist 等）**识别架构（PC / 移动端 / 小程序 / uni-app、前端框架、UI 库、后端语言、数据库），代码藏在任意命名子目录（如 `biz-demo/`）也能找到；把**识别依据**列出来给你核对。弹窗里还有「**Claude 深度识别**」按钮：让模型真的去翻目录核实/推翻启发式结论（改判会写进识别依据，导入时随结论落盘）。同时会列出发现的**项目规范**（CLAUDE.md / AGENTS.md / 坑点记录等 + `.claude/skills` 技能数），确认后写入 `.forge/project.json` 并登记进来，原代码一行不动。
