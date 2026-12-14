@@ -623,8 +623,7 @@ def main():
         page.click("#protoCluesToggle")
         page.wait_for_timeout(260)
 
-        # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」；
-        # 实现中的线索右侧可打开思考过程弹窗
+        # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」
         page.evaluate("window.__protoEditDelay = 1200")
         page.fill("#protoEditInput", "第一条：加搜索框")
         page.click("#protoEditDo")
@@ -639,29 +638,12 @@ def main():
             runningText: running?.textContent || "",
             queuedText: queued?.textContent || "",
             spinning: !!running?.querySelector('.spinner'),
-            thinkBtn: !!running?.querySelector('.pc-think-btn'),
           };
         }""")
         assert "实现中" in queue_state["runningText"], queue_state
         assert "队列中" in queue_state["queuedText"], queue_state
         assert queue_state["spinning"], "实现中的线索应显示转圈"
-        assert queue_state["thinkBtn"], "实现中的线索右侧应有思考过程入口"
         shot(page, "24-原型页-线索状态与队列")
-        page.click(".pc-item-running .pc-think-btn")
-        page.wait_for_selector("#protoThinkOverlay", timeout=2000)
-        popup = page.evaluate("""() => {
-          const el = document.getElementById('protoThinkOverlay');
-          return {
-            hasThinking: !!el.querySelector('#ptThinking'),
-            thinking: el.querySelector('#ptThinking')?.textContent || "",
-            hasStop: !!el.querySelector('[data-stop-task="prototype"]'),
-          };
-        }""")
-        assert popup["hasThinking"], popup
-        assert popup["hasStop"], "思考弹窗里应保留停止入口"
-        shot(page, "25-原型页-线索思考弹窗")
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
         page.wait_for_function(
             "() => !document.querySelector('.pc-item-running') && !document.querySelector('.pc-item-queued')",
             timeout=8000,

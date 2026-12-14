@@ -90,6 +90,7 @@ pub fn run() {
             commands::import_prototype,
             commands::prototype_replicate,
             commands::prototype_edit,
+            commands::prototype_page_task,
             commands::prototype_create_brief,
             commands::rename_project,
             commands::pin_project,

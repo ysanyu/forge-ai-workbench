@@ -1411,9 +1411,10 @@ pub fn export_html(canvas: &Canvas) -> String {
         } else {
             "frame".to_string()
         };
+        // data-page 让「逐页重做」的模型能按页面名精确定位容器，不用猜第几个 frame
         out.push_str(&format!(
-            "<div class=\"{}\" id=\"frame-{}\" style=\"width:{}px;height:{}px;background:{}\">\n",
-            cls, i, p.width, p.height, p.background
+            "<div class=\"{}\" id=\"frame-{}\" data-page=\"{}\" style=\"width:{}px;height:{}px;background:{}\">\n",
+            cls, i, esc(&p.name), p.width, p.height, p.background
         ));
         render_nodes(&mut out, &p.nodes, "", None, 0);
         out.push_str("</div>\n");
@@ -1576,8 +1577,10 @@ mod tests {
 
         let html = export_html(&c);
         assert!(html.starts_with("<!doctype html>"));
-        // 页面名进导航
+        // 页面名进导航，同时给逐页任务留定位锚点
         assert!(html.contains("首页") && html.contains("订单"));
+        assert!(html.contains("data-page=\"首页\""));
+        assert!(html.contains("data-page=\"订单\""));
         // 文本必须被转义，不能注入脚本
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!html.contains("<script>alert(1)</script>"));

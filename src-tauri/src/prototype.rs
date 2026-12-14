@@ -1698,6 +1698,50 @@ pub fn build_skeleton_prompt(brief: &str) -> String {
     )
 }
 
+/// 构造「首版骨架 · 单个页面任务」的提示词。
+///
+/// 新建项目的画布模板已经包含全部页面、导航和切页逻辑；这里让 Claude 一次只重做
+/// 其中一页，完成后前端立刻刷新预览，再继续下一页。第一页负责确立整套视觉语言，
+/// 后续页面必须沿用，避免逐页生成出现几套风格。
+pub fn build_page_task_prompt(
+    brief: &str,
+    page: &str,
+    blocks: &[String],
+    index: usize,
+    total: usize,
+) -> String {
+    let block_line = if blocks.is_empty() {
+        "按用户描述推导这一页从上到下的主要区块。".to_string()
+    } else {
+        format!("这一页从上到下的区块：{}。", blocks.join(" → "))
+    };
+    let stage = if index == 0 {
+        "这是第一项任务：把这一页做成完整界面，同时**确立整套原型的视觉语言**（配色、字体层级、圆角、间距、卡片与按钮样式）。后续页面会沿用这套风格。"
+    } else {
+        "这是后续任务：**沿用原型里已经建立的视觉语言与组件风格**，不要另起一套设计。"
+    };
+    format!(
+        r##"用户用一句话描述了一个产品：{brief}
+
+你现在的工作目录就是 `prototype/`。当前 `index.html` 已经有全部页面、顶部/底部导航和切页逻辑，
+但页面内容还是初始线框。现在按任务逐页完善，本轮只处理第 {cur}/{total} 项：**{page}**。
+
+【本轮任务】
+- {stage}
+- {block_line}
+- 页面要有真实文案和少量可信数据，区块层级清楚，主要按钮/输入可点击。
+- **只改这一页**：找到 `data-page="{page}"` 的 `.frame` 容器，只替换它内部的结构与样式；
+  不要整体重写文件，不要改动其它页面的内容，不要改坏导航与切页脚本。
+- 移动端产品保持 375~430px 手机画幅；桌面产品保持宽屏布局。
+- 单文件自包含，CSS/JS 内联，不引用本地相对路径资源。
+- **严禁占位符**（TODO、待补充、空壳、只有标题没有内容）。
+- 写完后用 Read 自检一次：本页区块齐全、导航仍能切页、标签闭合。
+
+完成后用一两句话说明这一页做了什么。"##,
+        cur = index + 1
+    )
+}
+
 /// 归档复刻结果并记录复刻时间。
 pub fn finish_replica(dir: &Path) -> Result<PrototypeState, String> {
     let target = replica_path(dir);
@@ -2317,6 +2361,23 @@ return _();})());"#;
             prompt.contains("不要做任何底部 tab 栏"),
             "单页时不能引导模型画底部导航"
         );
+    }
+
+    #[test]
+    fn page_task_prompt_scopes_to_one_page_and_data_page_anchor() {
+        let prompt = build_page_task_prompt(
+            "一个约架平台，有首页、约战大厅、我的对战",
+            "约战大厅",
+            &["筛选栏".to_string(), "约战列表".to_string()],
+            1,
+            3,
+        );
+        assert!(prompt.contains("第 2/3 项"), "要标出当前是第几项任务");
+        assert!(prompt.contains("**约战大厅**"), "要明确本轮只做哪一页");
+        assert!(prompt.contains("data-page=\"约战大厅\""), "要告诉模型按 data-page 定位容器");
+        assert!(prompt.contains("筛选栏 → 约战列表"), "该页区块要按顺序写进提示词");
+        assert!(prompt.contains("只改这一页"), "不能整体重写其它页面");
+        assert!(prompt.contains("沿用"), "后续页面要沿用第一页的视觉语言");
     }
 
     #[test]

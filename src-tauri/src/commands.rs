@@ -2246,6 +2246,103 @@ fn prototype_edit_blocking(
     Ok(crate::prototype::state(&dir))
 }
 
+/// 首版骨架的单个页面任务：在现有画布模板上只重做 `data-page` 对应的一页，
+/// 完成后前端立刻刷新预览，再继续下一个页面任务。
+#[tauri::command]
+pub async fn prototype_page_task(
+    app: tauri::AppHandle,
+    project: String,
+    brief: String,
+    page: String,
+    blocks: Vec<String>,
+    index: usize,
+    total: usize,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prototype_page_task_blocking(
+            &app2, &project, &brief, &page, &blocks, index, total, &channel,
+        )
+    })
+    .await
+    .map_err(|e| format!("首版骨架任务异常: {}", e))?
+}
+
+fn prototype_page_task_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    brief: &str,
+    page: &str,
+    blocks: &[String],
+    index: usize,
+    total: usize,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::prototype::PrototypeState, String> {
+    let page = page.trim();
+    if page.is_empty() {
+        return Err("首版骨架任务缺少页面名".to_string());
+    }
+    let _busy = crate::busy::BusyGuard::new("prototype", "生成首版骨架", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    // 逐页任务的起点是新建项目时的画布模板，必须有 index.html
+    crate::prototype::read_html(&dir)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    let proto_dir = dir.join("prototype");
+    let before = std::fs::read_to_string(crate::prototype::preview_path(&dir)).ok();
+    let prompt = crate::prototype::build_page_task_prompt(brief.trim(), page, blocks, index, total);
+    logger.log_for(
+        &dir,
+        "INFO",
+        "prototype",
+        &format!(
+            "首版骨架第 {}/{} 页: {} → {}",
+            index + 1,
+            total,
+            page,
+            proto_dir.display()
+        ),
+    );
+    let _ = channel.send(StreamEvent::Notice {
+        message: format!("Claude 正在完善第 {}/{} 页：{}…", index + 1, total, page),
+    });
+    let (_session, _collected) = claude_runner::run_chat_collect(
+        &bin,
+        &proto_dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        Some(("prototype", &dir.to_string_lossy())),
+        channel,
+    )?;
+
+    let after = std::fs::read_to_string(crate::prototype::preview_path(&dir))
+        .map_err(|e| format!("读取原型文件失败: {}", e))?;
+    if before.as_deref() == Some(after.as_str()) {
+        return Err(format!("Claude 没有对「{}」页做出修改", page));
+    }
+    if !after.contains(&format!("data-page=\"{}\"", page)) {
+        return Err(format!("「{}」页的容器在修改后丢失了，页面结构可能被整体重写", page));
+    }
+    let check = crate::prototype::verify_preview(&dir);
+    if !check.ok {
+        return Err(format!(
+            "「{}」页生成后验收未通过：{}",
+            page,
+            check.issues.join("；")
+        ));
+    }
+    crate::prototype::touch_updated(&dir)?;
+    logger.log_for(
+        &dir,
+        "INFO",
+        "prototype",
+        &format!("首版骨架第 {}/{} 页完成: {}", index + 1, total, page),
+    );
+    Ok(crate::prototype::state(&dir))
+}
+
 /// 用一句话描述创建原型骨架：不导入文件/链接，直接让 Claude 按描述生成首版原型。
 #[tauri::command]
 pub async fn prototype_create_brief(
