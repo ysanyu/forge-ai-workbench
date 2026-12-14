@@ -96,6 +96,28 @@ STUB = r"""
         };
       case "prototype_clues":
         return { clues: window.__protoClues || [] };
+      case "prototype_skeleton_state":
+        return window.__protoSkeleton || null;
+      case "prototype_skeleton_save":
+        window.__protoSkeleton = args.skeleton;
+        return null;
+      case "prototype_page_task": {
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        setTimeout(() => send(0, { type: "notice", message: "Claude 正在重试这一页…" }), 30);
+        setTimeout(() => send(1, { type: "tool", name: "Edit" }), 60);
+        setTimeout(() => send(2, { type: "text", text: "这一页已补全。" }), 100);
+        return new Promise((resolve) => setTimeout(() => resolve({
+          exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
+          previewPath: "prototype/index.html", pageCount: 5,
+        }), 200));
+      }
       case "read_prototype_html":
         window.__htmlReads = (window.__htmlReads || 0) + 1;
         // 一段手机端原型，用来确认 iframe 预览区与底部指令条的位置关系
@@ -661,7 +683,7 @@ def main():
         page.click("#protoCluesToggle")
         page.wait_for_timeout(260)
 
-        # 首版骨架：重新打开项目后仍从线索还原「1 父线索 + n 子线索」，且完成后默认展开
+        # 首版骨架：重启后按落盘进度还原，失败页不能被误标成已完成
         page.evaluate("""() => {
           window.__protoClues = [
             { id: 's0', createdAt: '2026-12-13 20:00', source: '新建项目时的原型骨架描述',
@@ -671,6 +693,14 @@ def main():
             { id: 's2', createdAt: '2026-12-13 20:00', source: '新建项目时的页面规划',
               text: '预约 · 下单', page: '预约', applied: true, status: 'done' },
           ];
+          window.__protoSkeleton = {
+            brief: '做一个宠物服务预约小程序',
+            status: 'failed',
+            tasks: [
+              { title: '首页', page: '首页', blocks: ['服务列表'], status: 'done', fallback: false },
+              { title: '预约', page: '预约', blocks: ['下单'], status: 'failed', fallback: false },
+            ],
+          };
         }""")
         page.click('.tab[data-tab="chat"]')
         page.wait_for_timeout(200)
@@ -681,15 +711,32 @@ def main():
           return {
             group: !!group,
             children: group ? group.querySelectorAll('.pc-sub-item').length : 0,
-            text: document.querySelector('#protoClues')?.textContent || '',
-            toggle: group?.querySelector('.pc-skel-toggle')?.textContent || '',
+            text: group?.textContent || '',
+            retry: !!group?.querySelector('.pc-retry'),
           };
         }""")
         assert skel["group"], skel
         assert skel["children"] == 2, skel
-        assert "1 父线索 · 2 子线索已完成" in skel["text"], skel
-        assert "收起小任务" in skel["toggle"], "完成后默认展开，可手动收起"
-        shot(page, "23c-原型页-首版骨架父子线索")
+        assert "生成失败" in skel["text"] and "失败" in skel["text"], skel
+        assert "1 父线索 · 2 子线索已完成" not in skel["text"], f"失败页不能被标成已完成: {skel}"
+        assert skel["retry"], "失败线索右侧应有重试按钮"
+        shot(page, "23c-原型页-首版骨架失败状态")
+
+        # 点「重试」：从失败页继续，进度落盘后恢复成已完成
+        page.click(".pc-skel-group .pc-retry")
+        page.wait_for_function(
+            "() => window.__protoSkeleton?.status === 'done'", timeout=6000
+        )
+        page.wait_for_function(
+            "() => (document.querySelector('.pc-skel-group')?.textContent || '').includes('2 子线索已完成')",
+            timeout=4000,
+        )
+        retried = page.evaluate("""() => ({
+          status: window.__protoSkeleton?.status,
+          tasks: (window.__protoSkeleton?.tasks || []).map((t) => t.status).join(','),
+        })""")
+        assert retried["status"] == "done" and retried["tasks"] == "done,done", retried
+        shot(page, "23d-原型页-首版骨架重试完成")
 
         # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」；
         # 每条要求左侧拆成「1 父线索 + n 子线索」

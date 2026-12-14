@@ -1454,7 +1454,23 @@ async function renderProto(container) {
   } catch (e) {
     P.clues = [];
   }
-  // 重新打开项目 / 重启应用后，从落盘线索还原「1 父线索 + n 子线索」的首版骨架树
+  // 重新打开项目 / 重启应用后，优先读落盘的骨架进度（含每页 done/failed/paused）；
+  // 老项目没有进度文件时由后端从项目日志还原，仍读不到才退回「已归档」的历史线索
+  if (!P.skeletonTask) {
+    try {
+      const saved = await invoke("prototype_skeleton_state", { project: path });
+      if (saved && Array.isArray(saved.tasks) && saved.tasks.length) {
+        P.skeletonTask = {
+          brief: saved.brief || "",
+          status: saved.status || "done",
+          tasks: saved.tasks,
+          collapsed: false,
+        };
+      }
+    } catch {
+      /* 读取失败不阻断原型页 */
+    }
+  }
   if (!P.skeletonTask) P.skeletonTask = skeletonTaskFromClues(P);
   if (P.viewVersion && !P.versions.some((v) => v.id === P.viewVersion)) P.viewVersion = "";
   if (P.view === "auto") P.view = P.state?.exists ? "preview" : "import";
@@ -1646,6 +1662,7 @@ async function generateSkeletonForProject(path, brief, plan) {
     tasks.push({ title: "生成首版骨架", page: "", blocks: [], status: "queued", fallback: true });
   }
   p.skeletonTask = { brief, status: "planning", tasks, collapsed: false };
+  persistSkeleton(path);
   syncTabBusy();
   if (S.active?.path === path && S.tab === "proto") {
     renderProto(view());
@@ -1685,6 +1702,7 @@ async function runSkeletonTasks(path) {
   p.thinking = "";
   p.tools = [];
   p.notices = [];
+  persistSkeleton(path);
   syncTabBusy();
   updateProtoCluesDom(p);
   if (S.active?.path === path && S.tab === "proto") {
@@ -1697,6 +1715,7 @@ async function runSkeletonTasks(path) {
       const task = tasks[i];
       if (task.status === "done") continue;
       task.status = "running";
+      persistSkeleton(path);
       p.progress = "";
       p.thinking = "";
       p.tools = [];
@@ -1719,6 +1738,7 @@ async function runSkeletonTasks(path) {
           });
       p.state = st;
       task.status = "done";
+      persistSkeleton(path);
       // 完成一项就同步刷新预览，让用户看到原型一页页变完整
       await refreshProtoFrame(path);
       updateProtoCluesDom(p);
@@ -1730,6 +1750,7 @@ async function runSkeletonTasks(path) {
     for (const t of tasks) if (t.status === "queued") t.status = "paused";
     s.status = "failed";
     s.collapsed = false;
+    persistSkeleton(path);
     p.importing = false;
     syncTabBusy();
     removeProtoEditOverlay();
@@ -1743,6 +1764,7 @@ async function runSkeletonTasks(path) {
   s.status = "done";
   // 完成后保留「1 父线索 + n 子线索」的展开状态，用户仍能看到首版骨架包含哪些页面
   s.collapsed = false;
+  persistSkeleton(path);
   p.importing = false;
   p.view = "preview";
   syncTabBusy();
@@ -1886,9 +1908,8 @@ function protoTaskActive(p = P) {
   return !!s && (s.status === "planning" || s.status === "running");
 }
 
-/** 重启后从已落盘的线索还原首版骨架树：
- *  父线索 = 「新建项目时的原型骨架描述」，子线索 = 每页的「新建项目时的页面规划」。
- *  这样父子层级不会因为重新打开项目而消失。 */
+/** 没有进度文件、也没有项目日志可还原时，用线索搭一棵「已归档」的骨架树：
+ *  只说明规划过哪些页面，不声称已经生成完成（避免把失败 / 没跑到的页误标成已完成）。 */
 function skeletonTaskFromClues(p) {
   const clues = p.clues || [];
   const parent = clues.find((c) => c.source === "新建项目时的原型骨架描述");
@@ -1896,7 +1917,7 @@ function skeletonTaskFromClues(p) {
   if (!parent || !pages.length) return null;
   return {
     brief: parent.text || "",
-    status: "done",
+    status: "archived",
     collapsed: false,
     tasks: pages.map((c) => ({
       title: String(c.page || "").trim() || "页面",
@@ -1905,10 +1926,30 @@ function skeletonTaskFromClues(p) {
         .split(/\s*·\s*/)
         .map((s) => s.trim())
         .filter(Boolean),
-      status: "done",
+      status: "archived",
       fallback: false,
     })),
   };
+}
+
+/** 把首版骨架进度落盘（每页开始 / 完成 / 失败时调用），保证重启后状态真实。 */
+function persistSkeleton(path) {
+  const s = protoState(path).skeletonTask;
+  if (!s) return;
+  const skeleton = {
+    brief: s.brief || "",
+    status: s.status || "",
+    tasks: (s.tasks || []).map((t) => ({
+      title: t.title || "",
+      page: t.page || "",
+      blocks: t.blocks || [],
+      status: t.status || "",
+      fallback: !!t.fallback,
+    })),
+  };
+  invoke("prototype_skeleton_save", { project: path, skeleton }).catch(() => {
+    /* 进度落盘失败不阻断生成 */
+  });
 }
 
 /** 线索总数：按「1 父线索 + n 子线索」的可见条目统计，和左侧目录保持一致。 */
@@ -1941,6 +1982,9 @@ function clueStatusBadge(status, queueNo = 0, queueTotal = 0) {
   if (status === "paused") {
     return `<span class="pc-badge queued">已暂停</span>`;
   }
+  if (status === "archived") {
+    return `<span class="pc-badge">已归档</span>`;
+  }
   return `<span class="pc-badge done">已完成</span>`;
 }
 
@@ -1954,6 +1998,9 @@ function skeletonTaskBadge(status) {
   }
   if (status === "failed") {
     return `<span class="pc-badge failed">生成失败</span>`;
+  }
+  if (status === "archived") {
+    return `<span class="pc-badge">已归档</span>`;
   }
   return `<span class="pc-badge done">已完成</span>`;
 }
@@ -1995,7 +2042,9 @@ function skeletonTaskHtml(p) {
       : s.status === "done"
       ? `1 父线索 · ${tasks.length} 子线索已完成`
       : failed
-      ? "有任务失败，可展开查看"
+      ? "失败页可重试"
+      : s.status === "archived"
+      ? `1 父线索 · ${tasks.length} 子线索（历史记录，生成状态未保存）`
       : tasks.length
       ? `1 父线索 · ${tasks.length} 子线索`
       : "";

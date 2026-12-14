@@ -82,6 +82,8 @@ pub fn run() {
             commands::export_prototype,
             commands::prototype_state,
             commands::prototype_clues,
+            commands::prototype_skeleton_state,
+            commands::prototype_skeleton_save,
             commands::read_prototype_html,
             commands::prototype_versions,
             commands::read_prototype_version,

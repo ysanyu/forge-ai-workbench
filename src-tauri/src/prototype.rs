@@ -289,6 +289,160 @@ pub fn write_clues(dir: &Path, list: &ClueList) -> Result<(), String> {
     .map_err(|e| format!("保存线索失败: {}", e))
 }
 
+/// 首版骨架单个页面任务的进度。只记状态，不记源码 / 令牌。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SkeletonTask {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub page: String,
+    #[serde(default)]
+    pub blocks: Vec<String>,
+    /// queued | running | done | failed | paused
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub fallback: bool,
+}
+
+/// 首版骨架整体进度，落盘在 `.forge/prototype/skeleton.json`。
+///
+/// 1.1.19 及以前只把进度放在前端内存里，重启后从「页面规划线索」恢复时
+/// 会把所有页面误判成已完成。落盘后就能如实恢复失败 / 暂停的页面。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SkeletonState {
+    #[serde(default)]
+    pub brief: String,
+    /// planning | running | done | failed
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub tasks: Vec<SkeletonTask>,
+}
+
+fn skeleton_path(dir: &Path) -> PathBuf {
+    dir.join(".forge/prototype/skeleton.json")
+}
+
+/// 读取首版骨架进度；文件不存在 / 为空 / 损坏时返回 None。
+pub fn read_skeleton(dir: &Path) -> Option<SkeletonState> {
+    fs::read_to_string(skeleton_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|s: &SkeletonState| !s.tasks.is_empty())
+}
+
+/// 覆盖写首版骨架进度（应用产物，不碰用户文件）。
+pub fn write_skeleton(dir: &Path, state: &SkeletonState) -> Result<(), String> {
+    let p = skeleton_path(dir);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建骨架进度目录失败: {}", e))?;
+    }
+    fs::write(
+        &p,
+        serde_json::to_string_pretty(state).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("保存骨架进度失败: {}", e))
+}
+
+/// 1.1.19 及以前没有 skeleton.json 的老项目：用项目日志补一份真实进度。
+///
+/// 日志里「首版骨架第 N/M 页完成: 名称」记 done；只有「第 N/M 页: 名称 → 路径」
+/// 没有完成记录的记 failed；日志里没出现过的页面记 paused。
+/// 一条骨架日志都没有时返回 None，避免把「规划过」误当成「已完成」。
+pub fn skeleton_from_logs(dir: &Path) -> Option<SkeletonState> {
+    let clues = read_clues(dir);
+    let parent = clues
+        .clues
+        .iter()
+        .find(|c| c.source == "新建项目时的原型骨架描述")?;
+    let pages: Vec<&Clue> = clues
+        .clues
+        .iter()
+        .filter(|c| c.source == "新建项目时的页面规划")
+        .collect();
+    if pages.is_empty() {
+        return None;
+    }
+
+    let mut done = std::collections::HashSet::new();
+    let mut started = std::collections::HashSet::new();
+    let log_dir = dir.join(".forge/logs");
+    let mut files: Vec<PathBuf> = fs::read_dir(&log_dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().map(|x| x == "log").unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    for file in files {
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some(pos) = line.find("首版骨架第 ") else {
+                continue;
+            };
+            let rest = &line[pos..];
+            if let Some(i) = rest.find(" 页完成: ") {
+                let name = rest[i + " 页完成: ".len()..].trim();
+                if !name.is_empty() {
+                    done.insert(name.to_string());
+                }
+            } else if let Some(i) = rest.find(" 页: ") {
+                let name = rest[i + " 页: ".len()..]
+                    .split(" → ")
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() {
+                    started.insert(name.to_string());
+                }
+            }
+        }
+    }
+    if done.is_empty() && started.is_empty() {
+        return None;
+    }
+
+    let tasks: Vec<SkeletonTask> = pages
+        .iter()
+        .map(|c| {
+            let page = c.page.trim().to_string();
+            let status = if done.contains(&page) {
+                "done"
+            } else if started.contains(&page) {
+                "failed"
+            } else {
+                "paused"
+            };
+            SkeletonTask {
+                title: if page.is_empty() {
+                    "页面".to_string()
+                } else {
+                    page.clone()
+                },
+                page,
+                blocks: c
+                    .text
+                    .split(" · ")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                status: status.to_string(),
+                fallback: false,
+            }
+        })
+        .collect();
+    let all_done = tasks.iter().all(|t| t.status == "done");
+    Some(SkeletonState {
+        brief: parent.text.clone(),
+        status: if all_done { "done" } else { "failed" }.to_string(),
+        tasks,
+    })
+}
+
 /// 把「新建项目 / 一句话创建」时的原始描述归档成第一条线索。
 ///
 /// 首版原型已经按这句话生成，所以标记为已应用；重复执行不会产生重复条目。
@@ -2391,6 +2545,116 @@ return _();})());"#;
         assert!(
             !dir.join("prototype/canvas.json").exists(),
             "旧画布模板必须一起清掉，否则之后保存画布会把成品覆盖回模板"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skeleton_progress_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("forge-skel-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = SkeletonState {
+            brief: "做一个宠物预约小程序".to_string(),
+            status: "failed".to_string(),
+            tasks: vec![
+                SkeletonTask {
+                    title: "首页".to_string(),
+                    page: "首页".to_string(),
+                    blocks: vec!["服务列表".to_string()],
+                    status: "done".to_string(),
+                    fallback: false,
+                },
+                SkeletonTask {
+                    title: "预约".to_string(),
+                    page: "预约".to_string(),
+                    blocks: vec!["下单".to_string()],
+                    status: "failed".to_string(),
+                    fallback: false,
+                },
+            ],
+        };
+        write_skeleton(&dir, &state).unwrap();
+        let back = read_skeleton(&dir).expect("应能读回骨架进度");
+        assert_eq!(back.status, "failed");
+        assert_eq!(back.tasks.len(), 2);
+        assert_eq!(back.tasks[0].status, "done");
+        assert_eq!(back.tasks[1].status, "failed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skeleton_from_logs_restores_done_failed_paused() {
+        let dir = std::env::temp_dir().join(format!("forge-skel-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clue = |source: &str, text: &str, page: &str| Clue {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at: "2026-12-14 17:08".to_string(),
+            source: source.to_string(),
+            text: text.to_string(),
+            page: page.to_string(),
+            applied: true,
+            status: "done".to_string(),
+        };
+        let mut list = ClueList::default();
+        list.clues.push(clue("新建项目时的原型骨架描述", "刺客信条", ""));
+        list.clues.push(clue("新建项目时的页面规划", "用户状态栏 · 今日任务卡片", "首页"));
+        list.clues.push(clue("新建项目时的页面规划", "任务类型筛选栏 · 任务进度统计", "任务列表"));
+        list.clues.push(clue("新建项目时的页面规划", "任务标题与目标 · 目标情报区", "任务详情"));
+        write_clues(&dir, &list).unwrap();
+
+        let log_dir = dir.join(".forge/logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(
+            log_dir.join("forge-2026-12-14.log"),
+            concat!(
+                "[2026-12-14 17:08:35] [INFO] [prototype] 首版骨架第 1/3 页: 首页 → /p/prototype\n",
+                "[2026-12-14 17:21:20] [INFO] [prototype] 首版骨架第 1/3 页完成: 首页\n",
+                "[2026-12-14 17:21:20] [INFO] [prototype] 首版骨架第 2/3 页: 任务列表 → /p/prototype\n",
+                "[2026-12-14 17:21:36] [WARN] [prototype] 用户停止了原型任务（claude 子进程已结束）\n",
+            ),
+        )
+        .unwrap();
+
+        let st = skeleton_from_logs(&dir).expect("应能从项目日志还原骨架进度");
+        assert_eq!(st.status, "failed");
+        assert_eq!(st.tasks.len(), 3);
+        assert_eq!(st.tasks[0].status, "done");
+        assert_eq!(st.tasks[1].status, "failed");
+        assert_eq!(st.tasks[2].status, "paused");
+        assert_eq!(
+            st.tasks[0].blocks,
+            vec!["用户状态栏".to_string(), "今日任务卡片".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skeleton_from_logs_is_none_without_evidence() {
+        let dir = std::env::temp_dir().join(format!("forge-skel-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut list = ClueList::default();
+        list.clues.push(Clue {
+            id: "c1".to_string(),
+            created_at: "2026-12-14 17:08".to_string(),
+            source: "新建项目时的原型骨架描述".to_string(),
+            text: "只规划过，没生成".to_string(),
+            page: String::new(),
+            applied: true,
+            status: "done".to_string(),
+        });
+        list.clues.push(Clue {
+            id: "c2".to_string(),
+            created_at: "2026-12-14 17:08".to_string(),
+            source: "新建项目时的页面规划".to_string(),
+            text: "首页".to_string(),
+            page: "首页".to_string(),
+            applied: true,
+            status: "done".to_string(),
+        });
+        write_clues(&dir, &list).unwrap();
+        assert!(
+            skeleton_from_logs(&dir).is_none(),
+            "没有骨架日志时不能凭空判成已完成"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

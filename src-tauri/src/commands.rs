@@ -911,6 +911,38 @@ pub async fn prototype_clues(
     .map_err(|e| format!("读取原型线索异常: {}", e))?
 }
 
+/// 读取首版骨架进度：优先 `.forge/prototype/skeleton.json`；
+/// 老项目没有进度文件时从项目日志还原，避免重启后把所有页面误判成已完成。
+#[tauri::command]
+pub async fn prototype_skeleton_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<crate::prototype::SkeletonState>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::prototype::read_skeleton(&dir).or_else(|| crate::prototype::skeleton_from_logs(&dir)))
+    })
+    .await
+    .map_err(|e| format!("读取首版骨架进度异常: {}", e))?
+}
+
+/// 保存首版骨架进度（每页开始 / 完成 / 失败时调用），供重启后如实展示与重试。
+#[tauri::command]
+pub async fn prototype_skeleton_save(
+    app: tauri::AppHandle,
+    project: String,
+    skeleton: crate::prototype::SkeletonState,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::write_skeleton(&dir, &skeleton)
+    })
+    .await
+    .map_err(|e| format!("保存首版骨架进度异常: {}", e))?
+}
+
 /// 读取成品原型 HTML（供前端转成 data: URL 填进 iframe）
 #[tauri::command]
 pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Result<String, String> {
