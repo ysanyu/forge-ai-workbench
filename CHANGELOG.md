@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.18] - 2026-12-14
+
+### 修复
+- **首版骨架分任务时窗口卡死**：Claude CLI 在 `--verbose` 下会为每个思考 token 推一条 `system/thinking_tokens` 调试消息，之前被当成流事件转给前端；一次长思考能有几万条，前端每条都会重设思考文本、读 `scrollHeight` 触发整页同步 layout，最终把 WebView 主线程打满、点不动任何 tab 和项目。现在只处理 `system/init`，其余进度噪声直接丢弃。
+- **过程浮窗重绘节流**：思考 / 工具 / 输出更新最多每 80ms 重排一次，浮窗里的思考文本只渲染末尾 2 万字，避免长思考时反复整页 layout。
+
 ## [1.1.17] - 2026-12-14
 
 ### 新增

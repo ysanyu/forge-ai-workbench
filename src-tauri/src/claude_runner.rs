@@ -82,6 +82,34 @@ fn emit_assistant_blocks(
     }
 }
 
+/// 处理 CLI 的 system 消息：只有 `subtype == "init"` 需要告诉前端会话信息。
+///
+/// 注意 CLI 在 `--verbose` 下会为**每个思考 token** 推一条
+/// `{"type":"system","subtype":"thinking_tokens",...}`（一次长思考几万条）。
+/// 之前这里对任何 system 消息都发 `Init`，前端每个事件都会重设整段思考文本、
+/// 重建工具列表，并读 `scrollHeight` 强制整页 layout；几万次事件叠加后 WebView
+/// 主线程被 layout 打满，整个窗口表现为卡死（系统 cpu_resource 诊断里能看到
+/// RunJavaScript → scrollHeight → RenderFlexibleBox 的堆栈）。这些进度消息对
+/// 界面没有任何用处，直接丢掉。
+fn emit_system_event(value: &serde_json::Value, sid: &str, emit: &dyn Fn(StreamEvent)) {
+    let subtype = value
+        .get("subtype")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if subtype != "init" {
+        return;
+    }
+    let model = value
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    emit(StreamEvent::Init {
+        session_id: sid.to_string(),
+        model,
+    });
+}
+
 /// 判断错误文本是否表示"会话不存在/失效"。
 fn is_session_not_found(text: &str) -> bool {
     let s = text.to_lowercase();
@@ -362,17 +390,7 @@ fn run_once(
         }
 
         match kind {
-            "system" => {
-                let model = value
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                emit(StreamEvent::Init {
-                    session_id: sid,
-                    model,
-                });
-            }
+            "system" => emit_system_event(&value, &sid, emit),
             "assistant" => {
                 if let Some(content) = value.get("message").and_then(|m| m.get("content")) {
                     emit_assistant_blocks(content, &mut result_text, emit);
@@ -490,6 +508,38 @@ mod tests {
         assert_eq!(result_text, "好的，我来改首页。");
         assert!(!result_text.contains("目录结构"));
         assert_eq!(ev.len(), 3, "redacted_thinking 等未知块应被忽略");
+    }
+
+    #[test]
+    fn system_thinking_token_noise_is_ignored() {
+        let events = Mutex::new(Vec::<StreamEvent>::new());
+        let emit = |e| events.lock().unwrap().push(e);
+
+        // --verbose 下每个思考 token 都会推一条 thinking_tokens：不能变成前端事件
+        emit_system_event(
+            &serde_json::json!({
+                "type": "system", "subtype": "thinking_tokens",
+                "estimated_tokens": 1234, "estimated_tokens_delta": 1
+            }),
+            "sid-1",
+            &emit,
+        );
+        assert!(events.lock().unwrap().is_empty(), "thinking_tokens 不应推送事件");
+
+        emit_system_event(
+            &serde_json::json!({
+                "type": "system", "subtype": "init", "model": "claude-sonnet-5"
+            }),
+            "sid-2",
+            &emit,
+        );
+        let ev = events.lock().unwrap();
+        assert_eq!(ev.len(), 1, "init 仍应推送一次");
+        assert!(matches!(
+            &ev[0],
+            StreamEvent::Init { session_id, model }
+                if session_id == "sid-2" && model == "claude-sonnet-5"
+        ));
     }
 
     #[test]

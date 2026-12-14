@@ -2051,6 +2051,16 @@ function highlightCode(code, lang) {
   return s;
 }
 
+/** 思考文本可能几万字。浮窗只展示末尾一段：既够看「现在在想什么」，
+ *  又不会让每次 DOM 更新都去重排整段文本（WebKit 里会拖垮整个窗口）。 */
+const THINK_RENDER_LIMIT = 20000;
+function thinkingToRender(text) {
+  const t = String(text || "");
+  if (t.length <= THINK_RENDER_LIMIT) return t;
+  const hidden = t.length - THINK_RENDER_LIMIT;
+  return `…（前 ${hidden} 字已折叠）\n${t.slice(-THINK_RENDER_LIMIT)}`;
+}
+
 function protoProgressHtml(title = "Claude 正在解析原型…") {
   const open = P.collapsed ? "" : "open";
   return `
@@ -2058,7 +2068,7 @@ function protoProgressHtml(title = "Claude 正在解析原型…") {
       <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="prototype">■ 停止</button></div>
       <details class="think-block" id="protoThink" ${open}>
         <summary>思考过程 <span class="think-caret">▾</span></summary>
-        <div class="think-body" id="protoProgThink">${esc(P.thinking || "（暂无思考内容）")}</div>
+        <div class="think-body" id="protoProgThink">${esc(thinkingToRender(P.thinking) || "（暂无思考内容）")}</div>
       </details>
       <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="protoProgText">${esc(P.progress || "")}</div>
@@ -2085,16 +2095,32 @@ function protoProgressChannel(p, path) {
     } else if (e.type === "result") {
       if (!p.progress && e.text) p.progress = String(e.text);
     }
-    updateProtoProgress(p);
+    scheduleProtoProgressUpdate(p);
   };
   return channel;
+}
+
+/** 过程浮窗重绘节流：流事件再密，也最多每 80ms 重排一次。
+ *  updateProtoProgress 为了贴底会读 scrollHeight，浏览器会因此同步做整页 layout；
+ *  长思考时一次 layout 就不便宜，逐事件做会把 WebView 主线程打满、窗口卡死。 */
+const protoProgressTimers = new WeakMap();
+function scheduleProtoProgressUpdate(p) {
+  if (p !== P || S.tab !== "proto") return;
+  if (protoProgressTimers.has(p)) return;
+  protoProgressTimers.set(
+    p,
+    setTimeout(() => {
+      protoProgressTimers.delete(p);
+      updateProtoProgress(p);
+    }, 80)
+  );
 }
 
 function updateProtoProgress(p = P) {
   // 只刷新当前正在展示的项目，切到别的项目后不覆盖别处 DOM
   if (p !== P || S.tab !== "proto") return;
   const think = document.getElementById("protoProgThink");
-  if (think) think.textContent = p.thinking || "（暂无思考内容）";
+  if (think) think.textContent = thinkingToRender(p.thinking) || "（暂无思考内容）";
   const txt = document.getElementById("protoProgText");
   if (txt) txt.textContent = p.progress || "";
   const tools = document.getElementById("protoProgTools");
