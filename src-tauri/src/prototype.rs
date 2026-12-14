@@ -281,6 +281,35 @@ pub fn write_clues(dir: &Path, list: &ClueList) -> Result<(), String> {
     .map_err(|e| format!("保存线索失败: {}", e))
 }
 
+/// 把「新建项目 / 一句话创建」时的原始描述归档成第一条线索。
+///
+/// 首版原型已经按这句话生成，所以标记为已应用；重复执行不会产生重复条目。
+/// 用例：用户写「单页项目，无 tab」，后续每次修改原型都能看到这条硬约束。
+pub fn seed_clue_from_brief(dir: &Path, brief: &str) -> Result<(), String> {
+    let text = brief.trim();
+    if text.is_empty() {
+        return Ok(());
+    }
+    let text: String = text.chars().take(80).collect();
+    let mut list = read_clues(dir);
+    if list.clues.iter().any(|c| c.text == text) {
+        return Ok(());
+    }
+    list.clues.insert(
+        0,
+        Clue {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at: now_label(),
+            source: "新建项目时的原型骨架描述".to_string(),
+            text,
+            page: String::new(),
+            applied: true,
+        },
+    );
+    list.clues.truncate(50);
+    write_clues(dir, &list)
+}
+
 /// 从 Claude 的回复里解析线索 JSON；解析不出就返回空清单（不阻断原型修改）。
 ///
 /// 约定模型在回复末尾输出一段 `<<<CLUES>>>[...]<<<END>>>`，避免把正文里的
@@ -1192,9 +1221,14 @@ pub fn verify_preview(dir: &Path) -> PreviewCheck {
 /// 通用 tab 出现在成品里，就要求补写轮次去掉。
 pub fn verify_brief_pages(html: &str, brief: &str) -> Vec<String> {
     let expected = brief_page_names(brief);
-    if expected.is_empty() {
+    let no_tab = crate::architect::wants_no_tab(brief)
+        || crate::architect::wants_single_page(brief);
+    if expected.is_empty() && !no_tab {
         return Vec::new();
     }
+    // 去掉空白后再匹配「可见文字」：模型常把 tab 文案换行缩进，
+    // 直接找 `>分类<` 会漏掉 `>\n  分类\n<` 这种写法。
+    let compact: String = html.chars().filter(|c| !c.is_whitespace()).collect();
     let mut issues = Vec::new();
     // 通用底栏项：用户没明确列出这些名字，成品里出现就是模型套模板
     for tab in ["分类", "消息", "发现", "购物车"] {
@@ -1203,11 +1237,23 @@ pub fn verify_brief_pages(html: &str, brief: &str) -> Vec<String> {
         }
         // 只把「可见文字」里的 tab 当导航项；JS 变量/注释里可能有同名字符串，
         // 用 >文本< 的紧贴形式过滤，误报时补写轮次也只是去掉一个多余入口
-        if html.contains(&format!(">{}<", tab)) {
+        if compact.contains(&format!(">{}<", tab)) {
             issues.push(format!(
                 "成品里出现了描述中没有的通用 tab「{}」，请删掉这个入口及其页面",
                 tab
             ));
+        }
+    }
+    // 用户明确要求「单页 / 无 tab」时，成品里只要有成套的底部导航就退回
+    if no_tab {
+        let hits = ["首页", "分类", "消息", "我的"]
+            .iter()
+            .filter(|t| compact.contains(&format!(">{}<", t)))
+            .count();
+        if hits >= 3 {
+            issues.push(
+                "用户明确要求单页 / 无 tab，但成品里出现了底部 tab 导航，请删掉整条 tab 栏".to_string(),
+            );
         }
     }
     issues
@@ -1439,26 +1485,72 @@ pub fn brief_page_names(brief: &str) -> Vec<String> {
         .into_iter()
         .map(|p| p.name)
         .collect::<Vec<_>>();
+    // 「单页项目」「无 tab」「不要底部导航」是约束，不是页面名，先剔掉
+    names.retain(|n| !is_brief_constraint(n));
     // 只留用户真正写出来的名字：heuristic 会自动补「首页」，这里按原文再过滤一次，
     // 免得把「一个给运营用的后台」之类描述词也算成页面
     names.retain(|n| n == "首页" || target.contains(n.as_str()));
     names.dedup();
+    // 「单页」是硬约束：只留一页；有具体页名就用它，否则用首页
+    if crate::architect::wants_single_page(brief) {
+        if let Some(name) = names.iter().find(|n| n.as_str() != "首页").cloned() {
+            return vec![name];
+        }
+        return vec!["首页".to_string()];
+    }
     names
+}
+
+/// 判断一句话里拆出来的片段是不是「约束」而不是页面名。
+fn is_brief_constraint(name: &str) -> bool {
+    let t: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if t.contains("tab") {
+        return true;
+    }
+    const PURE: [&str; 11] = [
+        "单页",
+        "单页面",
+        "单页项目",
+        "无导航",
+        "不要导航",
+        "底部导航",
+        "底部栏",
+        "底栏",
+        "无底部导航",
+        "不要底部导航",
+        "不要底栏",
+    ];
+    if PURE.contains(&t.as_str()) {
+        return true;
+    }
+    const NEG: [&str; 8] = ["不要", "无需", "不用", "不需要", "去掉", "没有", "不带", "无"];
+    NEG.iter().any(|p| t.starts_with(p)) && t.chars().count() <= 8
 }
 
 /// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
 pub fn build_brief_prompt(brief: &str) -> String {
     let pages = brief_page_names(brief);
+    let no_tab = crate::architect::wants_no_tab(brief)
+        || crate::architect::wants_single_page(brief);
     let page_lock = if pages.is_empty() {
         "按描述里明确提到的页面做；没明确列页面时，最多 5 页，宁少勿多。".to_string()
     } else {
         format!(
             "页面清单已锁定为这 {} 页（顺序不变）：{}。\n\
              只允许这些页面，**禁止增加任何额外页面或 tab**（尤其是「分类」「消息」这类通用底栏项）。\n\
-             所有导航入口都必须指向上面这几页；不要套用「首页/分类/消息/我的」的通用模板底栏。",
+             所有内容都按上面这几页组织；不要套用「首页/分类/消息/我的」的通用模板底栏。",
             pages.len(),
             pages.join(" / ")
         )
+    };
+    let nav_rule = if no_tab {
+        "- 用户明确要求**单页 / 无 tab**：不要做任何底部 tab 栏或页面切换导航，所有内容直接铺在页面里。"
+    } else {
+        "- 顶部/侧边/底部导航串起锁定的页面，导航项数量必须与页面清单完全一致；每个导航项都能点进去。"
     };
     format!(
         r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
@@ -1477,7 +1569,7 @@ pub fn build_brief_prompt(brief: &str) -> String {
 【产出】
 把成品写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，所有 JS 放进 `<script>`；不引用本地相对路径资源，图片用可靠在线地址或 data URI 或纯 CSS 图形。
-- 顶部/侧边导航串起锁定的页面，导航项数量必须与页面清单完全一致；每个导航项都能点进去。
+{}
 - **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的入口，数量严格等于页面数。
 - 每个页面要有真实文案与数据（表格行、表单字段、卡片标题等），首页与各核心页首屏做完整，其余用统一的「列表 + 筛选 + 分页」或「表单」骨架，不要空壳。
 - 用响应式布局：桌面宽屏；如果描述明显是移动端产品则用 375~430px 手机画幅居中展示。
@@ -1487,7 +1579,7 @@ pub fn build_brief_prompt(brief: &str) -> String {
 - 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
-        brief, page_lock
+        brief, page_lock, nav_rule
     )
 }
 
@@ -1790,6 +1882,39 @@ mod tests {
         let edit = build_edit_prompt("改成三列", &[]);
         assert!(edit.contains("<<<CLUES>>>"), "修改提示词应要求产出线索");
         assert!(edit.contains("反模板"), "修改提示词也应禁止套模板");
+    }
+
+    #[test]
+    fn single_page_no_tab_brief_locks_one_page_and_rules() {
+        let brief = "单页项目，无tab";
+        assert_eq!(brief_page_names(brief), vec!["首页".to_string()], "约束词不能当成页面");
+        let prompt = build_brief_prompt(brief);
+        assert!(prompt.contains("单页 / 无 tab"), "提示词要明确禁止 tab: {}", prompt);
+        assert!(prompt.contains("页面清单已锁定为这 1 页"), "只锁一页: {}", prompt);
+    }
+
+    #[test]
+    fn verify_brief_pages_flags_bottom_nav_when_brief_says_no_tab() {
+        // 模型把 tab 文案换行缩进时也要能识别
+        let html = "<div class=tabbar><span>首页</span>\n <span>分类</span>\n <span>消息</span>\n <span>我的</span></div>";
+        let issues = verify_brief_pages(html, "单页项目，无tab");
+        assert!(issues.iter().any(|i| i.contains("无 tab")), "{:?}", issues);
+        // 真正的单页内容不该被误报
+        let ok = "<div class=page><h1>待办</h1><div>今天要做的事</div></div>";
+        assert!(verify_brief_pages(ok, "单页项目，无tab").is_empty());
+    }
+
+    #[test]
+    fn seed_clue_from_brief_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-clue-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        seed_clue_from_brief(&dir, "单页项目，无tab").unwrap();
+        seed_clue_from_brief(&dir, "单页项目，无tab").unwrap();
+        let list = read_clues(&dir);
+        assert_eq!(list.clues.len(), 1, "同一句话不该重复归档");
+        assert_eq!(list.clues[0].text, "单页项目，无tab");
+        assert!(list.clues[0].applied);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

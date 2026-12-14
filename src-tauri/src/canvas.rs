@@ -375,31 +375,38 @@ impl Builder {
     }
 }
 
-/// 桌面线框的顶栏（logo + 三个导航项 + 头像），桌面 / 规划两种页共用
-fn add_top_nav(b: &mut Builder, project: &str) {
+/// 桌面线框的顶栏（logo + 导航项 + 头像），桌面 / 规划两种页共用。
+/// 导航项来自页面清单；为空时只画 logo 与头像，不摆通用入口。
+fn add_top_nav(b: &mut Builder, project: &str, nav: &[String]) {
     b.add("rect", 0.0, 0.0, PAGE_W, 64.0, "")
         .style(|n| { n.fill = "#ffffff".into(); n.stroke = "#e5e8ef".into(); n.radius = 0.0; });
     b.add("rect", 24.0, 19.0, 26.0, 26.0, "")
         .style(|n| { n.fill = "#5b8cff".into(); n.stroke = "#5b8cff".into(); n.radius = 7.0; });
     b.add("text", 60.0, 21.0, 180.0, 22.0, project)
         .style(|n| { n.font_size = 14.0; n.font_weight = 700.0; });
-    b.add("text", PAGE_W - 300.0, 22.0, 44.0, 20.0, "概览")
-        .style(|n| { n.font_size = 13.0; n.color = "#5b6a85".into(); n.align = "center".into(); });
-    b.add("text", PAGE_W - 246.0, 22.0, 44.0, 20.0, "数据")
-        .style(|n| { n.font_size = 13.0; n.color = "#5b6a85".into(); n.align = "center".into(); });
-    b.add("text", PAGE_W - 192.0, 22.0, 44.0, 20.0, "设置")
-        .style(|n| { n.font_size = 13.0; n.color = "#5b6a85".into(); n.align = "center".into(); });
+    // 右侧导航项：有规划页面就按页面名排，单页 / 无导航时不画占位入口
+    let items: Vec<&String> = nav.iter().take(4).collect();
+    if !items.is_empty() {
+        let w = 64.0;
+        let gap = 6.0;
+        let total = items.len() as f64 * (w + gap) - gap;
+        let start = PAGE_W - 64.0 - total;
+        for (i, name) in items.iter().enumerate() {
+            b.add("text", start + i as f64 * (w + gap), 22.0, w, 20.0, &clip_text(name, 4))
+                .style(|n| { n.font_size = 13.0; n.color = "#5b6a85".into(); n.align = "center".into(); });
+        }
+    }
     b.add("rect", PAGE_W - 48.0, 18.0, 28.0, 28.0, "")
         .style(|n| { n.fill = "#dfe5f2".into(); n.stroke = "#dfe5f2".into(); n.radius = 14.0; });
 }
 
 /// 生成一页默认线框（顶部导航 + 标题行 + 三个指标卡 + 数据列表）
-fn wireframe_page(name: &str, index: usize, project: &str) -> Page {
+fn wireframe_page(name: &str, index: usize, project: &str, nav: &[String]) -> Page {
     let mut b = Builder::new();
     let pad = 40.0;
     let content_w = PAGE_W - pad * 2.0;
 
-    add_top_nav(&mut b, project);
+    add_top_nav(&mut b, project, nav);
 
     // 标题行
     b.add("text", pad, 100.0, 420.0, 32.0, name)
@@ -486,6 +493,7 @@ pub fn default_canvas(project: &str, ui: &str, pages: &[String]) -> Canvas {
     } else {
         pages.to_vec()
     };
+    let nav = vec!["概览".to_string(), "数据".to_string(), "设置".to_string()];
     Canvas {
         version: SCHEMA_VERSION,
         project: project.to_string(),
@@ -493,7 +501,7 @@ pub fn default_canvas(project: &str, ui: &str, pages: &[String]) -> Canvas {
         pages: names
             .iter()
             .enumerate()
-            .map(|(i, n)| wireframe_page(n, i, project))
+            .map(|(i, n)| wireframe_page(n, i, project, &nav))
             .collect(),
     }
 }
@@ -517,11 +525,15 @@ fn clip_text(s: &str, max: usize) -> String {
 /// 与 `default_canvas_for` 的区别：那套是千篇一律的「指标卡 + 数据列表」，
 /// 这里按规划出的区块摆卡片——「商品管理」页画出来就是筛选栏 + 表格 + 分页。
 /// 某页没有区块信息时回落通用线框，保证永远能出图。
+///
+/// 移动端底部导航**从页面清单推导**，不再写死「首页/分类/消息/我的」：
+/// 单页或用户明确说「无 tab」时不画底部导航，多页时只列规划出的页面。
 pub fn default_canvas_for_plan(
     kind: &str,
     project: &str,
     ui: &str,
     plan: &crate::architect::ArchPlan,
+    brief: &str,
 ) -> Canvas {
     let mobile = matches!(kind, "mobile" | "miniprogram" | "uniapp");
     let fallback = PlanPage {
@@ -533,6 +545,15 @@ pub fn default_canvas_for_plan(
     } else {
         plan.pages.clone()
     };
+    // 单页 / 明确无 tab 时不画底部导航；多页时导航项就是规划出的页面
+    let show_nav = pages.len() > 1
+        && !crate::architect::wants_single_page(brief)
+        && !crate::architect::wants_no_tab(brief);
+    let nav: Vec<String> = if show_nav {
+        pages.iter().take(5).map(|p| p.name.clone()).collect()
+    } else {
+        Vec::new()
+    };
     Canvas {
         version: SCHEMA_VERSION,
         project: project.to_string(),
@@ -542,9 +563,9 @@ pub fn default_canvas_for_plan(
             .enumerate()
             .map(|(i, p)| {
                 if mobile {
-                    wireframe_plan_mobile(p, i, project)
+                    wireframe_plan_mobile(p, i, project, &nav)
                 } else {
-                    wireframe_plan_page(p, i, project)
+                    wireframe_plan_page(p, i, project, &nav)
                 }
             })
             .collect(),
@@ -552,9 +573,9 @@ pub fn default_canvas_for_plan(
 }
 
 /// 桌面页：顶栏 + 标题（页面名 + 职责）+ 区块卡片（两列网格）
-fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str) -> Page {
+fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str, nav: &[String]) -> Page {
     if p.blocks.is_empty() {
-        let mut page = wireframe_page(&p.name, index, project);
+        let mut page = wireframe_page(&p.name, index, project, nav);
         if !p.purpose.trim().is_empty() {
             // 通用线框的副标题在 y=140，用页面职责替换掉那句套话
             if let Some(n) = page
@@ -571,7 +592,7 @@ fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str) -> Page {
     let mut b = Builder::new();
     let pad = 40.0;
     let content_w = PAGE_W - pad * 2.0;
-    add_top_nav(&mut b, project);
+    add_top_nav(&mut b, project, nav);
 
     // 标题行
     b.add("text", pad, 100.0, 520.0, 32.0, &p.name)
@@ -642,10 +663,10 @@ fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str) -> Page {
     }
 }
 
-/// 手机页：状态栏 + 标题栏 + 区块卡片（单列堆叠）+ 底部 tab
-fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str) -> Page {
+/// 手机页：状态栏 + 标题栏 + 区块卡片（单列堆叠）+ 底部导航（有页面清单时才画）
+fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str, nav: &[String]) -> Page {
     if p.blocks.is_empty() {
-        return wireframe_mobile(&p.name, index, project);
+        return wireframe_mobile(&p.name, index, project, nav);
     }
 
     let mut b = Builder::new();
@@ -673,9 +694,9 @@ fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str) -> Page {
         y += 26.0;
     }
 
-    // 区块卡片：等分可用高度
+    // 区块卡片：等分可用高度；没有底部导航时内容铺到屏幕底部
     let blocks: Vec<&String> = p.blocks.iter().take(crate::architect::MAX_BLOCKS).collect();
-    let bottom = MOBILE_H - 88.0;
+    let bottom = if nav.is_empty() { MOBILE_H - 16.0 } else { MOBILE_H - 88.0 };
     let gap = 12.0;
     let avail = bottom - y;
     let card_h = ((avail - gap * (blocks.len() as f64 - 1.0)) / blocks.len() as f64)
@@ -696,19 +717,8 @@ fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str) -> Page {
         y += card_h + gap;
     }
 
-    // 底部 tab
-    b.add("rect", 0.0, MOBILE_H - 80.0, MOBILE_W, 80.0, "")
-        .style(|n| { n.fill = "#ffffff".into(); n.stroke = "#eef1f6".into(); n.radius = 0.0; });
-    let tabs = ["首页", "分类", "消息", "我的"];
-    let tw = MOBILE_W / tabs.len() as f64;
-    for (i, t) in tabs.iter().enumerate() {
-        b.add("text", i as f64 * tw, MOBILE_H - 48.0, tw, 18.0, t)
-            .style(|n| {
-                n.font_size = 11.0;
-                n.align = "center".into();
-                n.color = if i == 0 { "#5b8cff".into() } else { "#8b94a7".into() };
-            });
-    }
+    // 底部导航：导航项来自页面清单，当前页高亮；单页 / 无 tab 时不画
+    add_bottom_nav(&mut b, nav, &p.name);
 
     Page {
         id: format!("p{}", index + 1),
@@ -721,8 +731,27 @@ fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str) -> Page {
     }
 }
 
-/// 手机尺寸的一页线框：状态栏 + 标题栏 + 主卡 + 列表 + 底部 tab
-fn wireframe_mobile(name: &str, index: usize, project: &str) -> Page {
+/// 手机底部导航栏。`nav` 为空表示单页或用户要求无 tab，直接不画。
+fn add_bottom_nav(b: &mut Builder, nav: &[String], current: &str) {
+    if nav.is_empty() {
+        return;
+    }
+    b.add("rect", 0.0, MOBILE_H - 80.0, MOBILE_W, 80.0, "")
+        .style(|n| { n.fill = "#ffffff".into(); n.stroke = "#eef1f6".into(); n.radius = 0.0; });
+    let tw = MOBILE_W / nav.len() as f64;
+    let active = nav.iter().position(|n| n == current);
+    for (i, t) in nav.iter().enumerate() {
+        b.add("text", i as f64 * tw, MOBILE_H - 48.0, tw, 18.0, &clip_text(t, 4))
+            .style(|n| {
+                n.font_size = 11.0;
+                n.align = "center".into();
+                n.color = if Some(i) == active { "#5b8cff".into() } else { "#8b94a7".into() };
+            });
+    }
+}
+
+/// 手机尺寸的一页线框：状态栏 + 标题栏 + 主卡 + 列表 + 底部导航
+fn wireframe_mobile(name: &str, index: usize, project: &str, nav: &[String]) -> Page {
     let mut b = Builder::new();
     let pad = 16.0;
     let content_w = MOBILE_W - pad * 2.0;
@@ -767,19 +796,8 @@ fn wireframe_mobile(name: &str, index: usize, project: &str) -> Page {
             .style(|n| { n.font_size = 12.0; n.color = "#8b94a7".into(); });
     }
 
-    // 底部 tab
-    b.add("rect", 0.0, MOBILE_H - 80.0, MOBILE_W, 80.0, "")
-        .style(|n| { n.fill = "#ffffff".into(); n.stroke = "#eef1f6".into(); n.radius = 0.0; });
-    let tabs = ["首页", "分类", "消息", "我的"];
-    let tw = MOBILE_W / tabs.len() as f64;
-    for (i, t) in tabs.iter().enumerate() {
-        b.add("text", i as f64 * tw, MOBILE_H - 48.0, tw, 18.0, t)
-            .style(|n| {
-                n.font_size = 11.0;
-                n.align = "center".into();
-                n.color = if i == 0 { "#5b8cff".into() } else { "#8b94a7".into() };
-            });
-    }
+    // 底部导航：与规划出的页面清单一致；单页 / 无 tab 时不画
+    add_bottom_nav(&mut b, nav, name);
 
     Page {
         id: format!("p{}", index + 1),
@@ -1451,7 +1469,7 @@ mod tests {
     fn mobile_kinds_get_phone_sized_canvas() {
         for kind in ["mobile", "miniprogram", "uniapp"] {
             let plan = crate::architect::from_pages(&["首页".into()]);
-            let c = default_canvas_for_plan(kind, "移动应用", "vant", &plan);
+            let c = default_canvas_for_plan(kind, "移动应用", "vant", &plan, "");
             let p = &c.pages[0];
             assert_eq!((p.width, p.height), (MOBILE_W, MOBILE_H), "{} 应该是手机画板", kind);
             // 手机线框不能画到画板外，否则导出后一半内容看不见
@@ -1464,8 +1482,40 @@ mod tests {
             assert!(html.contains(&format!("width:{}px", MOBILE_W)));
         }
         // 桌面类型保持原样
-        let pc = default_canvas_for_plan("pc", "后台", "antd", &crate::architect::from_pages(&[]));
+        let pc = default_canvas_for_plan("pc", "后台", "antd", &crate::architect::from_pages(&[]), "");
         assert_eq!(pc.pages[0].width, PAGE_W);
+    }
+
+    #[test]
+    fn mobile_nav_follows_plan_and_hides_for_single_page_or_no_tab() {
+        let plan = crate::architect::ArchPlan {
+            pages: vec![
+                PlanPage { name: "待办首页".into(), blocks: vec!["概览".into()], ..Default::default() },
+                PlanPage { name: "待办清单".into(), blocks: vec!["列表".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let nav_texts = |page: &Page| -> Vec<String> {
+            page.nodes
+                .iter()
+                .filter(|n| n.kind == "text" && (n.y - (MOBILE_H - 48.0)).abs() < 0.5)
+                .map(|n| n.text.clone())
+                .collect()
+        };
+
+        // 多页：底部导航就是规划出的页面名，不再写死「首页/分类/消息/我的」
+        let c = default_canvas_for_plan("mobile", "测试", "antd-mobile", &plan, "");
+        assert_eq!(nav_texts(&c.pages[0]), vec!["待办首页".to_string(), "待办清单".to_string()]);
+        assert!(!nav_texts(&c.pages[0]).iter().any(|t| t == "分类" || t == "消息" || t == "我的"));
+
+        // 用户明确无 tab：即使规划出多页也不画底部导航
+        let no_tab = default_canvas_for_plan("mobile", "测试", "antd-mobile", &plan, "单页项目，无tab");
+        assert!(nav_texts(&no_tab.pages[0]).is_empty(), "无 tab 的成品不该有底部导航");
+
+        // 单页：不画底部导航
+        let single_plan = crate::architect::from_pages(&["首页".into()]);
+        let single = default_canvas_for_plan("mobile", "测试", "antd-mobile", &single_plan, "");
+        assert!(nav_texts(&single.pages[0]).is_empty());
     }
 
     #[test]

@@ -278,7 +278,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     // 原型架构：Claude 规划 > 手填页面名 > 描述关键词 > 通用三页
     let plan = resolve_plan(opts);
     // 画布是单一数据源：先建画布数据，再由它导出成品原型
-    let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan);
+    // brief 一起传进去：单页 / 无 tab 的硬约束要在画布上生效
+    let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan, &opts.brief);
 
     match kind {
         KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
@@ -287,6 +288,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
     generate_prototype(&project_dir, &canvas)?;
+    // 把新建项目时这句话归档成第一条原型线索，后续修改原型时继续延续
+    let _ = crate::prototype::seed_clue_from_brief(&project_dir, &opts.brief);
 
     let meta = ProjectMeta {
         name: opts.name.clone(),
@@ -327,11 +330,21 @@ pub fn write_meta(project_dir: &Path, meta: &ProjectMeta) -> Result<(), String> 
 /// 生成这一步永远不调模型：模型调用发生在 `plan_architecture` 命令里，
 /// 这样「生成项目」是确定性的，能跑单测，也不会因为网络问题半途失败。
 fn resolve_plan(opts: &GenerateOptions) -> crate::architect::ArchPlan {
-    if let Some(a) = opts.arch.as_ref() {
+    let mut plan = if let Some(a) = opts.arch.as_ref() {
         if !a.pages.is_empty() {
-            return a.clone();
+            a.clone()
+        } else {
+            plan_from_pages_or_brief(opts)
         }
-    }
+    } else {
+        plan_from_pages_or_brief(opts)
+    };
+    // 老客户端可能把未经约束的 arch 直接传回来，这里再收口一次
+    crate::architect::apply_brief_constraints(&opts.brief, &mut plan);
+    plan
+}
+
+fn plan_from_pages_or_brief(opts: &GenerateOptions) -> crate::architect::ArchPlan {
     if !opts.pages.is_empty() {
         return crate::architect::from_pages(&opts.pages);
     }
@@ -1514,6 +1527,36 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("prototype/canvas.json")).unwrap()).unwrap();
         assert_eq!(canvas.pages[0].width, crate::canvas::MOBILE_W);
         assert_eq!(canvas.pages[0].height, crate::canvas::MOBILE_H);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_page_no_tab_brief_generates_one_page_without_bottom_tabs() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MOBILE, "vue", "none", "vant");
+        o.name = "single".into();
+        o.pages = vec![];
+        o.brief = "单页项目，无tab".into();
+        generate(&o, "").unwrap();
+        let dir = root.join("single");
+
+        let canvas: crate::canvas::Canvas =
+            serde_json::from_str(&fs::read_to_string(dir.join("prototype/canvas.json")).unwrap()).unwrap();
+        assert_eq!(canvas.pages.len(), 1, "单页约束必须落到画布上");
+        // 底部导航位置不能再出现任何 tab 文案
+        let nav: Vec<&str> = canvas.pages[0]
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "text" && (n.y - (crate::canvas::MOBILE_H - 48.0)).abs() < 0.5)
+            .map(|n| n.text.as_str())
+            .collect();
+        assert!(nav.is_empty(), "不该生成底部 tab: {:?}", nav);
+
+        // 这句话要归档成第一条原型线索
+        let clues = crate::prototype::read_clues(&dir);
+        assert_eq!(clues.clues.len(), 1);
+        assert_eq!(clues.clues[0].text, "单页项目，无tab");
 
         fs::remove_dir_all(root).unwrap();
     }

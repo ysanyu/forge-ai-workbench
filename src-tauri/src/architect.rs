@@ -94,6 +94,72 @@ pub fn from_pages(pages: &[String]) -> ArchPlan {
     }
 }
 
+// ---------------- 一句话里的硬性约束 ----------------
+
+/// 把约束判断用的文本归一化：小写、去掉空白，避免「无 tab」「无Tab」漏判。
+fn brief_key(brief: &str) -> String {
+    brief
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// 用户明确说要「单页」/「只有一个页面」。
+pub fn wants_single_page(brief: &str) -> bool {
+    let t = brief_key(brief);
+    [
+        "单页",
+        "单个页面",
+        "只有一个页面",
+        "只有一个页",
+        "只有一页",
+        "仅有一页",
+        "仅一个页面",
+        "一页搞定",
+        "singlepage",
+    ]
+    .iter()
+    .any(|k| t.contains(k))
+}
+
+/// 用户明确说不要 tab / 底部导航。
+pub fn wants_no_tab(brief: &str) -> bool {
+    let t = brief_key(brief);
+    [
+        "无tab",
+        "不带tab",
+        "不要tab",
+        "没有tab",
+        "去掉tab",
+        "不需要tab",
+        "无需tab",
+        "不用tab",
+        "无底部导航",
+        "不要底部导航",
+        "无底部栏",
+        "不要底部栏",
+        "无底栏",
+        "不要底栏",
+        "notab",
+        "withouttab",
+        "no tab",
+    ]
+    .iter()
+    .any(|k| t.contains(k))
+}
+
+/// 把「单页」这类硬约束落实到规划结果上：Claude 规划多了也只保留一页。
+/// 无 tab 约束不影响页面数，由画布生成时决定要不要画底部导航。
+pub fn apply_brief_constraints(brief: &str, plan: &mut ArchPlan) {
+    if wants_single_page(brief) && plan.pages.len() > 1 {
+        plan.pages.truncate(1);
+        if plan.summary.is_empty() {
+            plan.summary = clip(brief, 60);
+        }
+    }
+}
+
 // ---------------- 提示词 ----------------
 
 fn layout_hint(kind: &str) -> &'static str {
@@ -122,7 +188,8 @@ UI 基调：{ui}
 1. 第一页必须是「首页」（概览 / 总入口），其余按用户真实使用顺序排列。
 2. blocks 是这一页从上到下的主要区域（例如「筛选栏」「数据表格」「分页」），每页 3~5 个，不写交互细节、不写颜色。
 3. 页面名要具体到业务对象，禁止「页面1」「模块A」这类占位名。
-4. 只输出 JSON。"#,
+4. 如果一句话明确说「单页」或「只有一个页面」，就只输出 1 页；说「无 tab / 不要底部导航」时也不要为了凑 tab 而多加页面，页面清单按用户真实需要的功能来。
+5. 只输出 JSON。"#,
         name = name,
         layout = layout_hint(kind),
         ui = ui,
@@ -430,7 +497,23 @@ pub(crate) fn run_claude(bin: &str, prompt: &str, cwd: &Path, timeout: Duration)
 }
 
 /// 规划入口：永远返回一套可用的架构，绝不返回 Err。
+///
+/// 拿到结果后再按一句话里的硬约束收口（例如「单页」只保留一页），
+/// 避免模型忽略描述、按模板给出多页结构。
 pub fn plan(
+    claude_bin: Option<&str>,
+    name: &str,
+    kind: &str,
+    ui: &str,
+    brief: &str,
+    timeout: Duration,
+) -> ArchPlan {
+    let mut p = plan_unconstrained(claude_bin, name, kind, ui, brief, timeout);
+    apply_brief_constraints(brief, &mut p);
+    p
+}
+
+fn plan_unconstrained(
     claude_bin: Option<&str>,
     name: &str,
     kind: &str,
@@ -544,6 +627,24 @@ mod tests {
         let p = heuristic_plan("做一个好用的系统", "");
         assert_eq!(p.pages.len(), 3);
         assert_eq!(p.source, SOURCE_DEFAULT);
+    }
+
+    #[test]
+    fn brief_constraints_recognize_single_page_and_no_tab() {
+        assert!(wants_single_page("单页项目，无tab"));
+        assert!(wants_single_page("只有一个页面"));
+        assert!(!wants_single_page("首页、订单、我的"));
+        assert!(wants_no_tab("单页项目，无tab"));
+        assert!(wants_no_tab("不要底部导航"));
+        assert!(!wants_no_tab("首页、订单、我的"));
+    }
+
+    #[test]
+    fn plan_respects_single_page_constraint() {
+        // 即使模型规划了多页，一句话明确「单页」也只能保留一页
+        let p = plan(None, "测试", "mobile", "antd-mobile", "单页项目，无tab", Duration::from_secs(1));
+        assert_eq!(p.pages.len(), 1, "单页约束必须生效: {:?}", p.pages);
+        assert!(!p.pages.iter().any(|x| x.name.contains("无tab") || x.name.contains("单页")));
     }
 
     #[test]

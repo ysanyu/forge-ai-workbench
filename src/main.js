@@ -5207,9 +5207,9 @@ function openGenerator() {
           <div class="db-line" id="dbLine"></div>
         </div>
         <div class="field">
-          <label>原型描述</label>
-          <textarea id="gBrief" rows="3" placeholder="一句话说清要做什么，例如：电商后台，需要商品管理、订单处理和数据看板"></textarea>
-          <div class="field-hint">Claude 会据此拆出原型页面，以及每页的主要区块</div>
+          <label>原型骨架</label>
+          <textarea id="gBrief" rows="3" placeholder="一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
+          <div class="field-hint">Claude 先按这句话搭出原型骨架（页面 + 每页区块），后续可在原型页继续细化；这句话也会记入原型线索</div>
         </div>
         <div class="field">
           <label>绑定 TAPD 项目 <span class="opt-tag">选填</span></label>

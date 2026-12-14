@@ -2328,6 +2328,8 @@ fn prototype_create_brief_blocking(
     }
     let duration_ms = started.elapsed().as_millis() as u64;
     let state = crate::prototype::finish(&dir, &source, duration_ms, 0)?;
+    // 把这句话归档成第一条线索，后续修改原型时继续延续（clear 已先清空旧线索）
+    let _ = crate::prototype::seed_clue_from_brief(&dir, trimmed);
     logger.log_for(&dir, "INFO", "prototype", &format!("一句话原型创建完成: {}", project));
     Ok(state)
 }
