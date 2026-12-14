@@ -106,6 +106,65 @@ fn truncate_chars(s: &str, max: usize) -> String {
     out
 }
 
+/// Release 静态清单地址：`github.com/.../releases/latest/download/latest.json`。
+///
+/// 这是 Tauri updater 的标准端点，GitHub 会用 302 跳到资产 CDN。
+/// 它**不消耗 `api.github.com` 的匿名配额**（60 次/小时/IP），所以优先走它。
+pub fn web_manifest_url() -> String {
+    format!(
+        "https://github.com/{}/releases/latest/download/latest.json",
+        UPDATE_REPO
+    )
+}
+
+/// 直接从 Release 资产取 `latest.json`。
+///
+/// 弱网 / 国内网络可能连不上 `github.com`，超时设短一点（8 秒），
+/// 失败后由调用方回落到 `api.github.com`，两条路都能出结果。
+fn fetch_web_manifest(current: &str) -> Result<serde_json::Value, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+    let resp = client
+        .get(web_manifest_url())
+        .header("User-Agent", format!("Forge/{}", current))
+        .send()
+        .map_err(|e| format!("连不上 GitHub 发布页：{}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub 发布页返回 {}", resp.status()));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .map_err(|e| format!("更新清单格式不对：{}", e))?;
+    if v.get("version").and_then(|x| x.as_str()).is_none() {
+        return Err("更新清单里没有版本号".into());
+    }
+    Ok(v)
+}
+
+/// 限流时给一个「还有多久能再试」的提示，读 GitHub 的 `x-ratelimit-reset`。
+fn rate_limit_hint(resp: &reqwest::blocking::Response) -> String {
+    let reset = resp
+        .headers()
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let Some(reset) = reset else {
+        return String::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mins = reset.saturating_sub(now).div_ceil(60);
+    if mins > 0 {
+        format!("，约 {} 分钟后再试", mins)
+    } else {
+        String::new()
+    }
+}
+
 /// 拉 GitHub Releases 的 latest（走 `api.github.com`，在多数网络下都能通）。
 fn fetch_release_json(current: &str) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", UPDATE_REPO);
@@ -127,7 +186,11 @@ fn fetch_release_json(current: &str) -> Result<serde_json::Value, String> {
         ));
     }
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err("GitHub 接口限流了（未登录时每小时 60 次），过一会儿再试".into());
+        return Err(format!(
+            "GitHub 接口限流了（未登录时每小时 60 次）{}。也可以稍后重试，或到 https://github.com/{}/releases 手动下载",
+            rate_limit_hint(&resp),
+            UPDATE_REPO
+        ));
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub 返回 {}", resp.status()));
@@ -168,18 +231,21 @@ pub fn manifest_asset_url(release: &serde_json::Value) -> Result<String, String>
     ))
 }
 
-/// 平台在更新清单里的键（`darwin-aarch64` / `windows-x86_64` …）。
-pub fn manifest_target() -> &'static str {
+/// 当前平台可接受的清单键，按优先级排列。
+///
+/// Windows 的 Tauri 清单只有 `-nsis` / `-msi` 两个变体，没有裸的
+/// `windows-x86_64`；这里兼容三种写法，避免拿不到安装包地址。
+fn manifest_target_keys() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
-            "darwin-aarch64"
+            &["darwin-aarch64", "darwin-aarch64-app"]
         } else {
-            "darwin-x86_64"
+            &["darwin-x86_64", "darwin-x86_64-app"]
         }
     } else if cfg!(target_os = "windows") {
-        "windows-x86_64"
+        &["windows-x86_64-nsis", "windows-x86_64", "windows-x86_64-msi"]
     } else {
-        "linux-x86_64"
+        &["linux-x86_64"]
     }
 }
 
@@ -215,7 +281,9 @@ fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo
     let latest = parse_semver(raw)
         .ok_or_else(|| format!("更新清单里的版本号「{}」不合法", raw))?;
     let latest_str = format!("{}.{}.{}", latest.0, latest.1, latest.2);
-    let entry = v.get("platforms").and_then(|p| p.get(manifest_target()));
+    let entry = v
+        .get("platforms")
+        .and_then(|p| manifest_target_keys().iter().find_map(|k| p.get(*k)));
     let asset_url = entry
         .and_then(|e| e.get("url"))
         .and_then(|u| u.as_str())
@@ -227,9 +295,12 @@ fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo
     Ok(UpdateInfo {
         current: current.to_string(),
         has_update: is_newer(&latest_str, current),
-        latest: latest_str,
-        // 清单里没有 Release 页面地址；浏览器打开的是发布页，不影响应用内更新
-        url: format!("https://github.com/{}/releases", UPDATE_REPO),
+        latest: latest_str.clone(),
+        // 清单里没有 Release 页面地址；按版本号拼出对应 tag 的发布页
+        url: format!(
+            "https://github.com/{}/releases/tag/v{}",
+            UPDATE_REPO, latest_str
+        ),
         asset_url,
         asset_name,
         notes: truncate_chars(v.get("notes").and_then(|x| x.as_str()).unwrap_or(""), 1200),
@@ -269,6 +340,118 @@ pub fn apply_release_download_urls(manifest: &mut serde_json::Value, release: &s
             }
         }
     }
+}
+
+/// 从 Release 的 `expanded_assets` 页面抠出所有 `releases/download/...` 链接。
+///
+/// 静态 `latest.json` 里的 url 是 `api.github.com/.../assets/<id>`，不带文件名；
+/// 换回标准下载地址后，ghfast / gh-proxy 才能代理。纯函数，方便单测。
+pub fn extract_asset_links(html: &str) -> Vec<String> {
+    let needle = format!("/{}/releases/download/", UPDATE_REPO);
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(&needle) {
+        let tail = &rest[i..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        let path = &tail[..end];
+        // .sig 是签名文件，不是要下载的安装包
+        if !path.ends_with(".sig") {
+            let full = format!("https://github.com{}", path);
+            if !out.contains(&full) {
+                out.push(full);
+            }
+        }
+        rest = &rest[i + needle.len()..];
+    }
+    out
+}
+
+/// 平台键 → 安装包文件名特征（Tauri 产物命名约定）。
+fn pick_platform_asset(platform: &str, links: &[String]) -> Option<String> {
+    let prefers: &[&str] = match platform {
+        "darwin-aarch64" | "darwin-aarch64-app" => &["_aarch64.app.tar.gz"],
+        "darwin-x86_64" | "darwin-x86_64-app" => &["_x64.app.tar.gz"],
+        // Windows 应用内更新优先 NSIS（不需要管理员权限）
+        "windows-x86_64" | "windows-x86_64-nsis" => &["_x64-setup.exe", "_x64_en-US.msi"],
+        "windows-x86_64-msi" => &["_x64_en-US.msi", "_x64-setup.exe"],
+        "linux-x86_64" => &[".appimage.tar.gz", ".appimage"],
+        _ => &[],
+    };
+    for want in prefers {
+        let want = want.to_ascii_lowercase();
+        if let Some(u) = links.iter().find(|u| u.to_ascii_lowercase().contains(&want)) {
+            return Some(u.clone());
+        }
+    }
+    None
+}
+
+/// 把静态清单里的 `api.github.com/.../assets/<id>` 换成标准下载地址。
+///
+/// 取一次 Release 的 `expanded_assets` 网页（不占 API 配额）拿文件名；
+/// 取不到就保留原地址——下载仍能工作，只是不能走反代加速。
+fn rewrite_web_manifest_urls(manifest: &mut serde_json::Value, current: &str) {
+    let Some(version) = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let needs_rewrite = manifest
+        .get("platforms")
+        .and_then(|p| p.as_object())
+        .map(|p| {
+            p.values().any(|e| {
+                e.get("url")
+                    .and_then(|u| u.as_str())
+                    .map(|u| u.contains("api.github.com/"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    if !needs_rewrite {
+        return;
+    }
+    let Ok(links) = fetch_release_asset_links(&version, current) else {
+        return;
+    };
+    let Some(platforms) = manifest.get_mut("platforms").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for (key, entry) in platforms.iter_mut() {
+        let Some(url) = entry.get("url").and_then(|u| u.as_str()) else {
+            continue;
+        };
+        if !url.contains("api.github.com/") {
+            continue;
+        }
+        if let Some(link) = pick_platform_asset(key, &links) {
+            entry["url"] = serde_json::Value::String(link);
+        }
+    }
+}
+
+/// 取 Release 资产列表页面上的下载链接。
+fn fetch_release_asset_links(version: &str, current: &str) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://github.com/{}/releases/expanded_assets/v{}",
+        UPDATE_REPO, version
+    );
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("创建网络客户端失败: {}", e))?;
+    let resp = client
+        .get(&url)
+        .header("User-Agent", format!("Forge/{}", current))
+        .send()
+        .map_err(|e| format!("连不上 GitHub 发布页：{}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub 发布页返回 {}", resp.status()));
+    }
+    let html = resp.text().map_err(|e| format!("读取发布页失败：{}", e))?;
+    Ok(extract_asset_links(&html))
 }
 
 /// 下载线路。默认走 GitHub 官方地址；用户可在更新弹窗里自主选加速线路。
@@ -313,6 +496,12 @@ pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
     if let Some(v) = fetch_mirror_manifest(current) {
         return Ok(v);
     }
+    // 静态 latest.json 不占 API 配额，优先走；连不上 github.com 再回落 API。
+    // 清单里的 api 资产地址换回标准下载地址，保留 ghfast / gh-proxy 加速能力。
+    if let Ok(mut v) = fetch_web_manifest(current) {
+        rewrite_web_manifest_urls(&mut v, current);
+        return Ok(v);
+    }
     let release = fetch_release_json(current)?;
     let url = manifest_asset_url(&release)?;
     let client = reqwest::blocking::Client::builder()
@@ -342,9 +531,16 @@ pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
 
 /// 真正发请求的那一层（阻塞）。命令行与测试都可直接调用。
 pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
-    // 配了 CDN 镜像就先走镜像，拿不到再问 GitHub API
+    // 配了 CDN 镜像就先走镜像，拿不到再问 GitHub
     if let Some(v) = fetch_mirror_manifest(current) {
         return info_from_manifest(current, &v);
+    }
+    // 优先读 Release 上的静态 latest.json：不消耗 api.github.com 的匿名配额，
+    // 避免共享出口 IP 把 60 次/小时用完导致「接口限流」。
+    if let Ok(v) = fetch_web_manifest(current) {
+        if let Ok(info) = info_from_manifest(current, &v) {
+            return Ok(info);
+        }
     }
     let v = fetch_release_json(current)?;
     let tag = v
@@ -462,11 +658,11 @@ mod tests {
     }
 
     /// 真实网络端到端：取一次线上 latest.json，确认格式能被 updater 解析、
-    /// 且下载地址是 api.github.com（不经过 github.com）。
+    /// 且下载地址是可用的 https 链接。
     /// 平时不跑（`cargo test --lib -- --ignored` 才跑），发版前手动验一次。
     #[test]
     #[ignore]
-    fn e2e_manifest_is_parseable_and_stays_on_api_github() {
+    fn e2e_manifest_is_parseable_and_downloadable() {
         let manifest = fetch_manifest("1.0.5").expect("线上应能取到 latest.json");
         let release: tauri_plugin_updater::RemoteRelease =
             serde_json::from_value(manifest).expect("latest.json 应能被 updater 解析");
@@ -474,12 +670,35 @@ mod tests {
         let url = release
             .download_url(platform_tag_for_test())
             .expect("当前平台应有下载地址");
-        assert_eq!(
-            url.host_str(),
-            Some("api.github.com"),
-            "下载地址不应依赖 github.com：{}",
-            url
-        );
+        assert_eq!(url.scheme(), "https", "下载地址必须是 https：{}", url);
+    }
+
+    #[test]
+    fn extracts_and_matches_release_asset_links() {
+        let html = r#"
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/Forge_1.1.12_aarch64.app.tar.gz">arm</a>
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/Forge_1.1.12_aarch64.app.tar.gz.sig">sig</a>
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/Forge_1.1.12_x64.app.tar.gz">x64</a>
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/Forge_1.1.12_x64-setup.exe">win</a>
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/Forge_1.1.12_x64_en-US.msi">msi</a>
+            <a href="/ysanyu/forge-ai-workbench/releases/download/v1.1.12/latest.json">manifest</a>
+        "#;
+        let links = extract_asset_links(html);
+        assert_eq!(links.len(), 5, "签名文件不该进列表: {:?}", links);
+        assert!(links.iter().all(|l| l.starts_with("https://github.com/")));
+
+        assert!(pick_platform_asset("darwin-aarch64", &links).unwrap().ends_with("_aarch64.app.tar.gz"));
+        assert!(pick_platform_asset("darwin-x86_64", &links).unwrap().ends_with("_x64.app.tar.gz"));
+        assert!(pick_platform_asset("windows-x86_64-nsis", &links).unwrap().ends_with("_x64-setup.exe"));
+        assert!(pick_platform_asset("windows-x86_64-msi", &links).unwrap().ends_with("_x64_en-US.msi"));
+    }
+
+    #[test]
+    fn web_manifest_url_avoids_api_rate_limit() {
+        let url = web_manifest_url();
+        assert!(url.starts_with("https://github.com/"), "{}", url);
+        assert!(url.ends_with("/releases/latest/download/latest.json"), "{}", url);
+        assert!(!url.contains("api.github.com"), "静态清单不该占 API 配额：{}", url);
     }
 
     #[test]
@@ -529,7 +748,7 @@ mod tests {
     fn manifest_info_carries_version_notes_and_asset() {
         let mut platforms = serde_json::Map::new();
         platforms.insert(
-            manifest_target().to_string(),
+            manifest_target_keys()[0].to_string(),
             serde_json::json!({
                 "signature": "sig",
                 "url": "https://pub-xxx.r2.dev/v1.2.0/Forge_1.2.0_aarch64.app.tar.gz"
@@ -553,7 +772,7 @@ mod tests {
     }
 
     fn platform_tag_for_test() -> &'static str {
-        manifest_target()
+        manifest_target_keys()[0]
     }
 
     #[test]

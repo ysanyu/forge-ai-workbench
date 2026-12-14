@@ -5,6 +5,13 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [1.1.13] - 2026-12-14
+
+### 修复
+- **检查更新不再被 GitHub 接口限流卡住**：优先读取 Release 上的静态 `latest.json`（不占 `api.github.com` 匿名配额），连不上 `github.com` 时才回落到 API；被限流时也会给出「约 N 分钟后再试」的明确提示。共享出口 IP 下不再因为别的程序用掉 60 次/小时而无法检查更新。
+- **应用内更新保留加速线路能力**：静态清单里的 API 资产地址会通过 Release 的 `expanded_assets` 页面（同样不占 API 配额）换回标准下载地址，ghfast / gh-proxy 仍可用；映射失败时保留原地址，下载不受影响。
+- **Windows 更新清单键兼容**：同时识别 `windows-x86_64-nsis` / `windows-x86_64` / `windows-x86_64-msi`，不再拿不到安装包地址。
+
 ## [1.1.12] - 2026-12-14
 
 ### 修复
