@@ -155,7 +155,9 @@ STUB = r"""
         // 模拟 Claude 在回复末尾提炼出的线索，前端应在修改完成后重新拉一次并展示
         window.__protoClues = [{
           id: "c1", createdAt: "2026-12-13 20:00",
-          source: "把首页卡片改成三列", text: "首页卡片三列布局", page: "首页", applied: true,
+          source: "把首页卡片改成三列",
+          text: "首页卡片改为 **三列**，主色用 `#f97316`，==不要加搜索框==",
+          page: "首页", applied: true,
         }];
         return new Promise((resolve) => setTimeout(() => resolve({
           exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
@@ -578,16 +580,45 @@ def main():
             "() => !document.getElementById('protoProgressOverlay') && window.__lastProtoEdit === '增加更多页面'",
             timeout=5000,
         )
-        # 线索浮窗：修改完成后列出 Claude 提炼的线索，可手动收起
+        # 线索目录：修改完成后在原型左侧像目录一样列出，Markdown 渲染并高亮关键约束
         page.wait_for_selector("#protoClues .pc-item", timeout=5000)
         clue_text = page.eval_on_selector("#protoClues .pc-text", "el => el.textContent")
         assert "三列" in clue_text, clue_text
-        assert page.eval_on_selector("#protoClues", "el => el.open"), "线索浮窗默认展开"
-        shot(page, "23-原型页-线索浮窗")
-        page.click("#protoClues > summary")
-        page.wait_for_timeout(120)
-        assert not page.eval_on_selector("#protoClues", "el => el.open"), "线索浮窗应可收起"
-        page.click("#protoClues > summary")
+        marks = page.eval_on_selector_all("#protoClues mark.md-hl", "els => els.length")
+        assert marks >= 1, "线索里的 ==高亮== 应渲染成 mark"
+        code_chips = page.eval_on_selector_all("#protoClues .pc-text code", "els => els.length")
+        assert code_chips >= 1, "线索里的行内代码应渲染成 code"
+        side_geom = page.evaluate("""() => {
+          const side = document.querySelector('.proto-sidebar').getBoundingClientRect();
+          const frame = document.getElementById('protoFrame').getBoundingClientRect();
+          return {
+            sidebarVisible: side.width >= 200,
+            frameRight: frame.left >= side.right,
+            frameWide: frame.width > side.width,
+          };
+        }""")
+        assert side_geom["sidebarVisible"] and side_geom["frameRight"], side_geom
+        assert side_geom["frameWide"], "原型区域应在右侧并有足够宽度"
+        shot(page, "23-原型页-线索目录")
+        frame_before = page.eval_on_selector("#protoFrame", "el => el.getBoundingClientRect().width")
+        page.click("#protoCluesToggle")
+        page.wait_for_timeout(260)
+        collapsed = page.evaluate("""() => {
+          const side = document.querySelector('.proto-sidebar');
+          const rect = side.getBoundingClientRect();
+          const frame = document.getElementById('protoFrame').getBoundingClientRect();
+          return {
+            collapsed: side.classList.contains('is-collapsed'),
+            narrow: rect.width <= 48,
+            frameWider: frame.width > 0,
+          };
+        }""")
+        assert collapsed["collapsed"] and collapsed["narrow"], collapsed
+        frame_after = page.eval_on_selector("#protoFrame", "el => el.getBoundingClientRect().width")
+        assert frame_after > frame_before, "收起线索后原型区域应自动变宽"
+        shot(page, "23b-原型页-线索目录收起")
+        page.click("#protoCluesToggle")
+        page.wait_for_timeout(260)
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
         page.click('.tab[data-tab="chat"]')

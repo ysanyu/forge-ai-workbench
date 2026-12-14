@@ -1558,24 +1558,117 @@ function stickProgressToBottom(root) {
   }
 }
 
-/** 左侧浮窗里的原型线索清单：每次修改后从对话里提炼，可手动收起。 */
+/** 线索用的 Markdown 渲染：标题 / 列表 / 引用 / 代码块 / 粗体 / 行内代码 / ==高亮==。
+ *  线索来自模型输出，先 esc 再套标签；链接只放行 http(s)，避免远端内容注入。 */
+function renderClueMarkdown(md = "") {
+  const inline = (s) => {
+    const codes = [];
+    let out = esc(s).replace(/`([^`]+)`/g, (_, code) => {
+      codes.push(`<code>${code}</code>`);
+      return `\u0000${codes.length - 1}\u0000`;
+    });
+    out = out
+      .replace(/==([^=]+)==/g, '<mark class="md-hl">$1</mark>')
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+      .replace(/~~([^~]+)~~/g, "<del>$1</del>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+    for (let k = 0; k < 3 && out.includes("\u0000"); k++) {
+      out = out.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+    }
+    return out;
+  };
+  const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let list = "";
+  let quote = false;
+  let code = null;
+  const closeBlocks = () => {
+    if (list) { out.push(`</${list}>`); list = ""; }
+    if (quote) { out.push("</blockquote>"); quote = false; }
+  };
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    const fence = line.match(/^```\s*([\w+-]*)\s*$/);
+    if (fence) {
+      if (code) {
+        out.push(`<pre class="md-pre"><code>${highlightCode(code.lines.join("\n"), code.lang)}</code></pre>`);
+        code = null;
+      } else {
+        closeBlocks();
+        code = { lang: fence[1] || "", lines: [] };
+      }
+      continue;
+    }
+    if (code) { code.lines.push(raw); continue; }
+    if (!line.trim()) { closeBlocks(); continue; }
+    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      const want = ul ? "ul" : "ol";
+      if (quote) { out.push("</blockquote>"); quote = false; }
+      if (list && list !== want) { out.push(`</${list}>`); list = ""; }
+      if (!list) { out.push(`<${want}>`); list = want; }
+      out.push(`<li>${inline((ul || ol)[1])}</li>`);
+      continue;
+    }
+    if (list) { out.push(`</${list}>`); list = ""; }
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) {
+      if (quote) { out.push("</blockquote>"); quote = false; }
+      out.push(`<div class="md-h md-h${h[1].length}">${inline(h[2])}</div>`);
+      continue;
+    }
+    const bq = line.match(/^\s*>\s?(.*)$/);
+    if (bq) {
+      if (!quote) { out.push("<blockquote>"); quote = true; }
+      out.push(`<div>${inline(bq[1])}</div>`);
+      continue;
+    }
+    if (quote) { out.push("</blockquote>"); quote = false; }
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  if (code) out.push(`<pre class="md-pre"><code>${highlightCode(code.lines.join("\n"), code.lang)}</code></pre>`);
+  closeBlocks();
+  return out.join("");
+}
+
+/** 左侧线索目录：按页面分组，像文件树一样列出；文本按 Markdown 渲染并高亮关键约束。 */
 function protoCluesHtml(p) {
   const clues = p.clues || [];
-  const body = clues.length
-    ? clues
-        .map((c, i) => `<li class="pc-item">
-            <span class="pc-idx">${i + 1}</span>
-            <div class="pc-text">${esc(c.text)}</div>
-            ${c.page ? `<span class="pc-page">${esc(c.page)}</span>` : ""}
-            ${c.source ? `<div class="pc-src" title="${esc(c.source)}">${esc(c.source)}</div>` : ""}
-          </li>`)
-        .join("")
-    : `<li class="pc-empty">还没有线索。每次让 Claude 修改原型后，这里会自动列出从你的要求里提炼出的关键点，供后续修改延续。</li>`;
-  return `
-    <details class="proto-clues" id="protoClues" ${p.cluesOpen === false ? "" : "open"}>
-      <summary>原型线索 <span class="pc-count">${clues.length}</span><span class="pc-caret">▾</span></summary>
-      <ol class="pc-list">${body}</ol>
-    </details>`;
+  if (!clues.length) {
+    return `<div class="pc-empty">还没有线索。每次让 Claude 修改原型后，这里会自动列出从你的要求里提炼出的关键点，供后续修改延续。</div>`;
+  }
+  const groups = new Map();
+  clues.forEach((c, i) => {
+    const page = (c.page || "").trim() || "全局";
+    if (!groups.has(page)) groups.set(page, []);
+    groups.get(page).push({ c, i });
+  });
+  return `<div class="pc-tree">${[...groups]
+    .map(
+      ([page, items]) => `
+      <details class="pc-group" open>
+        <summary class="pc-group-head">
+          <span class="pc-folder">▾</span>
+          <span class="pc-group-name">${esc(page)}</span>
+          <span class="pc-count">${items.length}</span>
+        </summary>
+        <ul class="pc-list">
+          ${items
+            .map(
+              ({ c, i }) => `<li class="pc-item">
+                <span class="pc-idx">${String(i + 1).padStart(2, "0")}</span>
+                <div class="pc-text md">${renderClueMarkdown(c.text)}</div>
+                ${c.source ? `<div class="pc-src" title="${esc(c.source)}">↳ ${esc(c.source)}</div>` : ""}
+              </li>`
+            )
+            .join("")}
+        </ul>
+      </details>`
+    )
+    .join("")}</div>`;
 }
 
 /**
@@ -1765,10 +1858,24 @@ function renderProtoPreview(container) {
         </div>
       </div>
       <div class="proto-stage">
-        <iframe id="protoFrame" class="proto-frame" title="原型预览"
-          sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
-        ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : ""}
-        ${!P.editing ? `<div class="proto-clues-overlay">${protoCluesHtml(P)}</div>` : ""}
+        <aside class="proto-sidebar ${P.cluesOpen === false ? "is-collapsed" : ""}" id="protoSidebar">
+          <div class="ps-head">
+            <span class="ps-title">原型线索</span>
+            <span class="pc-count">${(P.clues || []).length}</span>
+            <button class="ps-toggle" id="protoCluesToggle" type="button"
+              title="${P.cluesOpen === false ? "展开线索目录" : "收起线索目录（往左）"}">${P.cluesOpen === false ? "›" : "‹"}</button>
+          </div>
+          <div class="ps-body" id="protoClues">${protoCluesHtml(P)}</div>
+          <div class="ps-rail" id="protoCluesRail" title="展开线索目录">
+            <span class="ps-rail-text">原型线索</span>
+            <span class="pc-count">${(P.clues || []).length}</span>
+          </div>
+        </aside>
+        <div class="proto-canvas">
+          <iframe id="protoFrame" class="proto-frame" title="原型预览"
+            sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
+          ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : ""}
+        </div>
       </div>
       <div class="proto-edit-bar">
         <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
@@ -1819,9 +1926,25 @@ function renderProtoPreview(container) {
     };
   }
   document.getElementById("protoEditDo")?.addEventListener("click", () => doProtoEdit(container));
-  const clueBox = document.getElementById("protoClues");
-  if (clueBox) {
-    clueBox.addEventListener("toggle", () => { P.cluesOpen = clueBox.open; });
+  const clueToggle = document.getElementById("protoCluesToggle");
+  if (clueToggle) {
+    const applyClueSide = () => {
+      const collapsed = P.cluesOpen === false;
+      document.getElementById("protoSidebar")?.classList.toggle("is-collapsed", collapsed);
+      clueToggle.textContent = collapsed ? "›" : "‹";
+      clueToggle.title = collapsed ? "展开线索目录" : "收起线索目录（往左）";
+    };
+    clueToggle.addEventListener("click", () => {
+      P.cluesOpen = P.cluesOpen === false;
+      applyClueSide();
+    });
+    // 收起成窄条后，点竖排标题也能展开
+    document.getElementById("protoCluesRail")?.addEventListener("click", () => {
+      if (P.cluesOpen === false) {
+        P.cluesOpen = true;
+        applyClueSide();
+      }
+    });
   }
 
   const path = S.active.path;
