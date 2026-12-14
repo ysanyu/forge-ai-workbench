@@ -1325,6 +1325,13 @@ async function promptRenameProject(project) {
   };
 }
 
+/** 异步任务完成时页面可能已经重绘过（切 tab / 切项目），调用方捕获的旧容器
+ *  已经脱离 DOM，往里写入用户看不到。统一换成当前仍挂载的 #viewContainer。 */
+function ensureViewContainer(container) {
+  const live = document.getElementById("viewContainer");
+  return live && live.isConnected ? live : container;
+}
+
 function renderView() {
   const c = document.getElementById("viewContainer");
   if (S.tab === "logs") {
@@ -1368,6 +1375,7 @@ function newProtoState() {
     editQueue: [], // 修改队列：{id,text,status:"running"|"queued",createdAt}
     editSeq: 0,
     editPumping: false, // 正在串行处理队列（同一时间只跑一条修改）
+    skeletonGenerating: false, // 首版骨架还在后台生成：线索临时显示为进行中，避免误标已完成
   };
 }
 const protoByPath = new Map();
@@ -1393,6 +1401,7 @@ function resetProtoImport(p) {
 }
 
 async function renderProto(container) {
+  container = ensureViewContainer(container);
   if (!S.active) {
     container.innerHTML = `
       <div class="chat-view"><div class="chat-main"><div class="messages"><div class="chat-empty">
@@ -1434,6 +1443,7 @@ async function renderProto(container) {
 }
 
 function renderProtoImport(container) {
+  container = ensureViewContainer(container);
   const hasExisting = !!(P.state && P.state.exists);
   container.innerHTML = `
     <div class="proto-import-view">
@@ -1590,6 +1600,7 @@ async function generateSkeletonForProject(path, brief) {
   p.brief = brief;
   p.view = "import";
   p.importing = true;
+  p.skeletonGenerating = true;
   p.progress = "";
   p.thinking = "";
   p.tools = [];
@@ -1604,6 +1615,7 @@ async function generateSkeletonForProject(path, brief) {
     const st = await invoke("prototype_create_brief", { project: path, brief, channel, skeleton: true });
     p.state = st;
     p.importing = false;
+    p.skeletonGenerating = false;
     p.view = "preview";
     resetProtoImport(p);
     syncTabBusy();
@@ -1618,6 +1630,7 @@ async function generateSkeletonForProject(path, brief) {
     notifyDone("原型骨架已生成", `${projectLabel}：Claude 已按这句话生成首版骨架`);
   } catch (e) {
     p.importing = false;
+    p.skeletonGenerating = false;
     updateProtoProgress(p);
     syncTabBusy();
     p.view = "preview";
@@ -1741,13 +1754,14 @@ function protoClueCount(p = P) {
   return (p.clues || []).length + (p.editQueue || []).length;
 }
 
-/** 线索状态徽标：已完成 / 实现中 / 队列中（多条时带序号）。 */
-function clueStatusBadge(status, queueNo = 0) {
+/** 线索状态徽标：已完成 / 实现中 / 队列中（同时排队多条时从 1 开始带序号）。 */
+function clueStatusBadge(status, queueNo = 0, queueTotal = 0) {
   if (status === "running") {
     return `<span class="pc-badge running"><span class="spinner pc-spin"></span>实现中</span>`;
   }
   if (status === "queued") {
-    return `<span class="pc-badge queued">队列中${queueNo > 1 ? ` ${queueNo}` : ""}</span>`;
+    const showNo = queueTotal > 1 || queueNo > 1;
+    return `<span class="pc-badge queued">队列中${showNo ? ` ${queueNo}` : ""}</span>`;
   }
   return `<span class="pc-badge done">已完成</span>`;
 }
@@ -1764,6 +1778,7 @@ function protoCluesHtml(p) {
   // 修改队列：实现中的排最前，其次排队，已完成沉底；多条排队时带「队列中 1/2/3」
   const queueRank = (e) => (e.status === "running" ? 0 : e.status === "queued" ? 1 : 2);
   const queueView = [...queue].sort((a, b) => queueRank(a) - queueRank(b) || a.createdAt - b.createdAt);
+  const queuedTotal = queueView.filter((e) => e.status === "queued").length;
   const queueHtml = queue.length
     ? (() => {
         let queuedNo = 0;
@@ -1785,7 +1800,7 @@ function protoCluesHtml(p) {
                   <div class="pc-main">
                     <div class="pc-text md">${renderClueMarkdown(e.text)}</div>
                     <div class="pc-foot">
-                      ${clueStatusBadge(e.status, queuedNo)}
+                      ${clueStatusBadge(e.status, queuedNo, queuedTotal)}
                       ${running ? `<button class="pc-think-btn" type="button" data-proto-think="${esc(e.id)}">🧠 思考过程</button>` : ""}
                     </div>
                   </div>
@@ -1797,11 +1812,27 @@ function protoCluesHtml(p) {
       })()
     : "";
 
+  // 首版骨架还在后台生成时，已归档的线索不能显示「已完成」：
+  // 第一条标实现中，其余按顺序标队列中 1/2/3，生成结束后再统一回到已完成。
+  const generating = !!p.skeletonGenerating && clues.length > 0;
+  const genQueuedTotal = generating ? Math.max(0, clues.length - 1) : 0;
+  let genStarted = false;
+  let genQueuedNo = 0;
+  const clueView = clues.map((c, i) => {
+    if (!generating) return { c, i, status: c.status || "done", queueNo: 0 };
+    if (!genStarted) {
+      genStarted = true;
+      return { c, i, status: "running", queueNo: 0 };
+    }
+    genQueuedNo += 1;
+    return { c, i, status: "queued", queueNo: genQueuedNo };
+  });
+
   const groups = new Map();
-  clues.forEach((c, i) => {
-    const page = (c.page || "").trim() || "全局";
+  clueView.forEach((entry) => {
+    const page = (entry.c.page || "").trim() || "全局";
     if (!groups.has(page)) groups.set(page, []);
-    groups.get(page).push({ c, i });
+    groups.get(page).push(entry);
   });
   const doneHtml = [...groups]
     .map(
@@ -1815,12 +1846,12 @@ function protoCluesHtml(p) {
         <ul class="pc-list">
           ${items
             .map(
-              ({ c, i }) => `<li class="pc-item">
-                <span class="pc-idx">${String(i + 1).padStart(2, "0")}</span>
+              ({ c, i, status, queueNo }) => `<li class="pc-item ${status === "running" ? "pc-item-running" : status === "queued" ? "pc-item-queued" : ""}">
+                <span class="pc-idx">${status === "running" ? '<span class="spinner pc-spin"></span>' : status === "queued" ? "⏳" : String(i + 1).padStart(2, "0")}</span>
                 <div class="pc-main">
                   <div class="pc-text md">${renderClueMarkdown(c.text)}</div>
                   <div class="pc-foot">
-                    ${clueStatusBadge(c.status || "done")}
+                    ${clueStatusBadge(status, queueNo, genQueuedTotal)}
                     ${c.source ? `<span class="pc-src" title="${esc(c.source)}">↳ ${esc(c.source)}</span>` : ""}
                   </div>
                 </div>
@@ -2104,6 +2135,7 @@ function setProtoFrameHtml(frame, html) {
 }
 
 function renderProtoPreview(container) {
+  container = ensureViewContainer(container);
   const st = P.state || {};
   const done = !!st.replicaAt;
   const versionOpts = (P.versions || [])
@@ -2117,6 +2149,7 @@ function renderProtoPreview(container) {
       <div class="proto-bar">
         <div class="pb-info">
           <span class="pb-badge">已导入原型</span>
+          ${P.skeletonGenerating ? `<span class="pb-badge running" title="当前显示的是新建项目时的初始模板，Claude 正在后台生成首版骨架"><span class="spinner pc-spin"></span>首版骨架生成中</span>` : ""}
           <span class="pb-src" title="${esc(st.sourceLabel || "")}">${esc(st.sourceLabel || "原型预览")}</span>
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
           ${done ? `<span class="pb-badge done" title="${esc(st.replicaAt)}">已按 UI 规范生成代码</span>` : ""}
@@ -2419,6 +2452,7 @@ async function pumpProtoEditQueue(path) {
 
 // 复刻视图：复用原型进度面板，展示「按 UI 规范生成代码」的流式过程
 function renderProtoReplicate(container) {
+  container = ensureViewContainer(container);
   const st = P.state || {};
   container.innerHTML = `
     <div class="proto-import-view">
@@ -2669,6 +2703,7 @@ function updateUIProgress(u = U, path) {
 }
 
 async function renderUI(container) {
+  container = ensureViewContainer(container);
   if (!S.active) {
     container.innerHTML = `
       <div class="chat-view"><div class="chat-main"><div class="messages"><div class="chat-empty">
@@ -2707,6 +2742,7 @@ async function renderUI(container) {
 }
 
 function renderUIPicker(container) {
+  container = ensureViewContainer(container);
   const types = UI_TYPES.filter((t) => !t.hidden).map((t) => `
     <button class="ui-type-card ${U.kind === t.id ? "selected" : ""} ${t.cls}" data-kind="${t.id}">
       <span class="utc-icon">${esc(t.icon)}</span>
@@ -3240,6 +3276,7 @@ async function openUIReport(path, u) {
 }
 
 async function renderUIWork(container) {
+  container = ensureViewContainer(container);
   const st = U.state || {};
   const kindMeta = UI_TYPES.find((t) => t.id === st.kind) || UI_TYPES.find((t) => t.id === U.kind) || UI_TYPES[2];
   const cur = U;
@@ -5833,6 +5870,9 @@ function openGenerator() {
       // 新项目属于新的上下文，缺陷列表要清
       resetBugState();
       close();
+      // 新项目直接落到原型页：首版骨架在后台生成，用户能立刻看到进度和结果，
+      // 不用先停在对话页再手动切 tab 才发现原型已经好了。
+      S.tab = "proto";
       renderApp();
       // 目录里可能已有旧对话（重建同名项目时），按新项目会话读一次
       void loadChatHistory(meta.path);

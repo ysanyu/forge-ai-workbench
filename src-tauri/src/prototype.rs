@@ -319,6 +319,59 @@ pub fn seed_clue_from_brief(dir: &Path, brief: &str) -> Result<(), String> {
     write_clues(dir, &list)
 }
 
+/// 按架构规划把每页拆成一条线索：页面名做分组，区块从上到下用 `·` 串起来。
+///
+/// 只写一条「新建项目时的原型骨架描述」太笼统，用户看不出这版骨架具体包含哪些页面、
+/// 每页有哪些区块。这里把规划里的页面与区块直接落成线索，和画布上的结构一一对应。
+/// 重复执行（同一项目重新生成）只替换同一页的规划线索，不会越积越多。
+pub fn seed_clues_from_plan(
+    dir: &Path,
+    brief: &str,
+    pages: &[crate::architect::PlanPage],
+) -> Result<(), String> {
+    seed_clue_from_brief(dir, brief)?;
+    if pages.is_empty() {
+        return Ok(());
+    }
+    let mut list = read_clues(dir);
+    for page in pages {
+        let name = page.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let blocks: Vec<&str> = page
+            .blocks
+            .iter()
+            .map(|b| b.trim())
+            .filter(|b| !b.is_empty())
+            .collect();
+        let text = if blocks.is_empty() {
+            if page.purpose.trim().is_empty() {
+                format!("{} 页面骨架", name)
+            } else {
+                page.purpose.trim().to_string()
+            }
+        } else {
+            blocks.join(" · ")
+        };
+        let text: String = text.chars().take(80).collect();
+        // 同一页的旧规划线索用最新一条替换，避免反复规划堆出重复页面
+        list.clues
+            .retain(|c| !(c.page == name && c.source == "新建项目时的页面规划"));
+        list.clues.push(Clue {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at: now_label(),
+            source: "新建项目时的页面规划".to_string(),
+            text,
+            page: name.to_string(),
+            applied: true,
+            status: "done".to_string(),
+        });
+    }
+    list.clues.truncate(50);
+    write_clues(dir, &list)
+}
+
 /// 从 Claude 的回复里解析线索 JSON；解析不出就返回空清单（不阻断原型修改）。
 ///
 /// 约定模型在回复末尾输出一段 `<<<CLUES>>>[...]<<<END>>>`，避免把正文里的
@@ -1987,6 +2040,51 @@ mod tests {
         assert_eq!(list.clues.len(), 1, "同一句话不该重复归档");
         assert_eq!(list.clues[0].text, "单页项目，无tab");
         assert!(list.clues[0].applied);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn seed_clues_from_plan_splits_pages_and_blocks() {
+        use crate::architect::PlanPage;
+        let dir = std::env::temp_dir().join(format!("forge-proto-plan-clue-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let pages = vec![
+            PlanPage {
+                name: "首页".into(),
+                blocks: vec!["城市切换".into(), "热门约战".into()],
+                ..Default::default()
+            },
+            PlanPage {
+                name: "我的".into(),
+                purpose: "查看个人战绩".into(),
+                ..Default::default()
+            },
+        ];
+        seed_clues_from_plan(&dir, "约架平台", &pages).unwrap();
+        let list = read_clues(&dir);
+        assert_eq!(list.clues.len(), 3, "全局描述 + 两页线索");
+        assert_eq!(list.clues[0].text, "约架平台");
+        assert!(list.clues[0].page.is_empty());
+        assert_eq!(list.clues[1].page, "首页");
+        assert_eq!(list.clues[1].text, "城市切换 · 热门约战");
+        assert_eq!(list.clues[1].source, "新建项目时的页面规划");
+        assert_eq!(list.clues[2].page, "我的");
+        assert_eq!(list.clues[2].text, "查看个人战绩");
+
+        // 重复执行不新增条目
+        seed_clues_from_plan(&dir, "约架平台", &pages).unwrap();
+        assert_eq!(read_clues(&dir).clues.len(), 3);
+
+        // 规划变化时，同一页只保留最新一条
+        let pages2 = vec![PlanPage {
+            name: "首页".into(),
+            blocks: vec!["新首页".into()],
+            ..Default::default()
+        }];
+        seed_clues_from_plan(&dir, "约架平台", &pages2).unwrap();
+        let list = read_clues(&dir);
+        assert_eq!(list.clues.iter().filter(|c| c.page == "首页").count(), 1);
+        assert!(list.clues.iter().any(|c| c.text == "新首页"));
         fs::remove_dir_all(dir).unwrap();
     }
 

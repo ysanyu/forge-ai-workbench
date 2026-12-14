@@ -288,8 +288,9 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
     generate_prototype(&project_dir, &canvas)?;
-    // 把新建项目时这句话归档成第一条原型线索，后续修改原型时继续延续
-    let _ = crate::prototype::seed_clue_from_brief(&project_dir, &opts.brief);
+    // 把新建项目时这句话归档成全局线索，并按页面规划拆出每页的区块线索，
+    // 后续修改原型时能具体看到「哪一页有哪些区块」，而不是只有一句笼统描述。
+    let _ = crate::prototype::seed_clues_from_plan(&project_dir, &opts.brief, &plan.pages);
 
     let meta = ProjectMeta {
         name: opts.name.clone(),
@@ -1553,10 +1554,14 @@ mod tests {
             .collect();
         assert!(nav.is_empty(), "不该生成底部 tab: {:?}", nav);
 
-        // 这句话要归档成第一条原型线索
+        // 这句话归档成全局线索，同时按页面规划拆出每页线索
         let clues = crate::prototype::read_clues(&dir);
-        assert_eq!(clues.clues.len(), 1);
+        assert_eq!(clues.clues.len(), 2, "全局描述 + 单页页面线索");
         assert_eq!(clues.clues[0].text, "单页项目，无tab");
+        assert!(clues.clues[0].page.is_empty(), "原话是全局约束");
+        assert_eq!(clues.clues[1].page, "首页");
+        assert!(!clues.clues[1].text.is_empty(), "页面线索要写出区块");
+        assert_eq!(clues.clues[1].source, "新建项目时的页面规划");
 
         fs::remove_dir_all(root).unwrap();
     }
