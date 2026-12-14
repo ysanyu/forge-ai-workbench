@@ -602,6 +602,9 @@ pub fn read_html(dir: &Path) -> Result<String, String> {
 pub fn clear(dir: &Path) -> Result<(), String> {
     let _ = fs::remove_file(preview_path(dir));
     let _ = fs::remove_file(meta_path(dir));
+    // 旧画布草稿和新成品已经对不上：留着它，用户下次在画布编辑器里保存时
+    // 会把刚生成的原型覆盖回旧模板。
+    let _ = fs::remove_file(dir.join("prototype/canvas.json"));
     let sd = source_dir(dir);
     if sd.is_dir() {
         let _ = fs::remove_dir_all(&sd);
@@ -1466,6 +1469,12 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 /// 加一整套「首页/分类/消息/我的」通用底栏。用 architect 的启发式拆法，优先级：
 /// 顿号/斜杠/逗号显式列举 > 「包含/需要」等前缀 > 兜底空（空就交给模型，但提示词仍约束）。
 pub fn brief_page_names(brief: &str) -> Vec<String> {
+    // 用户明确列了 tab / 页面清单（如「三个tab：首页、订单、我的」）时，
+    // 清单就是权威结果，不再交给启发式去猜。
+    let explicit = crate::architect::explicit_page_names(brief);
+    if explicit.len() >= 2 {
+        return explicit;
+    }
     // 「首页/地图/我的三个页面」这种写法里的「三个页面」是量词，不是页面名；
     // 先剥掉尾部的「N个页面 / N页 / 页面」再交给 architect 的启发式拆法。
     let trimmed = brief.trim();
@@ -1531,8 +1540,8 @@ fn is_brief_constraint(name: &str) -> bool {
     NEG.iter().any(|p| t.starts_with(p)) && t.chars().count() <= 8
 }
 
-/// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
-pub fn build_brief_prompt(brief: &str) -> String {
+/// 一句话里的页面清单锁定与导航规则，高保真创建与快速骨架共用。
+fn brief_page_rules(brief: &str) -> (String, String) {
     let pages = brief_page_names(brief);
     let no_tab = crate::architect::wants_no_tab(brief)
         || crate::architect::wants_single_page(brief);
@@ -1552,6 +1561,12 @@ pub fn build_brief_prompt(brief: &str) -> String {
     } else {
         "- 顶部/侧边/底部导航串起锁定的页面，导航项数量必须与页面清单完全一致；每个导航项都能点进去。"
     };
+    (page_lock, nav_rule.to_string())
+}
+
+/// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
+pub fn build_brief_prompt(brief: &str) -> String {
+    let (page_lock, nav_rule) = brief_page_rules(brief);
     format!(
         r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
@@ -1579,6 +1594,43 @@ pub fn build_brief_prompt(brief: &str) -> String {
 - 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
+        brief, page_lock, nav_rule
+    )
+}
+
+/// 构造「一句话 → 快速首版骨架」的提示词。
+///
+/// 与 `build_brief_prompt` 的差异：目标是**快**，一次写完一个结构骨架，
+/// 不做精细视觉与大量假数据；页面结构必须由这句话推导，严禁套通用模板。
+pub fn build_skeleton_prompt(brief: &str) -> String {
+    let (page_lock, nav_rule) = brief_page_rules(brief);
+    format!(
+        r##"用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
+
+【用户的一句话】
+{}
+
+【页面清单（硬性要求）】
+{}
+
+【反模板（硬性要求）】
+- 先理解这句话里的产品形态、业务对象和核心动作，再决定每页长什么样。
+- 禁止套用任何现成 App / 后台模板；不同产品的首页布局必须明显不同（信息流、仪表盘、商品栅格、日历、地图、表单……由你判断）。
+- 禁止出现「首页/分类/消息/我的」四格底栏这类通用标配，除非用户原话明确要求。
+- 产品名、业务对象、页面名用用户原话，不要换成通用词或英文占位。
+
+【产出（求快）】
+把首版骨架写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
+- 所有 CSS 放进 `<style>`，JS 放进 `<script>`；图片用 data URI、在线地址或纯 CSS 图形。
+{}
+- 这是骨架不是高保真：每页画出清晰的区块层级、关键字段和少量真实文案即可，不做精致配色与复杂动效。
+- 移动端产品用 375~430px 手机画幅居中；桌面产品用宽屏布局。
+- 允许页面内滚动，但导航项之间必须能点切换；导航数量严格等于页面清单。
+- **严禁占位符**（TODO、待补充、空函数、只有导航没有内容的空壳）。
+- **一次写完整份文件**，不要分批；总行数控制在 800 行以内。
+- 写完后只用 Read 自检一次：页面数量、导航项、标签闭合；有问题直接改，不要反复重写。
+
+完成后用两三句话说明你理解的产品和页面结构。"##,
         brief, page_lock, nav_rule
     )
 }
@@ -2117,6 +2169,49 @@ return _();})());"#;
         std::fs::create_dir_all(dir.join(VERSIONS_REL)).unwrap();
         assert!(read_version(&dir, "../index").is_err());
         assert!(read_version(&dir, "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skeleton_prompt_locks_explicit_pages_and_forbids_templates() {
+        let prompt = build_skeleton_prompt("积分商城小程序，三个tab:首页、订单、我的");
+        assert!(
+            prompt.contains("首页 / 订单 / 我的"),
+            "明确列出的页面必须原样锁定: {prompt}"
+        );
+        assert!(prompt.contains("反模板"), "骨架提示词必须要求反模板");
+        assert!(
+            prompt.contains("800 行以内") && prompt.contains("一次写完整份文件"),
+            "快速骨架要有产出规模与一次写完的约束"
+        );
+        assert!(
+            !prompt.contains("商品详情") && !prompt.contains("兑换确认"),
+            "不能把用户没列的页面塞进锁定清单"
+        );
+    }
+
+    #[test]
+    fn skeleton_prompt_honors_single_page_without_tabs() {
+        let prompt = build_skeleton_prompt("单页待办 App，无 tab");
+        assert!(prompt.contains("单页 / 无 tab"), "单页约束要写进导航规则");
+        assert!(
+            prompt.contains("不要做任何底部 tab 栏"),
+            "单页时不能引导模型画底部导航"
+        );
+    }
+
+    #[test]
+    fn clear_removes_stale_canvas_along_with_preview() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-clear-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("prototype")).unwrap();
+        std::fs::write(dir.join("prototype/index.html"), "<html></html>").unwrap();
+        std::fs::write(dir.join("prototype/canvas.json"), "{}").unwrap();
+        clear(&dir).unwrap();
+        assert!(!dir.join("prototype/index.html").exists());
+        assert!(
+            !dir.join("prototype/canvas.json").exists(),
+            "旧画布模板必须一起清掉，否则之后保存画布会把成品覆盖回模板"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2253,10 +2253,12 @@ pub async fn prototype_create_brief(
     project: String,
     brief: String,
     channel: Channel<StreamEvent>,
+    skeleton: Option<bool>,
 ) -> Result<crate::prototype::PrototypeState, String> {
     let app2 = app.clone();
+    let skeleton = skeleton.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        prototype_create_brief_blocking(&app2, &project, &brief, &channel)
+        prototype_create_brief_blocking(&app2, &project, &brief, &channel, skeleton)
     })
     .await
     .map_err(|e| format!("一句话创建原型异常: {}", e))?
@@ -2267,26 +2269,55 @@ fn prototype_create_brief_blocking(
     project: &str,
     brief: &str,
     channel: &Channel<StreamEvent>,
+    skeleton: bool,
 ) -> Result<crate::prototype::PrototypeState, String> {
     let trimmed = brief.trim();
     if trimmed.is_empty() {
         return Err("请先用一句话描述你想要的原型".to_string());
     }
-    let _busy = crate::busy::BusyGuard::new("prototype", "一句话创建原型", project);
+    let _busy = crate::busy::BusyGuard::new(
+        "prototype",
+        if skeleton { "快速生成原型骨架" } else { "一句话创建原型" },
+        project,
+    );
     let logger = app.state::<crate::logger::Logger>();
     let dir = project_dir(app, project)?;
     let c = cfg(app);
     let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
 
-    crate::prototype::clear(&dir)?;
+    if skeleton {
+        // 快速骨架是「覆盖首版模板」：不先清空原型目录，
+        // 万一 Claude 失败，用户至少还留着项目生成时的可预览模板。
+        let _ = std::fs::remove_file(dir.join("prototype/canvas.json"));
+    } else {
+        crate::prototype::clear(&dir)?;
+    }
     let source = crate::prototype::ProtoSource::Url {
         url: "一句话描述".to_string(),
     };
-    let prompt = crate::prototype::build_brief_prompt(trimmed);
-    logger.log_for(&dir, "INFO", "prototype", &format!("一句话创建原型: {} → {}", project, dir.display()));
+    let prompt = if skeleton {
+        crate::prototype::build_skeleton_prompt(trimmed)
+    } else {
+        crate::prototype::build_brief_prompt(trimmed)
+    };
+    logger.log_for(
+        &dir,
+        "INFO",
+        "prototype",
+        &format!(
+            "{}: {} → {}",
+            if skeleton { "快速生成原型骨架" } else { "一句话创建原型" },
+            project,
+            dir.display()
+        ),
+    );
     let started = std::time::Instant::now();
     let _ = channel.send(StreamEvent::Notice {
-        message: "Claude 正在按你的描述生成原型骨架…".to_string(),
+        message: if skeleton {
+            "Claude 正在理解这句话，快速生成首版骨架…".to_string()
+        } else {
+            "Claude 正在按你的描述生成原型骨架…".to_string()
+        },
     });
     let (_session, collected) = claude_runner::run_chat_collect(
         &bin,
@@ -2304,8 +2335,10 @@ fn prototype_create_brief_blocking(
         check.issues.extend(crate::prototype::verify_brief_pages(&html, trimmed));
         check.ok = check.issues.is_empty();
     }
+    // 快速骨架只补一轮就收口：它的目标是「先看到结构」，不在创建项目时反复重写
+    let max_repair = if skeleton { 1 } else { PROTO_REPAIR_ROUNDS };
     let mut round = 0usize;
-    while !check.ok && round < PROTO_REPAIR_ROUNDS {
+    while !check.ok && round < max_repair {
         round += 1;
         let _ = channel.send(StreamEvent::Notice {
             message: format!("骨架还不完整（{}），正在补写第 {} 轮…", check.issues.join("；"), round),

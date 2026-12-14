@@ -149,11 +149,203 @@ pub fn wants_no_tab(brief: &str) -> bool {
     .any(|k| t.contains(k))
 }
 
-/// 把「单页」这类硬约束落实到规划结果上：Claude 规划多了也只保留一页。
+/// 全角标点归一化，方便按 `:` / `,` 找清单。
+fn normalize_brief_punct(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '：' => ':',
+            '，' => ',',
+            '；' => ';',
+            '（' => '(',
+            '）' => ')',
+            _ => c,
+        })
+        .collect()
+}
+
+/// 去掉清单前后的数量词（「三个」「3 个」「tab」等），避免被当成页面名。
+fn strip_count_words(mut s: &str) -> &str {
+    s = s.trim();
+    loop {
+        let prev = s;
+        for suf in ["个", "张", "页", "tab", "Tab", "TAB"] {
+            if let Some(t) = s.strip_suffix(suf) {
+                s = t.trim_end();
+            }
+        }
+        for word in [
+            "两个", "三个", "四个", "五个", "六个", "七个", "八个", "九个", "十个",
+            "二", "两", "三", "四", "五", "六", "七", "八", "九", "十",
+        ] {
+            if let Some(t) = s.strip_suffix(word) {
+                s = t.trim_end();
+            }
+        }
+        s = s.trim_end_matches(|c: char| c.is_ascii_digit() || c.is_whitespace());
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+/// 判断清单片段是「约束」而不是页面名。
+fn is_constraint_fragment(name: &str) -> bool {
+    let t = name.to_lowercase();
+    if t.contains("tab") {
+        return true;
+    }
+    if t.starts_with("单页") {
+        return true;
+    }
+    const NEG: [&str; 8] = ["不要", "无需", "不用", "不需要", "去掉", "没有", "不带", "无"];
+    NEG.iter().any(|p| t.starts_with(p))
+}
+
+/// 按顿号 / 斜杠 / 逗号 / 「和」等拆清单，并过滤掉约束词与产品名。
+fn parse_page_list(s: &str) -> Vec<String> {
+    const PRODUCT_SUFFIX: [&str; 9] = [
+        "后台", "系统", "平台", "应用", "小程序", "网站", "门户", "商城", "APP",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for part in s.split(|c: char| {
+        matches!(
+            c,
+            '、' | '/' | '|' | ';' | ',' | '和' | '与' | '+' | '\n' | '\t' | ' ' | '　'
+        )
+    }) {
+        let mut name = part
+            .trim()
+            .trim_matches(|c: char| {
+                matches!(c, '。' | '"' | '\'' | '“' | '”' | '「' | '」' | ':')
+            });
+        for pre in ["包括", "包含", "要有", "需要", "分别是", "有", "是"] {
+            if let Some(rest) = name.strip_prefix(pre) {
+                name = rest.trim();
+            }
+        }
+        for suf in ["等等", "等", "页面", "页签", "功能"] {
+            if let Some(rest) = name.strip_suffix(suf) {
+                name = rest.trim();
+            }
+        }
+        let n = name.chars().count();
+        if n < 2 || n > 10 || is_constraint_fragment(name) {
+            continue;
+        }
+        if PRODUCT_SUFFIX.iter().any(|s| name.to_uppercase().ends_with(s)) {
+            continue;
+        }
+        if !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+        if out.len() >= MAX_PAGES {
+            break;
+        }
+    }
+    out
+}
+
+/// 从一句话里抽取用户明确列出的页面 / tab 清单。
+///
+/// 支持「三个tab：首页、订单、我的」「首页/地图/我的三个页面」
+/// 「页面有：首页、订单、我的」等写法；没明确列清单时返回空。
+pub fn explicit_page_names(brief: &str) -> Vec<String> {
+    let text = normalize_brief_punct(brief);
+    let lower = text.to_lowercase();
+    let markers = ["tab", "页面", "页签", "导航"];
+    let Some((start, end)) = markers
+        .iter()
+        .filter_map(|m| lower.find(m).map(|i| (i, i + m.len())))
+        .min_by_key(|(i, _)| *i)
+    else {
+        return Vec::new();
+    };
+
+    // 清单通常在标记之后：`三个tab:首页、订单、我的`
+    let after = &text[end..];
+    let body = match after.find(':') {
+        Some(i) => &after[i + 1..],
+        None => after,
+    };
+    let names = parse_page_list(body);
+    if names.len() >= 2 {
+        return names;
+    }
+
+    // 也支持清单在前：`首页/地图/我的三个页面`
+    let before = strip_count_words(&text[..start]);
+    let tail = before
+        .rsplit(|c: char| c == ',' || c == '。' || c == ';')
+        .next()
+        .unwrap_or(before);
+    let names = parse_page_list(tail);
+    if names.len() >= 2 {
+        names
+    } else {
+        Vec::new()
+    }
+}
+
+/// 把规划出的页面与用户明确列出的清单对齐：
+/// 名称能被包含的页面复用其区块（如「首页」←「积分首页」），多出来的页面丢弃，
+/// 没匹配上的清单项按通用线框新建。
+fn reconcile_plan_pages(names: &[String], existing: &[PlanPage]) -> Vec<PlanPage> {
+    let mut used = vec![false; existing.len()];
+    let mut out = Vec::new();
+    for name in names {
+        let exact = existing
+            .iter()
+            .enumerate()
+            .position(|(i, p)| !used[i] && p.name == *name);
+        let fuzzy = exact.or_else(|| {
+            existing.iter().enumerate().position(|(i, p)| {
+                !used[i] && (p.name.contains(name.as_str()) || name.contains(p.name.as_str()))
+            })
+        });
+        let matched = fuzzy.or_else(|| {
+            let syns: &[&str] = match name.as_str() {
+                "我的" => &["个人中心", "我的"],
+                "首页" => &["主页", "首页"],
+                "订单" => &["订单列表", "我的订单", "订单"],
+                _ => &[],
+            };
+            existing.iter().enumerate().position(|(i, p)| {
+                !used[i] && syns.iter().any(|s| p.name.contains(s))
+            })
+        });
+        match matched {
+            Some(i) => {
+                used[i] = true;
+                let mut page = existing[i].clone();
+                // 页面名以用户原话为准，区块/职责沿用匹配到的规划页
+                page.name = name.clone();
+                out.push(page);
+            }
+            None => out.push(PlanPage {
+                name: name.clone(),
+                ..Default::default()
+            }),
+        }
+    }
+    out
+}
+
+/// 把「单页 / 显式页面清单」这类硬约束落实到规划结果上。
 /// 无 tab 约束不影响页面数，由画布生成时决定要不要画底部导航。
 pub fn apply_brief_constraints(brief: &str, plan: &mut ArchPlan) {
-    if wants_single_page(brief) && plan.pages.len() > 1 {
-        plan.pages.truncate(1);
+    if wants_single_page(brief) {
+        if plan.pages.len() > 1 {
+            plan.pages.truncate(1);
+        }
+        if plan.summary.is_empty() {
+            plan.summary = clip(brief, 60);
+        }
+        return;
+    }
+    let names = explicit_page_names(brief);
+    if names.len() >= 2 {
+        plan.pages = reconcile_plan_pages(&names, &plan.pages);
         if plan.summary.is_empty() {
             plan.summary = clip(brief, 60);
         }
@@ -189,7 +381,8 @@ UI 基调：{ui}
 2. blocks 是这一页从上到下的主要区域（例如「筛选栏」「数据表格」「分页」），每页 3~5 个，不写交互细节、不写颜色。
 3. 页面名要具体到业务对象，禁止「页面1」「模块A」这类占位名。
 4. 如果一句话明确说「单页」或「只有一个页面」，就只输出 1 页；说「无 tab / 不要底部导航」时也不要为了凑 tab 而多加页面，页面清单按用户真实需要的功能来。
-5. 只输出 JSON。"#,
+5. 如果一句话明确列了 tab 或页面清单（例如「三个tab：首页、订单、我的」），必须**严格只输出这些页面**，数量和名字完全一致；不得补充「商品详情」「兑换确认」「个人中心」等用户没列出的页面。
+6. 只输出 JSON。"#,
         name = name,
         layout = layout_hint(kind),
         ui = ui,
@@ -637,6 +830,39 @@ mod tests {
         assert!(wants_no_tab("单页项目，无tab"));
         assert!(wants_no_tab("不要底部导航"));
         assert!(!wants_no_tab("首页、订单、我的"));
+    }
+
+    #[test]
+    fn explicit_tab_list_is_extracted_and_locked() {
+        let brief = "积分商城小程序，三个tab:首页、订单、我的";
+        assert_eq!(explicit_page_names(brief), vec!["首页", "订单", "我的"]);
+        // 清单在前的写法同样认
+        assert_eq!(
+            explicit_page_names("首页/地图/我的三个页面"),
+            vec!["首页", "地图", "我的"]
+        );
+        // 没明确列清单时不要误抓
+        assert!(explicit_page_names("电商后台，包含商品管理、订单处理和数据看板").is_empty());
+        assert!(explicit_page_names("单页项目，无tab").is_empty());
+
+        // 模型规划了 5 页，也必须被收回到用户列的 3 页
+        let mut plan = ArchPlan {
+            pages: vec![
+                PlanPage { name: "积分首页".into(), blocks: vec!["积分余额".into()], ..Default::default() },
+                PlanPage { name: "商品详情".into(), ..Default::default() },
+                PlanPage { name: "兑换确认".into(), ..Default::default() },
+                PlanPage { name: "我的订单".into(), blocks: vec!["订单列表".into()], ..Default::default() },
+                PlanPage { name: "个人中心".into(), blocks: vec!["用户信息".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        apply_brief_constraints(brief, &mut plan);
+        let names: Vec<&str> = plan.pages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["首页", "订单", "我的"], "页面清单必须与用户原话一致");
+        // 匹配到的页面要保留原来的区块
+        assert_eq!(plan.pages[0].blocks, vec!["积分余额"]);
+        assert_eq!(plan.pages[1].blocks, vec!["订单列表"]);
+        assert_eq!(plan.pages[2].blocks, vec!["用户信息"]);
     }
 
     #[test]

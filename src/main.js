@@ -8,23 +8,57 @@ import appIcon from "./assets/app-icon.png";
 
 const app = document.getElementById("app");
 
+// 每个项目独立的对话状态。原来对话消息和「正在回答」都挂在全局 S 上，
+// 切项目会把上一个项目的问答记录清空，而且所有项目会共用同一个运行态。
+const chatByPath = new Map();
+function newChatState() {
+  return { messages: [], chatting: false, stopping: false, loaded: false };
+}
+function chatState(path) {
+  if (!path) return newChatState();
+  if (!chatByPath.has(path)) chatByPath.set(path, newChatState());
+  return chatByPath.get(path);
+}
+function activeChatState() {
+  return chatState(S.active?.path);
+}
+/** 用某个项目自己的状态重置对话（新建项目 / 清空历史时用）。 */
+function resetChatState(path, loaded = true) {
+  chatByPath.set(path, { messages: [], chatting: false, stopping: false, loaded });
+}
+
 // 全局状态
 const S = {
   boot: null,
   projects: [],
   active: null,
-  messages: [], // {id, role, text, thinking, tools, pending}
   tab: "chat",
   generating: false,
-  chatting: false,
-  stopping: false, // 正在停止当前任务（防重复点）
   closedThinking: new Set(), // 被用户手动折叠的思考块 id（默认全部展开）
   closedAskDates: new Set(), // 被用户收起的提问记录日期（默认全部展开）
   pastedImages: [], // 输入框里粘贴的截图：{path, name, dataUrl}
 };
+// messages / chatting / stopping 都指向「当前项目」的对话状态。
+// 切项目只换指针，另一个项目的消息和运行态原样留在 chatByPath 里。
+Object.defineProperties(S, {
+  messages: {
+    get: () => activeChatState().messages,
+    set: (v) => { activeChatState().messages = v; },
+  },
+  chatting: {
+    get: () => !!activeChatState().chatting,
+    set: (v) => { activeChatState().chatting = !!v; },
+  },
+  stopping: {
+    get: () => !!activeChatState().stopping,
+    set: (v) => { activeChatState().stopping = !!v; },
+  },
+});
 
-// 正在跑对话的项目路径：中途切项目后，停止按钮仍要停对项目
+// 最近发起过对话的项目：切走之后页签忙碌指示和「停止」仍能找到它
 let chatProject = "";
+// 非对话任务（原型 / UI）的停止防重点：按 kind|项目 区分，避免和对话运行态混用
+const stoppingTasks = new Set();
 
 // ---------- 工具函数 ----------
 function esc(s = "") {
@@ -63,12 +97,20 @@ function localDateKey(ts) {
 
 /** 停止当前项目正在跑的某一类任务（chat / prototype / ui）。 */
 async function stopTask(kind) {
-  if (S.stopping) return;
-  const path = kind === "chat" ? chatProject || S.active?.path : S.active?.path;
+  // 对话按项目隔离：优先停「当前项目正在跑的那轮」，否则停最近发起对话的项目
+  const path = kind === "chat"
+    ? (S.active?.path && chatState(S.active.path).chatting ? S.active.path : chatProject || S.active?.path)
+    : S.active?.path;
   if (!path) return;
+  const session = kind === "chat" ? chatState(path) : null;
+  const key = `${kind}|${path}`;
+  if (stoppingTasks.has(key) || session?.stopping) return;
   const label = { chat: "对话", prototype: "原型任务", ui: "UI 任务" }[kind] || "任务";
-  S.stopping = true;
-  if (kind === "chat") updateComposerState();
+  stoppingTasks.add(key);
+  if (session) {
+    session.stopping = true;
+    if (S.active?.path === path && kind === "chat") updateComposerState();
+  }
   try {
     const stopped = await invoke("stop_task", { project: path, kind });
     if (stopped) toast(`正在停止${label}…`);
@@ -76,8 +118,11 @@ async function stopTask(kind) {
   } catch (e) {
     toast(`停止失败：${e}`, "error");
   } finally {
-    S.stopping = false;
-    if (kind === "chat") updateComposerState();
+    stoppingTasks.delete(key);
+    if (session) {
+      session.stopping = false;
+      if (S.active?.path === path && kind === "chat") updateComposerState();
+    }
   }
 }
 
@@ -1049,14 +1094,15 @@ async function selectProject(path) {
   if (S.active?.path === path) return;
   await invoke("select_project", { project: path });
   S.active = S.projects.find((p) => p.path === path);
-  S.messages = [];
   S.pastedImages = [];
   // 换了项目：缺陷列表与打开中的详情都属于上一个项目，清干净
   resetBugState();
-  // 原型/UI 状态按项目隔离：不清、不打断各自项目的解析与分析，
-  // renderApp() 会把 P/U 重新绑定到新项目的状态对象上
+  // 原型/UI/对话状态都按项目隔离：不清、不打断各自项目正在跑的任务，
+  // renderApp() 会把 P/U 和 S.messages 重新绑定到新项目的状态对象上
   renderApp();
+  // 已加载过的会话直接复用内存里的消息（可能还有一轮对话在跑），不要再读盘覆盖
   await loadChatHistory(path);
+  resumeChatTypewriter(path);
 }
 
 async function togglePinProject(p) {
@@ -1088,10 +1134,11 @@ async function removeProjectFlow(p) {
     S.projects = S.projects.filter((x) => x.path !== p.path);
     if (wasActive) {
       S.active = null;
-      S.messages = [];
       S.pastedImages = [];
       resetBugState();
     }
+    // 项目从列表移除后，它的对话缓存在本次运行内也没必要留着
+    chatByPath.delete(p.path);
     renderApp();
     toast("已从列表移除（文件仍在原目录）", "success");
   } catch (e) {
@@ -1152,14 +1199,7 @@ function openProjectMenu(x, y, project) {
       else if (act === "openDir")
         invoke("open_path", { path: project.path }).catch((e) => toast(String(e), "error"));
       else if (act === "remove") await removeProjectFlow(project);
-      else if (act === "select") {
-        await invoke("select_project", { project: project.path });
-        S.active = S.projects.find((p) => p.path === project.path);
-        S.messages = [];
-        resetBugState();
-        renderApp();
-        await loadChatHistory(project.path);
-      }
+      else if (act === "select") await selectProject(project.path);
     };
   });
   setTimeout(() => {
@@ -1503,7 +1543,7 @@ async function doCreateBrief(container) {
 
   const channel = protoProgressChannel(p, path);
   try {
-    const st = await invoke("prototype_create_brief", { project: path, brief, channel });
+    const st = await invoke("prototype_create_brief", { project: path, brief, channel, skeleton: false });
     p.state = st;
     p.importing = false;
     p.view = "preview";
@@ -1521,6 +1561,52 @@ async function doCreateBrief(container) {
     updateProtoProgress(p);
     syncTabBusy();
     toast(`${projectLabel} 创建失败: ${e}`, "error");
+  }
+}
+
+/** 新建项目后的首版骨架：让 Claude 按那句话自由生成，不套画布模板。
+ *  在后台跑，失败时保留项目生成时的模板，不阻塞用户继续操作。 */
+async function generateSkeletonForProject(path, brief) {
+  // 没有 Claude CLI 时不打扰用户：保留项目生成时的可预览模板
+  if (!S.boot?.claudeOk) return;
+  const p = protoState(path);
+  p.source = "brief";
+  p.brief = brief;
+  p.view = "import";
+  p.importing = true;
+  p.progress = "";
+  p.thinking = "";
+  p.tools = [];
+  p.notices = ["Claude 正在理解这句话，快速生成首版骨架…"];
+  p.collapsed = false;
+  syncTabBusy();
+  if (S.active?.path === path && S.tab === "proto") renderProto(document.getElementById("viewContainer"));
+
+  const projectLabel = projectName(path);
+  const channel = protoProgressChannel(p, path);
+  try {
+    const st = await invoke("prototype_create_brief", { project: path, brief, channel, skeleton: true });
+    p.state = st;
+    p.importing = false;
+    p.view = "preview";
+    resetProtoImport(p);
+    syncTabBusy();
+    // 原型耗时写进了 meta，刷新左侧列表才有「原型 N 秒」
+    void refreshProjects();
+    if (S.active?.path === path && S.tab === "proto") {
+      renderProto(document.getElementById("viewContainer"));
+      toast("首版骨架已生成，可直接预览和继续修改", "success");
+    } else {
+      toast(`${projectLabel}：首版骨架已生成`, "success");
+    }
+    notifyDone("原型骨架已生成", `${projectLabel}：Claude 已按这句话生成首版骨架`);
+  } catch (e) {
+    p.importing = false;
+    updateProtoProgress(p);
+    syncTabBusy();
+    p.view = "preview";
+    if (S.active?.path === path && S.tab === "proto") renderProto(document.getElementById("viewContainer"));
+    toast(`${projectLabel}：首版骨架生成失败，已保留初始原型（${e}）`, "error");
   }
 }
 
@@ -4546,17 +4632,17 @@ function focusMessage(id) {
 
 async function loadChatHistory(path) {
   if (!path) {
-    S.messages = [];
     renderView();
     return;
   }
+  const session = chatState(path);
+  // 内存里已经有这个项目的对话（可能还在跑）：直接复用，绝不再读盘覆盖
+  if (session.loaded || session.messages.length) return;
   try {
     const hist = await invoke("chat_history_load", { project: path });
-    // 加载期间用户可能已经切到别的项目：晚到的结果直接丢掉
-    if (S.active?.path !== path) return;
     // id 从当前 SEQ 往后排：若另一个项目还有一轮对话在跑，它的 aid 不会被历史消息复用，
     // 避免流式回调/打字机按 id 找到新项目的消息、把内容写串。
-    S.messages = hist.map((m) => ({
+    const loaded = hist.map((m) => ({
       ...m,
       id: ++SEQ,
       // 后端只存工具名，渲染层要的是 {name}
@@ -4569,23 +4655,42 @@ async function loadChatHistory(path) {
       chatDone: true,
       persisted: true,
     }));
+    // 读盘期间用户可能已经在这个项目里发了消息：历史插到前面，不能覆盖新对话
+    session.messages = session.messages.length ? [...loaded, ...session.messages] : loaded;
+    session.loaded = true;
     // 历史里的思考过程默认收起，避免一进项目就被大段思考刷屏
-    S.closedThinking = new Set();
-    S.messages.forEach((m) => {
+    session.messages.forEach((m) => {
       if (m.thinking) S.closedThinking.add(m.id);
     });
   } catch (e) {
-    S.messages = [];
+    session.loaded = true; // 失败也标记，避免每次切回来都弹一次错
     toast(`读取对话历史失败：${e}`, "error");
   }
-  renderView();
+  // 只有用户还停在这个项目时才重绘；否则消息已存在会话里，切回来直接可见
+  if (S.active?.path === path) renderView();
+}
+
+/** 切回一个项目时，把还在跑的对话打字机接上；已完成的直接补齐定稿内容。 */
+function resumeChatTypewriter(path) {
+  const session = chatState(path);
+  if (!session.chatting) {
+    session.messages.forEach((m) => {
+      if (m.done) {
+        m.textShown = m.text || "";
+        m.thinkShown = m.thinking || "";
+      }
+    });
+    return;
+  }
+  const pending = session.messages.find((m) => hasTypewriterBacklog(m));
+  if (pending) startTypewriter(pending.id);
 }
 
 /** 清空当前项目的对话历史（只删 .forge/chat/，并重置 Claude 会话）。 */
 async function clearChatHistory() {
   const path = S.active?.path;
   if (!path) return;
-  if (S.chatting) {
+  if (chatState(path).chatting) {
     toast("Claude 正在回复，等这一轮结束再清空", "error");
     return;
   }
@@ -4599,10 +4704,11 @@ async function clearChatHistory() {
   if (!ok) return;
   try {
     await invoke("chat_history_clear", { project: path });
+    resetChatState(path);
     if (S.active?.path !== path) return;
-    S.messages = [];
     S.closedThinking = new Set();
-    SEQ = 0;
+    // 不要重置 SEQ：消息 id 还要跨项目保持唯一，否则后台项目的流式回调
+    // 可能按 id 命中当前项目里新生成的消息。
     // 会话已重置，项目元数据里的 sessionId 也要刷新
     S.projects = await invoke("list_projects");
     const fresh = S.projects.find((p) => p.path === path);
@@ -4634,10 +4740,13 @@ async function sendMessage() {
   const text = input?.value.trim();
   const images = S.pastedImages.slice();
   // 允许只发截图：一句话都不写也能让 Claude 看图
-  if ((!text && !images.length) || S.chatting) return;
+  if (!text && !images.length) return;
   if (!S.active) { toast("请先选择项目", "error"); return; }
   // 对话跟着发起时的项目走：中途切项目也不能把回复写进新项目
   const projectPath = S.active.path;
+  // 忙碌状态按项目判断：别的项目在回答不影响当前项目发消息
+  const session = chatState(projectPath);
+  if (session.chatting) return;
 
   const promptForClaude = images.length
     ? `${text || "请查看我粘贴的截图。"}\n\n【截图附件】\n${images
@@ -4654,7 +4763,7 @@ async function sendMessage() {
     ts: new Date().toISOString(),
     images: images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, path: im.path })),
   };
-  S.messages.push(userMsg);
+  session.messages.push(userMsg);
   persistChatMessage(projectPath, userMsg);
   S.pastedImages = [];
   renderPasteStrip();
@@ -4677,10 +4786,10 @@ async function sendMessage() {
     visualDone: false,
     chatDone: false,
   };
-  S.messages.push(assistantMsg);
-  S.chatting = true;
+  session.messages.push(assistantMsg);
+  session.chatting = true;
+  session.stopping = false;
   chatProject = projectPath;
-  S.stopping = false;
   updateComposerState();
   syncTabBusy();
   // 自己发的消息一定想看：强制恢复跟随并滚到底
@@ -4694,52 +4803,58 @@ async function sendMessage() {
 
   const channel = new Channel();
   channel.onmessage = (event) => {
-    // 中途切了项目：消息已不在当前列表里，但这一轮仍属于发起时的项目，
-    // 继续把内容收进 assistantMsg，结束时照样写回原项目的对话历史。
-    // 只有「当前列表里那条就是本轮对象」时才更新界面，避免按 id 命中别的项目的消息。
-    const live = S.messages.find((m) => m.id === aid);
+    // 中途切了项目：消息仍然留在这个项目自己的会话里（S.messages 已指向别的项目），
+    // 继续收内容，结束时照样写回原项目的对话历史；只有用户还停在这个项目时才动 DOM。
+    const visible = S.active?.path === projectPath;
+    const live = session.messages.find((m) => m.id === aid);
     const msg = live === assistantMsg ? live : assistantMsg;
     if (!msg) return;
     if (event.type === "text") {
       msg.text += event.text;
       msg.pending = false;
-      if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
-      startTypewriter(aid);
+      if (visible) {
+        if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
+        startTypewriter(aid);
+      }
     } else if (event.type === "thinking") {
       // 思考过程单独累积，不进入正文
       const t = String(event.text || "");
       if (msg.thinking && !msg.thinking.endsWith("\n") && t && !t.startsWith("\n")) msg.thinking += "\n\n";
       msg.thinking += t;
-      if (!document.getElementById(`think-${aid}`)) {
-        // 首次出现思考块，需要补插 DOM
-        renderChatMessagesOnly();
-      } else {
-        updateThinking(aid, msg);
+      if (visible) {
+        if (!document.getElementById(`think-${aid}`)) {
+          // 首次出现思考块，需要补插 DOM
+          renderChatMessagesOnly();
+        } else {
+          updateThinking(aid, msg);
+        }
+        startTypewriter(aid);
       }
-      startTypewriter(aid);
       return;
     } else if (event.type === "tool") {
       msg.tools.push({ name: event.name });
       msg.pending = false;
-      if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
-      scrollMessages(true);
+      if (visible) {
+        if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
+        scrollMessages(true);
+      }
     } else if (event.type === "result") {
       msg.resultReceived = true;
       if (!msg.text && event.text) msg.text = event.text;
       if (event.sessionId && S.active?.path === projectPath) S.active.sessionId = event.sessionId;
-      startTypewriter(aid);
+      if (visible) startTypewriter(aid);
       // 没有待打字内容时直接收尾（例如只回了很短一句）
       if (!hasTypewriterBacklog(msg)) maybeFinishMessage(msg);
     } else if (event.type === "notice") {
       // 会话失效等提示，作为轻量提示展示
       msg.text += (msg.text ? "\n\n" : "") + `ℹ️ ${event.message}`;
-      startTypewriter(aid);
+      if (visible) startTypewriter(aid);
     } else if (event.type === "error") {
       msg.pending = false;
       msg.text += `\n\n⚠️ ${event.message}`;
-      startTypewriter(aid);
+      if (visible) startTypewriter(aid);
     }
-    updateBubble(aid, msg);
+    if (visible) updateBubble(aid, msg);
   };
 
   try {
@@ -4759,10 +4874,14 @@ async function sendMessage() {
     toast(String(e), "error");
   } finally {
     assistantMsg.done = true;
-    chatProject = "";
-    // 中途切走项目时打字机不会跑（消息已不在当前列表），这里直接把定稿补上，
-    // 否则 S.chatting 会一直挂着，新项目的输入框永远不可用。
-    if (!S.messages.includes(assistantMsg)) {
+    // 还有别的项目在跑时不要把「停止」指向清空，否则那个项目就停不掉了
+    if (chatProject === projectPath) {
+      const still = [...chatByPath.entries()].find(([, s]) => s.chatting);
+      chatProject = still ? still[0] : "";
+    }
+    // 中途切走项目时打字机不会跑（消息不在当前列表），这里直接把定稿补上；
+    // 该项目的 chatting 也要收掉，否则切回来输入框永远不可用。
+    if (!session.messages.includes(assistantMsg)) {
       assistantMsg.textShown = assistantMsg.text || "";
       assistantMsg.thinkShown = assistantMsg.thinking || "";
     }
@@ -4874,23 +4993,31 @@ function maybeFinishMessage(msg) {
   msg.textShown = msg.text || "";
   msg.thinkShown = msg.thinking || "";
   msg.pending = false;
+  const msgPath = msg.projectPath || S.active?.path;
+  const visible = !msgPath || S.active?.path === msgPath;
   // 完整输出后自动收起思考过程（用户之后仍可手动展开）
   if (msg.thinking && !msg.visualDone) {
     msg.visualDone = true;
     S.closedThinking.add(msg.id);
-    if (S.tab === "chat") {
+    if (visible && S.tab === "chat") {
       followScroll = true;
       renderChatMessagesOnly();
     }
   }
-  updateTypedDom(msg);
-  scrollMessages(true);
+  if (visible) {
+    updateTypedDom(msg);
+    scrollMessages(true);
+  }
   if (msg.done && !msg.chatDone) {
     msg.chatDone = true;
-    S.chatting = false;
-    updateComposerState();
-    syncTabBusy();
-    notifyDone("对话完成", `${projectName(msg.projectPath || S.active?.path)}：Claude 已回复，可以看结果了`);
+    // 只释放这条消息所属项目的运行态；切走的项目仍然各自独立
+    const session = chatState(msgPath);
+    session.chatting = false;
+    if (visible) {
+      updateComposerState();
+      syncTabBusy();
+    }
+    notifyDone("对话完成", `${projectName(msgPath)}：Claude 已回复，可以看结果了`);
   }
 }
 
@@ -5421,17 +5548,23 @@ function openGenerator() {
       S.projects = await invoke("list_projects");
       S.boot = { ...S.boot, lastProjectDir: dir };
       S.active = meta;
-      S.messages = [];
+      resetChatState(meta.path, false);
+      S.pastedImages = [];
       // 新项目属于新的上下文，缺陷列表要清
       resetBugState();
       close();
       renderApp();
+      // 目录里可能已有旧对话（重建同名项目时），按新项目会话读一次
+      void loadChatHistory(meta.path);
       const pages = plan?.pages?.length || 0;
       const byClaude = plan?.source === "claude";
       toast(
-        `项目「${name}」已生成 · 原型 ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}`,
+        `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…`,
         "success"
       );
+      // 首版骨架交给 Claude 按这句话自由发挥，不再用画布通用模板。
+      // 后台跑：失败会自动保留项目生成时的模板，不阻塞用户继续操作。
+      void generateSkeletonForProject(meta.path, brief);
     } catch (e) {
       toast(`生成失败: ${e}`, "error");
     } finally {
@@ -5630,10 +5763,13 @@ async function openImport() {
       });
       S.projects = await invoke("list_projects");
       S.active = meta;
-      S.messages = [];
+      S.pastedImages = [];
       resetBugState();
       close();
       renderApp();
+      // 导入的是已有目录：如果它以前有对话记录，切过去照常显示
+      await loadChatHistory(meta.path);
+      resumeChatTypewriter(meta.path);
       toast(`已导入「${meta.name}」`, "success");
     } catch (e) {
       toast(`导入失败: ${e}`, "error");
