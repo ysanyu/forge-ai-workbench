@@ -97,6 +97,7 @@ STUB = r"""
       case "prototype_clues":
         return { clues: window.__protoClues || [] };
       case "read_prototype_html":
+        window.__htmlReads = (window.__htmlReads || 0) + 1;
         // 一段手机端原型，用来确认 iframe 预览区与底部指令条的位置关系
         return `<!doctype html><html><head><meta charset="utf-8"><style>
           body{margin:0;background:#eef1f6;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#1a1f2b}
@@ -160,10 +161,14 @@ STUB = r"""
           page: "首页", applied: true,
         }];
         const delay = window.__protoEditDelay || 280;
-        return new Promise((resolve) => setTimeout(() => resolve({
-          exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
-          previewPath: "prototype/index.html", pageCount: 5,
-        }), delay));
+        window.__protoEditResolved = false;
+        return new Promise((resolve) => setTimeout(() => {
+          window.__protoEditResolved = true;
+          resolve({
+            exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
+            previewPath: "prototype/index.html", pageCount: 5,
+          });
+        }, delay));
       }
 
       // ---- 对话：模拟流式思考 / 正文，验证码字机与自动收起 ----
@@ -555,7 +560,13 @@ def main():
         page.select_option("#protoVersion", "")
         page.wait_for_timeout(300)
 
+        # 原型问答输入框：和主对话框一样高（默认 76px，不是单行 input）
+        edit_h = page.eval_on_selector("#protoEditInput", "el => Math.round(el.getBoundingClientRect().height)")
+        assert edit_h >= 70, f"原型问答输入框应与对话框同高（>=70px），实际 {edit_h}"
+
         # 原型修改过程浮窗：落在预览框内左侧，不占文档流，思考内容自动贴底
+        page.evaluate("window.__protoEditDelay = 4000")
+        reads_before = page.evaluate("window.__htmlReads || 0")
         page.fill("#protoEditInput", "增加更多页面")
         page.click("#protoEditDo")
         page.wait_for_selector("#protoProgressOverlay", timeout=5000)
@@ -577,10 +588,37 @@ def main():
         assert geom["insideLeft"] and geom["insideVertical"] and geom["frameUnchanged"], geom
         assert geom["stick"], f"思考内容应自动贴底: {geom}"
         shot(page, "22-原型页-修改过程浮窗")
+
+        # 过程浮窗可以往左收成窄条，再点开恢复
+        page.click("#protoOverlayToggle")
+        page.wait_for_timeout(150)
+        folded = page.evaluate("""() => {
+          const ov = document.getElementById('protoProgressOverlay');
+          return {
+            collapsed: ov?.classList.contains('is-collapsed') === true,
+            width: Math.round(ov?.getBoundingClientRect().width || 0),
+            rail: !!document.querySelector('.ppo-rail'),
+          };
+        }""")
+        assert folded["collapsed"] and folded["width"] <= 52 and folded["rail"], folded
+        shot(page, "22b-原型页-思考过程收起")
+        page.click(".ppo-rail")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector(
+            "#protoProgressOverlay", "el => !el.classList.contains('is-collapsed')"
+        ), "点窄条应能重新展开思考过程"
+
+        # 生成过程中边写边刷预览：任务还没结束，iframe 内容也应被重新读取刷新
+        page.wait_for_timeout(800)
+        live = page.evaluate("({ resolved: window.__protoEditResolved === true, reads: window.__htmlReads || 0 })")
+        assert not live["resolved"], f"此处应仍在生成中: {live}"
+        assert live["reads"] > reads_before, f"写文件后应主动刷新预览，读文件次数 {live}"
+
         page.wait_for_function(
             "() => !document.getElementById('protoProgressOverlay') && window.__lastProtoEdit === '增加更多页面'",
             timeout=5000,
         )
+        page.evaluate("window.__protoEditDelay = 280")
         # 线索目录：修改完成后在原型左侧像目录一样列出，Markdown 渲染并高亮关键约束
         page.wait_for_selector("#protoClues .pc-item", timeout=5000)
         clue_text = page.eval_on_selector_all(
@@ -623,12 +661,43 @@ def main():
         page.click("#protoCluesToggle")
         page.wait_for_timeout(260)
 
-        # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」
+        # 首版骨架：重新打开项目后仍从线索还原「1 父线索 + n 子线索」，且完成后默认展开
+        page.evaluate("""() => {
+          window.__protoClues = [
+            { id: 's0', createdAt: '2026-12-13 20:00', source: '新建项目时的原型骨架描述',
+              text: '做一个宠物服务预约小程序', page: '', applied: true, status: 'done' },
+            { id: 's1', createdAt: '2026-12-13 20:00', source: '新建项目时的页面规划',
+              text: '首页 · 服务列表', page: '首页', applied: true, status: 'done' },
+            { id: 's2', createdAt: '2026-12-13 20:00', source: '新建项目时的页面规划',
+              text: '预约 · 下单', page: '预约', applied: true, status: 'done' },
+          ];
+        }""")
+        page.click('.tab[data-tab="chat"]')
+        page.wait_for_timeout(200)
+        page.click('.tab[data-tab="proto"]')
+        page.wait_for_timeout(900)
+        skel = page.evaluate("""() => {
+          const group = document.querySelector('.pc-skel-group');
+          return {
+            group: !!group,
+            children: group ? group.querySelectorAll('.pc-sub-item').length : 0,
+            text: document.querySelector('#protoClues')?.textContent || '',
+            toggle: group?.querySelector('.pc-skel-toggle')?.textContent || '',
+          };
+        }""")
+        assert skel["group"], skel
+        assert skel["children"] == 2, skel
+        assert "1 父线索 · 2 子线索已完成" in skel["text"], skel
+        assert "收起小任务" in skel["toggle"], "完成后默认展开，可手动收起"
+        shot(page, "23c-原型页-首版骨架父子线索")
+
+        # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」；
+        # 每条要求左侧拆成「1 父线索 + n 子线索」
         page.evaluate("window.__protoEditDelay = 1200")
-        page.fill("#protoEditInput", "第一条：加搜索框")
+        page.fill("#protoEditInput", "加搜索框；主色换成橙色")
         page.click("#protoEditDo")
         page.wait_for_selector(".pc-item-running", timeout=3000)
-        page.fill("#protoEditInput", "第二条：主色换成橙色")
+        page.fill("#protoEditInput", "列表支持分页。补充空状态")
         page.click("#protoEditDo")
         page.wait_for_selector(".pc-item-queued", timeout=3000)
         queue_state = page.evaluate("""() => {
@@ -650,6 +719,11 @@ def main():
         )
         done_badges = page.eval_on_selector_all("#protoClues .pc-badge.done", "els => els.length")
         assert done_badges >= 1, "完成后的线索应显示「已完成」"
+        queue_subs = page.eval_on_selector_all(".pc-queue-group .pc-sub-item", "els => els.length")
+        assert queue_subs == 4, f"两条修改各拆 2 个子线索，实际 {queue_subs}"
+        queue_text = page.eval_on_selector(".pc-queue-group", "el => el.textContent")
+        assert queue_text.count("1 父线索 · 2 子线索") == 2, queue_text
+        shot(page, "24b-原型页-修改父子线索")
         page.evaluate("window.__protoEditDelay = 280")
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考

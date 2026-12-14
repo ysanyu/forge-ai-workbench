@@ -133,6 +133,29 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   stopTask(b.dataset.stopTask);
 });
+// 预览区左侧「思考过程」浮窗：可以往左收成窄条，不挡原型预览
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-proto-fold]");
+  if (!b) return;
+  e.preventDefault();
+  P.overlayCollapsed = !P.overlayCollapsed;
+  const overlay = document.getElementById("protoProgressOverlay");
+  if (!overlay) return;
+  overlay.classList.toggle("is-collapsed", P.overlayCollapsed);
+  const toggle = document.getElementById("protoOverlayToggle");
+  if (toggle) {
+    toggle.textContent = P.overlayCollapsed ? "›" : "‹";
+    toggle.title = P.overlayCollapsed ? "展开思考过程" : "收起思考过程（往左）";
+  }
+});
+// 首版骨架失败后，点右侧「重试」从失败页继续跑；已完成的页面不重复
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-skel-retry]");
+  if (!b) return;
+  e.preventDefault();
+  const path = S.active?.path;
+  if (path) void retrySkeletonTask(path);
+});
 // 首版骨架完成后，小任务列表会收起；点「展开/收起小任务」就地重绘线索目录
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-skel-toggle]");
@@ -1369,7 +1392,10 @@ function newProtoState() {
     viewVersion: "", // 非空 = 正在预览某个历史版本
     clues: [], // 每次修改原型后由 Claude 提炼的线索
     cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
-    editQueue: [], // 修改队列：{id,text,status:"running"|"queued",createdAt}
+    overlayCollapsed: false, // 预览区左侧「思考过程」浮窗是否往左收成窄条
+    // 修改队列：{id,text,status:"running"|"queued",createdAt,steps:[string]}
+    // steps 是从这句话里拆出的需求点，左侧按「1 父线索 + n 子线索」展示
+    editQueue: [],
     editSeq: 0,
     editPumping: false, // 正在串行处理队列（同一时间只跑一条修改）
     // 首版骨架的大任务：{ brief, status: planning|running|done|failed, tasks: [{title,page,blocks,status}], collapsed }
@@ -1428,6 +1454,8 @@ async function renderProto(container) {
   } catch (e) {
     P.clues = [];
   }
+  // 重新打开项目 / 重启应用后，从落盘线索还原「1 父线索 + n 子线索」的首版骨架树
+  if (!P.skeletonTask) P.skeletonTask = skeletonTaskFromClues(P);
   if (P.viewVersion && !P.versions.some((v) => v.id === P.viewVersion)) P.viewVersion = "";
   if (P.view === "auto") P.view = P.state?.exists ? "preview" : "import";
 
@@ -1626,14 +1654,48 @@ async function generateSkeletonForProject(path, brief, plan) {
   // 让「拆解任务中」有可感知的一拍，再进入逐页实现
   await new Promise((r) => setTimeout(r, 600));
   if (!p.skeletonTask || p.skeletonTask.status !== "planning") return;
-  p.skeletonTask.status = "running";
-  updateProtoCluesDom(p);
-  syncTabBusy();
+  await runSkeletonTasks(path);
+}
 
+/** 逐页执行首版骨架任务：首次生成和失败重试共用，已完成的页面直接跳过。
+ *  失败时把当前页标成「失败」、其余未跑页面标成「已暂停」，等用户点重试。 */
+async function runSkeletonTasks(path) {
+  const p = protoState(path);
+  const s = p.skeletonTask;
+  if (!s) return;
+  const tasks = s.tasks || [];
+  const view = () => document.getElementById("viewContainer");
   const projectLabel = projectName(path);
+  // 重试时把上次失败的页和暂停的页重新排进队列
+  for (const t of tasks) {
+    if (t.status === "failed" || t.status === "paused") t.status = "queued";
+  }
+  const first = tasks.findIndex((t) => t.status !== "done");
+  if (first < 0) {
+    s.status = "done";
+    s.collapsed = false;
+    updateProtoCluesDom(p);
+    syncTabBusy();
+    return;
+  }
+  s.status = "running";
+  s.collapsed = false;
+  p.view = "preview";
+  p.progress = "";
+  p.thinking = "";
+  p.tools = [];
+  p.notices = [];
+  syncTabBusy();
+  updateProtoCluesDom(p);
+  if (S.active?.path === path && S.tab === "proto") {
+    renderProto(view());
+    ensureProtoEditOverlay(p);
+  }
+
   try {
-    for (let i = 0; i < p.skeletonTask.tasks.length; i++) {
-      const task = p.skeletonTask.tasks[i];
+    for (let i = first; i < tasks.length; i++) {
+      const task = tasks[i];
+      if (task.status === "done") continue;
       task.status = "running";
       p.progress = "";
       p.thinking = "";
@@ -1645,10 +1707,10 @@ async function generateSkeletonForProject(path, brief, plan) {
 
       const channel = protoProgressChannel(p, path);
       const st = task.fallback
-        ? await invoke("prototype_create_brief", { project: path, brief, channel, skeleton: true })
+        ? await invoke("prototype_create_brief", { project: path, brief: s.brief, channel, skeleton: true })
         : await invoke("prototype_page_task", {
             project: path,
-            brief,
+            brief: s.brief,
             page: task.page,
             blocks: task.blocks,
             index: i,
@@ -1658,42 +1720,35 @@ async function generateSkeletonForProject(path, brief, plan) {
       p.state = st;
       task.status = "done";
       // 完成一项就同步刷新预览，让用户看到原型一页页变完整
-      if (S.active?.path === path && S.tab === "proto") {
-        try {
-          const html = await invoke("read_prototype_html", { project: path });
-          if (S.active?.path === path && S.tab === "proto") {
-            const frame = document.getElementById("protoFrame");
-            if (frame) setProtoFrameHtml(frame, html);
-            const time = document.querySelector(".pb-time");
-            if (time) time.textContent = p.state?.updatedAt || "";
-          }
-        } catch {
-          /* 预览刷新失败不阻断后续任务 */
-        }
-      }
+      await refreshProtoFrame(path);
       updateProtoCluesDom(p);
     }
   } catch (e) {
-    const failed = p.skeletonTask.tasks.find((t) => t.status === "running");
+    const failed = tasks.find((t) => t.status === "running");
     if (failed) failed.status = "failed";
-    p.skeletonTask.status = "failed";
-    p.skeletonTask.collapsed = false;
+    // 还没跑的页面标成「已暂停」，重试时从失败页继续，不再显示成永远排队
+    for (const t of tasks) if (t.status === "queued") t.status = "paused";
+    s.status = "failed";
+    s.collapsed = false;
     p.importing = false;
     syncTabBusy();
     removeProtoEditOverlay();
     updateProtoCluesDom(p);
     if (S.active?.path === path && S.tab === "proto") renderProto(view());
-    const at = p.skeletonTask.tasks.findIndex((t) => t.status === "failed") + 1;
+    const at = tasks.findIndex((t) => t.status === "failed") + 1;
     toast(`${projectLabel}：首版骨架第 ${at}/${tasks.length} 项失败（${e}），已保留已完成页面`, "error");
     return;
   }
 
-  p.skeletonTask.status = "done";
-  p.skeletonTask.collapsed = true;
+  s.status = "done";
+  // 完成后保留「1 父线索 + n 子线索」的展开状态，用户仍能看到首版骨架包含哪些页面
+  s.collapsed = false;
   p.importing = false;
   p.view = "preview";
   syncTabBusy();
   removeProtoEditOverlay();
+  await refreshProtoFrame(path);
+  updateProtoCluesDom(p);
   // 原型耗时写进了 meta，刷新左侧列表才有「原型 N 秒」
   void refreshProjects();
   if (S.active?.path === path && S.tab === "proto") {
@@ -1703,6 +1758,16 @@ async function generateSkeletonForProject(path, brief, plan) {
     toast(`${projectLabel}：首版骨架已生成`, "success");
   }
   notifyDone("原型骨架已生成", `${projectLabel}：${tasks.length} 项任务已完成`);
+}
+
+/** 失败后重试：从第一个失败 / 暂停的页面继续跑，已完成的页面不重复。 */
+async function retrySkeletonTask(path) {
+  const p = protoState(path);
+  const s = p.skeletonTask;
+  if (!p || !s || protoTaskActive(p)) return;
+  const next = (s.tasks || []).find((t) => t.status === "failed" || t.status === "paused");
+  if (!next) return;
+  await runSkeletonTasks(path);
 }
 
 /** tool 项可能是老的字符串，也可能是 {name, input}，统一取显示名 */
@@ -1821,13 +1886,44 @@ function protoTaskActive(p = P) {
   return !!s && (s.status === "planning" || s.status === "running");
 }
 
-/** 线索总数：首版骨架大任务 + 可见线索 + 正在实现 / 排队的修改。 */
+/** 重启后从已落盘的线索还原首版骨架树：
+ *  父线索 = 「新建项目时的原型骨架描述」，子线索 = 每页的「新建项目时的页面规划」。
+ *  这样父子层级不会因为重新打开项目而消失。 */
+function skeletonTaskFromClues(p) {
+  const clues = p.clues || [];
+  const parent = clues.find((c) => c.source === "新建项目时的原型骨架描述");
+  const pages = clues.filter((c) => c.source === "新建项目时的页面规划");
+  if (!parent || !pages.length) return null;
+  return {
+    brief: parent.text || "",
+    status: "done",
+    collapsed: false,
+    tasks: pages.map((c) => ({
+      title: String(c.page || "").trim() || "页面",
+      page: String(c.page || "").trim(),
+      blocks: String(c.text || "")
+        .split(/\s*·\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      status: "done",
+      fallback: false,
+    })),
+  };
+}
+
+/** 线索总数：按「1 父线索 + n 子线索」的可见条目统计，和左侧目录保持一致。 */
 function protoClueCount(p = P) {
   const owned = (c) =>
     !!p.skeletonTask &&
     (c.source === "新建项目时的原型骨架描述" || c.source === "新建项目时的页面规划");
   const visible = (p.clues || []).filter((c) => !owned(c)).length;
-  return visible + (p.editQueue || []).length + (p.skeletonTask ? 1 : 0);
+  let n = visible;
+  if (p.skeletonTask) n += 1 + (p.skeletonTask.tasks || []).length;
+  for (const e of p.editQueue || []) {
+    const steps = (e.steps || []).filter(Boolean);
+    n += steps.length >= 2 ? 1 + steps.length : 1;
+  }
+  return n;
 }
 
 /** 线索状态徽标：已完成 / 实现中 / 队列中（同时排队多条时从 1 开始带序号）。 */
@@ -1841,6 +1937,9 @@ function clueStatusBadge(status, queueNo = 0, queueTotal = 0) {
   }
   if (status === "failed") {
     return `<span class="pc-badge failed">失败</span>`;
+  }
+  if (status === "paused") {
+    return `<span class="pc-badge queued">已暂停</span>`;
   }
   return `<span class="pc-badge done">已完成</span>`;
 }
@@ -1882,7 +1981,10 @@ function skeletonTaskHtml(p) {
         <div class="pc-main">
           <div class="pc-text">${esc(t.title)}</div>
           ${blocks ? `<div class="pc-src" title="${esc(blocks)}">${esc(blocks)}</div>` : ""}
-          <div class="pc-foot">${clueStatusBadge(t.status, queuedNo, queuedTotal)}</div>
+          <div class="pc-foot">
+            ${clueStatusBadge(t.status, queuedNo, queuedTotal)}
+            ${t.status === "failed" ? `<button class="pc-retry" type="button" data-skel-retry="1">↻ 重试</button>` : ""}
+          </div>
         </div>
       </li>`;
     })
@@ -1891,9 +1993,11 @@ function skeletonTaskHtml(p) {
     planning
       ? "正在拆解页面与区块…"
       : s.status === "done"
-      ? `${tasks.length} 个任务已完成`
+      ? `1 父线索 · ${tasks.length} 子线索已完成`
       : failed
       ? "有任务失败，可展开查看"
+      : tasks.length
+      ? `1 父线索 · ${tasks.length} 子线索`
       : "";
   return `
   <div class="pc-group pc-skel-group">
@@ -1910,6 +2014,7 @@ function skeletonTaskHtml(p) {
           <div class="pc-foot">
             ${skeletonTaskBadge(s.status)}
             ${summary ? `<span class="pc-src">${esc(summary)}</span>` : ""}
+            ${failed ? `<button class="pc-retry" type="button" data-skel-retry="1">↻ 重试</button>` : ""}
             ${protoTaskActive(p) ? "" : `<button class="pc-skel-toggle" type="button" data-skel-toggle="1">${open ? "收起小任务" : "展开小任务"}</button>`}
           </div>
         </div>
@@ -1953,15 +2058,29 @@ function protoCluesHtml(p) {
                 const running = e.status === "running";
                 const queued = e.status === "queued";
                 if (queued) queuedNo += 1;
-                return `<li class="pc-item ${running ? "pc-item-running" : queued ? "pc-item-queued" : "pc-item-done"}">
+                const steps = (e.steps || []).filter(Boolean);
+                const hasChildren = steps.length >= 2;
+                const parent = `<li class="pc-item ${running ? "pc-item-running" : queued ? "pc-item-queued" : "pc-item-done"}">
                   <span class="pc-idx">${running ? '<span class="spinner pc-spin"></span>' : queued ? "⏳" : "✓"}</span>
                   <div class="pc-main">
                     <div class="pc-text md">${renderClueMarkdown(e.text)}</div>
                     <div class="pc-foot">
                       ${clueStatusBadge(e.status, queuedNo, queuedTotal)}
+                      ${hasChildren ? `<span class="pc-src">1 父线索 · ${steps.length} 子线索</span>` : ""}
                     </div>
                   </div>
                 </li>`;
+                if (!hasChildren) return parent;
+                // 需求点作为子线索挂在父线索下面（只做展示拆解，Claude 仍按整段要求执行）
+                const children = steps
+                  .map(
+                    (s, i) => `<li class="pc-item pc-sub-item pc-item-done">
+                      <span class="pc-idx">${String(i + 1).padStart(2, "0")}</span>
+                      <div class="pc-main"><div class="pc-text">${esc(s)}</div></div>
+                    </li>`
+                  )
+                  .join("");
+                return parent + children;
               })
               .join("")}
           </ul>
@@ -2022,7 +2141,15 @@ function updateProtoCluesDom(p = P) {
  * 分析文案与代码区沿用的 .pi-progress 样式在这里复用，只是位置和宽度不同。
  */
 function protoOverlayProgressHtml(title) {
-  return `<div class="proto-progress-overlay" id="protoProgressOverlay">${protoProgressHtml(title)}</div>`;
+  const collapsed = !!P.overlayCollapsed;
+  return `<div class="proto-progress-overlay ${collapsed ? "is-collapsed" : ""}" id="protoProgressOverlay">
+    <button class="ppo-toggle" id="protoOverlayToggle" type="button" data-proto-fold="1"
+      title="${collapsed ? "展开思考过程" : "收起思考过程（往左）"}">${collapsed ? "›" : "‹"}</button>
+    <div class="ppo-rail" data-proto-fold="1" title="展开思考过程">
+      <span class="spinner pc-spin"></span><span class="ppo-rail-text">思考过程</span>
+    </div>
+    <div class="ppo-body">${protoProgressHtml(title)}</div>
+  </div>`;
 }
 
 /** 给代码做极简语法高亮（转义 + 关键字/字符串/注释/标签着色）。
@@ -2087,7 +2214,12 @@ function protoProgressChannel(p, path) {
       if (p.thinking && !p.thinking.endsWith("\n") && t && !t.startsWith("\n")) p.thinking += "\n\n";
       p.thinking += t;
     } else if (e.type === "tool") {
-      p.tools.push({ name: String(e.name || "tool"), input: e.input || "" });
+      const name = String(e.name || "tool");
+      p.tools.push({ name, input: e.input || "" });
+      // 写文件 / 执行命令时一边生成一边刷新预览：不用等整页任务结束，也不用切 tab
+      if (/^(Write|Edit|MultiEdit|NotebookEdit|Bash)$/i.test(name)) {
+        scheduleProtoPreviewRefresh(p, path);
+      }
     } else if (e.type === "notice") {
       p.notices.push(String(e.message || ""));
     } else if (e.type === "error") {
@@ -2098,6 +2230,36 @@ function protoProgressChannel(p, path) {
     scheduleProtoProgressUpdate(p);
   };
   return channel;
+}
+
+/** 生成 / 修改过程中边写边预览：写文件事件后最多每 1.5s 读一次原型并刷进 iframe。
+ *  之前只在整页任务结束时刷新，Claude 写文件后还要等很久（甚至要切 tab）才看得到。 */
+const protoPreviewRefreshTimers = new WeakMap();
+function scheduleProtoPreviewRefresh(p, path) {
+  if (protoPreviewRefreshTimers.has(p)) return;
+  protoPreviewRefreshTimers.set(
+    p,
+    setTimeout(() => {
+      protoPreviewRefreshTimers.delete(p);
+      void refreshProtoFrame(path);
+    }, 1500)
+  );
+}
+
+/** 读取当前原型 HTML 并刷进预览 iframe；不在原型页时静默跳过。 */
+async function refreshProtoFrame(path) {
+  if (S.active?.path !== path || S.tab !== "proto") return;
+  try {
+    const html = await invoke("read_prototype_html", { project: path });
+    if (S.active?.path !== path || S.tab !== "proto") return;
+    const frame = document.getElementById("protoFrame");
+    if (frame) setProtoFrameHtml(frame, html);
+    const time = document.querySelector(".pb-time");
+    const st = protoState(path).state;
+    if (time) time.textContent = st?.updatedAt || "";
+  } catch {
+    /* 生成过程中文件可能还没落盘 / 正被写入，下一次事件再试 */
+  }
 }
 
 /** 过程浮窗重绘节流：流事件再密，也最多每 80ms 重排一次。
@@ -2252,10 +2414,9 @@ function renderProtoPreview(container) {
         </div>
       </div>
       <div class="proto-edit-bar">
-        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
+        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 每条要求会拆成子线索显示在左侧</div>
         <div class="peb-row">
-          <input class="peb-input" id="protoEditInput" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（修改进行中时提交会加入队列）"
-            value="${esc(P.editText || "")}" />
+          <textarea class="peb-input" id="protoEditInput" rows="3" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（修改进行中时提交会加入队列）">${esc(P.editText || "")}</textarea>
           <button class="btn btn-primary btn-sm" id="protoEditDo" ${protoTaskActive(P) ? "disabled" : ""}>
             ${protoTaskActive(P) ? "首版骨架生成中…" : P.editing ? "＋ 加入队列" : "修改原型"}
           </button>
@@ -2291,7 +2452,16 @@ function renderProtoPreview(container) {
 
   const editInput = document.getElementById("protoEditInput");
   if (editInput) {
-    editInput.oninput = () => { P.editText = editInput.value; };
+    // 和对话输入框同高：默认三行、随内容长到 240px
+    const autoGrow = () => {
+      editInput.style.height = "auto";
+      editInput.style.height = Math.min(editInput.scrollHeight, 240) + "px";
+    };
+    autoGrow();
+    editInput.oninput = () => {
+      P.editText = editInput.value;
+      autoGrow();
+    };
     editInput.onkeydown = (ev) => {
       if (ev.key === "Enter" && !ev.shiftKey) {
         ev.preventDefault();
@@ -2395,12 +2565,37 @@ function doProtoEdit(container) {
     text: instruction,
     status: "queued",
     createdAt: Date.now(),
+    steps: decomposeEditInstruction(instruction),
   });
   p.editText = "";
-  if (input) input.value = "";
+  if (input) {
+    input.value = "";
+    input.style.height = "";
+  }
   updateProtoCluesDom(p);
   updateProtoEditButton(p);
   pumpProtoEditQueue(path);
+}
+
+/** 把一条修改要求拆成需求点：左侧线索按「1 父线索 + n 子线索」展示。
+ *  优先按换行 / 编号 / 列表拆；只有一段时再按中文分句和并列词拆。
+ *  这里只做展示用的拆解，Claude 仍然收到完整的一段话，避免多次调用破坏上下文。 */
+function decomposeEditInstruction(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [];
+  const clean = (s) => s.replace(/^\s*(?:[-*•·]|\d+[.)、])\s*/, "").trim();
+  let parts = raw.split(/\n+/).map(clean).filter(Boolean);
+  if (parts.length <= 1) {
+    parts = raw
+      .split(/(?:[；;。!?！？]+|，?\s*(?:然后|接着|同时|另外|最后|并且|以及)\s*)/)
+      .map(clean)
+      .filter(Boolean);
+  }
+  if (parts.length <= 1) {
+    parts = raw.split(/[，,、]+/).map(clean).filter(Boolean);
+  }
+  parts = [...new Set(parts)].filter((s) => s.length >= 2);
+  return parts.slice(0, 8);
 }
 
 /** 输入框右侧按钮：首版骨架生成中禁用；空闲「修改原型」；修改中「加入队列」。 */
