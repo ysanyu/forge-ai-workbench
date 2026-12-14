@@ -231,6 +231,97 @@ fn collect_dir_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// 一条从对话中提炼出的原型线索：用户说了什么、对原型意味着什么。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Clue {
+    pub id: String,
+    pub created_at: String,
+    /// 用户原话 / 线索来源
+    pub source: String,
+    /// 提炼出的可执行要求（≤80 字）
+    pub text: String,
+    /// 这条线索用在哪一页；空 = 全局
+    #[serde(default)]
+    pub page: String,
+    /// 是否已经据此优化过原型
+    #[serde(default)]
+    pub applied: bool,
+}
+
+/// 线索清单，落盘在 `.forge/prototype/clues.json`，切项目 / 重启后仍在。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ClueList {
+    #[serde(default)]
+    pub clues: Vec<Clue>,
+}
+
+fn clues_path(dir: &Path) -> PathBuf {
+    dir.join(".forge/prototype/clues.json")
+}
+
+/// 读取线索；文件损坏时返回空清单，不让原型页因为一份坏 JSON 打不开。
+pub fn read_clues(dir: &Path) -> ClueList {
+    fs::read_to_string(clues_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// 覆盖写线索清单（应用产物，不碰用户文件）。
+pub fn write_clues(dir: &Path, list: &ClueList) -> Result<(), String> {
+    let p = clues_path(dir);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建线索目录失败: {}", e))?;
+    }
+    fs::write(
+        &p,
+        serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("保存线索失败: {}", e))
+}
+
+/// 从 Claude 的回复里解析线索 JSON；解析不出就返回空清单（不阻断原型修改）。
+///
+/// 约定模型在回复末尾输出一段 `<<<CLUES>>>[...]<<<END>>>`，避免把正文里的
+/// 普通 JSON 当线索。数组元素允许缺字段，逐条兜底。
+pub fn parse_clues(raw: &str) -> Vec<Clue> {
+    let Some(start) = raw.find("<<<CLUES>>>") else {
+        return Vec::new();
+    };
+    let rest = &raw[start + "<<<CLUES>>>".len()..];
+    let Some(end) = rest.find("<<<END>>>") else {
+        return Vec::new();
+    };
+    let json = rest[..end].trim();
+    let arr: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let Some(items) = arr.as_array() else {
+        return Vec::new();
+    };
+    let stamp = now_label();
+    items
+        .iter()
+        .filter_map(|v| {
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(Clue {
+                id: uuid::Uuid::new_v4().to_string(),
+                created_at: v.get("createdAt").and_then(|x| x.as_str()).unwrap_or(&stamp).to_string(),
+                source: v.get("source").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                text: text.chars().take(80).collect(),
+                page: v.get("page").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                applied: true, // 这轮已经按它改过原型
+            })
+        })
+        .take(20)
+        .collect()
+}
+
 /// 返回给前端的原型状态（不含 HTML 正文，正文走 read_html 命令单独取）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -491,6 +582,8 @@ pub fn clear(dir: &Path) -> Result<(), String> {
     if vd.is_dir() {
         let _ = fs::remove_dir_all(&vd);
     }
+    // 线索跟着原型走：重新导入视为新一轮，清掉旧线索
+    let _ = fs::remove_file(clues_path(dir));
     Ok(())
 }
 
@@ -1268,11 +1361,28 @@ pub fn build_replicate_prompt() -> String {
 /// 构造「在现有原型上做可视化修改」的提示词。
 /// 强约束：Claude 的工作目录就是 `prototype/`，只允许改 `index.html`，
 /// 不得改动项目里的任何其它文件（源码、配置、.forge 等一律不碰）。
-pub fn build_edit_prompt(instruction: &str) -> String {
+pub fn build_edit_prompt(instruction: &str, clues: &[Clue]) -> String {
+    let clue_block = if clues.is_empty() {
+        "（还没有历史线索，这是第一次修改）".to_string()
+    } else {
+        clues
+            .iter()
+            .map(|c| format!("- [{}]{} —— {}", if c.applied { "已应用" } else { "待应用" }, if c.page.is_empty() { "全局" } else { &c.page }, c.text))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
         r##"用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
 
 【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。
+
+【反模板（硬性要求）】
+- 不要套用任何现成 App 模板或通用组件样板；只按用户描述与线索调整现有页面。
+- 禁止新增「首页/分类/消息/我的」四格底栏或任何用户没要求的标配页面/tab。
+- 产品名、业务对象和页面名沿用原型里已有的写法，不要替换成通用词。
+
+【原型线索（之前历次对话提炼，务必延续）】
+{}
 
 【唯一可写文件】你**只能修改 `index.html` 这一个文件**。
 - 严禁创建 / 修改 / 删除任何其它文件，包括 `..` 上方的项目源码、`package.json`、`.forge/`、配置文件、`prototype/source/` 下的原始素材等。
@@ -1287,8 +1397,19 @@ pub fn build_edit_prompt(instruction: &str) -> String {
 【用户的修改要求】
 {}
 
+【线索提炼（本轮必做）】
+把这次修改里**用户明确要求 / 纠正 / 强调的产品事实或设计约束**提炼成 0~5 条线索，供后续修改延续。
+每条写「用户说了什么」(source) 和「对原型意味着什么」(text，≤80 字)；只写新增或有变化的信息，
+不要重复上面已有的线索；纯寒暄或「再改一次」这种没有新信息的指令不产线索。
+
+在回复的最后**另起一段**输出（不要放进代码、不要 Markdown 代码块）：
+<<<CLUES>>>
+[{{"source":"用户原话","text":"对原型的要求","page":"可选页面名"}}]
+<<<END>>>
+没有新线索时输出 `<<<CLUES>>>[]<<<END>>>`。
+
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
-        instruction
+        clue_block, instruction
     )
 }
 
@@ -1346,6 +1467,11 @@ pub fn build_brief_prompt(brief: &str) -> String {
 
 【页面清单（硬性要求）】
 {}
+
+【反模板（硬性要求）】
+- 不要套用任何现成 App 模板或通用组件样板；页面结构、区块顺序、文案、配色都必须从用户描述与线索推导。
+- 禁止出现「首页/分类/消息/我的」四格底栏、「附近的人/用户资料/聊天消息」这类交友 App 标配，除非用户原话明确要求。
+- 同一描述里的产品名、业务对象和页面名要原样使用，不要替换成通用词或英文占位。
 
 【产出】
 把成品写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
@@ -1640,7 +1766,18 @@ mod tests {
     }
 
     #[test]
-    fn brief_prompt_locks_explicit_pages_and_forbids_generic_tabs() {
+    fn parse_clues_extracts_only_marked_block() {
+        let reply = "改好了首页卡片。\n<<<CLUES>>>[{\"source\":\"把卡片改成三列\",\"text\":\"首页卡片三列布局\",\"page\":\"首页\"},{\"text\":\"\"}]<<<END>>>\n以上。";
+        let clues = parse_clues(reply);
+        assert_eq!(clues.len(), 1);
+        assert_eq!(clues[0].text, "首页卡片三列布局");
+        assert_eq!(clues[0].page, "首页");
+        assert!(clues[0].applied);
+        assert!(parse_clues("普通回复没有标记").is_empty());
+    }
+
+    #[test]
+    fn clues_roundtrip_and_brief_prompt_locks_explicit_pages() {
         let pages = brief_page_names("首页/地图/我的三个页面");
         assert!(pages.contains(&"首页".to_string()), "{:?}", pages);
         assert!(pages.contains(&"地图".to_string()), "{:?}", pages);
@@ -1648,6 +1785,10 @@ mod tests {
         let prompt = build_brief_prompt("首页/地图/我的三个页面");
         assert!(prompt.contains("首页 / 地图 / 我的"), "应把页面清单明确写进提示词");
         assert!(prompt.contains("禁止增加任何额外页面或 tab"), "应明令禁止额外 tab");
+        assert!(prompt.contains("反模板"), "应明确禁止套模板");
+        let edit = build_edit_prompt("改成三列", &[]);
+        assert!(edit.contains("<<<CLUES>>>"), "修改提示词应要求产出线索");
+        assert!(edit.contains("反模板"), "修改提示词也应禁止套模板");
     }
 
     #[test]

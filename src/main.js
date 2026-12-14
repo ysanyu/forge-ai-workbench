@@ -1310,6 +1310,8 @@ function newProtoState() {
     collapsed: false,
     versions: [], // 原型历史版本（新版本在前）
     viewVersion: "", // 非空 = 正在预览某个历史版本
+    clues: [], // 每次修改原型后由 Claude 提炼的线索
+    cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
   };
 }
 const protoByPath = new Map();
@@ -1357,6 +1359,11 @@ async function renderProto(container) {
     P.versions = (await invoke("prototype_versions", { project: path })) || [];
   } catch (e) {
     P.versions = [];
+  }
+  try {
+    P.clues = (await invoke("prototype_clues", { project: path }))?.clues || [];
+  } catch (e) {
+    P.clues = [];
   }
   if (P.viewVersion && !P.versions.some((v) => v.id === P.viewVersion)) P.viewVersion = "";
   if (P.view === "auto") P.view = P.state?.exists ? "preview" : "import";
@@ -1551,6 +1558,26 @@ function stickProgressToBottom(root) {
   }
 }
 
+/** 左侧浮窗里的原型线索清单：每次修改后从对话里提炼，可手动收起。 */
+function protoCluesHtml(p) {
+  const clues = p.clues || [];
+  const body = clues.length
+    ? clues
+        .map((c, i) => `<li class="pc-item">
+            <span class="pc-idx">${i + 1}</span>
+            <div class="pc-text">${esc(c.text)}</div>
+            ${c.page ? `<span class="pc-page">${esc(c.page)}</span>` : ""}
+            ${c.source ? `<div class="pc-src" title="${esc(c.source)}">${esc(c.source)}</div>` : ""}
+          </li>`)
+        .join("")
+    : `<li class="pc-empty">还没有线索。每次让 Claude 修改原型后，这里会自动列出从你的要求里提炼出的关键点，供后续修改延续。</li>`;
+  return `
+    <details class="proto-clues" id="protoClues" ${p.cluesOpen === false ? "" : "open"}>
+      <summary>原型线索 <span class="pc-count">${clues.length}</span><span class="pc-caret">▾</span></summary>
+      <ol class="pc-list">${body}</ol>
+    </details>`;
+}
+
 /**
  * 原型预览页里的过程浮窗：浮在预览框左侧空白处，不占布局高度、不压缩 iframe。
  * 分析文案与代码区沿用的 .pi-progress 样式在这里复用，只是位置和宽度不同。
@@ -1741,6 +1768,7 @@ function renderProtoPreview(container) {
         <iframe id="protoFrame" class="proto-frame" title="原型预览"
           sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
         ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : ""}
+        ${!P.editing ? `<div class="proto-clues-overlay">${protoCluesHtml(P)}</div>` : ""}
       </div>
       <div class="proto-edit-bar">
         <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码</div>
@@ -1791,6 +1819,10 @@ function renderProtoPreview(container) {
     };
   }
   document.getElementById("protoEditDo")?.addEventListener("click", () => doProtoEdit(container));
+  const clueBox = document.getElementById("protoClues");
+  if (clueBox) {
+    clueBox.addEventListener("toggle", () => { P.cluesOpen = clueBox.open; });
+  }
 
   const path = S.active.path;
 
@@ -1874,6 +1906,11 @@ async function doProtoEdit(container) {
       p.versions = (await invoke("prototype_versions", { project: path })) || [];
     } catch (e) {
       p.versions = [];
+    }
+    try {
+      p.clues = (await invoke("prototype_clues", { project: path }))?.clues || [];
+    } catch (e) {
+      // 线索读取失败不影响原型本身
     }
     syncTabBusy();
     if (S.active?.path === path && S.tab === "proto") {

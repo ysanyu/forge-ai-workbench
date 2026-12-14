@@ -896,6 +896,21 @@ pub async fn prototype_state(
     .map_err(|e| format!("读取原型状态异常: {}", e))?
 }
 
+/// 读取原型线索清单（每次修改原型时由 Claude 提炼，供左侧浮窗展示）
+#[tauri::command]
+pub async fn prototype_clues(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::prototype::ClueList, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::prototype::read_clues(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取原型线索异常: {}", e))?
+}
+
 /// 读取成品原型 HTML（供前端转成 data: URL 填进 iframe）
 #[tauri::command]
 pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Result<String, String> {
@@ -2187,7 +2202,8 @@ fn prototype_edit_blocking(
 
     // 关键：把工作目录限定在 prototype/ 内，Claude 的相对路径写入只能落在这里。
     let proto_dir = dir.join("prototype");
-    let prompt = crate::prototype::build_edit_prompt(trimmed);
+    let clues = crate::prototype::read_clues(&dir);
+    let prompt = crate::prototype::build_edit_prompt(trimmed, &clues.clues);
     logger.log_for(
         &dir,
         "INFO",
@@ -2197,7 +2213,7 @@ fn prototype_edit_blocking(
     let _ = channel.send(StreamEvent::Notice {
         message: "Claude 正在修改原型（仅允许改 prototype/index.html）…".to_string(),
     });
-    let _ = claude_runner::run_chat_collect(
+    let (_session, collected) = claude_runner::run_chat_collect(
         &bin,
         &proto_dir.to_string_lossy(),
         &prompt,
@@ -2205,6 +2221,20 @@ fn prototype_edit_blocking(
         Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
+
+    // 从本轮回复里提炼线索，追加落盘；没有新线索就保持原样
+    let fresh = crate::prototype::parse_clues(&collected);
+    if !fresh.is_empty() {
+        let mut all = crate::prototype::read_clues(&dir);
+        // 同一条 text 不重复记录
+        for c in fresh {
+            if !all.clues.iter().any(|old| old.text == c.text) {
+                all.clues.push(c);
+            }
+        }
+        all.clues.truncate(50); // 防止线索无限增长把提示词撑爆
+        let _ = crate::prototype::write_clues(&dir, &all);
+    }
 
     // 验收：改完不能变成空壳 / 留占位符
     let check = crate::prototype::verify_preview(&dir);

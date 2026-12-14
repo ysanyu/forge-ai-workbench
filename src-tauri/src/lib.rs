@@ -81,6 +81,7 @@ pub fn run() {
             commands::save_canvas,
             commands::export_prototype,
             commands::prototype_state,
+            commands::prototype_clues,
             commands::read_prototype_html,
             commands::prototype_versions,
             commands::read_prototype_version,

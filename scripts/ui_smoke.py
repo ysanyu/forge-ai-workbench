@@ -94,6 +94,8 @@ STUB = r"""
           updatedAt: "12/10 16:46", previewPath: "prototype/index.html",
           replicaAt: "", durationMs: 12400, pageCount: 21,
         };
+      case "prototype_clues":
+        return { clues: window.__protoClues || [] };
       case "read_prototype_html":
         // 一段手机端原型，用来确认 iframe 预览区与底部指令条的位置关系
         return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -150,6 +152,11 @@ STUB = r"""
         setTimeout(() => send(1, { type: "tool", name: "Edit" }), 120);
         setTimeout(() => send(2, { type: "text", text: "原型已按指令修改。" }), 180);
         setTimeout(() => send(3, { type: "result", text: "原型已按指令修改。" }), 240);
+        // 模拟 Claude 在回复末尾提炼出的线索，前端应在修改完成后重新拉一次并展示
+        window.__protoClues = [{
+          id: "c1", createdAt: "2026-12-13 20:00",
+          source: "把首页卡片改成三列", text: "首页卡片三列布局", page: "首页", applied: true,
+        }];
         return new Promise((resolve) => setTimeout(() => resolve({
           exists: true, sourceLabel: "axhub.im/pro/352f658f0bfb8682", updatedAt: "12/11 22:00",
           previewPath: "prototype/index.html", pageCount: 5,
@@ -571,6 +578,16 @@ def main():
             "() => !document.getElementById('protoProgressOverlay') && window.__lastProtoEdit === '增加更多页面'",
             timeout=5000,
         )
+        # 线索浮窗：修改完成后列出 Claude 提炼的线索，可手动收起
+        page.wait_for_selector("#protoClues .pc-item", timeout=5000)
+        clue_text = page.eval_on_selector("#protoClues .pc-text", "el => el.textContent")
+        assert "三列" in clue_text, clue_text
+        assert page.eval_on_selector("#protoClues", "el => el.open"), "线索浮窗默认展开"
+        shot(page, "23-原型页-线索浮窗")
+        page.click("#protoClues > summary")
+        page.wait_for_timeout(120)
+        assert not page.eval_on_selector("#protoClues", "el => el.open"), "线索浮窗应可收起"
+        page.click("#protoClues > summary")
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
         page.click('.tab[data-tab="chat"]')
