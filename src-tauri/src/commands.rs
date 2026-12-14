@@ -2414,7 +2414,9 @@ pub async fn remove_project(app: tauri::AppHandle, path: String) -> Result<bool,
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let logger = app2.state::<crate::logger::Logger>();
-        let dir = project_dir(&app2, &path)?;
+        // 用户可能已经在访达里删掉了目录。移除注册表条目不需要目录存在，
+        // 这里不能走 project_dir()/resolve_project_dir() 的「目录必须存在」校验。
+        let dir = std::path::PathBuf::from(&path);
         let key = dir.to_string_lossy().to_string();
         let mut c = cfg(&app2);
         let before = c.projects.len();
