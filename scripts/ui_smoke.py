@@ -62,12 +62,25 @@ import { ref } from "vue";
 const count = ref(12);
 </script>`,
     "frontend/src/views/HomeView.vue": `<template><div class="home">首页</div></template>`,
+    "frontend/src/StatusBar.jsx": `import React from "react";
+export default function StatusBar() {
+  return (
+    <div className="status-bar" data-x="24">
+      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M2 20h.01M7 20v-4m5 4v-8" stroke="currentColor" strokeWidth="2" />
+      </svg>
+      <span>{count + 12}</span>
+    </div>
+  );
+}`,
     "backend/src/main.py": `from fastapi import FastAPI\n\napp = FastAPI()\n\n@app.get("/api/health")\ndef health():\n    return {"ok": True}\n`,
     "README.md": "# 示例商城\n\n桩数据项目\n",
     ".gitignore": "node_modules/\n.forge/\ndist/\n",
   };
   let gitRemote = "";
   let gitPushCount = 0;
+  let codeReviewReports = [];
+  let reviewReportSeq = 0;
 
   const PNG_DATA = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="375" height="812">' +
@@ -295,7 +308,21 @@ const count = ref(12);
           ok: true, gitignoreExists: true, sensitiveFiles: [], issues: [], checkedFiles: 5,
         };
       case "code_review": {
-        window.__lastCodeReview = { project: args.project };
+        const recheck = !!args.recheck;
+        const verdict = window.__reviewVerdict || "PASS";
+        const report = verdict === "PASS"
+          ? "REVIEW_VERDICT: PASS\n## 审查结论\n- 结论：通过\n- 未发现敏感信息泄露阻断项\n\n## 1. 合规性\n未发现阻断性问题。\n\n## 2. 漏洞与 Bug\n未发现高危漏洞与明显 bug。\n\n## 3. 敏感信息泄露风险\n未发现敏感信息泄露；`.gitignore` 存在并包含 `.forge/`、`node_modules/`。"
+          : "REVIEW_VERDICT: FAIL\n## 审查结论\n- 结论：需修复\n- 发现 1 个敏感信息泄露问题：`backend/src/main.py:8` 硬编码令牌\n\n## 1. 合规性\n未发现阻断性问题。\n\n## 2. 漏洞与 Bug\n未发现高危漏洞。\n\n## 3. 敏感信息泄露风险\n- 高危：`backend/src/main.py:8` 硬编码令牌，建议改为环境变量。";
+        reviewReportSeq++;
+        const time = `2026-12-15 10:30:${String(reviewReportSeq % 60).padStart(2, "0")}`;
+        const label = recheck ? "复查报告" : "审查报告";
+        const name = `${time} ${label}.md`;
+        codeReviewReports.unshift({
+          name, kind: recheck ? "recheck" : "review", title: `${time} ${label}`,
+          time, passed: verdict === "PASS", content: report,
+        });
+        window.__lastCodeReview = { project: args.project, recheck, name };
+        window.__lastReviewReportName = name;
         window.__codeReviewCount = (window.__codeReviewCount || 0) + 1;
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
@@ -305,15 +332,35 @@ const count = ref(12);
           const fn = callbacks.get(chId);
           if (fn) fn({ index: i, message });
         };
-        const verdict = window.__reviewVerdict || "PASS";
-        const report = verdict === "PASS"
-          ? "REVIEW_VERDICT: PASS\n## 审查结论\n- 结论：通过\n- 未发现阻断性问题\n\n## 1. 合规性\n未发现阻断性问题。\n\n## 2. 漏洞与 Bug\n未发现高危漏洞与明显 bug。\n\n## 3. 敏感信息泄露风险\n未发现敏感信息泄露；`.gitignore` 存在并包含 `.forge/`、`node_modules/`。"
-          : "REVIEW_VERDICT: FAIL\n## 审查结论\n- 结论：需修复\n- 发现 1 个高危问题：`backend/src/main.py:8` 存在未授权访问\n\n## 1. 合规性\n未发现问题。\n\n## 2. 漏洞与 Bug\n- 高危：`backend/src/main.py:8` 接口缺少鉴权，建议补充登录校验。\n\n## 3. 敏感信息泄露风险\n未发现。";
-        setTimeout(() => send(0, { type: "thinking", text: "先看 .gitignore 和待提交文件，再扫描代码。" }), 40);
+        setTimeout(() => send(0, { type: "thinking", text: "先看 .gitignore 和待提交文件，再重点扫描敏感信息。" }), 40);
         setTimeout(() => send(1, { type: "tool", name: "Read", input: "{}" }), 90);
-        setTimeout(() => send(2, { type: "text", text: verdict === "PASS" ? "审查完成，整体合规。" : "发现需要修复的问题。" }), 140);
+        setTimeout(() => send(2, { type: "text", text: verdict === "PASS" ? "审查完成，未发现敏感信息泄露。" : "发现敏感信息泄露问题。" }), 140);
         setTimeout(() => send(3, { type: "result", text: report }), 180);
         return new Promise((resolve) => setTimeout(() => resolve(report), 210));
+      }
+      case "code_fix": {
+        window.__codeFixCount = (window.__codeFixCount || 0) + 1;
+        window.__lastCodeFix = { project: args.project, report: args.report || "" };
+        codeFiles["backend/src/main.py"] += "\n# fixed by one-click repair\n";
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        setTimeout(() => send(0, { type: "thinking", text: "按报告移除硬编码令牌并复检 .gitignore。" }), 30);
+        setTimeout(() => send(1, { type: "tool", name: "Edit", input: JSON.stringify({ file_path: "backend/src/main.py" }) }), 60);
+        setTimeout(() => send(2, { type: "text", text: "已修复 backend/src/main.py 中的敏感信息。" }), 90);
+        setTimeout(() => send(3, { type: "result", text: "已修复：移除硬编码令牌，更新 backend/src/main.py。" }), 120);
+        return new Promise((resolve) => setTimeout(() => resolve("已修复：移除硬编码令牌，更新 backend/src/main.py。"), 150));
+      }
+      case "code_review_reports":
+        return codeReviewReports.map(({ content, ...meta }) => meta);
+      case "code_review_report_read": {
+        const hit = codeReviewReports.find((r) => r.name === args.name);
+        return hit ? hit.content : Promise.reject(new Error("报告不存在: " + args.name));
       }
       case "code_git_push": {
         window.__lastGitPush = {
@@ -1223,8 +1270,37 @@ def main():
         tree_text = page.eval_on_selector("#codeTree", "el => el.textContent")
         assert "frontend" in tree_text and "backend" in tree_text and "App.vue" in tree_text, tree_text
         assert "node_modules" not in tree_text, tree_text
+        tree_ui = page.evaluate("""() => {
+          const dir = document.querySelector('.code-tree-row.dir[data-code-dir="frontend"]');
+          const chev = dir?.querySelector('.ct-chev');
+          const ico = dir?.querySelector('.ct-dir-ico');
+          return {
+            hasChevronSvg: !!chev?.querySelector('svg'),
+            chevronOpen: !!chev?.classList.contains('open'),
+            icoDisplay: ico ? getComputedStyle(ico).display : 'none',
+            hasIndent: !!document.querySelector('.ct-indent'),
+            hasSpacer: !!document.querySelector('.ct-chev-spacer'),
+          };
+        }""")
+        assert tree_ui["hasChevronSvg"] and tree_ui["chevronOpen"], f"目录应使用 VSCode 风格箭头: {tree_ui}"
+        assert tree_ui["icoDisplay"] != "none", f"目录图标应显示: {tree_ui}"
+        assert tree_ui["hasIndent"] and tree_ui["hasSpacer"], tree_ui
+        # 展开/收起箭头应旋转且隐藏子节点
+        page.click('.code-tree-row.dir[data-code-dir="frontend"]')
+        page.wait_for_timeout(120)
+        assert page.eval_on_selector_all('.code-tree-row.file[data-code-file="frontend/src/App.vue"]', "els => els.length") == 0, "收起目录应隐藏子文件"
+        assert not page.eval_on_selector('.code-tree-row.dir[data-code-dir="frontend"] .ct-chev', "el => el.classList.contains('open')"), "收起后箭头不应旋转"
+        page.click('.code-tree-row.dir[data-code-dir="frontend"]')
+        page.wait_for_timeout(120)
+        assert page.eval_on_selector_all('.code-tree-row.file[data-code-file="frontend/src/App.vue"]', "els => els.length") == 1, "展开目录应显示子文件"
         page.click('.code-tree-row.file[data-code-file="frontend/src/App.vue"]')
         page.wait_for_selector("#codeEditArea", timeout=5000)
+        bc = page.evaluate("""() => {
+          const el = document.getElementById('codeBreadcrumb');
+          return { text: el?.textContent || '', seps: el?.querySelectorAll('.cb-sep').length || 0, file: !!el?.querySelector('.cb-file') };
+        }""")
+        assert "frontend" in bc["text"] and "src" in bc["text"] and "App.vue" in bc["text"], bc
+        assert bc["seps"] >= 2 and bc["file"], bc
         ed = page.evaluate("""() => {
           const ta = document.getElementById('codeEditArea');
           const hl = document.getElementById('codeHighlight');
@@ -1242,6 +1318,27 @@ def main():
         assert ed["lines"] == ed["gutterLines"], ed
         assert ed["tokens"] >= 2, ed
         assert ed["lang"] == "Vue" and "App.vue" in ed["path"], ed
+        # JSX/SVG 高亮不能乱码：字符串里的 http:// 不能被子注释正则切开，不能残留占位符
+        page.click('.code-tree-row.file[data-code-file="frontend/src/StatusBar.jsx"]')
+        page.wait_for_function("() => document.getElementById('codeEditArea')?.value.includes('StatusBar')", timeout=5000)
+        hl_check = page.evaluate(r"""() => {
+          const hl = document.getElementById('codeHighlight');
+          return {
+            html: hl.innerHTML,
+            text: hl.textContent,
+            strWithUrl: [...hl.querySelectorAll('.tok-str')].some((el) => el.textContent.includes('http://www.w3.org/2000/svg')),
+            badComment: /tok-com[^>]*>\s*\/\/www\.w3\.org/.test(hl.innerHTML),
+            hasNul: hl.innerHTML.includes('\u0000'),
+            hasNumberPlaceholder: /tok-num">0<\/span>&lt;/.test(hl.innerHTML),
+            tokens: hl.querySelectorAll('.tok-tag, .tok-str, .tok-num, .tok-kw').length,
+          };
+        }""")
+        assert hl_check["strWithUrl"] and not hl_check["badComment"], hl_check
+        assert not hl_check["hasNul"] and not hl_check["hasNumberPlaceholder"], hl_check
+        assert "http://www.w3.org/2000/svg" in hl_check["text"] and hl_check["tokens"] >= 6, hl_check
+        assert "StatusBar.jsx" in page.eval_on_selector("#codeBreadcrumb", "el => el.textContent")
+        page.click('.code-tree-row.file[data-code-file="frontend/src/App.vue"]')
+        page.wait_for_function("() => document.getElementById('codeEditArea')?.value.includes('示例商城')", timeout=5000)
         page.fill(
             "#codeEditArea",
             ed["value"] + "\n<!-- edited in code tab -->\n",
@@ -1350,6 +1447,61 @@ def main():
         shot(page, "25f-代码页-推送前检查阻止提交")
         page.evaluate("window.__preflight = null")
         page.click("#codeReviewClose")
+        page.wait_for_timeout(120)
+
+        # 报告保存文件名规则 + 历史审查 + 一键修复 + 自动复查（复查报告）
+        page.click('.code-tree-row.file[data-code-file="backend/src/main.py"]')
+        page.wait_for_function("() => document.getElementById('codeEditArea')?.value.includes('FastAPI')", timeout=5000)
+        page.evaluate("window.__reviewVerdict = 'FAIL'; window.__codeFixCount = 0; window.__lastCodeReview = null")
+        page.click("#codeReviewBtn")
+        page.wait_for_function("() => !!document.querySelector('.crp-verdict.fail')", timeout=6000)
+        first_report_name = page.evaluate("window.__lastReviewReportName")
+        import re as _re
+        assert _re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 审查报告\.md$", first_report_name), first_report_name
+        page.wait_for_selector("#codeReviewFixBtn", timeout=3000)
+        page.wait_for_function(
+            "() => (document.querySelector('.crp-actions')?.textContent || '').includes('已保存：')",
+            timeout=4000,
+        )
+        assert "已保存：" in page.eval_on_selector(".crp-actions", "el => el.textContent"), "面板应显示已保存的报告文件名"
+        shot(page, "25g-代码页-审查报告可一键修复")
+        # 修复后模拟代码已清理：下一次复查应通过
+        page.evaluate("window.__reviewVerdict = 'PASS'")
+        page.click("#codeReviewFixBtn")
+        page.wait_for_function(
+            "() => window.__codeFixCount === 1 && window.__lastCodeReview && window.__lastCodeReview.recheck === true",
+            timeout=8000,
+        )
+        page.wait_for_function("() => !!document.querySelector('.crp-verdict.pass')", timeout=6000)
+        recheck_name = page.evaluate("window.__lastReviewReportName")
+        assert _re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 复查报告\.md$", recheck_name), recheck_name
+        assert page.evaluate("window.__lastCodeFix.report").startswith("REVIEW_VERDICT: FAIL"), "一键修复应携带当前审查报告"
+        fixed_val = page.eval_on_selector("#codeEditArea", "el => el.value")
+        assert "fixed by one-click repair" in fixed_val, "修复后应重新读取已打开的代码文件"
+        page.wait_for_function(
+            "() => (document.querySelector('.crp-actions')?.textContent || '').includes('复查报告')",
+            timeout=4000,
+        )
+        assert "已保存：" in page.eval_on_selector(".crp-actions", "el => el.textContent") and "复查报告" in page.eval_on_selector(".crp-actions", "el => el.textContent")
+        shot(page, "25h-代码页-一键修复后复查通过")
+        # 历史审查报告：可查看历史审查与复查报告
+        page.click("#codeReviewHistoryBtn")
+        page.wait_for_selector(".code-review-history-modal", timeout=4000)
+        page.wait_for_selector(".crh-item", timeout=4000)
+        hist_text = page.eval_on_selector("#crhList", "el => el.textContent")
+        assert "审查报告" in hist_text and "复查报告" in hist_text, hist_text
+        page.wait_for_function("() => (document.querySelector('.crh-preview .crh-report')?.textContent || '').includes('审查结论')", timeout=4000)
+        page.wait_for_timeout(260)
+        shot(page, "25i-代码页-历史审查报告")
+        page.click("#crhClose")
+        page.wait_for_timeout(120)
+        page.click("#codeReviewClose")
+        page.wait_for_timeout(120)
+        # 关掉审查面板后，顶部「审查历史」也能查看历史报告
+        page.click("#codeReviewHistoryTopBtn")
+        page.wait_for_selector(".code-review-history-modal .crh-item", timeout=4000)
+        page.wait_for_function("() => (document.querySelector('.crh-preview .crh-report')?.textContent || '').includes('审查结论')", timeout=4000)
+        page.click("#crhClose")
         page.wait_for_timeout(120)
 
         # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽

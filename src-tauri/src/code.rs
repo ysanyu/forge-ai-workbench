@@ -1010,27 +1010,215 @@ pub fn git_push(
 }
 
 /// 代码审查提示词：强制覆盖合规 / 漏洞与 bug / 敏感信息泄露 + .gitignore 检查。
+///
+/// 代码由 AI 辅助编写，允许存在风格 / 可访问性 / 工程化建议；这些只作为
+/// 「建议」列出、不阻断提交。只有真正的高危阻断项才判定 FAIL。
 pub fn review_prompt() -> &'static str {
-    "请对当前项目里的前端和后端代码做一次强制审查。只读审查，不要修改、新建或删除任何文件。\n\
+    "请对当前项目里的前端和后端代码做一次审查。只读审查，不要修改、新建或删除任何文件。\n\
 \n\
+审查重点（最高优先级）：敏感信息泄露。请重点检查密钥/令牌/密码/私钥、Cookie、.env 与配置文件、\n\
+真实个人敏感信息（姓名、手机号、证件号、地址等 PII）、日志与界面中暴露的敏感信息、前端暴露\n\
+服务端密钥、内网地址/账号等，以及项目根目录 .gitignore 是否齐全、待提交文件是否包含敏感文件或敏感内容。\n\
+\n\
+重要前提：本项目代码主要由 AI 辅助编写，不要用吹毛求疵的代码评审标准。\n\
 第一行必须严格输出以下两者之一（不要加引号、不要加代码块标记）：\n\
 REVIEW_VERDICT: PASS\n\
 REVIEW_VERDICT: FAIL\n\
-只有同时满足以下全部条件才能判定 PASS：合规性无阻断问题、无高危漏洞与明显 bug、未发现敏感信息泄露风险、项目根目录存在 .gitignore 且包含 .forge/、node_modules/ 等必要忽略规则、待提交文件中没有敏感信息。任何一项不满足必须判定 FAIL。\n\
+只有发现以下阻断项才判定 FAIL：\n\
+- 发现敏感信息泄露风险：硬编码真实密钥/密码/令牌/私钥/Cookie、真实个人敏感信息（PII）被写入\n\
+  待提交代码/界面/日志/文档，日志打印敏感信息，前端暴露服务端密钥，内网地址/账号泄露等；\n\
+- 项目缺少 .gitignore、.gitignore 为空，或待提交文件中明显包含 .env / 私钥 / 令牌等敏感文件/内容；\n\
+- 直接导致敏感信息泄露并可能被利用的高危安全漏洞。\n\
+除「敏感信息泄露」之外的问题（代码风格、命名、注释、可访问性细节、文档、测试覆盖、可选重构、\n\
+依赖使用、构建建议、一般性 bug 与工程化建议）一律只写为「建议（不阻断提交）」，不得因此判定 FAIL。\n\
+只有敏感信息泄露相关阻断项或 .gitignore / 敏感文件问题才会 FAIL；没有上述阻断项时一律 PASS。\n\
+如果 PASS 但存在非敏感类建议，请明确写「结论：通过（仅有非阻断建议）」。\n\
 \n\
 必须逐项检查并给出明确结论，不能省略任何一节：\n\
-1. 合规性：是否符合项目根目录的 CLAUDE.md、README、.claude/skills 等规范，以及常见工程约定（命名、分层、错误处理、依赖使用、可维护性）。\n\
-2. 漏洞与 Bug：安全漏洞（注入、XSS、越权、不安全反序列化、命令执行、路径穿越、依赖风险等）、逻辑错误、边界条件、空值/异常处理、并发与状态同步问题。\n\
-3. 敏感信息泄露风险：硬编码令牌/密码、Cookie、私钥、提交进仓库的 .env 或配置文件、日志打印敏感信息、前端暴露服务端密钥、内网地址/账号信息等。必须检查项目根目录 .gitignore 是否存在并包含 .forge/、node_modules/ 等必要规则；必须检查将要提交的改动中是否添加了 .env、私钥、令牌、密码、Cookie 等敏感信息。\n\
+1. 合规性：是否符合项目根目录的 CLAUDE.md、README、.claude/skills 等规范，以及常见工程约定（命名、分层、错误处理、依赖使用、可维护性）。本节仅作参考建议，不阻断提交。\n\
+2. 漏洞与 Bug：安全漏洞（注入、XSS、越权、不安全反序列化、命令执行、路径穿越、依赖风险等）、逻辑错误、边界条件、空值/异常处理、并发与状态同步问题。除会导致敏感信息泄露的高危问题外，本节仅作建议，不阻断提交。\n\
+3. 敏感信息泄露风险（重点）：硬编码令牌/密码、Cookie、私钥、提交进仓库的 .env 或配置文件、日志打印敏感信息、前端暴露服务端密钥、内网地址/账号信息等；真实个人姓名/手机号/证件号等 PII 也需指出。必须检查项目根目录 .gitignore 是否存在并包含 .forge/、node_modules/ 等必要规则；必须检查将要提交的改动中是否添加了 .env、私钥、令牌、密码、Cookie 等敏感信息。\n\
 \n\
 输出格式（Markdown，第一行仍是上面要求的 REVIEW_VERDICT 判定行）：\n\
 ## 审查结论\n\
 - 结论：通过 / 需修复\n\
-- 一句话概括最重要的问题（没有则写「未发现阻断性问题」）\n\
+- 一句话概括最重要的敏感信息泄露问题（没有则写「未发现敏感信息泄露阻断项」）\n\
 ## 1. 合规性\n\
 ## 2. 漏洞与 Bug\n\
 ## 3. 敏感信息泄露风险\n\
-每个问题请写清：文件与行号（如 `src/a.ts:12`）、严重级别（高/中/低）、问题说明与修复建议。某一类没有问题也要明确写「未发现」。不要泛泛而谈，必须基于实际读到的代码。"
+每个敏感信息泄露阻断问题请写清：文件与行号（如 `src/a.ts:12`）、严重级别（高）、泄露内容类型（不要复述完整密钥原文）、问题说明与修复建议。\n\
+非阻断建议请单独标注「建议（不阻断提交）」并尽量简短。某一类没有问题也要明确写「未发现」。\n\
+不要泛泛而谈，必须基于实际读到的代码。"
+}
+
+/// 一键修复提示词：只针对审查报告中的阻断项 / 高优先级问题修，不扩大改动范围。
+pub fn fix_prompt(report: &str) -> String {
+    let trimmed: String = report.chars().take(20_000).collect();
+    format!(
+        "下面是刚才对当前项目出具的代码审查报告。请直接修改项目代码来修复报告里的问题。\n\
+\n\
+要求：\n\
+1. 最优先修复敏感信息泄露问题：硬编码密钥/令牌/密码/私钥/Cookie、真实个人敏感信息、日志或界面暴露敏感信息、.gitignore 缺失或待提交敏感文件；其次是直接导致泄露的高危安全问题。\n\
+2. 除敏感信息泄露外的普通 bug 能安全修复的可以顺手修复；纯风格、可访问性、文档、命名、重构类「建议（不阻断提交）」可以跳过，不要为了改而改。\n\
+3. 只做必要的最小改动，保留现有功能和界面结构；不要删除用户文件，不要改动 .git 元数据，不要执行 git commit / git push / git 配置修改。\n\
+4. 不要把任何真实令牌、密码、私钥写进代码或文档；遇到需要隐藏的硬编码敏感信息，改成环境变量/占位常量或安全移除。\n\
+5. 修改完成后，用简洁中文总结：改了哪些文件、修复了哪些问题、还有哪些非阻断建议未处理。\n\
+\n\
+审查报告如下：\n\
+----- BEGIN REVIEW REPORT -----\n{}\n----- END REVIEW REPORT -----",
+        trimmed
+    )
+}
+
+/// 审查报告列表里的一条元数据。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewReportMeta {
+    pub name: String,
+    pub kind: String,
+    pub title: String,
+    pub time: String,
+    pub passed: Option<bool>,
+}
+
+/// 报告目录（位于 .forge 下，默认随 .forge/ 被 git 忽略）。
+pub fn review_reports_dir(project: &Path) -> PathBuf {
+    project.join(".forge").join("code-reviews")
+}
+
+fn report_kind(name: &str) -> &'static str {
+    if name.contains("复查报告") {
+        "recheck"
+    } else {
+        "review"
+    }
+}
+
+fn report_title(name: &str) -> String {
+    name.strip_suffix(".md").unwrap_or(name).to_string()
+}
+
+/// 生成「YYYY-MM-DD hh:mm:ss 审查报告.md」/「... 复查报告.md」并保存到 .forge/code-reviews/。
+pub fn save_review_report(
+    project: &Path,
+    report: &str,
+    recheck: bool,
+) -> Result<ReviewReportMeta, String> {
+    let root = fs::canonicalize(project)
+        .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
+    if !root.is_dir() {
+        return Err(format!("项目路径不是目录: {}", root.display()));
+    }
+    let dir = review_reports_dir(&root);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建审查报告目录失败: {}", e))?;
+    // 默认进 .gitignore：项目已有 .gitignore 时确保包含 .forge/
+    if root.join(".gitignore").is_file() {
+        crate::generator::ensure_forge_ignored(&root);
+    }
+    let now = chrono::Local::now();
+    let display_time = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    // Windows 文件名不允许冒号，文件名换成 '-'，展示时间仍保留冒号
+    let file_stamp = if cfg!(windows) {
+        display_time.replace(':', "-")
+    } else {
+        display_time.clone()
+    };
+    let label = if recheck { "复查报告" } else { "审查报告" };
+    let base = format!("{} {}", file_stamp, label);
+    let mut name = format!("{}.md", base);
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("{} ({}).md", base, n);
+        n += 1;
+    }
+    fs::write(dir.join(&name), format!("{}\n", report.trim_end()))
+        .map_err(|e| format!("写入审查报告失败: {}", e))?;
+    Ok(ReviewReportMeta {
+        name,
+        kind: if recheck { "recheck" } else { "review" }.to_string(),
+        title: format!("{} {}", display_time, label),
+        time: display_time,
+        passed: review_verdict(report).ok(),
+    })
+}
+
+/// 列出历史审查 / 复查报告，最新在前。
+pub fn list_review_reports(project: &Path) -> Result<Vec<ReviewReportMeta>, String> {
+    let root = fs::canonicalize(project)
+        .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
+    let dir = review_reports_dir(&root);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut rows: Vec<(std::time::SystemTime, ReviewReportMeta)> = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("读取审查报告目录失败: {}", e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".md") || !(name.contains("审查报告") || name.contains("复查报告")) {
+            continue;
+        }
+        let passed = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| review_verdict(&text).ok());
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let stem = name.strip_suffix(".md").unwrap_or(name);
+        let time = if stem.len() >= 19 {
+            if cfg!(windows) {
+                let raw: String = stem.chars().take(19).collect();
+                let mut chars: Vec<char> = raw.chars().collect();
+                for i in [13, 16] {
+                    if chars.get(i) == Some(&'-') {
+                        chars[i] = ':';
+                    }
+                }
+                chars.into_iter().collect()
+            } else {
+                stem.chars().take(19).collect()
+            }
+        } else {
+            String::new()
+        };
+        let kind = report_kind(name).to_string();
+        rows.push((
+            mtime,
+            ReviewReportMeta {
+                name: name.to_string(),
+                kind,
+                title: report_title(name),
+                time,
+                passed,
+            },
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.name.cmp(&a.1.name)));
+    Ok(rows.into_iter().map(|(_, m)| m).collect())
+}
+
+/// 读取历史审查 / 复查报告内容。只接受报告目录下的单层 .md 文件名。
+pub fn read_review_report(project: &Path, name: &str) -> Result<String, String> {
+    let root = fs::canonicalize(project)
+        .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
+    let clean = name.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains("..")
+        || !clean.ends_with(".md")
+        || std::path::Path::new(clean).components().count() != 1
+    {
+        return Err("报告文件名不合法".to_string());
+    }
+    let path = review_reports_dir(&root).join(clean);
+    fs::read_to_string(&path).map_err(|e| format!("读取报告失败：{}", e))
 }
 
 #[cfg(test)]
@@ -1116,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn review_prompt_covers_required_sections() {
+    fn review_prompt_covers_required_sections_and_relaxes_non_blockers() {
         let p = review_prompt();
         assert!(p.contains("合规性"));
         assert!(p.contains("漏洞与 Bug"));
@@ -1124,6 +1312,47 @@ mod tests {
         assert!(p.contains("只读审查"));
         assert!(p.contains("REVIEW_VERDICT: PASS"));
         assert!(p.contains(".gitignore"));
+        assert!(p.contains("建议（不阻断提交）"), "应说明非阻断建议不影响结论");
+        assert!(p.contains("AI 辅助编写"), "应放宽对 AI 代码的非阻断问题");
+    }
+
+    #[test]
+    fn review_reports_are_saved_listed_and_loaded() {
+        let d = tmp_project();
+        fs::write(d.join(".gitignore"), "node_modules/\n").unwrap();
+        let pass = "REVIEW_VERDICT: PASS\n## 审查结论\n- 结论：通过";
+        let fail = "REVIEW_VERDICT: FAIL\n## 审查结论\n- 结论：需修复";
+        let m1 = save_review_report(&d, pass, false).unwrap();
+        assert!(m1.name.ends_with(" 审查报告.md"), "{}", m1.name);
+        assert_eq!(m1.kind, "review");
+        assert_eq!(m1.passed, Some(true));
+        assert!(m1.name.starts_with("20"), "{}", m1.name);
+        // 保存报告时默认把 .forge/ 加入 .gitignore
+        let gi = fs::read_to_string(d.join(".gitignore")).unwrap();
+        assert!(gi.contains(".forge/"), "{}", gi);
+        let m2 = save_review_report(&d, fail, true).unwrap();
+        assert!(m2.name.ends_with(" 复查报告.md"), "{}", m2.name);
+        assert_eq!(m2.kind, "recheck");
+        assert_eq!(m2.passed, Some(false));
+        let list = list_review_reports(&d).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|r| r.name == m1.name));
+        assert!(list.iter().any(|r| r.name == m2.name));
+        assert_eq!(read_review_report(&d, &m2.name).unwrap().trim_end(), fail);
+        assert!(read_review_report(&d, "../project.json").is_err());
+        assert!(list_review_reports(&tmp_project()).unwrap().is_empty());
+        // 同一秒内再次审查不会覆盖旧报告
+        let m3 = save_review_report(&d, pass, true).unwrap();
+        assert_ne!(m3.name, m2.name);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn fix_prompt_mentions_blockers_and_safety_rules() {
+        let p = fix_prompt("REVIEW_VERDICT: FAIL\n- 高危：src/a.js:1 泄露令牌");
+        assert!(p.contains("高危"));
+        assert!(p.contains("不要执行 git commit"));
+        assert!(p.contains("REVIEW_VERDICT: FAIL"));
     }
 
     #[test]

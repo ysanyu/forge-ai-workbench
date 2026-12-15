@@ -279,7 +279,7 @@ function tabBusyState() {
     chat: !!S.chatting || !!S.generating,
     proto: !!(p && (p.importing || p.editing || p.replicating || protoTaskActive(p))),
     ui: !!(u && (u.analyzing || u.replicating || u.pageWorking || u.designing)),
-    code: !!(c && c.reviewing),
+    code: !!(c && (c.reviewing || c.fixing)),
   };
 }
 
@@ -2231,36 +2231,43 @@ function highlightCode(code, lang = "") {
   const id = String(lang || "").toLowerCase();
   const hashComment = /^(py|python|sh|bash|zsh|shell|yaml|yml|toml|rb|ruby|dockerfile|makefile|conf|ini|env)$/.test(id);
   const htmlLike = /^(html|htm|vue|svelte|xml|svg)$/.test(id);
+  const cssLang = /^(css|scss|less|sass)$/.test(id);
+  const jsComments = !hashComment && !cssLang && !/^(html|htm|xml|svg|md|markdown|json)$/.test(id);
+  const STASH = "\u0000";
   const store = [];
   const stash = (html) => {
     store.push(html);
-    return `\u0000${store.length - 1}\u0000`;
+    return `${STASH}x${store.length - 1}${STASH}`;
   };
   // 1. HTML 注释（&lt;!-- ... --&gt;）
   if (htmlLike) {
     s = s.replace(/(&lt;!--[\s\S]*?--&gt;)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
   }
-  // 2. 行注释 / 块注释；# 注释只对 Python/Shell/YAML 等语言启用，避免误伤 CSS 颜色与 Markdown 标题
-  if (hashComment) {
-    s = s.replace(/(#[^\n]*)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
-  } else if (!htmlLike) {
-    s = s.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
-  }
-  // 3. 字符串（双引号 / 单引号 / 模板字符串）
-  s = s.replace(
-    /("(?:[^"\\]|\\.){0,500}"|'(?:[^'\\]|\\.){0,500}'|`(?:[^`\\]|\\.){0,500}`)/g,
-    (m) => stash(`<span class="tok-str">${m}</span>`)
-  );
-  // 4. HTML 标签整段保护，避免关键字/数字正则命中标签内部属性
-  s = s.replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, (m) => stash(`<span class="tok-tag">${m}</span>`));
-  // 5. 关键字 / 字面量
+  // 2. 字符串与注释一次扫描：谁先出现谁优先，避免字符串里的 http:// 被误判成行注释
+  const strSrc = '"(?:[^"\\\\]|\\\\.){0,2000}"|\'(?:[^\'\\\\]|\\\\.){0,2000}\'|`(?:[^`\\\\]|\\\\.){0,2000}`';
+  let combined;
+  if (hashComment) combined = new RegExp(`#[^\\n]*|${strSrc}`, "g");
+  else if (cssLang) combined = new RegExp(`/\\*[\\s\\S]*?\\*/|${strSrc}`, "g");
+  else if (jsComments) combined = new RegExp(`//[^\\n]*|/\\*[\\s\\S]*?\\*/|${strSrc}`, "g");
+  else combined = new RegExp(strSrc, "g");
+  s = s.replace(combined, (m) => {
+    const isComment =
+      (hashComment && m.startsWith("#")) ||
+      (cssLang && m.startsWith("/*")) ||
+      (jsComments && (m.startsWith("//") || m.startsWith("/*")));
+    return stash(`<span class="${isComment ? "tok-com" : "tok-str"}">${m}</span>`);
+  });
+  // 3. HTML / JSX 标签整段保护，避免关键字/数字正则命中标签内部属性
+  s = s.replace(/&lt;\/?[a-zA-Z](?:(?!&gt;)[\s\S])*?&gt;/g, (m) => stash(`<span class="tok-tag">${m}</span>`));
+  // 4. 关键字 / 字面量
   const kw = /\b(const|let|var|function|return|if|else|elif|for|while|do|switch|case|break|continue|class|new|this|super|import|export|from|as|default|async|await|try|catch|finally|throw|typeof|instanceof|in|of|void|delete|yield|def|lambda|pass|with|struct|enum|impl|trait|pub|fn|mut|match|use|mod|crate|self|where|unsafe|loop|package|interface|type|extends|implements|public|private|protected|static|final|abstract|synchronized|volatile|transient|native|func|go|defer|chan|select|map|range|true|false|null|undefined|nil|None|True|False|template|script|style)\b/g;
   s = s.replace(kw, '<span class="tok-kw">$1</span>');
-  // 6. 数字（十六进制 / 小数 / 整数）
+  // 5. 数字（十六进制 / 小数 / 整数）
   s = s.replace(/\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
-  // 还原被保护内容（字符串/注释/标签）；标签里可能嵌着字符串占位符，循环到干净为止
-  for (let k = 0; k < 8 && s.includes("\u0000"); k++) {
-    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => store[Number(i)]);
+  // 6. 还原被保护内容（字符串/注释/标签）；标签里可能嵌着字符串占位符，循环到干净为止
+  const placeholder = new RegExp(`${STASH}x(\\d+)${STASH}`, "g");
+  for (let k = 0; k < 12 && s.includes(STASH); k++) {
+    s = s.replace(placeholder, (_, i) => store[Number(i)]);
   }
   return s;
 }
@@ -6331,8 +6338,17 @@ function newCodeTabState() {
     reviewPassed: false,
     reviewForPush: false,
     reviewWaitPush: false,
+    reviewRecheck: false,
+    reviewFileName: "",
+    reviewHistory: [],
     _reviewTimer: 0,
     _reviewLoadingText: "",
+    fixing: false,
+    fixText: "",
+    fixThinking: "",
+    fixTools: [],
+    fixNotices: [],
+    fixError: "",
     pushing: false,
   };
 }
@@ -6419,21 +6435,32 @@ function buildCodeTree(paths) {
   return root;
 }
 
+const CODE_TREE_CHEVRON =
+  '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M5.5 3.5 10 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CODE_TREE_FOLDER_CLOSED =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M1.5 3.25A1.25 1.25 0 0 1 2.75 2h3.19c.33 0 .65.13.88.37L8.06 3.5h5.19A1.25 1.25 0 0 1 14.5 4.75v7.5A1.25 1.25 0 0 1 13.25 13.5H2.75A1.25 1.25 0 0 1 1.5 12.25v-9z"/></svg>';
+const CODE_TREE_FOLDER_OPEN =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M1.5 3.25A1.25 1.25 0 0 1 2.75 2h3.19c.33 0 .65.13.88.37L8.06 3.5h5.19A1.25 1.25 0 0 1 14.5 4.75v1.13l-1.72 6.55A1.25 1.25 0 0 1 11.57 13.5H2.75A1.25 1.25 0 0 1 1.5 12.25v-9z"/></svg>';
+
 function renderCodeTreeNodes(node, depth, st) {
   let out = "";
   const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
   const files = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
+  const indent = `<span class="ct-indent" style="width:${depth * 12}px"></span>`;
   for (const d of dirs) {
     const collapsed = st.collapsed.has(d.path);
-    out += `<button class="code-tree-row dir ${collapsed ? "collapsed" : ""}" type="button" data-code-dir="${esc(d.path)}" style="padding-left:${8 + depth * 14}px" title="${esc(d.path)}">
-      <span class="ct-chev">${collapsed ? "▸" : "▾"}</span>
-      <span class="ct-dir-ico">${collapsed ? "▸" : "▾"}</span>
+    out += `<button class="code-tree-row dir ${collapsed ? "collapsed" : ""}" type="button" data-code-dir="${esc(d.path)}" title="${esc(d.path)}">
+      ${indent}
+      <span class="ct-chev ${collapsed ? "" : "open"}">${CODE_TREE_CHEVRON}</span>
+      <span class="ct-dir-ico">${collapsed ? CODE_TREE_FOLDER_CLOSED : CODE_TREE_FOLDER_OPEN}</span>
       <span class="ct-name">${esc(d.name)}</span>
     </button>`;
     if (!collapsed) out += renderCodeTreeNodes(d, depth + 1, st);
   }
   for (const f of files) {
-    out += `<button class="code-tree-row file ${st.active === f.path ? "active" : ""}" type="button" data-code-file="${esc(f.path)}" style="padding-left:${8 + depth * 14 + 16}px" title="${esc(f.path)}">
+    out += `<button class="code-tree-row file ${st.active === f.path ? "active" : ""}" type="button" data-code-file="${esc(f.path)}" title="${esc(f.path)}">
+      ${indent}
+      <span class="ct-chev-spacer"></span>
       ${codeFileBadge(f.name)}
       <span class="ct-name">${esc(f.name)}</span>
       ${codeFileDirty(st, f.path) ? '<span class="ct-dirty" title="未保存">●</span>' : ""}
@@ -6462,6 +6489,7 @@ function renderCodeExplorer() {
           .slice(0, 800)
           .map(
             (p) => `<button class="code-tree-row file ${st.active === p ? "active" : ""}" type="button" data-code-file="${esc(p)}" title="${esc(p)}">
+              <span class="ct-chev-spacer"></span>
               ${codeFileBadge(p.split("/").pop())}
               <span class="ct-name">${esc(p)}</span>
               ${codeFileDirty(st, p) ? '<span class="ct-dirty" title="未保存">●</span>' : ""}
@@ -6591,11 +6619,32 @@ function updateCodeStatus() {
   updateCodeSaveButton();
 }
 
+function updateCodeBreadcrumb(rel) {
+  const el = document.getElementById("codeBreadcrumb");
+  if (!el) return;
+  if (!rel) {
+    el.innerHTML = `<span class="cb-part">未打开文件</span>`;
+    return;
+  }
+  const parts = rel.split("/");
+  el.innerHTML = parts
+    .map((part, i) => {
+      const isLast = i === parts.length - 1;
+      const sep = i ? `<span class="cb-sep">›</span>` : "";
+      return isLast
+        ? `${sep}<span class="cb-file">${codeFileBadge(part)}<span>${esc(part)}</span></span>`
+        : `${sep}<span class="cb-part">${esc(part)}</span>`;
+    })
+    .join("");
+  el.title = rel;
+}
+
 function renderCodeEditor() {
   const host = document.getElementById("codeEditorHost");
   if (!host) return;
   const st = C;
   const rel = st.active;
+  updateCodeBreadcrumb(rel);
   if (!rel) {
     host.innerHTML = `<div class="code-empty-editor">
       <div class="cev-icon">⌨</div>
@@ -6713,6 +6762,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
+        <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">🕘 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">🛡 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">⇪ git推送</button>
       </div>
@@ -6741,6 +6791,7 @@ function renderCode(container) {
             <button class="btn-sm code-save-btn" id="codeSaveBtn" type="button" disabled>保存</button>
           </div>
         </div>
+        <div class="code-breadcrumb" id="codeBreadcrumb"></div>
         <div class="code-editor-host" id="codeEditorHost"></div>
         <div class="code-status">
           <span class="cs-path" id="codeStatusPath">未打开文件</span>
@@ -6754,11 +6805,12 @@ function renderCode(container) {
           <div class="crp-head-title">
             <span class="crp-head-ico">🛡</span>
             <div>
-              <div class="crp-title">代码审查</div>
+              <div class="crp-title" id="codeReviewTitle">代码审查</div>
               <div class="crp-state" id="codeReviewState">只读审查 · 不改动任何文件</div>
             </div>
           </div>
           <div class="crp-head-btns">
+            <button class="btn-sm crp-history-btn" id="codeReviewHistoryBtn" type="button" title="查看历史审查与复查报告">历史</button>
             <button class="btn-sm crp-stop" id="codeReviewStop" type="button" data-stop-task="code" hidden>■ 停止</button>
             <button class="ce-icon-btn" id="codeReviewClose" type="button" title="关闭审查面板">✕</button>
           </div>
@@ -6771,6 +6823,11 @@ function renderCode(container) {
   // 顶部操作
   const reviewBtn = container.querySelector("#codeReviewBtn");
   if (reviewBtn) reviewBtn.onclick = () => void startCodeReview(container, { forPush: false });
+  const historyTopBtn = container.querySelector("#codeReviewHistoryTopBtn");
+  if (historyTopBtn)
+    historyTopBtn.onclick = () => {
+      if (S.active?.path) void openCodeReviewHistoryModal(S.active.path);
+    };
   const pushBtn = container.querySelector("#codeGitPushBtn");
   if (pushBtn) pushBtn.onclick = () => void doCodeGitPushFlow(container);
   const newBtn = container.querySelector("#codeNewFileBtn");
@@ -6831,12 +6888,18 @@ function renderCode(container) {
   const saveBtn = container.querySelector("#codeSaveBtn");
   if (saveBtn) saveBtn.onclick = () => void saveActiveCodeFile();
 
-  // 审查面板关闭
+  // 审查面板关闭 / 历史报告
   const reviewClose = container.querySelector("#codeReviewClose");
   if (reviewClose)
     reviewClose.onclick = () => {
       st.reviewOpen = false;
       renderCodeReviewPanel();
+    };
+  const reviewHistoryBtn = container.querySelector("#codeReviewHistoryBtn");
+  if (reviewHistoryBtn)
+    reviewHistoryBtn.onclick = () => {
+      const cur = S.active?.path;
+      if (cur) void openCodeReviewHistoryModal(cur);
     };
 
   renderCodeExplorer();
@@ -7168,14 +7231,22 @@ function updateCodeReviewDom(st) {
   const body = document.getElementById("codeReviewBody");
   if (!body) return;
   const stateEl = document.getElementById("codeReviewState");
+  const titleEl = document.getElementById("codeReviewTitle");
   const stopBtn = document.getElementById("codeReviewStop");
+  const reviewLabel = st.reviewRecheck ? "复查" : "审查";
+  if (titleEl) titleEl.textContent = st.reviewRecheck ? "代码复查" : "代码审查";
   if (stateEl) {
-    if (st.reviewing) stateEl.textContent = "正在只读审查：合规性 / 漏洞与 Bug / 敏感信息 / .gitignore";
-    else if (st.reviewError) stateEl.textContent = "审查失败";
-    else if (st.reviewDone) stateEl.textContent = st.reviewPassed ? "审查通过 · 允许提交" : "审查未通过 · 已阻止提交";
-    else stateEl.textContent = "只读审查 · 不改动任何文件";
+    if (st.fixing) stateEl.textContent = "正在一键修复审查报告中的问题…";
+    else if (st.reviewing)
+      stateEl.textContent = `正在${st.reviewRecheck ? "复查" : "只读审查"}：重点检查敏感信息泄露 / .gitignore / 合规 / 漏洞与 Bug`;
+    else if (st.reviewError) stateEl.textContent = `${reviewLabel}失败`;
+    else if (st.reviewDone)
+      stateEl.textContent = st.reviewPassed
+        ? `${reviewLabel}通过 · 允许提交`
+        : `${reviewLabel}未通过 · 已阻止提交`;
+    else stateEl.textContent = "只读审查 · 重点检查敏感信息泄露";
   }
-  if (stopBtn) stopBtn.hidden = !st.reviewing;
+  if (stopBtn) stopBtn.hidden = !(st.reviewing || st.fixing);
 
   let html = "";
   if (st.reviewPreflight) html += codePreflightHtml(st.reviewPreflight);
@@ -7184,11 +7255,40 @@ function updateCodeReviewDom(st) {
       .map((n) => `<div class="crp-notice">ℹ️ ${esc(n)}</div>`)
       .join("")}</div>`;
   }
+  if (st.fixing) {
+    html += `<div class="crp-fix-box">
+      <div class="crp-fix-head"><span class="spinner"></span> Claude 正在一键修复，完成后会自动复查并生成复查报告…</div>
+      ${
+        st.fixNotices.length
+          ? `<div class="crp-notices">${st.fixNotices
+              .map((n) => `<div class="crp-notice">ℹ️ ${esc(n)}</div>`)
+              .join("")}</div>`
+          : ""
+      }
+      ${
+        st.fixThinking
+          ? `<details class="crp-think" ${st.fixThinking.length < 3000 ? "open" : ""}>
+              <summary>修复思考过程 <span class="think-caret">▾</span></summary>
+              <pre>${esc(thinkingToRender(st.fixThinking))}</pre>
+            </details>`
+          : ""
+      }
+      ${
+        st.fixTools.length
+          ? `<div class="crp-tools">${st.fixTools
+              .slice(-8)
+              .map((t) => `<span class="crp-tool">🛠 ${esc(t.name || "tool")}</span>`)
+              .join("")}</div>`
+          : ""
+      }
+      ${st.fixText ? `<div class="crp-fix-text">${esc(st.fixText.slice(-800))}</div>` : ""}
+    </div>`;
+  }
   if (st.reviewing) {
     const label = st.reviewText
       ? "正在生成审查报告…"
       : st.reviewThinking
-        ? "Claude 正在阅读代码并分析…"
+        ? "Claude 正在阅读代码并检查敏感信息泄露…"
         : "Claude 正在审查项目代码…";
     html += `<div class="crp-progress"><span class="spinner"></span> ${esc(label)}</div>`;
   }
@@ -7206,27 +7306,44 @@ function updateCodeReviewDom(st) {
   }
   if (st.reviewDone && st.reviewText) {
     html += st.reviewPassed
-      ? `<div class="crp-verdict pass">✓ 审查合格，允许提交</div>`
-      : `<div class="crp-verdict fail">✕ 审查不合格，已阻止提交代码</div>`;
+      ? `<div class="crp-verdict pass">✓ ${esc(reviewLabel)}合格，允许提交</div>`
+      : `<div class="crp-verdict fail">✕ ${esc(reviewLabel)}不合格，已阻止提交代码</div>`;
+    if (!st.reviewing && !st.fixing) {
+      html += `<div class="crp-actions">
+        <button class="btn-sm crp-fix-btn" id="codeReviewFixBtn" type="button" title="按当前报告自动修复问题，完成后自动复查">🔧 一键修复</button>
+        ${st.reviewFileName ? `<span class="crp-saved" title=".forge/code-reviews/${esc(st.reviewFileName)}">已保存：${esc(st.reviewFileName)}</span>` : ""}
+      </div>`;
+    }
+  }
+  if (st.fixError) {
+    html += `<div class="crp-error">${esc(st.fixError)}</div>`;
   }
   if (st.reviewText) {
     html += `<div class="md-report crp-report">${renderClueMarkdown(st.reviewText)}</div>`;
     if (st.reviewing) html += `<span class="crp-cursor">▍</span>`;
   } else if (!st.reviewing && !st.reviewError && !st.reviewDone) {
-    html += `<div class="crp-empty">点击右上角「审查代码」或「git推送」开始强制审查。</div>`;
+    html += `<div class="crp-empty">点击右上角「审查代码」或「git推送」开始审查；重点检查敏感信息泄露与 .gitignore。</div>`;
   }
   if (st.reviewError) {
     html += `<div class="crp-error">${esc(st.reviewError)}</div>`;
   }
   body.innerHTML = html || `<div class="crp-empty">等待审查…</div>`;
+  const fixBtn = body.querySelector("#codeReviewFixBtn");
+  if (fixBtn) fixBtn.onclick = () => void startCodeReviewFix();
   body.scrollTop = body.scrollHeight;
 }
 
-async function startCodeReview(container, { forPush = false } = {}) {
+async function startCodeReview(container, { forPush = false, recheck = false } = {}) {
   const active = S.active;
   if (!active) return;
   const path = active.path;
   const st = C;
+  if (st.fixing) {
+    st.reviewOpen = true;
+    renderCodeReviewPanel();
+    toast("正在一键修复中，修复完成后会自动复查");
+    return;
+  }
   if (st.reviewing) {
     st.reviewOpen = true;
     if (forPush) {
@@ -7242,6 +7359,8 @@ async function startCodeReview(container, { forPush = false } = {}) {
   st.reviewOpen = true;
   st.reviewForPush = !!forPush;
   st.reviewWaitPush = false;
+  st.reviewRecheck = !!recheck;
+  st.reviewFileName = "";
   st.reviewText = "";
   st.reviewThinking = "";
   st.reviewTools = [];
@@ -7250,6 +7369,11 @@ async function startCodeReview(container, { forPush = false } = {}) {
   st.reviewPreflight = null;
   st.reviewVerdict = false;
   st.reviewPassed = false;
+  st.fixError = "";
+  st.fixNotices = [];
+  st.fixThinking = "";
+  st.fixTools = [];
+  st.fixText = "";
   if (st._reviewTimer) {
     clearTimeout(st._reviewTimer);
     st._reviewTimer = 0;
@@ -7292,20 +7416,21 @@ async function startCodeReview(container, { forPush = false } = {}) {
   };
 
   try {
-    const report = await invoke("code_review", { project: path, channel });
+    const report = await invoke("code_review", { project: path, channel, recheck: !!recheck });
     if (report) st.reviewText = String(report);
     st.reviewing = false;
     st.reviewDone = true;
     st.reviewVerdict = parseCodeReviewVerdict(st.reviewText);
     const preflightOk = !st.reviewPreflight || !!st.reviewPreflight.ok;
     st.reviewPassed = st.reviewVerdict && preflightOk;
+    void loadCodeReviewHistory(path, st);
     if (!preflightOk) {
       const issues = (st.reviewPreflight?.issues || []).join("；");
       st.reviewNotices.push(`推送前检查未通过：${issues || "请检查 .gitignore 与敏感信息"}`);
     }
     if (!st.reviewPassed) {
-      st.reviewNotices.push("审查不合格：已阻止提交代码，请修复后重新发起");
-      toast("代码审查未通过，已阻止提交", "error");
+      st.reviewNotices.push(`${recheck ? "复查" : "审查"}不合格：已阻止提交代码，请修复后重新发起`);
+      toast(recheck ? "代码复查未通过，已阻止提交" : "代码审查未通过，已阻止提交", "error");
       if (st._reviewTimer) {
         clearTimeout(st._reviewTimer);
         st._reviewTimer = 0;
@@ -7322,7 +7447,14 @@ async function startCodeReview(container, { forPush = false } = {}) {
       st._reviewTimer = 0;
     }
     if (isCurrentCode(path, st)) renderCodeReviewPanel();
-    toast(forPush || st.reviewWaitPush ? "代码审查合格，继续 Git 推送" : "代码审查合格", "success");
+    toast(
+      forPush || st.reviewWaitPush
+        ? "代码审查合格，继续 Git 推送"
+        : recheck
+          ? "代码复查合格"
+          : "代码审查合格",
+      "success"
+    );
     if (forPush || st.reviewWaitPush) {
       st.reviewWaitPush = false;
       st.reviewForPush = false;
@@ -7350,6 +7482,223 @@ async function startCodeReview(container, { forPush = false } = {}) {
   } finally {
     if (st === C) syncTabBusy();
   }
+}
+
+async function loadCodeReviewHistory(path, st) {
+  st = st || codeState(path);
+  try {
+    const list = await invoke("code_review_reports", { project: path });
+    if (codeState(path) !== st) return;
+    st.reviewHistory = Array.isArray(list) ? list : [];
+    if (st.reviewDone && !st.reviewing && !st.fixing && st.reviewHistory.length) {
+      const want = st.reviewRecheck ? "recheck" : "review";
+      const match = st.reviewHistory.find((r) => r && r.kind === want) || st.reviewHistory[0];
+      st.reviewFileName = match?.name || "";
+    }
+    if (isCurrentCode(path, st)) scheduleCodeReviewDom(st);
+  } catch {
+    /* 历史报告读取失败不影响审查和推送 */
+  }
+}
+
+async function startCodeReviewFix() {
+  const active = S.active;
+  if (!active) return;
+  const path = active.path;
+  const st = C;
+  if (st.fixing || st.reviewing) return;
+  if (!st.reviewDone || !String(st.reviewText || "").trim()) {
+    toast("请先完成代码审查，再使用一键修复", "error");
+    return;
+  }
+  const report = st.reviewText;
+  st.fixing = true;
+  st.reviewOpen = true;
+  st.fixText = "";
+  st.fixThinking = "";
+  st.fixTools = [];
+  st.fixNotices = [];
+  st.fixError = "";
+  if (st._reviewTimer) {
+    clearTimeout(st._reviewTimer);
+    st._reviewTimer = 0;
+  }
+  syncTabBusy();
+  if (isCurrentCode(path, st)) renderCodeReviewPanel();
+
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (e.type === "text") {
+      st.fixText += String(e.text || "");
+    } else if (e.type === "thinking") {
+      const t = String(e.text || "");
+      if (st.fixThinking && !st.fixThinking.endsWith("\n") && t && !t.startsWith("\n")) {
+        st.fixThinking += "\n\n";
+      }
+      st.fixThinking += t;
+    } else if (e.type === "tool") {
+      st.fixTools.push({ name: String(e.name || "tool"), input: e.input || "" });
+    } else if (e.type === "notice") {
+      st.fixNotices.push(String(e.message || ""));
+    } else if (e.type === "error") {
+      st.fixNotices.push(`⚠️ ${e.message || ""}`);
+    } else if (e.type === "result") {
+      if (!st.fixText && e.text) st.fixText = String(e.text);
+    }
+    if (isCurrentCode(path, st)) scheduleCodeReviewDom(st);
+  };
+
+  try {
+    const summary = await invoke("code_fix", { project: path, report, channel });
+    if (summary) st.fixText = String(summary);
+    st.fixing = false;
+    if (st._reviewTimer) {
+      clearTimeout(st._reviewTimer);
+      st._reviewTimer = 0;
+    }
+    if (isCurrentCode(path, st)) renderCodeReviewPanel();
+    toast("修复完成，正在自动复查并生成复查报告…", "success");
+    await reloadCodeAfterFix(path, st);
+    if (S.active?.path === path && codeState(path) === st) {
+      await startCodeReview(null, { forPush: false, recheck: true });
+    }
+  } catch (e) {
+    st.fixing = false;
+    const msg = String(e);
+    if (st._reviewTimer) {
+      clearTimeout(st._reviewTimer);
+      st._reviewTimer = 0;
+    }
+    if (/停止|已取消|aborted|cancel/i.test(msg)) {
+      st.fixNotices.push("已停止一键修复");
+    } else {
+      st.fixError = msg;
+    }
+    if (isCurrentCode(path, st)) renderCodeReviewPanel();
+    toast(
+      /停止|已取消|aborted|cancel/i.test(msg) ? "已停止一键修复" : `一键修复失败：${msg}`,
+      "error"
+    );
+  } finally {
+    if (st === C) syncTabBusy();
+  }
+}
+
+async function reloadCodeAfterFix(path, st) {
+  st.treeLoaded = false;
+  await loadCodeTree(path);
+  for (const rel of [...st.tabs]) {
+    const f = st.files[rel];
+    if (!f || !f.loaded || f.saving) continue;
+    if (f.content !== f.saved) continue; // 保留用户未保存的手动修改
+    try {
+      const content = await invoke("code_read", { project: path, rel });
+      f.content = String(content ?? "");
+      f.saved = f.content;
+      f.loaded = true;
+      f.error = "";
+    } catch (e) {
+      f.error = String(e);
+      f.loaded = false;
+      f.content = "";
+      f.saved = "";
+    }
+  }
+  if (isCurrentCode(path, st)) {
+    renderCodeExplorer();
+    renderCodeTabs();
+    renderCodeEditor();
+  }
+  void refreshCodeGitInfo(path);
+}
+
+async function openCodeReviewHistoryModal(path) {
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal code-review-history-modal">
+      <div class="modal-head">
+        <div>
+          <h2>历史审查报告</h2>
+          <div class="crh-sub">保存在 \`.forge/code-reviews/\`，默认随 \`.forge/\` 被 git 忽略</div>
+        </div>
+        <button class="icon-btn" id="crhClose" type="button">✕</button>
+      </div>
+      <div class="modal-body crh-modal-body">
+        <div class="crh-layout">
+          <div class="crh-list" id="crhList"><div class="crh-empty"><span class="spinner"></span> 加载中…</div></div>
+          <div class="crh-preview" id="crhPreview"><div class="crh-empty">选择左侧报告查看内容</div></div>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const $ = (id) => overlay.querySelector(`#${id}`);
+  const listEl = $("crhList");
+  const previewEl = $("crhPreview");
+  const close = () => {
+    document.removeEventListener("keydown", onEsc, true);
+    overlay.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onEsc, true);
+  $("crhClose").onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) close();
+  };
+
+  let reports = [];
+  const showReport = async (name, title) => {
+    previewEl.innerHTML = `<div class="crh-empty"><span class="spinner"></span> 读取报告…</div>`;
+    try {
+      const text = await invoke("code_review_report_read", { project: path, name });
+      previewEl.innerHTML = `<div class="crh-preview-head">${esc(title || name)}<span>${esc(name)}</span></div>
+        <div class="md-report crh-report">${renderClueMarkdown(String(text || ""))}</div>`;
+      previewEl.scrollTop = 0;
+    } catch (e) {
+      previewEl.innerHTML = `<div class="crh-empty err">${esc(String(e))}</div>`;
+    }
+  };
+
+  try {
+    reports = await invoke("code_review_reports", { project: path });
+  } catch (e) {
+    listEl.innerHTML = `<div class="crh-empty err">${esc(String(e))}</div>`;
+    return;
+  }
+  if (!Array.isArray(reports)) reports = [];
+  if (!reports.length) {
+    listEl.innerHTML = `<div class="crh-empty">还没有历史审查报告。完成一次代码审查后会自动保存到这里。</div>`;
+    return;
+  }
+  listEl.innerHTML = reports
+    .map((r, i) => {
+      const kindLabel = r.kind === "recheck" ? "复查" : "审查";
+      const verdict = r.passed === true ? "✓ 通过" : r.passed === false ? "✕ 未通过" : "—";
+      return `<button class="crh-item ${i === 0 ? "active" : ""}" type="button" data-crh-i="${i}" title="${esc(r.name || "")}">
+        <span class="crh-item-title">${esc(r.title || r.name || "")}</span>
+        <span class="crh-item-meta">
+          <span class="crh-kind ${r.kind === "recheck" ? "recheck" : "review"}">${kindLabel}</span>
+          <span class="crh-verdict ${r.passed === true ? "pass" : r.passed === false ? "fail" : ""}">${verdict}</span>
+        </span>
+      </button>`;
+    })
+    .join("");
+  listEl.onclick = (e) => {
+    const btn = e.target.closest("[data-crh-i]");
+    if (!btn) return;
+    const idx = Number(btn.dataset.crhI);
+    const r = reports[idx];
+    if (!r) return;
+    listEl.querySelectorAll(".crh-item").forEach((el) => el.classList.toggle("active", el === btn));
+    void showReport(r.name, r.title || r.name);
+  };
+  const first = reports[0];
+  if (first) void showReport(first.name, first.title || first.name);
 }
 
 async function doCodeGitPushFlow(container) {

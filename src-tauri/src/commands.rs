@@ -3455,24 +3455,31 @@ pub async fn code_git_push(
 }
 
 /// 强制审查代码：合规性 / 漏洞与 Bug / 敏感信息泄露风险，流式返回进度与最终报告。
+/// 每次审查都会把报告存到 .forge/code-reviews/（默认被 .forge/ 忽略），
+/// `recheck = true` 时文件名后缀为「复查报告」，否则为「审查报告」。
 #[tauri::command]
 pub async fn code_review(
     app: tauri::AppHandle,
     project: String,
     channel: Channel<StreamEvent>,
+    recheck: Option<bool>,
 ) -> Result<String, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || code_review_blocking(&app2, &project, &channel))
-        .await
-        .map_err(|e| format!("代码审查异常: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        code_review_blocking(&app2, &project, &channel, recheck.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("代码审查异常: {}", e))?
 }
 
 fn code_review_blocking(
     app: &tauri::AppHandle,
     project: &str,
     channel: &Channel<StreamEvent>,
+    recheck: bool,
 ) -> Result<String, String> {
-    let _busy = crate::busy::BusyGuard::new("code", "审查代码", project);
+    let label = if recheck { "复查代码" } else { "审查代码" };
+    let _busy = crate::busy::BusyGuard::new("code", label, project);
     let logger = app.state::<crate::logger::Logger>();
     let dir = project_dir(app, project)?;
     let c = cfg(app);
@@ -3481,10 +3488,18 @@ fn code_review_blocking(
         &dir,
         "INFO",
         "code",
-        "开始代码审查（强制检查：合规性 / 漏洞与 Bug / 敏感信息泄露风险 / .gitignore）",
+        if recheck {
+            "开始代码复查（强制检查：合规性 / 漏洞与 Bug / 敏感信息泄露风险 / .gitignore）"
+        } else {
+            "开始代码审查（强制检查：合规性 / 漏洞与 Bug / 敏感信息泄露风险 / .gitignore）"
+        },
     );
     let _ = channel.send(StreamEvent::Notice {
-        message: "Claude 正在只读审查项目代码：合规性、漏洞与 Bug、敏感信息泄露风险与 .gitignore 检查…".to_string(),
+        message: if recheck {
+            "Claude 正在复查修复后的项目代码：合规性、漏洞与 Bug、敏感信息泄露风险与 .gitignore 检查…".to_string()
+        } else {
+            "Claude 正在只读审查项目代码：合规性、漏洞与 Bug、敏感信息泄露风险与 .gitignore 检查…".to_string()
+        },
     });
     let spec = crate::spec::discover(&dir);
     let base_prompt = crate::code::review_prompt();
@@ -3502,13 +3517,119 @@ fn code_review_blocking(
         logger.log_for(&dir, "WARN", "code", "代码审查没有返回报告");
         return Err("Claude 没有返回审查报告，请重试或检查 Claude CLI 是否正常。".to_string());
     }
+    match crate::code::save_review_report(&dir, &report, recheck) {
+        Ok(meta) => {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "code",
+                &format!(
+                    "{}完成（{} 字），报告已保存: .forge/code-reviews/{}",
+                    if recheck { "代码复查" } else { "代码审查" },
+                    report.chars().count(),
+                    meta.name
+                ),
+            );
+        }
+        Err(e) => {
+            logger.log_for(
+                &dir,
+                "WARN",
+                "code",
+                &format!("代码审查报告保存失败: {}", e),
+            );
+        }
+    }
+    Ok(report)
+}
+
+/// 一键修复：按当前审查报告修改项目代码（修复结束后前端会自动触发复查）。
+#[tauri::command]
+pub async fn code_fix(
+    app: tauri::AppHandle,
+    project: String,
+    report: String,
+    channel: Channel<StreamEvent>,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || code_fix_blocking(&app2, &project, &report, &channel))
+        .await
+        .map_err(|e| format!("一键修复异常: {}", e))?
+}
+
+fn code_fix_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    report: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    if report.trim().is_empty() {
+        return Err("还没有审查报告，无法一键修复。请先完成代码审查。".to_string());
+    }
+    let _busy = crate::busy::BusyGuard::new("code", "一键修复审查问题", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
     logger.log_for(
         &dir,
         "INFO",
         "code",
-        &format!("代码审查完成（{} 字）", report.chars().count()),
+        "开始一键修复审查报告中的问题",
     );
-    Ok(report)
+    let _ = channel.send(StreamEvent::Notice {
+        message: "Claude 正在按审查报告修复问题（优先处理阻断项与高危问题）…".to_string(),
+    });
+    let spec = crate::spec::discover(&dir);
+    let base_prompt = crate::code::fix_prompt(report);
+    let prompt = crate::spec::wrap(&spec, &base_prompt, true);
+    let (_session, collected) = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        Some(("code", &dir.to_string_lossy())),
+        channel,
+    )?;
+    let summary = collected.trim().to_string();
+    logger.log_for(
+        &dir,
+        "INFO",
+        "code",
+        &format!("一键修复完成（{} 字）", summary.chars().count()),
+    );
+    Ok(summary)
+}
+
+/// 历史审查 / 复查报告列表（最新在前）。
+#[tauri::command]
+pub async fn code_review_reports(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::code::ReviewReportMeta>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::list_review_reports(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取历史审查报告异常: {}", e))?
+}
+
+/// 读取某一份历史审查 / 复查报告内容。
+#[tauri::command]
+pub async fn code_review_report_read(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::read_review_report(&dir, &name)
+    })
+    .await
+    .map_err(|e| format!("读取审查报告异常: {}", e))?
 }
 
 
