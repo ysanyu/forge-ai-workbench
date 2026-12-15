@@ -171,17 +171,34 @@ STUB = r"""
           const fn = callbacks.get(chId);
           if (fn) fn({ index: i, message });
         };
+        // 模拟 Claude 先分析需求再输出子任务（<<<TASKS>>>），而不是前端按句子硬拆
+        const tasks = window.__protoEditTasks || (
+          String(args.instruction || "").includes("搜索框")
+            ? ["增加搜索框", "主色改为橙色"]
+            : String(args.instruction || "").includes("分页")
+            ? ["列表分页", "补充空状态"]
+            : ["按需求调整原型"]
+        );
         setTimeout(() => send(0, { type: "thinking", text: "梳理页面结构，再决定怎么改。".repeat(30) }), 60);
-        setTimeout(() => send(1, { type: "tool", name: "Edit" }), 120);
-        setTimeout(() => send(2, { type: "text", text: "原型已按指令修改。" }), 180);
-        setTimeout(() => send(3, { type: "result", text: "原型已按指令修改。" }), 240);
+        setTimeout(() => send(1, { type: "text", text: `<<<TASKS>>>${JSON.stringify(tasks)}<<<END>>>\n` }), 100);
+        setTimeout(() => send(2, { type: "tool", name: "Edit" }), 140);
+        setTimeout(() => send(3, { type: "text", text: "原型已按指令修改。" }), 180);
+        setTimeout(() => send(4, { type: "result", text: "原型已按指令修改。" }), 240);
         // 模拟 Claude 在回复末尾提炼出的线索，前端应在修改完成后重新拉一次并展示
-        window.__protoClues = [{
-          id: "c1", createdAt: "2026-12-13 20:00",
-          source: "把首页卡片改成三列",
-          text: "首页卡片改为 **三列**，主色用 `#f97316`，==不要加搜索框==",
-          page: "首页", applied: true,
-        }];
+        window.__protoClues = [
+          {
+            id: "c0", createdAt: "2026-12-13 19:00",
+            source: "旧要求",
+            text: "旧线索：首页保持两列",
+            page: "首页", applied: true,
+          },
+          {
+            id: "c1", createdAt: "2026-12-13 20:00",
+            source: "把首页卡片改成三列",
+            text: "首页卡片改为 **三列**，主色用 `#f97316`，==不要加搜索框==",
+            page: "首页", applied: true,
+          },
+        ];
         const delay = window.__protoEditDelay || 280;
         window.__protoEditResolved = false;
         return new Promise((resolve) => setTimeout(() => {
@@ -293,7 +310,7 @@ STUB = r"""
         return `<!doctype html><html><head><meta charset="utf-8">
           <style>:root{--ink:#1b2130;--muted:#7b8499;--brand:#3a5bd9;--line:#e6eaf2}
           body{margin:0;background:#eef1f7;color:var(--ink);font:14px/1.6 -apple-system,"PingFang SC",sans-serif}
-          .ui{max-width:340px;margin:20px auto;background:#fff;border-radius:20px;padding:20px;box-shadow:0 12px 30px rgba(31,42,70,.12)}
+          .ui{max-width:340px;min-height:480px;margin:20px auto;background:#fff;border-radius:20px;padding:20px;box-shadow:0 12px 30px rgba(31,42,70,.12)}
           h2{margin:0 0 6px;font-size:20px} .meta{color:var(--muted);font-size:12px}
           .card{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:14px;display:flex;gap:10px;align-items:center}
           .dot{width:36px;height:36px;border-radius:12px;background:#eef2ff;color:var(--brand);display:grid;place-items:center}
@@ -314,7 +331,7 @@ STUB = r"""
         setTimeout(() => send(1, { type: "text", text: "已生成 UI 设计稿。" }), 140);
         return new Promise((resolve) => setTimeout(() => resolve(uiStateStub), 260));
       }
-      case "ui_read_analysis": return "页面结构：顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n组件：按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n配色：主色 #3a5bd9，错误色 #d93a3a，背景 #f4f6fa。\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
+      case "ui_read_analysis": return "## 页面结构\n顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n\n## 组件与配色\n- 按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n- 主色 ==#3a5bd9==，错误色 #d93a3a，背景 #f4f6fa。\n\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
       case "ui_replicate": {
         // 模拟流式写入：往 channel 推 tool 事件，前端据此渲染码字机
         const raw = args.channel;
@@ -738,6 +755,20 @@ def main():
         assert retried["status"] == "done" and retried["tasks"] == "done,done", retried
         shot(page, "23d-原型页-首版骨架重试完成")
 
+        # 首版骨架可收起 / 展开：点分组标题或「收起小任务」按钮都能生效
+        page.click(".pc-skel-group > .pc-group-head")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector_all(".pc-skel-group .pc-sub-item", "els => els.length") == 0, "点首版骨架标题应收起子任务"
+        page.click(".pc-skel-group > .pc-group-head")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector_all(".pc-skel-group .pc-sub-item", "els => els.length") == 2, "再点应展开子任务"
+        page.click(".pc-skel-group .pc-skel-toggle")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector_all(".pc-skel-group .pc-sub-item", "els => els.length") == 0, "点「收起小任务」也应能收起"
+        page.click(".pc-skel-group .pc-skel-toggle")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector_all(".pc-skel-group .pc-sub-item", "els => els.length") == 2, "点「展开小任务」应恢复"
+
         # 修改队列：第一条显示「实现中」并转圈，第二条显示「队列中」；
         # 每条要求左侧拆成「1 父线索 + n 子线索」
         page.evaluate("window.__protoEditDelay = 1200")
@@ -747,6 +778,10 @@ def main():
         page.fill("#protoEditInput", "列表支持分页。补充空状态")
         page.click("#protoEditDo")
         page.wait_for_selector(".pc-item-queued", timeout=3000)
+        page.wait_for_function(
+            "() => document.querySelectorAll('.pc-queue-group .pc-sub-item').length >= 2",
+            timeout=3000,
+        )
         queue_state = page.evaluate("""() => {
           const running = document.querySelector('.pc-item-running');
           const queued = document.querySelector('.pc-item-queued');
@@ -759,18 +794,62 @@ def main():
         assert "实现中" in queue_state["runningText"], queue_state
         assert "队列中" in queue_state["queuedText"], queue_state
         assert queue_state["spinning"], "实现中的线索应显示转圈"
+        queue_text = page.eval_on_selector(".pc-queue-group", "el => el.textContent")
+        assert "1 父线索 · 2 子线索" in queue_text, queue_text
         shot(page, "24-原型页-线索状态与队列")
+        # 线索项里序号 / 对勾和正文在同一行（不是序号单独占一行）
+        align = page.evaluate("""() => {
+          const item = document.querySelector('.pc-queue-group .pc-sub-item');
+          const idx = item?.querySelector('.pc-idx')?.getBoundingClientRect();
+          const txt = item?.querySelector('.pc-text')?.getBoundingClientRect();
+          return {
+            display: item ? getComputedStyle(item).display : '',
+            sameRow: !!(idx && txt && Math.abs(idx.top - txt.top) < 10 && idx.left < txt.left),
+          };
+        }""")
+        assert align["display"] == "grid" and align["sameRow"], align
         page.wait_for_function(
-            "() => !document.querySelector('.pc-item-running') && !document.querySelector('.pc-item-queued')",
+            "() => !document.querySelector('.pc-item-running') && !document.querySelector('.pc-item-queued') && !document.querySelector('.pc-queue-group')",
             timeout=8000,
         )
         done_badges = page.eval_on_selector_all("#protoClues .pc-badge.done", "els => els.length")
         assert done_badges >= 1, "完成后的线索应显示「已完成」"
-        queue_subs = page.eval_on_selector_all(".pc-queue-group .pc-sub-item", "els => els.length")
-        assert queue_subs == 4, f"两条修改各拆 2 个子线索，实际 {queue_subs}"
-        queue_text = page.eval_on_selector(".pc-queue-group", "el => el.textContent")
-        assert queue_text.count("1 父线索 · 2 子线索") == 2, queue_text
-        shot(page, "24b-原型页-修改父子线索")
+        assert page.eval_on_selector_all(".pc-queue-group", "els => els.length") == 0, "成功后本次修改应归档成线索，不再保留临时队列"
+        archived = page.eval_on_selector_all(
+            "#protoClues .pc-tree > details .pc-text", "els => els.map((el) => el.textContent.trim())"
+        )
+        assert len(archived) >= 2, archived
+        assert "三列" in archived[0], f"最新线索应排在最上面: {archived}"
+        assert "旧线索" in archived[-1], f"旧线索应排在后面: {archived}"
+        shot(page, "24b-原型页-修改归档线索倒序")
+
+        # 原型对话框粘贴截图：缩略图 + 图片路径随指令交给 Claude
+        page.evaluate("""() => {
+          const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n0kAAAAASUVORK5CYII=";
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          const file = new File([arr], "shot.png", { type: "image/png" });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const input = document.getElementById("protoEditInput");
+          input.dispatchEvent(new ClipboardEvent("paste", {
+            clipboardData: dt, bubbles: true, cancelable: true,
+          }));
+        }""")
+        page.wait_for_selector("#protoPasteStrip img", timeout=5000)
+        shot(page, "24c-原型页-粘贴截图")
+        page.fill("#protoEditInput", "按截图调整卡片")
+        page.click("#protoEditDo")
+        page.wait_for_function(
+            "() => (window.__lastProtoEdit || '').includes('paste-stub.png')", timeout=5000
+        )
+        page.wait_for_function(
+            "() => !document.querySelector('.pc-item-running') && document.getElementById('protoPasteStrip')?.hidden === true",
+            timeout=6000,
+        )
+        proto_prompt = page.evaluate("window.__lastProtoEdit")
+        assert "按截图调整卡片" in proto_prompt and "【截图附件】" in proto_prompt, proto_prompt
         page.evaluate("window.__protoEditDelay = 280")
 
         # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
@@ -873,9 +952,43 @@ def main():
         assert page.eval_on_selector(".ui-gallery", "el => el.dataset.pageSwitchMark") == "keep", "切页不应重建整个 UI 页"
         assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "首页"
         assert page.eval_on_selector('.ui-gcard[data-index="0"]', "el => el.classList.contains('active')")
+
+        # 布局：左栏占约三分之一（画廊 + 输入框 + 本次改动），右边预览更大
+        layout = page.evaluate("""() => {
+          const body = document.querySelector('.ui-work-body').getBoundingClientRect();
+          const left = document.querySelector('.ui-left-pane').getBoundingClientRect();
+          const right = document.querySelector('.ui-right-pane').getBoundingClientRect();
+          return {
+            ratio: left.width / body.width,
+            rightWider: right.width > left.width,
+            composerLeft: !!document.getElementById('uiPageInput')?.closest('.ui-left-pane'),
+            dockLeft: !!document.querySelector('.ui-code-dock')?.closest('.ui-left-pane'),
+          };
+        }""")
+        assert 0.28 <= layout["ratio"] <= 0.38, layout
+        assert layout["rightWider"] and layout["composerLeft"] and layout["dockLeft"], layout
+        print(f"  · UI 布局: 左栏占比={layout['ratio']:.2f}")
+
         page.click('[data-page-tab="1"]')
         page.wait_for_timeout(200)
         assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "分类"
+        # UI 指令框粘贴截图：缩略图 + 路径随指令交给 Claude
+        page.evaluate("""() => {
+          const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n0kAAAAASUVORK5CYII=";
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          const file = new File([arr], "shot.png", { type: "image/png" });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const input = document.getElementById("uiPageInput");
+          input.dispatchEvent(new ClipboardEvent("paste", {
+            clipboardData: dt, bubbles: true, cancelable: true,
+          }));
+        }""")
+        page.wait_for_selector("#uiPasteStrip img", timeout=5000)
+        assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "只有截图时「修改」也应可用"
+        shot(page, "19b-UI页-粘贴截图")
         page.fill("#uiPageInput", "把分类页改成两列")
         page.wait_for_timeout(120)
         assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"
@@ -884,6 +997,7 @@ def main():
         task = page.evaluate("window.__lastUiPageTask")
         assert task["index"] == 1, task
         assert "两列" in task["instruction"], task
+        assert "paste-stub.png" in task["instruction"] and "【截图附件】" in task["instruction"], task
         page.wait_for_function(
             """() => document.querySelector('.ui-gcard[data-index="1"] .ui-gstatus')?.textContent.includes('已修改')""",
             timeout=5000,
@@ -897,6 +1011,8 @@ def main():
         page.wait_for_selector("#uiReportText", timeout=5000)
         report = page.eval_on_selector("#uiReportText", "el => el.textContent")
         assert "页面结构" in report, report
+        assert page.eval_on_selector_all("#uiReportText .md-h2", "els => els.length") >= 1, "分析报告应按 Markdown 渲染标题"
+        assert page.eval_on_selector_all("#uiReportText mark.md-hl", "els => els.length") >= 1, "分析报告应高亮 ==关键结论=="
         shot(page, "21-UI页-分析报告弹窗")
         page.click("#urOk")
         page.wait_for_timeout(150)
@@ -939,6 +1055,32 @@ def main():
         badge = page.eval_on_selector('.ui-gcard[data-index="0"] .ui-gthumb-tag', "el => el.textContent")
         assert badge == "UI", badge
         shot(page, "20-UI页-原型转UI")
+
+        # 设计稿放大 + 牵引线：标题右侧按钮可开关，悬停元素展示具体 CSS
+        page.wait_for_function(
+            """() => {
+              const f = document.querySelector('.ui-stage-frame');
+              const src = f ? (f.getAttribute('src') || '') : '';
+              return src.includes('forge-leader') && src.includes('fitDesign');
+            }""",
+            timeout=5000,
+        )
+        assert page.eval_on_selector_all("#uiLeaderToggle", "els => els.length") == 1, "设计图标题右侧应有牵引线按钮"
+        fl = page.frame_locator(".ui-stage-frame")
+        zoom = fl.locator("body").evaluate("el => parseFloat(el.style.zoom || '0')")
+        assert zoom > 1.05, f"设计稿应放大适配可用区域，实际 zoom={zoom}"
+        page.click("#uiLeaderToggle")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector("#uiLeaderToggle", "el => el.classList.contains('active')"), "开启牵引线后按钮应高亮"
+        fl.locator(".card").first.hover()
+        page.wait_for_timeout(200)
+        leader_panel = fl.locator("[data-forge-leader] > div:last-child").text_content()
+        assert "元素:" in leader_panel and "display:" in leader_panel, leader_panel
+        shot(page, "20c-UI页-牵引线CSS")
+        page.click("#uiLeaderToggle")
+        page.wait_for_timeout(150)
+        assert not page.eval_on_selector("#uiLeaderToggle", "el => el.classList.contains('active')"), "再点一次应关闭牵引线"
+        print("  · 牵引线: 悬停元素可查看 CSS，已注入放大脚本")
         # 没有 hash 路由的页面靠 target 注入点击脚本切页
         page.click('.ui-gcard[data-index="1"]')
         page.wait_for_timeout(300)

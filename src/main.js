@@ -1381,6 +1381,7 @@ function newProtoState() {
     importing: false,
     editing: false, // 是否正在可视化修改原型（只能改 prototype 目录）
     editText: "", // 原型底部对话框输入
+    pastedImages: [], // 原型对话框粘贴的截图：{path,name,dataUrl}
     brief: "", // 一句话创建骨架输入
     replicating: false, // 是否正在「按 UI 规范生成代码」
     progress: "",
@@ -1962,7 +1963,7 @@ function protoClueCount(p = P) {
   if (p.skeletonTask) n += 1 + (p.skeletonTask.tasks || []).length;
   for (const e of p.editQueue || []) {
     const steps = (e.steps || []).filter(Boolean);
-    n += steps.length >= 2 ? 1 + steps.length : 1;
+    n += steps.length >= 1 ? 1 + steps.length : 1;
   }
   return n;
 }
@@ -1981,6 +1982,9 @@ function clueStatusBadge(status, queueNo = 0, queueTotal = 0) {
   }
   if (status === "paused") {
     return `<span class="pc-badge queued">已暂停</span>`;
+  }
+  if (status === "waiting") {
+    return `<span class="pc-badge queued">待执行</span>`;
   }
   if (status === "archived") {
     return `<span class="pc-badge">已归档</span>`;
@@ -2050,7 +2054,8 @@ function skeletonTaskHtml(p) {
       : "";
   return `
   <div class="pc-group pc-skel-group">
-    <div class="pc-group-head">
+    <div class="pc-group-head pc-group-toggle" data-skel-toggle="1" role="button"
+      title="${open ? "收起首版骨架小任务" : "展开首版骨架小任务"}">
       <span class="pc-folder">${open ? "▾" : "▸"}</span>
       <span class="pc-group-name">首版骨架</span>
       <span class="pc-count">${tasks.length}</span>
@@ -2108,24 +2113,33 @@ function protoCluesHtml(p) {
                 const queued = e.status === "queued";
                 if (queued) queuedNo += 1;
                 const steps = (e.steps || []).filter(Boolean);
-                const hasChildren = steps.length >= 2;
+                const hasChildren = steps.length > 0;
+                const summary = hasChildren
+                  ? `1 父线索 · ${steps.length} 子线索`
+                  : running
+                  ? "Claude 正在分析需求…"
+                  : "";
                 const parent = `<li class="pc-item ${running ? "pc-item-running" : queued ? "pc-item-queued" : "pc-item-done"}">
                   <span class="pc-idx">${running ? '<span class="spinner pc-spin"></span>' : queued ? "⏳" : "✓"}</span>
                   <div class="pc-main">
                     <div class="pc-text md">${renderClueMarkdown(e.text)}</div>
                     <div class="pc-foot">
                       ${clueStatusBadge(e.status, queuedNo, queuedTotal)}
-                      ${hasChildren ? `<span class="pc-src">1 父线索 · ${steps.length} 子线索</span>` : ""}
+                      ${summary ? `<span class="pc-src">${esc(summary)}</span>` : ""}
                     </div>
                   </div>
                 </li>`;
                 if (!hasChildren) return parent;
-                // 需求点作为子线索挂在父线索下面（只做展示拆解，Claude 仍按整段要求执行）
+                // 子线索来自 Claude 对需求的先行分析（<<<TASKS>>>），不是按句子硬拆
+                const childStatus = e.status === "done" ? "done" : "waiting";
                 const children = steps
                   .map(
-                    (s, i) => `<li class="pc-item pc-sub-item pc-item-done">
+                    (s, i) => `<li class="pc-item pc-sub-item ${childStatus === "done" ? "pc-item-done" : ""}">
                       <span class="pc-idx">${String(i + 1).padStart(2, "0")}</span>
-                      <div class="pc-main"><div class="pc-text">${esc(s)}</div></div>
+                      <div class="pc-main">
+                        <div class="pc-text">${esc(s)}</div>
+                        <div class="pc-foot">${clueStatusBadge(childStatus)}</div>
+                      </div>
                     </li>`
                   )
                   .join("");
@@ -2138,7 +2152,9 @@ function protoCluesHtml(p) {
     : "";
 
   const groups = new Map();
-  clues.forEach((c, i) => {
+  // 线索倒序排列：最新归档的排在最上面（同页内也是新的在前），
+  // 页分组顺序也跟着最新线索走
+  [...clues].reverse().forEach((c, i) => {
     const page = (c.page || "").trim() || "全局";
     if (!groups.has(page)) groups.set(page, []);
     groups.get(page).push({ c, i });
@@ -2253,7 +2269,7 @@ function protoProgressHtml(title = "Claude 正在解析原型…") {
 }
 
 /** 原型/创建/修改共用的流式进度 channel。tool 事件带 name+input。 */
-function protoProgressChannel(p, path) {
+function protoProgressChannel(p, path, onProgress) {
   const channel = new Channel();
   channel.onmessage = (e) => {
     if (e.type === "text") {
@@ -2276,6 +2292,7 @@ function protoProgressChannel(p, path) {
     } else if (e.type === "result") {
       if (!p.progress && e.text) p.progress = String(e.text);
     }
+    if (onProgress) onProgress();
     scheduleProtoProgressUpdate(p);
   };
   return channel;
@@ -2463,9 +2480,10 @@ function renderProtoPreview(container) {
         </div>
       </div>
       <div class="proto-edit-bar">
-        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 每条要求会拆成子线索显示在左侧</div>
+        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 可直接粘贴截图 · Claude 会先分析需求再拆成子线索</div>
+        <div class="paste-strip" id="protoPasteStrip" hidden></div>
         <div class="peb-row">
-          <textarea class="peb-input" id="protoEditInput" rows="3" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（修改进行中时提交会加入队列）">${esc(P.editText || "")}</textarea>
+          <textarea class="peb-input" id="protoEditInput" rows="3" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（可直接粘贴截图；修改进行中时提交会加入队列）">${esc(P.editText || "")}</textarea>
           <button class="btn btn-primary btn-sm" id="protoEditDo" ${protoTaskActive(P) ? "disabled" : ""}>
             ${protoTaskActive(P) ? "首版骨架生成中…" : P.editing ? "＋ 加入队列" : "修改原型"}
           </button>
@@ -2500,6 +2518,7 @@ function renderProtoPreview(container) {
   };
 
   const editInput = document.getElementById("protoEditInput");
+  renderProtoPasteStrip();
   if (editInput) {
     // 和对话输入框同高：默认三行、随内容长到 240px
     const autoGrow = () => {
@@ -2517,6 +2536,28 @@ function renderProtoPreview(container) {
         doProtoEdit(container);
       }
     };
+    // 粘贴截图：存到项目 .forge/paste/，提交时把路径交给 Claude Read（和对话 tab 一致）
+    editInput.addEventListener("paste", async (e) => {
+      const item = [...(e.clipboardData?.items || [])].find(
+        (it) => it.kind === "file" && it.type.startsWith("image/")
+      );
+      if (!item) return;
+      e.preventDefault();
+      const file = item.getAsFile();
+      const projectPath = S.active?.path;
+      if (!file || !projectPath) return;
+      try {
+        const saved = await savePastedImageFile(file, projectPath);
+        if (S.active?.path !== projectPath) return;
+        const p = protoState(projectPath);
+        p.pastedImages = p.pastedImages || [];
+        p.pastedImages.push(saved);
+        if (p === P && S.tab === "proto") renderProtoPasteStrip();
+        toast("截图已附加，提交后会交给 Claude 查看", "success");
+      } catch (err) {
+        toast(`截图保存失败: ${err}`, "error");
+      }
+    });
   }
   document.getElementById("protoEditDo")?.addEventListener("click", () => doProtoEdit(container));
   const clueToggle = document.getElementById("protoCluesToggle");
@@ -2593,6 +2634,13 @@ function renderProtoPreview(container) {
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
 }
 
+function renderProtoPasteStrip() {
+  const host = document.getElementById("protoPasteStrip");
+  if (!host) return;
+  const list = P.pastedImages || [];
+  renderAttachStrip(host, list, () => renderProtoPasteStrip());
+}
+
 /** 提交一条修改；如果上一条还在实现中，就排进队列，由 pumpProtoEditQueue 串行执行。 */
 function doProtoEdit(container) {
   const path = S.active?.path;
@@ -2603,48 +2651,31 @@ function doProtoEdit(container) {
     return;
   }
   const input = document.getElementById("protoEditInput");
-  const instruction = ((input?.value ?? p.editText) || "").trim();
-  if (!instruction) {
-    toast("请先输入想改什么", "error");
+  const raw = ((input?.value ?? p.editText) || "").trim();
+  const images = (p.pastedImages || []).slice();
+  if (!raw && !images.length) {
+    toast("请先输入想改什么，或粘贴一张截图", "error");
     return;
   }
   p.editSeq += 1;
   p.editQueue.push({
     id: `edit-${p.editSeq}`,
-    text: instruction,
+    text: raw || "按截图调整原型",
+    prompt: withImageAttachments(raw, images),
     status: "queued",
     createdAt: Date.now(),
-    steps: decomposeEditInstruction(instruction),
+    steps: [], // 由 Claude 先分析需求再产出（见 <<<TASKS>>> 解析）
   });
   p.editText = "";
+  p.pastedImages = [];
   if (input) {
     input.value = "";
     input.style.height = "";
   }
+  renderProtoPasteStrip();
   updateProtoCluesDom(p);
   updateProtoEditButton(p);
   pumpProtoEditQueue(path);
-}
-
-/** 把一条修改要求拆成需求点：左侧线索按「1 父线索 + n 子线索」展示。
- *  优先按换行 / 编号 / 列表拆；只有一段时再按中文分句和并列词拆。
- *  这里只做展示用的拆解，Claude 仍然收到完整的一段话，避免多次调用破坏上下文。 */
-function decomposeEditInstruction(text) {
-  const raw = String(text || "").trim();
-  if (!raw) return [];
-  const clean = (s) => s.replace(/^\s*(?:[-*•·]|\d+[.)、])\s*/, "").trim();
-  let parts = raw.split(/\n+/).map(clean).filter(Boolean);
-  if (parts.length <= 1) {
-    parts = raw
-      .split(/(?:[；;。!?！？]+|，?\s*(?:然后|接着|同时|另外|最后|并且|以及)\s*)/)
-      .map(clean)
-      .filter(Boolean);
-  }
-  if (parts.length <= 1) {
-    parts = raw.split(/[，,、]+/).map(clean).filter(Boolean);
-  }
-  parts = [...new Set(parts)].filter((s) => s.length >= 2);
-  return parts.slice(0, 8);
 }
 
 /** 输入框右侧按钮：首版骨架生成中禁用；空闲「修改原型」；修改中「加入队列」。 */
@@ -2667,6 +2698,35 @@ function ensureProtoEditOverlay(p = P) {
 
 function removeProtoEditOverlay() {
   document.getElementById("protoProgressOverlay")?.remove();
+}
+
+/** 解析 Claude 在回复开头输出的任务拆解块：
+ *  `<<<TASKS>>>["子任务1","子任务2"]<<<END>>>`。必须完整闭合才采用，
+ *  流式输出到一半时返回 null，等下一个 text 事件再试。 */
+function parseProtoTaskList(text) {
+  const raw = String(text || "");
+  const start = raw.indexOf("<<<TASKS>>>");
+  if (start < 0) return null;
+  const rest = raw.slice(start + "<<<TASKS>>>".length);
+  const end = rest.indexOf("<<<END>>>");
+  if (end < 0) return null;
+  const body = rest
+    .slice(0, end)
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    const arr = JSON.parse(body);
+    if (!Array.isArray(arr)) return null;
+    return arr
+      .map((s) => (typeof s === "string" ? s : s && (s.title || s.text || "")))
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+      .slice(0, 8);
+  } catch {
+    return null;
+  }
 }
 
 /** 串行处理修改队列：同一时间只跑一条，跑完自动接上下一条。 */
@@ -2696,11 +2756,24 @@ async function pumpProtoEditQueue(path) {
   updateProtoEditButton(p);
   ensureProtoEditOverlay(p);
 
+  // Claude 会在回复开头先分析需求并输出子任务；流式收到后立刻更新左侧线索树
+  const syncTasks = () => {
+    if ((next.steps || []).length) return;
+    const tasks = parseProtoTaskList(p.progress);
+    if (tasks && tasks.length) {
+      next.steps = tasks;
+      updateProtoCluesDom(p);
+    }
+  };
   const projectLabel = projectName(path);
   let ok = false;
-  const channel = protoProgressChannel(p, path);
+  const channel = protoProgressChannel(p, path, syncTasks);
   try {
-    const st = await invoke("prototype_edit", { project: path, instruction: next.text, channel });
+    const st = await invoke("prototype_edit", {
+      project: path,
+      instruction: next.prompt || next.text,
+      channel,
+    });
     ok = true;
     p.state = st;
     p.viewVersion = "";
@@ -2712,7 +2785,19 @@ async function pumpProtoEditQueue(path) {
     try {
       p.clues = (await invoke("prototype_clues", { project: path }))?.clues || [];
     } catch (e) {
-      // 线索读取失败不影响原型本身
+      // 线索读取失败不影响原型本身；本地补一条归档线索，避免修改记录凭空消失
+      p.clues = [
+        ...(p.clues || []),
+        {
+          id: `edit-${next.id}`,
+          createdAt: "",
+          source: next.text,
+          text: next.text,
+          page: "",
+          applied: true,
+          status: "done",
+        },
+      ];
     }
     // 只刷新 iframe 与顶栏时间，保留用户正在输入的队列草稿
     if (S.active?.path === path && S.tab === "proto") {
@@ -2735,14 +2820,10 @@ async function pumpProtoEditQueue(path) {
     if (dropped) toast(`修改失败，已取消队列中剩余 ${dropped} 条`, "error");
     else toast(`${projectLabel} 修改失败: ${e}`, "error");
   } finally {
-    if (ok) {
-      // 成功的修改保留在「本次修改」里，状态从实现中变成已完成；
-      // 只留最近 30 条，避免长期运行后列表无限增长
-      next.status = "done";
-      p.editQueue = p.editQueue.slice(-30);
-    } else {
-      p.editQueue = (p.editQueue || []).filter((x) => x.id !== next.id);
-    }
+    if (ok) syncTasks();
+    // 无论成功失败都从「本次修改」移出：成功 → 后端已把本轮修改归档成线索
+    // （clues.json），不再同时保留临时队列条目；失败 → 报错后不保留。
+    p.editQueue = (p.editQueue || []).filter((x) => x.id !== next.id);
     p.editPumping = false;
     p.editing = (p.editQueue || []).some((x) => x.status === "running" || x.status === "queued");
     updateProtoCluesDom(p);
@@ -2865,10 +2946,12 @@ function newUIState() {
     pageWorking: false, // 单页复刻/修改是否在进行
     pageMode: "", // replicate | modify
     pageInstruction: "", // 单页指令框内容（重渲染不丢）
+    pagePastes: {}, // 页面名 → 指令框粘贴的截图 [{path,name,dataUrl}]
     pageError: "", // 单页任务失败原因
     protoHtml: "", // 原型 HTML 缓存：还没生成 UI 设计稿时的兜底预览
     pageDesigns: {}, // 页面名 → { rel, html }：按 UI 规范重绘的设计稿缓存
     designing: false, // 是否正在生成 UI 设计稿
+    leaderLines: false, // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS）
   };
 }
 const uiByPath = new Map();
@@ -3338,6 +3421,8 @@ function uiStageHtml(page, img, protoSource) {
         <b>${esc(page.name)}</b>
         ${page.design ? `<span class="ui-src-tag design">UI 设计稿</span>` : protoSource ? `<span class="ui-src-tag proto">原型预览</span>` : ""}
         <span class="ui-stage-note">${esc(page.note || "")}</span>
+        ${canFrame ? `<button class="btn-sm ui-leader-toggle ${U.leaderLines ? "active" : ""}" id="uiLeaderToggle" type="button"
+          title="牵引线：悬停设计稿里的元素，查看它的具体 CSS">◹ 牵引线</button>` : ""}
         <button class="btn-sm" id="uiRedesignPage">${page.design ? "重绘本页" : "生成本页设计"}</button>
         <button class="btn-sm" id="uiUploadImage">${img ? "更换截图" : "上传截图"}</button>
       </div>
@@ -3348,15 +3433,40 @@ function uiStageHtml(page, img, protoSource) {
             ? `<iframe class="ui-stage-frame" data-page="${esc(page.name)}"
                  sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
                <div class="ui-stage-frame-tip">${esc(frameTip)}</div>`
-            : `<div class="ui-stage-ph"><span>🖼</span><p>这一页还没有预览图</p><small>可以上传或粘贴设计截图，再用它复刻 / 修改</small></div>`
+            : `<div class="ui-stage-ph"><span>🖼</span><p>这一页还没有预览图</p><small>可点右上角「上传截图」设置预览图，或在下方指令框粘贴截图给 Claude 参考</small></div>`
       }</div>
     </div>`;
+}
+
+function uiPagePastes(cur, name) {
+  return (cur.pagePastes && cur.pagePastes[name]) || [];
+}
+
+function renderUIPasteStrip(cur, page) {
+  const host = document.getElementById("uiPasteStrip");
+  if (!host || !page) return;
+  const pageName = page.name;
+  const syncModifyBtn = () => {
+    const modify = document.getElementById("uiPageModify");
+    if (modify) {
+      modify.disabled =
+        cur.pageWorking || cur.replicating || cur.analyzing || cur.designing ||
+        (!String(cur.pageInstruction || "").trim() && !uiPagePastes(cur, pageName).length);
+    }
+  };
+  renderAttachStrip(host, uiPagePastes(cur, pageName), () => {
+    renderUIPasteStrip(cur, cur.pages[cur.activePage] || page);
+    syncModifyBtn();
+  });
+  syncModifyBtn();
 }
 
 function uiComposerHtml(page, img, cur, working, protoSource) {
   if (!page) return "";
   const designPage = !img && page.design;
   const protoPage = !img && !designPage && (page.route || page.target || protoSource);
+  const pastes = uiPagePastes(cur, page.name);
+  const noInstruction = !String(cur.pageInstruction || "").trim() && !pastes.length;
   return `
     <div class="ui-composer">
       <div class="ui-composer-attach" data-page="${esc(page.name)}">
@@ -3364,10 +3474,11 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
         <span class="ui-ca-name">${esc(page.name)}</span>
         ${designPage ? `<span class="ui-ca-hint design">UI 设计稿</span>` : protoPage ? `<span class="ui-ca-hint">原型页</span>` : ""}
       </div>
+      <div class="paste-strip" id="uiPasteStrip" hidden></div>
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
-        placeholder="这一页要怎么改？留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
+        placeholder="这一页要怎么改？可直接粘贴截图；留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
       <div class="ui-composer-actions">
-        <button class="btn-sm" id="uiPageModify" ${!String(cur.pageInstruction || "").trim() || working ? "disabled" : ""}>➤ 修改</button>
+        <button class="btn-sm" id="uiPageModify" ${noInstruction || working ? "disabled" : ""}>➤ 修改</button>
         <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${working ? "disabled" : ""}>⚡ 复刻此页</button>
       </div>
     </div>`;
@@ -3410,6 +3521,143 @@ function injectPrototypeTarget(html, target) {
   const script = `<script>(function(){function go(){try{var el=document.querySelector(${lit});if(el)el.click();}catch(e){}}` +
     `if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",function(){setTimeout(go,80);setTimeout(go,500);});}` +
     `else{setTimeout(go,80);setTimeout(go,500);}})();<\/script>`;
+  return /<\/body\s*>/i.test(html)
+    ? html.replace(/<\/body\s*>/i, () => script + "</body>")
+    : html + script;
+}
+
+/** iframe 内注入两段增强脚本（sandbox 没有 allow-same-origin，父页面拿不到 contentDocument）：
+ *  1) 设计稿放大适配：把 .device 画布按可用区域等比放大（最高 1.35×），固定画布再用 body zoom 放大；
+ *  2) 牵引线：开启后悬停元素，用引线连到 CSS 面板，展示该元素的具体样式。
+ *  开关通过 postMessage({type:"forge-leader", on}) 实时切换。 */
+function injectStageEnhancements(html, opts = {}) {
+  const design = !!opts.design;
+  const leaderOn = !!opts.leaderOn;
+  const script = `<script>(function(){
+var IS_DESIGN = ${design ? "true" : "false"};
+var LEADER_ON = ${leaderOn ? "true" : "false"};
+function fitDesign(){
+  if (!IS_DESIGN) return;
+  var dev = document.querySelector('.device');
+  var wrap = document.querySelector('.device-wrap');
+  if (dev && wrap) {
+    var bw = dev.offsetWidth || 390, bh = dev.offsetHeight || 844;
+    var s = Math.min((window.innerWidth - 24) / bw, (window.innerHeight - 40) / bh, 1.35);
+    if (!(s > 0)) s = 1;
+    dev.style.transformOrigin = 'top left';
+    dev.style.transform = 'scale(' + s + ')';
+    wrap.style.width = (bw * s) + 'px';
+    wrap.style.height = (bh * s) + 'px';
+    return;
+  }
+  var body = document.body;
+  if (!body) return;
+  body.style.zoom = '';
+  var kids = Array.prototype.filter.call(body.children, function(el){
+    if (/^(SCRIPT|STYLE|LINK|META|P|H1|H2)$/i.test(el.tagName)) return false;
+    var r = el.getBoundingClientRect();
+    return r.width >= 240 && r.width <= 760 && r.height >= 300;
+  });
+  kids.sort(function(a, b){ return b.offsetWidth * b.offsetHeight - a.offsetWidth * a.offsetHeight; });
+  var shell = kids[0];
+  if (!shell) return;
+  var bw = shell.offsetWidth, bh = shell.offsetHeight;
+  if (!bw || !bh) return;
+  var z = Math.min((window.innerWidth - 16) / bw, (window.innerHeight - 20) / bh, 1.4);
+  if (z > 1.02) {
+    body.style.zoom = z;
+    body.style.minHeight = '0';
+    body.style.paddingTop = '8px';
+    body.style.paddingBottom = '8px';
+    var note = body.querySelector('.canvas-note');
+    if (note) note.style.display = 'none';
+  }
+}
+window.addEventListener('resize', function(){ setTimeout(fitDesign, 0); });
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fitDesign); else fitDesign();
+(function(){
+  var host, line, dot, box, panel, last = null;
+  var NS = 'http://www.w3.org/2000/svg';
+  function ensure(){
+    if (host) return;
+    host = document.createElement('div');
+    host.setAttribute('data-forge-leader', '1');
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:none;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;';
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
+    svg.style.cssText = 'position:absolute;inset:0;overflow:visible;';
+    line = document.createElementNS(NS, 'line');
+    line.setAttribute('stroke', '#5b8cff'); line.setAttribute('stroke-width', '1.5'); line.setAttribute('stroke-dasharray', '4 3');
+    dot = document.createElementNS(NS, 'circle'); dot.setAttribute('r', '3.5'); dot.setAttribute('fill', '#5b8cff');
+    svg.appendChild(line); svg.appendChild(dot);
+    box = document.createElement('div');
+    box.style.cssText = 'position:absolute;border:1.5px solid #5b8cff;background:rgba(91,140,255,.12);border-radius:2px;box-sizing:border-box;';
+    panel = document.createElement('div');
+    panel.style.cssText = 'position:absolute;max-width:320px;background:#0f172a;color:#e6edf7;border:1px solid #5b8cff;border-radius:8px;padding:8px 10px;font-size:11px;line-height:1.55;box-shadow:0 8px 24px rgba(0,0,0,.35);white-space:pre-wrap;word-break:break-all;';
+    host.appendChild(svg); host.appendChild(box); host.appendChild(panel);
+    document.documentElement.appendChild(host);
+  }
+  function selectorOf(el){
+    var tag = el.tagName.toLowerCase();
+    var cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 3).join('.') : '';
+    return tag + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '');
+  }
+  function cssTextOf(el){
+    var cs = getComputedStyle(el);
+    var r = el.getBoundingClientRect();
+    var out = ['元素: ' + selectorOf(el), '尺寸: ' + Math.round(r.width) + ' × ' + Math.round(r.height)];
+    var keys = ['display','position','width','height','padding','margin','font-family','font-size','font-weight','line-height','letter-spacing','color','background-color','background-image','border','border-radius','box-shadow','opacity','flex-direction','gap','justify-content','align-items','grid-template-columns'];
+    for (var i = 0; i < keys.length; i++) {
+      var v = cs.getPropertyValue(keys[i]);
+      if (v && v !== 'none' && v !== 'normal' && v !== '0px' && v !== 'auto' && v !== 'rgba(0, 0, 0, 0)') {
+        out.push(keys[i] + ': ' + v);
+      }
+    }
+    return out.join('\\n');
+  }
+  function hide(){ if (host) host.style.display = 'none'; }
+  function paint(el){
+    if (!el || el.nodeType !== 1 || el.closest('[data-forge-leader]') || el === document.documentElement || el === document.body) return;
+    var r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    ensure();
+    host.style.display = 'block';
+    box.style.left = r.left + 'px'; box.style.top = r.top + 'px';
+    box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+    panel.textContent = cssTextOf(el);
+    var pw = panel.offsetWidth || 260, ph = panel.offsetHeight || 120;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var px = r.right + 16;
+    if (px + pw > vw - 8) px = r.left - pw - 16;
+    if (px < 8) px = Math.max(8, Math.min(vw - pw - 8, r.right + 16));
+    var py = Math.max(8, Math.min(vh - ph - 8, r.top));
+    panel.style.left = px + 'px'; panel.style.top = py + 'px';
+    var sx = px >= r.right ? r.right : px + pw <= r.left ? r.left : r.left + r.width / 2;
+    var sy = r.top + Math.min(r.height / 2, 18);
+    var ex = px >= r.right ? px : px + pw <= r.left ? px + pw : px + pw / 2;
+    var ey = py + Math.min(ph / 2, 22);
+    line.setAttribute('x1', sx); line.setAttribute('y1', sy);
+    line.setAttribute('x2', ex); line.setAttribute('y2', ey);
+    dot.setAttribute('cx', sx); dot.setAttribute('cy', sy);
+  }
+  document.addEventListener('mouseover', function(e){
+    if (!LEADER_ON) return;
+    last = e.target;
+    paint(last);
+  }, true);
+  document.addEventListener('mousemove', function(e){
+    if (!LEADER_ON) return;
+    if (e.target !== last) { last = e.target; paint(last); }
+  }, true);
+  document.addEventListener('mouseleave', hide);
+  window.addEventListener('message', function(e){
+    if (!e.data || e.data.type !== 'forge-leader') return;
+    LEADER_ON = !!e.data.on;
+    if (!LEADER_ON) hide();
+  });
+  window.addEventListener('blur', hide);
+})();
+})();<\/script>`;
   return /<\/body\s*>/i.test(html)
     ? html.replace(/<\/body\s*>/i, () => script + "</body>")
     : html + script;
@@ -3459,7 +3707,8 @@ function hydratePrototypeFrame(container, path, cur, page, protoSource) {
     if (cur.pages[cur.activePage]?.name !== page.name) return;
     const live = container.querySelector(".ui-stage-frame");
     if (!live) return;
-    const doc = isDesign ? html : (page.target ? injectPrototypeTarget(html, page.target) : html);
+    let doc = isDesign ? html : (page.target ? injectPrototypeTarget(html, page.target) : html);
+    doc = injectStageEnhancements(doc, { design: isDesign, leaderOn: !!cur.leaderLines });
     live.src = "data:text/html;charset=utf-8," + encodeURIComponent(doc) + (isDesign ? "" : protoRouteHash(page.route));
   };
   const load = page.design ? loadDesignHtml(path, cur, page).then((h) => apply(h, true)) : loadProtoHtml(path, cur).then((h) => apply(h, false));
@@ -3586,7 +3835,8 @@ async function openUIReport(path, u) {
     const text = await invoke("ui_read_analysis", { project: path });
     u.analysisText = text;
     const el = document.getElementById("uiReportText");
-    if (el) el.textContent = text || "（暂无分析内容）";
+    // 分析报告是 Markdown：渲染标题 / 列表 / 代码块，并高亮 `==关键结论==`
+    if (el) el.innerHTML = renderClueMarkdown(text || "（暂无分析内容）");
   } catch (e) {
     const el = document.getElementById("uiReportText");
     if (el) el.textContent = `读取分析失败: ${e}`;
@@ -3644,10 +3894,6 @@ async function renderUIWork(container) {
           ${uiGalleryHtml()}
           ${working ? uProgressHtml(progressTitle, cur) : cur.error ? uiErrorHtml(cur.error) : ""}
           ${cur.pageError ? uiErrorHtml(cur.pageError) : ""}
-        </div>
-        <div class="ui-pane ui-right-pane">
-          ${uiPageTabsHtml()}
-          ${uiStageHtml(page, img, st.kind === "prototype")}
           ${uiComposerHtml(page, img, cur, working, st.kind === "prototype")}
           <details class="ui-code-dock" ${working && (cur.writes || []).length ? "open" : ""}>
             <summary>本次改动 <span class="ui-code-count">${(cur.writes || []).length ? `${cur.writes.length} 个文件` : "等待写入"}</span></summary>
@@ -3657,6 +3903,10 @@ async function renderUIWork(container) {
             </div>
             <div class="code-typewriter" id="codeTypewriter"></div>
           </details>
+        </div>
+        <div class="ui-pane ui-right-pane">
+          ${uiPageTabsHtml()}
+          ${uiStageHtml(page, img, st.kind === "prototype")}
         </div>
       </div>
     </div>`;
@@ -3677,6 +3927,7 @@ async function renderUIWork(container) {
     cur.pageImages = {};
     cur.pageDesigns = {};
     cur.pageInstruction = "";
+    cur.pagePastes = {};
     cur.pageError = "";
     resetUIProgress(cur);
     renderUI(container);
@@ -3733,40 +3984,59 @@ function bindUIPageControls(container, path, cur) {
   const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
   document.getElementById("uiUploadImage")?.addEventListener("click", () => pickPageImage(container, path, cur));
   document.getElementById("uiRedesignPage")?.addEventListener("click", () => doUIRedesign(container, cur.activePage));
+  const leaderBtn = document.getElementById("uiLeaderToggle");
+  if (leaderBtn) {
+    leaderBtn.onclick = () => {
+      cur.leaderLines = !cur.leaderLines;
+      leaderBtn.classList.toggle("active", cur.leaderLines);
+      leaderBtn.title = cur.leaderLines
+        ? "牵引线已开启：悬停设计稿元素查看 CSS，再点一次关闭"
+        : "牵引线：悬停设计稿里的元素，查看它的具体 CSS";
+      const frame = container.querySelector(".ui-stage-frame");
+      try {
+        frame?.contentWindow?.postMessage({ type: "forge-leader", on: cur.leaderLines }, "*");
+      } catch (e) {
+        /* iframe 还没加载完时忽略，切页重新加载会带上当前开关状态 */
+      }
+    };
+  }
 
   const pageInput = document.getElementById("uiPageInput");
+  renderUIPasteStrip(cur, cur.pages[cur.activePage]);
   if (pageInput) {
     pageInput.oninput = () => {
       cur.pageInstruction = pageInput.value;
       const modify = document.getElementById("uiPageModify");
-      if (modify) modify.disabled = working || !pageInput.value.trim();
+      if (modify) {
+        modify.disabled =
+          working ||
+          (!pageInput.value.trim() && !uiPagePastes(cur, cur.pages[cur.activePage]?.name || "").length);
+      }
     };
-    // 设计截图也支持直接粘贴到指令框：不打断正在输入的文本
-    pageInput.addEventListener("paste", (e) => {
-      const item = [...(e.clipboardData?.items || [])].find((x) => x.type.startsWith("image/"));
+    // 粘贴截图：和对话 tab / 原型对话框一样，存到 .forge/paste/ 后随指令交给 Claude Read
+    pageInput.addEventListener("paste", async (e) => {
+      const item = [...(e.clipboardData?.items || [])].find(
+        (x) => x.kind === "file" && x.type.startsWith("image/")
+      );
       if (!item) return;
       e.preventDefault();
       const file = item.getAsFile();
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const before = cur.pages[cur.activePage]?.name;
-          const pages = await invoke("ui_save_page_image", {
-            project: path,
-            index: cur.activePage,
-            dataUrl: String(reader.result),
-            sourcePath: null,
-          });
-          cur.pages = pages;
-          if (before) delete cur.pageImages[before];
-          if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
-          toast("已更新这一页的预览图", "success");
-        } catch (err) {
-          toast(String(err), "error");
+      const page = cur.pages[cur.activePage];
+      if (!file || !page) return;
+      const pageName = page.name;
+      try {
+        const saved = await savePastedImageFile(file, path);
+        if (S.active?.path !== path) return;
+        cur.pagePastes = cur.pagePastes || {};
+        const list = (cur.pagePastes[pageName] = cur.pagePastes[pageName] || []);
+        list.push(saved);
+        if (cur.pages[cur.activePage]?.name === pageName && S.active?.path === path && S.tab === "ui") {
+          renderUIPasteStrip(cur, page);
         }
-      };
-      reader.readAsDataURL(file);
+        toast("截图已附加，提交后会交给 Claude 查看", "success");
+      } catch (err) {
+        toast(`截图保存失败: ${err}`, "error");
+      }
     });
   }
   document.getElementById("uiPageReplicate")?.addEventListener("click", () => doUIPageTask(container, "replicate"));
@@ -3834,11 +4104,13 @@ async function doUIPageTask(container, mode) {
     toast("先选一个页面", "error");
     return;
   }
-  const instruction = String(u.pageInstruction || "").trim();
-  if (mode === "modify" && !instruction) {
-    toast("要修改这一页，请先写清楚想改什么", "error");
+  const rawInstruction = String(u.pageInstruction || "").trim();
+  const images = uiPagePastes(u, page.name).slice();
+  if (mode === "modify" && !rawInstruction && !images.length) {
+    toast("要修改这一页，请先写清楚想改什么，或粘贴一张截图", "error");
     return;
   }
+  const instruction = withImageAttachments(rawInstruction, images);
   u.pageWorking = true;
   u.pageMode = mode;
   u.pageError = "";
@@ -3859,6 +4131,7 @@ async function doUIPageTask(container, mode) {
     u.state = state;
     u.pageWorking = false;
     u.pageMode = "";
+    if (u.pagePastes) delete u.pagePastes[page.name];
     u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
     syncTabBusy();
     if (S.active?.path === path && S.tab === "ui") {
@@ -5042,6 +5315,51 @@ function renderPasteStrip() {
       renderPasteStrip();
     };
   });
+}
+
+/** 把剪贴板图片存进项目 `.forge/paste/`，返回 {path,name,dataUrl}（原型 / UI 指令框共用）。 */
+async function savePastedImageFile(file, projectPath) {
+  const b64 = await fileToBase64(file);
+  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+  const saved = await invoke("save_paste_image", { project: projectPath, data: b64, ext });
+  return {
+    path: saved.path,
+    name: saved.name,
+    dataUrl: `data:${file.type || "image/png"};base64,${b64}`,
+  };
+}
+
+/** 通用截图缩略图条：原型 / UI 对话框和对话 tab 一样的可移除 chip。 */
+function renderAttachStrip(host, list, onChange) {
+  if (!host) return;
+  if (!list.length) {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = list
+    .map(
+      (im, i) => `<div class="paste-chip" title="${esc(im.path || im.name)}">
+        <img src="${esc(im.dataUrl || "")}" alt="${esc(im.name || "截图")}" />
+        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">×</button>
+      </div>`
+    )
+    .join("");
+  host.querySelectorAll("[data-paste-remove]").forEach((b) => {
+    b.onclick = () => {
+      list.splice(Number(b.dataset.pasteRemove), 1);
+      onChange?.();
+    };
+  });
+}
+
+/** 文本 + 截图路径：发给 Claude 时附上图片路径，让它先 Read 再看图。 */
+function withImageAttachments(text, images) {
+  if (!images || !images.length) return text;
+  return `${text || "请查看我粘贴的截图。"}\n\n【截图附件】\n${images
+    .map((im, i) => `${i + 1}. ${im.path}`)
+    .join("\n")}\n请先用 Read 工具逐张打开这些图片，看清内容后再执行。`;
 }
 
 function renderChat(container) {

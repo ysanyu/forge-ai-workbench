@@ -530,6 +530,21 @@ pub fn seed_clues_from_plan(
 ///
 /// 约定模型在回复末尾输出一段 `<<<CLUES>>>[...]<<<END>>>`，避免把正文里的
 /// 普通 JSON 当线索。数组元素允许缺字段，逐条兜底。
+/// 修改成功后归档为线索：模型没提炼出新线索时，用用户要求本身兜底一条，
+/// 保证「本次修改」归档后历史里仍能看到改过什么。
+pub fn instruction_clue(instruction: &str) -> Clue {
+    let text = instruction.trim();
+    Clue {
+        id: uuid::Uuid::new_v4().to_string(),
+        created_at: now_label(),
+        source: text.chars().take(120).collect(),
+        text: text.chars().take(80).collect(),
+        page: String::new(),
+        applied: true,
+        status: "done".to_string(),
+    }
+}
+
 pub fn parse_clues(raw: &str) -> Vec<Clue> {
     let Some(start) = raw.find("<<<CLUES>>>") else {
         return Vec::new();
@@ -1642,6 +1657,15 @@ pub fn build_edit_prompt(instruction: &str, clues: &[Clue]) -> String {
 
 【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。
 
+【先分析需求，再拆子任务（硬性要求）】
+- 不要按用户的句子断句拆任务，也不要照抄原话。先理解用户到底要改什么（结合线索与截图），
+  再按「改哪里 + 改成什么」归纳成 1~5 个可核对的子任务。
+- 在回复的**最开头**（动手改代码之前）先输出子任务块：
+<<<TASKS>>>
+["子任务 1","子任务 2"]
+<<<END>>>
+- 子任务块只写要达成的改动点（≤40 字一条），不写读取/编辑文件等操作步骤；只有 1 个改点时也输出 1 条。
+
 【反模板（硬性要求）】
 - 不要套用任何现成 App 模板或通用组件样板；只按用户描述与线索调整现有页面。
 - 禁止新增「首页/分类/消息/我的」四格底栏或任何用户没要求的标配页面/tab。
@@ -1657,8 +1681,9 @@ pub fn build_edit_prompt(instruction: &str, clues: &[Clue]) -> String {
 
 【怎么做】
 1. 先用 Read 打开当前目录的 `index.html`，看清现有结构、配色、组件与交互（已经是一份可运行的高保真原型）。
-2. 按用户下面的修改要求，用 Edit 做**最小范围**的调整——保留现有页面、样式与数据，只改与要求相关的部分，不要整体重写。
-3. 改完再用 Read 自检一遍：`index.html` 仍然单文件自包含、`<style>`/`<script>`/`<body>` 闭合、没有占位符、原有页面都还在且可点。
+2. 先按上面的子任务逐个核对要改的位置；如果用户粘贴了截图，先用 Read 打开截图看清内容再动手。
+3. 用 Edit 做**最小范围**的调整——保留现有页面、样式与数据，只改与要求相关的部分，不要整体重写。
+4. 改完再用 Read 自检一遍：`index.html` 仍然单文件自包含、`<style>`/`<script>`/`<body>` 闭合、没有占位符、原有页面都还在且可点。
 
 【用户的修改要求】
 {}
@@ -2184,6 +2209,16 @@ mod tests {
     }
 
     #[test]
+    fn instruction_clue_falls_back_to_user_text() {
+        let c = instruction_clue("把登录按钮的对勾修一下，只在登录成功后显示，不要溢出按钮");
+        assert_eq!(c.status, "done");
+        assert!(c.applied);
+        assert_eq!(c.page, "");
+        assert!(c.source.contains("对勾"));
+        assert!(c.text.chars().count() <= 80);
+    }
+
+    #[test]
     fn legacy_clue_without_status_reads_as_done() {
         // 老版本 clues.json 没有 status 字段，读出来要当作已完成
         let clue: Clue = serde_json::from_str(
@@ -2205,6 +2240,8 @@ mod tests {
         assert!(prompt.contains("反模板"), "应明确禁止套模板");
         let edit = build_edit_prompt("改成三列", &[]);
         assert!(edit.contains("<<<CLUES>>>"), "修改提示词应要求产出线索");
+        assert!(edit.contains("<<<TASKS>>>"), "修改提示词应先输出需求分析后的子任务");
+        assert!(edit.contains("不要按用户的句子断句拆任务"), "子任务需由模型分析得出");
         assert!(edit.contains("反模板"), "修改提示词也应禁止套模板");
     }
 

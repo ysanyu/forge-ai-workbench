@@ -616,6 +616,8 @@ input, textarea, select { font-family: inherit; }
 .btn-primary { background: var(--accent); color: #fff; }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-primary:disabled { opacity: .4; cursor: not-allowed; }
+/* 小号主按钮保持和 .btn-sm 一样大：原型 / UI 页的按钮尺寸统一 */
+.btn.btn-sm { padding: 6px 12px; border-radius: 7px; font-size: 12px; }
 .btn-ghost { background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
 .btn-ghost:hover { color: var(--text); }
 
@@ -1419,11 +1421,14 @@ input, textarea, select { font-family: inherit; }
 .pc-item {
   position: relative; padding: 7px 9px; margin: 4px 0 0;
   border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border);
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 6px;
 }
+/* 序号 / 对勾 / 转圈和正文左对齐，不再单独占一行 */
 .pc-idx {
-  display: block; margin-bottom: 2px;
+  display: block; margin: 0; padding-top: 1px; text-align: center;
   font-size: 9.5px; color: var(--muted-2); font-family: "SF Mono", Menlo, monospace;
 }
+.pc-idx .spinner { margin: 0 auto; }
 .pc-text { font-size: 12.5px; line-height: 1.6; color: var(--text); word-break: break-word; }
 .pc-text.md p { margin: 0 0 5px; }
 .pc-text.md p:last-child { margin-bottom: 0; }
@@ -1666,6 +1671,36 @@ input, textarea, select { font-family: inherit; }
 }
 .ui-analysis-text::-webkit-scrollbar { width: 8px; }
 .ui-analysis-text::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+/* 分析报告按 Markdown 渲染：标题 / 列表 / 代码 / ==高亮== 都要有样式 */
+#uiReportText { white-space: normal; font-family: inherit; font-size: 13.5px; line-height: 1.75; }
+#uiReportText p { margin: 0 0 9px; }
+#uiReportText ul, #uiReportText ol { margin: 6px 0 10px; padding-left: 20px; }
+#uiReportText li { margin: 3px 0; }
+#uiReportText code {
+  font-family: "SF Mono", Menlo, monospace; font-size: 12px;
+  background: var(--hover); color: var(--accent-text);
+  border-radius: 4px; padding: 1px 5px;
+}
+#uiReportText strong { font-weight: 700; color: var(--text); }
+#uiReportText em { color: var(--muted); }
+#uiReportText mark.md-hl {
+  background: rgba(240, 180, 41, .22); color: var(--yellow);
+  border-radius: 3px; padding: 0 3px;
+}
+#uiReportText .md-h { margin: 16px 0 7px; font-weight: 700; color: var(--text); }
+#uiReportText .md-h:first-child { margin-top: 0; }
+#uiReportText .md-h1 { font-size: 18px; }
+#uiReportText .md-h2 { font-size: 15px; }
+#uiReportText .md-h3 { font-size: 13.5px; }
+#uiReportText blockquote {
+  margin: 6px 0; padding-left: 10px;
+  border-left: 2px solid var(--border); color: var(--muted);
+}
+#uiReportText .md-pre {
+  margin: 8px 0; padding: 10px 12px; overflow-x: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+}
+#uiReportText .md-pre code { background: none; padding: 0; }
 
 /* 设置页凭证列表 */
 .ui-cred-list { display: flex; flex-direction: column; gap: 8px; }
@@ -2052,7 +2087,11 @@ input, textarea, select { font-family: inherit; }
   flex: 1 1 50%; min-width: 0; min-height: 0; display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
 }
-.ui-left-pane { flex: 1 1 42%; }
+/* 左栏固定占三分之一：画廊 + 输入框 + 本次改动都在左边，右边只留大预览 */
+.ui-left-pane { flex: 0 0 33.333%; max-width: 33.333%; }
+.ui-left-pane .ui-gallery { flex: 1 1 auto; min-height: 120px; }
+.ui-left-pane .ui-code-dock { flex-shrink: 0; }
+.ui-right-pane { flex: 1 1 auto; }
 .ui-code-pane { flex: 1 1 58%; background: #0d1117; border-color: #1f2733; }
 .ui-left-pane .ui-analysis-text { flex: 1 1 auto; }
 .ui-left-pane .pi-progress { flex: 0 0 auto; max-height: 46%; overflow-y: auto; margin: 0; border-top: 1px solid var(--border); border-radius: 0; }
@@ -2181,6 +2220,10 @@ input, textarea, select { font-family: inherit; }
 }
 .ui-stage-head b { font-size: 12.5px; color: var(--text); flex-shrink: 0; }
 .ui-stage-head .btn-sm { flex-shrink: 0; }
+.ui-leader-toggle.active {
+  color: var(--accent-text); border-color: var(--accent);
+  background: rgba(91, 140, 255, .14);
+}
 .ui-src-tag {
   flex-shrink: 0; font-size: 9.5px; padding: 1px 6px; border-radius: 8px;
   color: var(--muted-2); background: var(--panel); border: 1px solid var(--border);
@@ -2226,6 +2269,8 @@ input, textarea, select { font-family: inherit; }
   flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;
   padding: 10px 12px; border-top: 1px solid var(--border); background: var(--panel);
 }
+.ui-composer .paste-strip,
+.proto-edit-bar .paste-strip { margin-bottom: 0; }
 .ui-composer-attach { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
 .ui-composer-attach img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
 .ui-ca-ph {

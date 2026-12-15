@@ -2254,9 +2254,13 @@ fn prototype_edit_blocking(
         channel,
     )?;
 
-    // 从本轮回复里提炼线索，追加落盘；没有新线索就保持原样
-    let fresh = crate::prototype::parse_clues(&collected);
-    if !fresh.is_empty() {
+    // 从本轮回复里提炼线索，追加落盘；模型没给线索时用用户要求兜底一条，
+    // 保证成功的修改归档后仍有一条线索可追溯。
+    let mut fresh = crate::prototype::parse_clues(&collected);
+    if fresh.is_empty() {
+        fresh.push(crate::prototype::instruction_clue(trimmed));
+    }
+    {
         let mut all = crate::prototype::read_clues(&dir);
         // 同一条 text 不重复记录
         for c in fresh {
