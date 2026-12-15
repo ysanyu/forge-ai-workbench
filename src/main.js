@@ -851,7 +851,162 @@ function stackLine(p) {
 }
 
 // ---------- 高清录制本项目操作（录到项目 .forge/recordings/，停止后选保存位置） ----------
+const SCREEN_PERMISSION_MARKER = "SCREEN_PERMISSION_REQUIRED:";
 const recordingByPath = new Map();
+let recPermissionGuideOpen = false;
+
+function isScreenPermissionError(e) {
+  const s = String(e || "");
+  return s.includes(SCREEN_PERMISSION_MARKER) || s.includes("屏幕录制权限");
+}
+
+/** 全屏蒙版 3 → 2 → 1 → 开始，倒计时结束才真正开始录制；Esc 可取消。 */
+function runRecordCountdown() {
+  return new Promise((resolve) => {
+    const ov = document.createElement("div");
+    ov.className = "record-countdown-overlay";
+    ov.innerHTML = `<div class="rc-num pop" id="rcNum">3</div><div class="rc-tip">录制即将开始 · 按 Esc 取消</div>`;
+    document.body.appendChild(ov);
+    const num = ov.querySelector("#rcNum");
+    let n = 3;
+    let done = false;
+    let timer = 0;
+    let startTimer = 0;
+    const cleanup = (ok) => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      clearTimeout(startTimer);
+      document.removeEventListener("keydown", onKey, true);
+      ov.remove();
+      resolve(ok);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup(false);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    timer = setInterval(() => {
+      n -= 1;
+      if (n >= 1) {
+        num.textContent = String(n);
+        num.classList.remove("pop");
+        void num.offsetWidth;
+        num.classList.add("pop");
+      } else {
+        clearInterval(timer);
+        num.textContent = "开始";
+        num.classList.add("go");
+        startTimer = setTimeout(() => cleanup(true), 420);
+      }
+    }, 1000);
+  });
+}
+
+function openRecordingPermissionGuide(onGranted) {
+  if (recPermissionGuideOpen) return;
+  recPermissionGuideOpen = true;
+  const ov = document.createElement("div");
+  ov.className = "overlay rec-perm-overlay";
+  ov.innerHTML = `
+    <div class="modal" style="width:500px">
+      <div class="modal-head"><h2>需要屏幕录制权限</h2><button class="icon-btn" id="rpClose">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="rec-perm-lead">Forge 需要系统的「屏幕录制」权限才能高清录制项目操作。</div>
+        <ol class="rec-perm-steps">
+          <li>点击下方「打开系统设置」</li>
+          <li>在「隐私与安全性 → 屏幕录制」里勾选 <b>Forge</b></li>
+          <li>回到这里点击「我已授权，重试」</li>
+        </ol>
+        <div class="rec-perm-note">如果系统里已经勾选 Forge 但仍提示未授权，请完全退出并重新打开 Forge 后再试。</div>
+        <div class="rec-perm-status" id="rpStatus" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="rpCancel">取消</button>
+        <button class="btn btn-ghost" id="rpOpen">打开系统设置</button>
+        <button class="btn btn-primary" id="rpRetry">我已授权，重试</button>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  const close = () => {
+    recPermissionGuideOpen = false;
+    ov.remove();
+  };
+  ov.querySelector("#rpClose").onclick = close;
+  ov.querySelector("#rpCancel").onclick = close;
+  ov.addEventListener("click", (e) => {
+    if (e.target === ov) close();
+  });
+  ov.querySelector("#rpOpen").onclick = async () => {
+    try {
+      await invoke("open_screen_recording_settings");
+    } catch (e) {
+      toast(`打开系统设置失败: ${e}`, "error");
+    }
+  };
+  const retry = ov.querySelector("#rpRetry");
+  retry.onclick = async () => {
+    const status = ov.querySelector("#rpStatus");
+    retry.disabled = true;
+    try {
+      const perm = await invoke("recording_permission", { request: false });
+      if (perm?.granted) {
+        close();
+        await onGranted?.();
+        return;
+      }
+      status.hidden = false;
+      status.textContent = "仍未获得屏幕录制权限：请确认已在系统设置中勾选 Forge；勾选后可能需重启应用。";
+    } catch (e) {
+      status.hidden = false;
+      status.textContent = `检查权限失败: ${e}`;
+    } finally {
+      retry.disabled = false;
+    }
+  };
+}
+
+async function beginRecordingStart(path, st) {
+  if (st.busy) return;
+  st.busy = true;
+  syncRecordBtn();
+  try {
+    const perm = await invoke("recording_permission", { request: true });
+    if (!perm?.granted) {
+      st.busy = false;
+      syncRecordBtn();
+      openRecordingPermissionGuide(() => beginRecordingStart(path, st));
+      return;
+    }
+    const go = await runRecordCountdown();
+    if (!go) {
+      st.busy = false;
+      syncRecordBtn();
+      toast("已取消录制", "info");
+      return;
+    }
+    const tempPath = await invoke("recording_start", { project: path });
+    st.active = true;
+    st.busy = false;
+    st.startedAt = Date.now();
+    st.tempPath = tempPath || "";
+    if (st.timer) clearInterval(st.timer);
+    st.timer = setInterval(() => syncRecordBtn(), 1000);
+    syncRecordBtn();
+    toast("开始高清录制本项目操作，再点一次录制图标停止", "success");
+  } catch (e) {
+    st.busy = false;
+    syncRecordBtn();
+    if (isScreenPermissionError(e)) {
+      openRecordingPermissionGuide(() => beginRecordingStart(path, st));
+      return;
+    }
+    toast(`开始录制失败: ${e}`, "error");
+  }
+}
 function recState(path) {
   if (!recordingByPath.has(path)) {
     recordingByPath.set(path, { active: false, busy: false, startedAt: 0, timer: null, tempPath: "" });
@@ -897,23 +1052,7 @@ async function toggleProjectRecording() {
   if (st.busy) return;
 
   if (!st.active) {
-    st.busy = true;
-    syncRecordBtn();
-    try {
-      const tempPath = await invoke("recording_start", { project: path });
-      st.active = true;
-      st.busy = false;
-      st.startedAt = Date.now();
-      st.tempPath = tempPath || "";
-      if (st.timer) clearInterval(st.timer);
-      st.timer = setInterval(() => syncRecordBtn(), 1000);
-      syncRecordBtn();
-      toast("开始高清录制本项目操作，再点一次录制图标停止", "success");
-    } catch (e) {
-      st.busy = false;
-      syncRecordBtn();
-      toast(`开始录制失败: ${e}`, "error");
-    }
+    await beginRecordingStart(path, st);
     return;
   }
 
@@ -7618,7 +7757,80 @@ async function sendCodeTerminalLine(path, st, line, { echo = true } = {}) {
   }
 }
 
+const UNIAPP_PLATFORMS = [
+  { v: "mp-weixin", label: "微信小程序", hint: "在 HBuilderX 中运行到微信开发者工具", icon: "message-square" },
+  { v: "h5", label: "H5 浏览器", hint: "在浏览器中运行 H5 页面", icon: "globe" },
+  { v: "app-android", label: "Android", hint: "运行到 Android 真机 / 模拟器", icon: "monitor" },
+  { v: "app-ios", label: "iOS", hint: "运行到 iOS 真机 / 模拟器", icon: "monitor" },
+  { v: "mp-alipay", label: "支付宝小程序", hint: "编译到支付宝小程序开发者工具", icon: "message-square" },
+  { v: "mp-toutiao", label: "抖音小程序", hint: "编译到抖音小程序开发者工具", icon: "message-square" },
+];
+
+function pickUniappPlatform() {
+  return new Promise((resolve) => {
+    const ov = document.createElement("div");
+    ov.className = "overlay uniapp-platform-overlay";
+    ov.innerHTML = `
+      <div class="modal" style="width:500px">
+        <div class="modal-head"><h2>选择 uni-app 运行平台</h2><button class="icon-btn" id="upClose">${icon("x", 16)}</button></div>
+        <div class="modal-body">
+          <div class="field-hint" style="margin-bottom:12px">选择后会在 HBuilderX 中打开 uniapp/ 项目，并按对应平台给出运行入口。</div>
+          <div class="platform-pick">
+            ${UNIAPP_PLATFORMS.map(
+              (p) => `<button class="platform-item" data-platform="${p.v}" type="button">
+                <span class="platform-ico">${icon(p.icon, 18)}</span>
+                <span class="platform-info"><b>${esc(p.label)}</b><span>${esc(p.hint)}</span></span>
+              </button>`
+            ).join("")}
+          </div>
+        </div>
+        <div class="modal-foot"><button class="btn btn-ghost" id="upCancel">取消</button></div>
+      </div>`;
+    document.body.appendChild(ov);
+    const close = (val) => {
+      ov.remove();
+      resolve(val);
+    };
+    ov.querySelector("#upClose").onclick = () => close(null);
+    ov.querySelector("#upCancel").onclick = () => close(null);
+    ov.addEventListener("click", (e) => {
+      if (e.target === ov) close(null);
+    });
+    ov.querySelectorAll("[data-platform]").forEach((b) => {
+      b.onclick = () => close(b.dataset.platform);
+    });
+  });
+}
+
+async function launchDevtoolsFromCode(path, kind) {
+  const st = codeState(path);
+  if (st.terminalStarting) return;
+  st.terminalStarting = true;
+  syncCodeTerminalDom(path, st, true);
+  try {
+    let platform = null;
+    if (kind === "uniapp") {
+      platform = await pickUniappPlatform();
+      if (!platform) return;
+    }
+    const result = await invoke("launch_developer_tools", { project: path, platform });
+    const msg = result?.note || "已打开开发者工具";
+    toast(msg, "success");
+    if (st.terminalOpen) appendCodeTerminal(path, st, `[开发者工具] ${msg}\n`, true);
+  } catch (e) {
+    toast(`${kind === "uniapp" ? "打开 HBuilderX 失败" : "打开微信开发者工具失败"}: ${e}`, "error");
+  } finally {
+    st.terminalStarting = false;
+    syncCodeTerminalDom(path, st, true);
+  }
+}
+
 async function startProjectFromCode(container, path) {
+  const active = S.active?.path === path ? S.active : S.projects.find((p) => p.path === path);
+  const kind = active?.kind || "";
+  if (kind === "miniprogram" || kind === "uniapp") {
+    return launchDevtoolsFromCode(path, kind);
+  }
   const st = codeState(path);
   if (st.terminalStarting) return;
   st.terminalStarting = true;
@@ -7881,7 +8093,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
-        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
+        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -9284,6 +9496,41 @@ async function pickTapdInModal(onPick) {
   });
 }
 
+async function saveDevtoolsPathInGenerator(kind, value) {
+  const trimmed = String(value || "").trim();
+  try {
+    if (kind === "miniprogram") {
+      S.boot = { ...S.boot, wechatDevtoolsPath: trimmed };
+      await invoke("update_settings", { wechatDevtoolsPath: trimmed });
+    } else if (kind === "uniapp") {
+      S.boot = { ...S.boot, hbuilderxPath: trimmed };
+      await invoke("update_settings", { hbuilderxPath: trimmed });
+    }
+  } catch (e) {
+    console.warn("保存开发者工具路径失败", e);
+  }
+}
+
+function devtoolsFieldFor(kind) {
+  if (kind === "miniprogram") {
+    return {
+      key: "wechatDevtoolsPath",
+      label: "微信开发者工具路径",
+      placeholder: "微信开发者工具 .app / cli 路径（留空自动检测）",
+      tip: "代码页「一键启动」会唤醒微信开发者工具打开 miniprogram/；路径只保存在本机配置",
+    };
+  }
+  if (kind === "uniapp") {
+    return {
+      key: "hbuilderxPath",
+      label: "HBuilderX 路径",
+      placeholder: "HBuilderX .app / 可执行文件路径（留空自动检测）",
+      tip: "代码页「一键启动」会唤醒 HBuilderX 打开 uniapp/，并让你选择运行平台；路径只保存在本机配置",
+    };
+  }
+  return null;
+}
+
 function openGenerator() {
   const state = {
     kind: "pc",
@@ -9291,6 +9538,8 @@ function openGenerator() {
     ui: "tailwind",
     backend: "node-express",
     dir: S.boot?.lastProjectDir || S.boot?.defaultProjectDir || "",
+    wechatDevtoolsPath: S.boot?.wechatDevtoolsPath || "",
+    hbuilderxPath: S.boot?.hbuilderxPath || "",
     tapd: null, // 选填：{ id, name }
   };
   const overlay = document.createElement("div");
@@ -9323,6 +9572,7 @@ function openGenerator() {
           </div>
           <div class="field-hint" id="kindHint">${esc(KIND_HINT[state.kind])}</div>
         </div>
+        <div id="dynDevtools"></div>
         <div id="dynFrontend"></div>
         <div id="dynUi"></div>
         <div class="field">
@@ -9392,6 +9642,53 @@ function openGenerator() {
     if (!fes.includes(state.frontend)) state.frontend = fes[0];
   };
 
+  const renderDevtoolsField = () => {
+    const host = $("dynDevtools");
+    const dt = devtoolsFieldFor(state.kind);
+    if (!dt) {
+      host.innerHTML = "";
+      return;
+    }
+    const val = state[dt.key] || "";
+    host.innerHTML = `
+      <div class="field" id="devtoolsField">
+        <label>${esc(dt.label)}</label>
+        <div class="dir-row">
+          <input type="text" id="gDevtoolsPath" placeholder="${esc(dt.placeholder)}" value="${esc(val)}" />
+          <button class="btn-sm" id="detectDevtoolsPath" type="button">自动检测</button>
+        </div>
+        <div class="field-hint">${esc(dt.tip)}</div>
+      </div>`;
+    const input = overlay.querySelector("#gDevtoolsPath");
+    input.addEventListener("input", () => {
+      state[dt.key] = input.value;
+    });
+    input.addEventListener("blur", () => {
+      void saveDevtoolsPathInGenerator(state.kind, input.value);
+    });
+    overlay.querySelector("#detectDevtoolsPath").onclick = async () => {
+      const btn = overlay.querySelector("#detectDevtoolsPath");
+      btn.disabled = true;
+      try {
+        const d = await invoke("detect_developer_tools");
+        const found = state.kind === "miniprogram" ? d?.wechatDevtoolsPath : d?.hbuilderxPath;
+        const toolName = state.kind === "miniprogram" ? "微信开发者工具" : "HBuilderX";
+        if (found) {
+          input.value = found;
+          state[dt.key] = found;
+          await saveDevtoolsPathInGenerator(state.kind, found);
+          toast(`已检测到${toolName}`, "success");
+        } else {
+          toast(`没有在常见位置找到${toolName}，请手动填写路径`, "info");
+        }
+      } catch (e) {
+        toast(`检测失败: ${e}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  };
+
   const renderDynamic = () => {
     syncChoices();
     const fes = frontendOptionsFor(state.kind);
@@ -9438,6 +9735,7 @@ function openGenerator() {
     }
 
     $("kindHint").textContent = KIND_HINT[state.kind];
+    renderDevtoolsField();
     renderDb();
   };
 
@@ -9517,6 +9815,11 @@ function openGenerator() {
     S.generating = true;
     syncTabBusy();
     try {
+      if (state.kind === "miniprogram") {
+        await saveDevtoolsPathInGenerator("miniprogram", state.wechatDevtoolsPath);
+      } else if (state.kind === "uniapp") {
+        await saveDevtoolsPathInGenerator("uniapp", state.hbuilderxPath);
+      }
       // 1) 填了原型骨架才让 Claude 把这句话拆成「页面 + 每页区块」。留空直接生成无原型项目。
       let plan = null;
       if (brief) {

@@ -7,6 +7,7 @@ mod chat_history;
 mod claude_runner;
 mod commands;
 mod config;
+mod devtools;
 mod doctor;
 mod generator;
 mod import;
@@ -130,6 +131,9 @@ pub fn run() {
             commands::terminal_exec,
             commands::terminal_stop,
             commands::terminal_run_plan,
+            commands::launch_developer_tools,
+            commands::recording_permission,
+            commands::open_screen_recording_settings,
             commands::recording_start,
             commands::recording_stop,
             commands::recording_save,

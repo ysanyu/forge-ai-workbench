@@ -15,6 +15,76 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// 前端据此识别「需要先授权屏幕录制」，弹出授权引导而不是普通报错。
+pub const SCREEN_PERMISSION_MARKER: &str = "SCREEN_PERMISSION_REQUIRED:";
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// 当前是否已获得屏幕录制权限（非 macOS 不需要系统授权，恒为 true）。
+pub fn screen_permission_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// 请求屏幕录制权限：已授权直接 true；未授权时触发一次系统授权提示并返回 false。
+pub fn request_screen_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if unsafe { CGPreflightScreenCaptureAccess() } {
+            return true;
+        }
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionState {
+    pub granted: bool,
+    pub platform: String,
+}
+
+pub fn permission_state(request: bool) -> PermissionState {
+    let granted = if request {
+        request_screen_permission()
+    } else {
+        screen_permission_granted()
+    };
+    PermissionState {
+        granted,
+        platform: if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(windows) {
+            "windows"
+        } else {
+            "other"
+        }
+        .to_string(),
+    }
+}
+
+fn permission_error_message() -> String {
+    format!(
+        "{}需要系统屏幕录制权限：请点击「打开系统设置」，在「隐私与安全性 → 屏幕录制」中允许 Forge 后重试",
+        SCREEN_PERMISSION_MARKER
+    )
+}
+
 struct Active {
     child: Child,
     path: PathBuf,
@@ -76,6 +146,9 @@ pub fn start(dir: &Path) -> Result<String, String> {
     {
         return Err("这个项目正在录制中，再点一次录制图标即可停止".to_string());
     }
+    if !screen_permission_granted() {
+        return Err(permission_error_message());
+    }
 
     let out_dir = recordings_dir(dir);
     fs::create_dir_all(&out_dir).map_err(|e| format!("创建录制目录失败: {}", e))?;
@@ -136,6 +209,9 @@ pub fn start(dir: &Path) -> Result<String, String> {
     std::thread::sleep(Duration::from_millis(250));
     if let Ok(Some(status)) = child.try_wait() {
         let _ = fs::remove_file(&file);
+        if !screen_permission_granted() {
+            return Err(permission_error_message());
+        }
         return Err(format!(
             "录制未能启动（进程提前退出 {}）；请确认系统已授予屏幕录制权限后重试",
             status
@@ -303,5 +379,15 @@ mod tests {
         let err = stop(&dir).unwrap_err();
         assert!(err.contains("没有正在进行的录制"), "{}", err);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn permission_marker_and_state_are_well_formed() {
+        assert!(SCREEN_PERMISSION_MARKER.ends_with(':'));
+        let msg = permission_error_message();
+        assert!(msg.starts_with(SCREEN_PERMISSION_MARKER), "{}", msg);
+        assert!(msg.contains("屏幕录制"), "{}", msg);
+        let st = permission_state(false);
+        assert!(!st.platform.is_empty());
     }
 }

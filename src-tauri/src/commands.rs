@@ -2954,6 +2954,43 @@ pub fn detect_developer_tools() -> serde_json::Value {
     })
 }
 
+/// 代码页一键启动 / 运行时唤醒开发者工具：
+/// 小程序打开微信开发者工具，uni-app 打开 HBuilderX（`platform` 为 uni-app 目标平台）。
+#[tauri::command]
+pub async fn launch_developer_tools(
+    app: tauri::AppHandle,
+    project: String,
+    platform: Option<String>,
+) -> Result<crate::devtools::LaunchResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let meta = crate::generator::read_meta(&dir)
+            .ok_or_else(|| "项目缺少 .forge/project.json，无法识别项目类型".to_string())?;
+        let kind = crate::generator::normalize_kind(&meta.kind);
+        let c = cfg(&app2);
+        let configured = match kind {
+            "miniprogram" => c.wechat_devtools_path.as_deref(),
+            "uniapp" => c.hbuilderx_path.as_deref(),
+            _ => None,
+        };
+        let result = crate::devtools::launch(&dir, kind, platform.as_deref(), configured)?;
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(
+            &dir,
+            "INFO",
+            "devtools",
+            &format!(
+                "打开开发者工具 {}（{}）→ {}",
+                result.tool, result.target, result.path
+            ),
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("打开开发者工具异常: {}", e))?
+}
+
 /// 更新设置（模型、claude 路径、开发者工具路径）
 #[tauri::command]
 pub fn update_settings(
@@ -3591,7 +3628,41 @@ pub async fn terminal_run_plan(
     .map_err(|e| format!("生成启动计划异常: {}", e))?
 }
 
-/// 读取项目 Git 状态（是否仓库 / origin 地址 / 当前分支 / 改动数量与文件）。
+/// 检查 / 请求系统屏幕录制权限（macOS 首次点击录制时触发系统授权提示）
+#[tauri::command]
+pub fn recording_permission(request: Option<bool>) -> crate::recording::PermissionState {
+    crate::recording::permission_state(request.unwrap_or(false))
+}
+
+/// 打开系统设置里的屏幕录制授权页
+#[tauri::command]
+pub fn open_screen_recording_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {}", e))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:privacy"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开系统设置失败: {}", e))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("当前平台请在系统隐私设置中授权屏幕录制".to_string())
+    }
+}
+
 /// 开始高清录制本项目操作（录到项目 `.forge/recordings/`，停止后再选保存位置）
 #[tauri::command]
 pub async fn recording_start(
@@ -3653,6 +3724,7 @@ pub async fn recording_save(
     .map_err(|e| format!("保存录制异常: {}", e))?
 }
 
+/// 读取项目 Git 状态（是否仓库 / origin 地址 / 当前分支 / 改动数量与文件）。
 #[tauri::command]
 pub async fn code_git_info(app: tauri::AppHandle, project: String) -> Result<crate::code::GitInfo, String> {
     let app2 = app.clone();

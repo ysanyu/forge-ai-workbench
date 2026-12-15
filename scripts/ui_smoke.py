@@ -98,8 +98,11 @@ export default function StatusBar() {
     '</svg>'
   );
 
+  const PROJECT_KIND = (() => {
+    try { return localStorage.getItem("__mockProjectKind") || "pc"; } catch (_) { return "pc"; }
+  })();
   const PROJECT = {
-    name: "示例商城", kind: "pc", frontend: "react", ui: "antd",
+    name: "示例商城", kind: PROJECT_KIND, frontend: "react", ui: "antd",
     backend: "node", database: "mysql",
     description: "桩数据：验证主界面渲染", session_id: "", created_at: "2026-12-01T10:00:00Z",
     path: "/Users/demo/Projects/shop", tapd_workspace_id: "", tapd_workspace_name: "",
@@ -119,9 +122,40 @@ export default function StatusBar() {
           hbuilderxPath: "/Applications/HBuilderX.app/Contents/MacOS/cli",
         };
       case "detect_developer_tools":
+        window.__detectCalls = (window.__detectCalls || 0) + 1;
         return {
           wechatDevtoolsPath: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
           hbuilderxPath: "/Applications/HBuilderX.app/Contents/MacOS/cli",
+        };
+      case "update_settings":
+        window.__updateSettingsCalls = window.__updateSettingsCalls || [];
+        window.__updateSettingsCalls.push(args);
+        return { model: null, claudeBin: null, theme: "light" };
+      case "recording_permission":
+        window.__recordingPermissionCalls = (window.__recordingPermissionCalls || 0) + 1;
+        return { granted: window.__recordingPermissionGranted !== false, platform: "macos" };
+      case "open_screen_recording_settings":
+        window.__screenSettingsOpened = (window.__screenSettingsOpened || 0) + 1;
+        return null;
+      case "launch_developer_tools":
+        window.__devtoolsLaunches = window.__devtoolsLaunches || [];
+        window.__devtoolsLaunches.push({ project: args.project, platform: args.platform ?? null });
+        if (PROJECT.kind === "uniapp") {
+          const labels = {
+            "mp-weixin": "微信小程序", h5: "H5 浏览器", "app-android": "Android 真机 / 模拟器",
+            "app-ios": "iOS 真机 / 模拟器", "mp-alipay": "支付宝小程序", "mp-toutiao": "抖音小程序",
+          };
+          const label = labels[args.platform] || "H5 浏览器";
+          return {
+            tool: "hbuilderx", target: "uniapp", platform: args.platform || "h5", platformLabel: label,
+            path: "/Applications/HBuilderX.app/Contents/MacOS/cli",
+            note: `已打开 HBuilderX（项目：uniapp/，目标平台：${label}）。请在 HBuilderX 中运行`,
+          };
+        }
+        return {
+          tool: "wechat-devtools", target: "miniprogram", platform: "", platformLabel: "微信开发者工具",
+          path: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
+          note: "已打开微信开发者工具（项目：miniprogram/）",
         };
       case "list_projects": return [PROJECT];
       // 首屏的「先装 Claude CLI」引导条依赖这条，返回 null 会直接抛错
@@ -1906,8 +1940,30 @@ def main():
         assert rec_pos["ids"] == ["recordBtn", "themeBtn", "settingsBtn"], f"录制图标应在主题/设置左侧: {rec_pos['ids']}"
         idle_html = rec_pos["html"]
         assert page.eval_on_selector("#recordBtn", "el => el.dataset.state") == "off", "默认应为空闲状态图标"
+        # 授权时先全屏 3 → 2 → 1 倒计时，倒计时结束前不能开始录制；Esc 可取消
         page.click("#recordBtn")
-        page.wait_for_function("window.__recordingActive === true", timeout=5000)
+        page.wait_for_selector(".record-countdown-overlay", timeout=3000)
+        assert page.eval_on_selector("#rcNum", "el => el.textContent.trim()") == "3", "倒计时应从 3 开始"
+        page.wait_for_function("() => document.getElementById('rcNum')?.textContent.trim() === '2'", timeout=2500)
+        assert page.evaluate("window.__recordingActive === true") is False, "倒计时期间不应提前开始录制"
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.querySelector('.record-countdown-overlay')", timeout=2000)
+        page.wait_for_timeout(120)
+        assert page.evaluate("window.__recordingActive === true") is False, "Esc 取消后不应开始录制"
+        # 第一次未授权：弹出授权引导，可打开系统设置 / 重启重试
+        page.evaluate("window.__recordingPermissionGranted = false")
+        page.click("#recordBtn")
+        page.wait_for_selector(".rec-perm-overlay", timeout=3000)
+        perm_text = page.eval_on_selector(".rec-perm-overlay", "el => el.textContent")
+        assert "屏幕录制" in perm_text and "打开系统设置" in perm_text and "我已授权" in perm_text, perm_text
+        page.click("#rpOpen")
+        page.wait_for_function("window.__screenSettingsOpened === 1", timeout=2000)
+        page.click("#rpRetry")
+        page.wait_for_function("() => !document.getElementById('rpStatus')?.hidden", timeout=2000)
+        page.evaluate("window.__recordingPermissionGranted = true")
+        page.click("#rpRetry")
+        page.wait_for_selector(".record-countdown-overlay", timeout=3000)
+        page.wait_for_function("window.__recordingActive === true", timeout=8000)
         page.wait_for_timeout(150)
         rec_on = page.evaluate("""() => ({
           state: document.getElementById('recordBtn').dataset.state,
@@ -1935,7 +1991,7 @@ def main():
         })""")
         assert rec_off["state"] == "off" and not rec_off["active"], "停止后应回到空闲状态"
         assert rec_off["html"] == idle_html, "停止后应恢复空闲图标"
-        print("  · 侧栏录制: 两种状态图标、开始/停止、保存位置弹窗正常")
+        print("  · 侧栏录制: 3-2-1 倒计时/取消、授权引导、开始/停止、保存位置弹窗正常")
 
         # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽
         page.click('.tab[data-tab="logs"]')
@@ -1969,6 +2025,77 @@ def main():
         assert log_style["msgTruncated"], f"超长日志正文应单行省略而不是换行: {log_style}"
         assert log_style["maxHeight"] <= 40, f"日志应保持单行，不应换行撑高: {log_style}"
         shot(page, "17-日志-按项目倒序")
+
+        def extra_page(kind=None):
+            pg = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            if kind:
+                pg.add_init_script(
+                    "try { localStorage.setItem('__mockProjectKind', %s); } catch (e) {}" % json.dumps(kind)
+                )
+            pg.add_init_script(STUB)
+            pg.goto(url)
+            pg.wait_for_timeout(700)
+            return pg
+
+        # 新建项目弹窗：选择小程序 / uni-app 时显示开发者工具路径，可自动检测并保存
+        page2 = extra_page()
+        page2.click("#newProjectBtn")
+        page2.wait_for_selector("#segKind", timeout=3000)
+        assert page2.evaluate("document.getElementById('dynDevtools')?.children.length") == 0, "PC 类型不应显示开发者工具输入"
+        page2.click('#segKind button[data-v="miniprogram"]')
+        page2.wait_for_selector("#gDevtoolsPath", timeout=2000)
+        assert "微信开发者工具" in page2.eval_on_selector("#devtoolsField label", "el => el.textContent")
+        assert page2.eval_on_selector("#gDevtoolsPath", "el => el.value").endswith("wechatwebdevtools.app/Contents/MacOS/cli")
+        page2.fill("#gDevtoolsPath", "")
+        page2.click("#detectDevtoolsPath")
+        page2.wait_for_function("() => document.getElementById('gDevtoolsPath').value.endsWith('/cli')", timeout=2000)
+        assert page2.evaluate("window.__detectCalls") == 1
+        page2.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => 'wechatDevtoolsPath' in c)", timeout=2000)
+        page2.click('#segKind button[data-v="uniapp"]')
+        page2.wait_for_function("() => (document.querySelector('#devtoolsField label')?.textContent || '').includes('HBuilderX')", timeout=2000)
+        assert page2.eval_on_selector("#gDevtoolsPath", "el => el.value").endswith("HBuilderX.app/Contents/MacOS/cli")
+        page2.fill("#gDevtoolsPath", "/custom/HBuilderX.app")
+        page2.eval_on_selector("#gDevtoolsPath", "el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.blur(); }")
+        page2.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => c.hbuilderxPath === '/custom/HBuilderX.app')", timeout=2000)
+        page2.click("#cancelGen")
+        page2.close()
+        print("  · 新建项目: 小程序 / uni-app 开发者工具路径可录入、自动检测并持久保存")
+
+        # 小程序代码页一键启动：唤醒微信开发者工具，而不是跑终端启动命令
+        mini_page = extra_page("miniprogram")
+        mini_page.click(".project-item")
+        mini_page.wait_for_timeout(300)
+        mini_page.click('.tab[data-tab="code"]')
+        mini_page.wait_for_timeout(500)
+        mini_page.click("#codeRunBtn")
+        mini_page.wait_for_function("() => (window.__devtoolsLaunches || []).length === 1", timeout=3000)
+        mini_launch = mini_page.evaluate("window.__devtoolsLaunches[0]")
+        assert mini_launch["project"] == "/Users/demo/Projects/shop" and mini_launch["platform"] is None, mini_launch
+        assert mini_page.evaluate("(window.__terminalExecs || []).length") == 0, "小程序启动应唤醒开发者工具而不是跑终端命令"
+        mini_page.close()
+
+        # uni-app 代码页一键启动：先选运行平台，再唤醒 HBuilderX
+        uni_page = extra_page("uniapp")
+        uni_page.click(".project-item")
+        uni_page.wait_for_timeout(300)
+        uni_page.click('.tab[data-tab="code"]')
+        uni_page.wait_for_timeout(500)
+        uni_page.click("#codeRunBtn")
+        uni_page.wait_for_selector(".uniapp-platform-overlay .platform-item", timeout=3000)
+        assert uni_page.eval_on_selector_all(".platform-item", "els => els.length") >= 4
+        uni_page.click("#upCancel")
+        uni_page.wait_for_function("() => !document.querySelector('.uniapp-platform-overlay')", timeout=2000)
+        assert uni_page.evaluate("(window.__devtoolsLaunches || []).length") == 0, "取消平台选择后不应打开 HBuilderX"
+        uni_page.click("#codeRunBtn")
+        uni_page.wait_for_selector(".platform-item[data-platform='mp-weixin']", timeout=3000)
+        uni_page.click(".platform-item[data-platform='mp-weixin']")
+        uni_page.wait_for_function("() => (window.__devtoolsLaunches || []).length === 1", timeout=3000)
+        uni_launch = uni_page.evaluate("window.__devtoolsLaunches[0]")
+        assert uni_launch["platform"] == "mp-weixin", uni_launch
+        uni_page.wait_for_function("() => document.body.textContent.includes('目标平台：微信小程序')", timeout=2000)
+        uni_page.close()
+        print("  · 代码页: 小程序唤醒微信开发者工具、uni-app 选平台后唤醒 HBuilderX 正常")
 
         browser.close()
 
