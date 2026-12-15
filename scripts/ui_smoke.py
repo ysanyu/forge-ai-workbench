@@ -856,11 +856,26 @@ def main():
         page.wait_for_selector(".ui-gcard", timeout=5000)
         assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 4, "应画出 4 张页面卡片"
         page.wait_for_selector('.ui-gcard[data-index="0"] .ui-gthumb img', timeout=5000)
+        page.evaluate("document.querySelector('.ui-gallery').dataset.pageSwitchMark = 'keep'")
         page.click('.ui-gcard[data-index="1"]')
         page.wait_for_timeout(200)
         assert page.eval_on_selector(".ui-stage-img .ui-stage-ph", "el => !!el"), "无图页面应显示上传兜底"
         attach = page.eval_on_selector(".ui-composer-attach", "el => el.textContent")
         assert "分类" in attach, attach
+
+        # 右侧页面 tab：和原型预览一样点页名就地切换，不重建左侧画廊 / 整个 UI 页
+        tabs = page.eval_on_selector_all(".ui-page-tab", "els => els.map((e) => e.textContent.trim())")
+        assert tabs == ["首页", "分类", "详情页", "我的"], tabs
+        assert page.eval_on_selector(".ui-page-tab.active", "el => el.textContent.trim()") == "分类"
+        assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "分类"
+        page.click('[data-page-tab="0"]')
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector(".ui-gallery", "el => el.dataset.pageSwitchMark") == "keep", "切页不应重建整个 UI 页"
+        assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "首页"
+        assert page.eval_on_selector('.ui-gcard[data-index="0"]', "el => el.classList.contains('active')")
+        page.click('[data-page-tab="1"]')
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "分类"
         page.fill("#uiPageInput", "把分类页改成两列")
         page.wait_for_timeout(120)
         assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"

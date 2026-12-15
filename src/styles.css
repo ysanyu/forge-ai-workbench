@@ -2106,6 +2106,23 @@ input, textarea, select { font-family: inherit; }
 
 /* ============ v1.1.6：UI 设计稿页面画廊 + 单页复刻/修改 ============ */
 .ui-right-pane { flex: 1 1 62%; min-width: 0; }
+/* 右侧页面 tab：和原型预览一样点页名就地切换，不重绘整页 */
+.ui-page-tabs {
+  flex-shrink: 0; display: flex; align-items: center; gap: 4px;
+  padding: 7px 10px; overflow-x: auto;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.ui-page-tabs::-webkit-scrollbar { height: 6px; }
+.ui-page-tab {
+  flex-shrink: 0; padding: 4px 10px; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--muted); font-size: 11.5px; font-family: inherit;
+  white-space: nowrap; cursor: pointer;
+}
+.ui-page-tab:hover { background: var(--hover); color: var(--text); }
+.ui-page-tab.active {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
 .ui-gallery {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   padding: 10px 12px 12px; border-bottom: 1px solid var(--border);

@@ -3305,6 +3305,21 @@ function uiGalleryHtml() {
     </div>`;
 }
 
+/** 右侧页面 tab：和原型预览一样，点页名就地切换，不用回左侧画廊、也不重绘整个 UI 页。 */
+function uiPageTabsHtml() {
+  const pages = U.pages || [];
+  if (pages.length < 2) return "";
+  return `<div class="ui-page-tabs" role="tablist">
+    ${pages
+      .map(
+        (p, i) => `<button class="ui-page-tab ${i === U.activePage ? "active" : ""}" type="button"
+          role="tab" aria-selected="${i === U.activePage}" data-page-tab="${i}"
+          title="${esc(p.note || p.name)}">${esc(p.name)}</button>`
+      )
+      .join("")}
+  </div>`;
+}
+
 function uiStageHtml(page, img, protoSource) {
   if (!page) {
     return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>◫</span><p>分析完成后，这里按页展示设计图</p></div></div>`;
@@ -3631,6 +3646,7 @@ async function renderUIWork(container) {
           ${cur.pageError ? uiErrorHtml(cur.pageError) : ""}
         </div>
         <div class="ui-pane ui-right-pane">
+          ${uiPageTabsHtml()}
           ${uiStageHtml(page, img, st.kind === "prototype")}
           ${uiComposerHtml(page, img, cur, working, st.kind === "prototype")}
           <details class="ui-code-dock" ${working && (cur.writes || []).length ? "open" : ""}>
@@ -3671,15 +3687,50 @@ async function renderUIWork(container) {
   document.getElementById("uiPreview")?.addEventListener("click", openUIPreview);
   document.getElementById("uiOpenReport")?.addEventListener("click", () => openUIReport(path, cur));
 
-  // 页面画廊：点一页就在右侧大图 + 底部指令条里操作
+  // 页面画廊 / 右侧页面 tab：点一页只在原地切换右侧舞台 + 指令条，不重绘整个 UI 页
   container.querySelectorAll(".ui-gcard").forEach((b) => {
     b.onclick = () => {
       const i = Number(b.dataset.index);
-      if (!Number.isFinite(i)) return;
-      cur.activePage = i;
-      renderUIWork(container);
+      if (Number.isFinite(i)) switchUIPage(container, path, cur, i);
     };
   });
+  container.querySelectorAll("[data-page-tab]").forEach((b) => {
+    b.onclick = () => switchUIPage(container, path, cur, Number(b.dataset.pageTab));
+  });
+  bindUIPageControls(container, path, cur);
+
+  hydratePageImages(container, path, cur);
+  hydratePrototypeThumbs(container, path, cur);
+  hydratePrototypeFrame(container, path, cur, page, st.kind === "prototype");
+}
+
+/** 切换当前页：只替换右侧舞台和底部指令条，左侧画廊缩略图与本次改动面板保持不动。 */
+function switchUIPage(container, path, cur, index) {
+  const pages = cur.pages || [];
+  if (!pages.length || index < 0 || index >= pages.length) return;
+  cur.activePage = index;
+  const page = pages[index];
+  const img = cur.pageImages[page.name] || "";
+  const protoSource = cur.state?.kind === "prototype";
+  const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
+  container.querySelectorAll(".ui-gcard").forEach((b, i) => {
+    b.classList.toggle("active", i === index);
+  });
+  container.querySelectorAll("[data-page-tab]").forEach((b, i) => {
+    b.classList.toggle("active", i === index);
+    b.setAttribute("aria-selected", i === index ? "true" : "false");
+  });
+  const stage = container.querySelector(".ui-stage");
+  const composer = container.querySelector(".ui-composer");
+  if (stage) stage.outerHTML = uiStageHtml(page, img, protoSource);
+  if (composer) composer.outerHTML = uiComposerHtml(page, img, cur, working, protoSource);
+  bindUIPageControls(container, path, cur);
+  hydratePrototypeFrame(container, path, cur, page, protoSource);
+}
+
+/** 绑定当前页专属的按钮与指令框（切换页面后重新绑定一次）。 */
+function bindUIPageControls(container, path, cur) {
+  const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
   document.getElementById("uiUploadImage")?.addEventListener("click", () => pickPageImage(container, path, cur));
   document.getElementById("uiRedesignPage")?.addEventListener("click", () => doUIRedesign(container, cur.activePage));
 
@@ -3720,10 +3771,6 @@ async function renderUIWork(container) {
   }
   document.getElementById("uiPageReplicate")?.addEventListener("click", () => doUIPageTask(container, "replicate"));
   document.getElementById("uiPageModify")?.addEventListener("click", () => doUIPageTask(container, "modify"));
-
-  hydratePageImages(container, path, cur);
-  hydratePrototypeThumbs(container, path, cur);
-  hydratePrototypeFrame(container, path, cur, page, st.kind === "prototype");
 }
 
 /** 生成 / 重绘 UI 设计稿：`index` 为空 = 全部页面。 */
