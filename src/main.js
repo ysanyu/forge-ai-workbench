@@ -2951,6 +2951,7 @@ function newUIState() {
     protoHtml: "", // 原型 HTML 缓存：还没生成 UI 设计稿时的兜底预览
     pageDesigns: {}, // 页面名 → { rel, html }：按 UI 规范重绘的设计稿缓存
     designing: false, // 是否正在生成 UI 设计稿
+    designDirty: false, // 生成过程中设计稿文件被重写，需清缓存重读
     leaderLines: false, // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS）
   };
 }
@@ -2992,6 +2993,12 @@ function uProgressChannel(u, path) {
         const existing = u.writes.findIndex((x) => x.path === w.path && x.path);
         if (existing >= 0) u.writes[existing] = w;
         else u.writes.push(w);
+        // 设计稿 / 页面清单一落盘就立刻刷新右侧预览，不等整个任务结束
+        const wp = String(w.path || "").replace(/\\/g, "/");
+        if (/(?:^|\/)\.forge\/ui\/designs\/[^/]+\.html$/i.test(wp)) u.designDirty = true;
+        if (/(?:^|\/)\.forge\/ui\/(?:pages\.json|designs\/|pages\/)/i.test(wp)) {
+          if (typeof u._artifactTick === "function") u._artifactTick();
+        }
       }
     } else if (e.type === "notice") {
       u.notices.push(String(e.message || ""));
@@ -3004,6 +3011,69 @@ function uProgressChannel(u, path) {
     updateCodeTypewriter(u);
   };
   return channel;
+}
+
+/** 分析 / 生成设计稿期间实时盯产物：`pages.json` 或 `designs/*.html` 一出现，
+ *  就把页面清单和设计稿刷进左侧画廊与右侧预览（不用等任务结束，也不用切 tab）。 */
+function startUIArtifactWatch(u, path, container) {
+  let stopped = false;
+  let busy = false;
+  let pending = false;
+  let lastSig = "";
+  const tick = async () => {
+    if (stopped || busy) {
+      if (busy) pending = true;
+      return;
+    }
+    if (!u.analyzing && !u.designing && !u.pageWorking) return;
+    busy = true;
+    try {
+      const list = await invoke("ui_pages", { project: path });
+      if (stopped || !Array.isArray(list) || !list.length) return;
+      const sig = list.map((p) => `${p.name}|${p.design}|${p.image}|${p.status}`).join("\n");
+      const dirty = !!u.designDirty;
+      if (sig === lastSig && !dirty) return;
+      lastSig = sig;
+      u.pages = list;
+      if (u.selected === null) u.selected = list.map((p) => p.name);
+      u.activePage = Math.min(Math.max(0, u.activePage || 0), list.length - 1);
+      if (dirty) {
+        u.designDirty = false;
+        u.pageDesigns = {};
+      }
+      if (u === U && S.active?.path === path && S.tab === "ui") {
+        renderUIWork(container || document.getElementById("viewContainer"));
+      }
+    } catch {
+      /* 文件可能正写到一半 / 还没落盘，下一次轮询或写入事件再试 */
+    } finally {
+      busy = false;
+      if (pending) {
+        pending = false;
+        void tick();
+      }
+    }
+  };
+  u._artifactTick = () => {
+    const dirtyNow = !!u.designDirty;
+    void tick();
+    // tool 事件往往在文件真正落盘前就到：稍后再清一次缓存重读，拿到写完的内容
+    if (dirtyNow) {
+      setTimeout(() => {
+        if (stopped) return;
+        u.designDirty = true;
+        void tick();
+      }, 800);
+    }
+  };
+  const timer = setInterval(tick, 700);
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      if (u._artifactTick) u._artifactTick = null;
+    },
+  };
 }
 
 /** 复刻失败时留在左栏的提示：比一闪而过的 toast 更容易看清原因。 */
@@ -3223,12 +3293,25 @@ async function doUIAnalyze(container) {
   if (!u.kind) { toast("请先选择设计平台", "error"); return; }
   if (!link) { toast("请填写设计稿地址", "error"); return; }
   u.analyzing = true;
+  // 点下分析就进入分析页：上半部分显示 Claude 分析，产物一出来右侧立刻可见
+  u.view = "work";
+  u.pages = [];
+  u.selected = null;
+  u.activePage = 0;
+  u.pageImages = {};
+  u.pageDesigns = {};
+  u.protoHtml = "";
+  u.pageInstruction = "";
+  u.pageError = "";
+  u.error = "";
+  u.designDirty = false;
   resetUIProgress(u);
-  if (u === U) renderUIPicker(container);
+  const watch = startUIArtifactWatch(u, path, container);
+  if (u === U) renderUI(container);
   syncTabBusy();
 
-  const channel = uProgressChannel(u, path);
   try {
+    const channel = uProgressChannel(u, path);
     const state = await invoke("ui_analyze", {
       project: path,
       kind: u.kind,
@@ -3260,9 +3343,21 @@ async function doUIAnalyze(container) {
     notifyDone("设计稿分析完成", `${projectLabel}${took ? ` · 用时 ${took}` : ""}，可以一键复刻了`);
   } catch (e) {
     u.analyzing = false;
-    updateUIProgress(u, path);
+    const msg = String(e);
+    if (msg.includes("已停止当前任务")) {
+      u.notices.push("已停止当前任务");
+      toast(`${projectLabel}：已停止分析`, "info");
+    } else {
+      u.error = msg;
+      toast(`${projectLabel} 分析失败: ${msg}`, "error");
+    }
+    // 失败时回读可能已恢复的旧页面清单，避免界面残留空列表
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages || []);
+    if (S.active?.path === path && S.tab === "ui") renderUI(container);
+    else updateUIProgress(u, path);
     syncTabBusy();
-    toast(`${projectLabel} 分析失败: ${e}`, "error");
+  } finally {
+    watch.stop();
   }
 }
 
@@ -3277,16 +3372,28 @@ async function doPrototypeToUI(container) {
     return;
   }
   u.analyzing = true;
+  // 点下生成就进入分析页：立即切到工作区，上半部分显示 Claude 分析，
+  // 右侧在产物（pages.json / 设计稿）一落盘就实时渲染出来
+  u.view = "work";
   u.error = "";
   u.pageError = "";
   u.pageInstruction = "";
+  u.pagePastes = {};
+  u.pages = [];
+  u.selected = null;
+  u.activePage = 0;
+  u.pageImages = {};
+  u.pageDesigns = {};
+  u.protoHtml = "";
+  u.designDirty = false;
   resetUIProgress(u);
   const view = container || document.getElementById("viewContainer");
+  const watch = startUIArtifactWatch(u, path, view);
   if (u === U && S.tab === "ui") renderUI(view);
   syncTabBusy();
 
-  const channel = uProgressChannel(u, path);
   try {
+    const channel = uProgressChannel(u, path);
     const state = await invoke("prototype_to_ui", { project: path, channel });
     u.state = state;
     u.analyzing = false;
@@ -3327,9 +3434,15 @@ async function doPrototypeToUI(container) {
       u.error = msg;
       toast(`${projectLabel} 原型转 UI 失败: ${msg}`, "error");
     }
-    updateUIProgress(u, path);
-    syncTabBusy();
+    // 失败时后端已恢复旧产物：回读页面清单，别让分析页只剩空列表
+    u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages || []);
+    u.selected = null;
+    u.activePage = 0;
     if (u === U && S.active?.path === path && S.tab === "ui") renderUI(view);
+    else updateUIProgress(u, path);
+    syncTabBusy();
+  } finally {
+    watch.stop();
   }
 }
 
@@ -3349,9 +3462,7 @@ function uiGalleryHtml() {
       : "还没有生成 UI 设计稿，点右上角「✨ 生成 UI 设计稿」按项目规范重绘页面。")
     : designed < U.pages.length
       ? `还有 ${U.pages.length - designed} 页没生成 UI 设计稿，点「✨ 生成 UI 设计稿」补齐；缩略图带「UI」的才是按规范重绘的版本。`
-      : done === 0
-        ? "UI 设计稿已生成，点右上角「⚡ 一键复刻」把设计写进项目源码；也可以先点某一页单独复刻。"
-        : "";
+      : "";
   return `
     <div class="ui-gallery">
       <div class="ui-gallery-head">
@@ -3405,7 +3516,10 @@ function uiPageTabsHtml() {
 
 function uiStageHtml(page, img, protoSource) {
   if (!page) {
-    return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>◫</span><p>分析完成后，这里按页展示设计图</p></div></div>`;
+    const busy = U.analyzing || U.designing;
+    return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>◫</span><p>${
+      busy ? "Claude 正在分析，产物生成后会立即显示在这里" : "分析完成后，这里按页展示设计图"
+    }</p></div></div>`;
   }
   const canFrame = !img && (page.design || page.route || page.target || protoSource);
   const frameTip = page.design
@@ -3870,7 +3984,11 @@ async function renderUIWork(container) {
     <div class="ui-work">
       <div class="ui-bar">
         <div class="pb-info">
-          <span class="pb-badge ${st.hasReplica ? "done" : ""}">${st.hasReplica ? "已复刻" : "已分析"}</span>
+          <span class="pb-badge ${working ? "" : st.hasReplica ? "done" : ""}">${
+            working
+              ? (cur.analyzing || cur.designing ? '<span class="spinner"></span> 分析中' : "处理中")
+              : st.hasReplica ? "已复刻" : "已分析"
+          }</span>
           <span class="ui-kind-tag ${kindMeta.cls}">${esc(st.kindLabel || kindMeta.name)}</span>
           <span class="pb-src" title="${esc(st.link || "")}">${esc(st.link || "设计稿")}</span>
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
@@ -3891,8 +4009,9 @@ async function renderUIWork(container) {
       </div>
       <div class="ui-work-body">
         <div class="ui-pane ui-left-pane">
-          ${uiGalleryHtml()}
-          ${working ? uProgressHtml(progressTitle, cur) : cur.error ? uiErrorHtml(cur.error) : ""}
+          ${working
+            ? `<div class="ui-analyze-top">${uProgressHtml(progressTitle, cur)}</div>`
+            : `${uiGalleryHtml()}${cur.error ? uiErrorHtml(cur.error) : ""}`}
           ${cur.pageError ? uiErrorHtml(cur.pageError) : ""}
           ${uiComposerHtml(page, img, cur, working, st.kind === "prototype")}
           <details class="ui-code-dock" ${working && (cur.writes || []).length ? "open" : ""}>
@@ -4057,12 +4176,14 @@ async function doUIRedesign(container, index = null) {
   u.designing = true;
   u.error = "";
   u.pageError = "";
+  u.designDirty = false;
   resetUIProgress(u);
+  const watch = startUIArtifactWatch(u, path, container);
   if (u === U && S.tab === "ui") renderUIWork(container);
   syncTabBusy();
 
-  const channel = uProgressChannel(u, path);
   try {
+    const channel = uProgressChannel(u, path);
     const state = await invoke("ui_redesign", { project: path, index, channel });
     u.state = state;
     u.designing = false;
@@ -4091,6 +4212,8 @@ async function doUIRedesign(container, index = null) {
     updateUIProgress(u, path);
     syncTabBusy();
     if (u === U && S.active?.path === path && S.tab === "ui") renderUIWork(container);
+  } finally {
+    watch.stop();
   }
 }
 
@@ -4115,7 +4238,9 @@ async function doUIPageTask(container, mode) {
   u.pageMode = mode;
   u.pageError = "";
   u.error = "";
+  u.designDirty = false;
   resetUIProgress(u);
+  const watch = startUIArtifactWatch(u, path, container);
   if (u === U) renderUIWork(container);
   syncTabBusy();
   const channel = uProgressChannel(u, path);
@@ -4133,6 +4258,7 @@ async function doUIPageTask(container, mode) {
     u.pageMode = "";
     if (u.pagePastes) delete u.pagePastes[page.name];
     u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
+    if (mode === "modify") u.pageDesigns = {};
     syncTabBusy();
     if (S.active?.path === path && S.tab === "ui") {
       renderUIWork(container);
@@ -4155,6 +4281,8 @@ async function doUIPageTask(container, mode) {
     updateUIProgress(u, path);
     syncTabBusy();
     if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
+  } finally {
+    watch.stop();
   }
 }
 

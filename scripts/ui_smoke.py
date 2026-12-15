@@ -251,10 +251,7 @@ STUB = r"""
           link: "prototype/index.html", updatedAt: "12/11 15:00",
           analysisPath: "", replicaPath: "", durationMs: 18000,
         };
-        uiPages = [
-          { name: "首页", id: "home", route: "#/home", design: "designs/首页.html", note: "375x812，原型首页", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
-          { name: "分类", id: "category", route: "", target: '.bar [data-p="1"]', note: "375x812，分类列表", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
-        ];
+        uiPages = [];
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
@@ -262,8 +259,22 @@ STUB = r"""
         const cb = callbacks.get(chId);
         const send = (i, message) => cb && cb({ index: i, message });
         setTimeout(() => send(0, { type: "thinking", text: "识别原型的 hash 路由与页面结构。" }), 60);
-        setTimeout(() => send(1, { type: "text", text: "已整理出首页与分类页。" }), 140);
-        return new Promise((resolve) => setTimeout(() => resolve(uiStateStub), 260));
+        // 模拟产物边生成边落盘：先出 pages.json，再出第一页设计稿
+        setTimeout(() => {
+          uiPages = [
+            { name: "首页", id: "home", route: "#/home", design: "", note: "375x812，原型首页", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+            { name: "分类", id: "category", route: "", target: '.bar [data-p="1"]', note: "375x812，分类列表", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+          ];
+          send(1, { type: "tool", name: "Write", input: JSON.stringify({ file_path: ".forge/ui/pages.json", content: "[]" }) });
+        }, 220);
+        setTimeout(() => send(2, { type: "text", text: "已整理出首页与分类页。" }), 320);
+        setTimeout(() => {
+          if (uiPages[0]) uiPages[0].design = "designs/首页.html";
+          send(3, { type: "tool", name: "Write", input: JSON.stringify({ file_path: ".forge/ui/designs/首页.html", content: "<html></html>" }) });
+        }, 560);
+        setTimeout(() => send(4, { type: "text", text: "已生成首页 UI 设计稿。" }), 660);
+        const delay = Number(window.__protoToUiDelay) || 1200;
+        return new Promise((resolve) => setTimeout(() => resolve(uiStateStub), delay));
       }
       case "ui_preview_start":
         // 相对路径：冒烟服务器会返回一个静态页面，验证 VSCode 风格预览窗口
@@ -993,6 +1004,9 @@ def main():
         page.wait_for_timeout(120)
         assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"
         page.click("#uiPageModify")
+        # 单页修改进行中：左栏上半部分显示 Claude 进度，画廊先隐藏
+        assert page.eval_on_selector_all(".ui-gallery", "els => els.length") == 0, "修改进行中应隐藏画廊"
+        assert "正在修改" in page.eval_on_selector(".ui-analyze-top .pip-head", "el => el.textContent"), "左栏应显示当前修改进度"
         page.wait_for_function("() => window.__lastUiPageTask && window.__lastUiPageTask.mode === 'modify'", timeout=5000)
         task = page.evaluate("window.__lastUiPageTask")
         assert task["index"] == 1, task
@@ -1038,10 +1052,29 @@ def main():
         page.click("#pvClose")
         page.wait_for_timeout(200)
 
-        # 原型转 UI：从 UI 页直接生成，画廊显示原型页，右侧用原型 iframe 预览
+        # 原型转 UI：点下就进入分析页，上半部分显示 Claude 分析、画廊隐藏；
+        # 产物落盘后右侧实时渲染，全程不需要切 tab
+        page.evaluate("window.__protoToUiDelay = 3000")
         page.click("#uiFromPrototype")
-        page.wait_for_timeout(700)
-        assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 2, "原型转 UI 后应画出 2 个页面"
+        page.wait_for_selector(".ui-analyze-top .pi-progress", timeout=2000)
+        assert page.eval_on_selector_all(".ui-gallery", "els => els.length") == 0, "分析中应隐藏页面画廊"
+        assert "分析" in page.eval_on_selector(".ui-analyze-top .pip-head", "el => el.textContent"), "左栏上半部分应显示 Claude 分析"
+        assert page.eval_on_selector(".pb-badge", "el => el.textContent").strip().endswith("分析中"), "顶部状态应显示分析中"
+        # 设计稿一落盘，右侧预览立刻换成设计稿（任务还在跑、不需要切 tab）
+        page.wait_for_function(
+            """() => {
+              const f = document.querySelector('.ui-stage-frame');
+              const src = f ? (f.getAttribute('src') || '') : '';
+              return src.startsWith('data:text/html') && decodeURIComponent(src).includes('租赁首页');
+            }""",
+            timeout=2500,
+        )
+        assert page.eval_on_selector_all(".ui-analyze-top .pi-progress", "els => els.length") == 1, "设计稿应在任务结束前实时渲染"
+        assert page.eval_on_selector_all(".ui-gallery", "els => els.length") == 0, "生成中画廊应保持隐藏，等全部完成再展示"
+        shot(page, "20a-UI页-分析中实时产物")
+        page.wait_for_selector(".ui-gallery", timeout=6000)
+        assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 2, "原型转 UI 完成后应画出 2 个页面"
+        assert "UI 设计稿已生成，点右上角" not in page.evaluate("() => document.body.innerText"), "旧的复刻提示文案应移除"
         assert page.eval_on_selector(".ui-kind-tag", "el => el.textContent").strip() == "原型"
         page.wait_for_selector(".ui-stage-frame", timeout=5000)
         frame_src = page.eval_on_selector(".ui-stage-frame", "el => el.src")
