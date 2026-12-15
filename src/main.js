@@ -268,6 +268,8 @@ function bindNativeMenu() {
   listen("forge://menu", (e) => handleMenuAction(e.payload)).catch(() => {});
   // 后端拦截了关闭动作（还有任务在跑）→ 弹中文确认框
   listen("forge://quit-request", (e) => showQuitConfirm(e.payload)).catch(() => {});
+  // 代码页内置终端输出 / 退出事件
+  listen("forge://terminal", (e) => handleTerminalEvent(e.payload)).catch(() => {});
 }
 
 // ---------- 页签忙碌指示 ----------
@@ -1402,6 +1404,8 @@ function newProtoState() {
     viewVersion: "", // 非空 = 正在预览某个历史版本
     clues: [], // 每次修改原型后由 Claude 提炼的线索
     cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
+    tags: [], // 用户标注的功能标签（等同项目需求，落盘 .forge/prototype/tags.json，清空/重导入不丢）
+    tagsLoadError: "", // 标签文件读取失败时置位：防止前端拿内存数据覆盖原文件
     overlayCollapsed: false, // 预览区左侧「思考过程」浮窗是否往左收成窄条
     // 修改队列：{id,text,status:"running"|"queued",createdAt,steps:[string]}
     // steps 是从这句话里拆出的需求点，左侧按「1 父线索 + n 子线索」展示
@@ -1463,6 +1467,14 @@ async function renderProto(container) {
     P.clues = (await invoke("prototype_clues", { project: path }))?.clues || [];
   } catch (e) {
     P.clues = [];
+  }
+  try {
+    P.tags = (await invoke("prototype_tags", { project: path })) || [];
+    P.tagsLoadError = "";
+  } catch (e) {
+    // 读取失败保留内存里的旧值，但置错误位：保存会被拦下，避免误覆盖原文件
+    if (!P.tagsLoadError) toast(`读取功能标签失败: ${e}`, "error");
+    P.tagsLoadError = String(e);
   }
   // 重新打开项目 / 重启应用后，优先读落盘的骨架进度（含每页 done/failed/paused）；
   // 老项目没有进度文件时由后端从项目日志还原，仍读不到才退回「已归档」的历史线索
@@ -2352,7 +2364,7 @@ async function refreshProtoFrame(path) {
     const html = await invoke("read_prototype_html", { project: path });
     if (S.active?.path !== path || S.tab !== "proto") return;
     const frame = document.getElementById("protoFrame");
-    if (frame) setProtoFrameHtml(frame, html);
+    if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
     const time = document.querySelector(".pb-time");
     const st = protoState(path).state;
     if (time) time.textContent = st?.updatedAt || "";
@@ -2479,6 +2491,7 @@ function renderProtoPreview(container) {
           ${protoTaskActive(P) ? `<span class="pb-badge running" title="Claude 正在按页面逐项生成首版骨架，完成一项会立即刷新预览"><span class="spinner pc-spin"></span>首版骨架生成中</span>` : ""}
           <span class="pb-src" title="${esc(st.sourceLabel || "")}">${esc(st.sourceLabel || "原型预览")}</span>
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
+          <button class="btn-sm proto-add-tag" id="protoAddTag" title="在预览区标注功能描述；标签等同项目需求，会交给后续修改 / 生成代码理解">${icon("tag", 13)} 添加标签</button>
           ${done ? `<span class="pb-badge done" title="${esc(st.replicaAt)}">已按 UI 规范生成代码</span>` : ""}
         </div>
         <div class="pb-actions">
@@ -2509,6 +2522,7 @@ function renderProtoPreview(container) {
         <div class="proto-canvas">
           <iframe id="protoFrame" class="proto-frame" title="原型预览"
             sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
+          <div class="proto-tags-layer" id="protoTagsLayer"></div>
           ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : protoTaskActive(P) ? protoOverlayProgressHtml("Claude 正在生成首版骨架…") : ""}
         </div>
       </div>
@@ -2621,6 +2635,7 @@ function renderProtoPreview(container) {
     versionSel.onchange = async () => {
       const id = versionSel.value;
       P.viewVersion = id;
+      renderProtoTags(P);
       const restoreBtn = document.getElementById("protoRestore");
       if (restoreBtn) restoreBtn.hidden = !id;
       try {
@@ -2629,7 +2644,7 @@ function renderProtoPreview(container) {
           : await invoke("read_prototype_html", { project: path });
         if (S.active?.path !== path || S.tab !== "proto") return;
         const frame = document.getElementById("protoFrame");
-        if (frame) setProtoFrameHtml(frame, html);
+        if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
         if (id) toast("正在预览历史版本；确认后可点「恢复此版本」", "success");
       } catch (e) {
         toast(`切换版本失败: ${e}`, "error");
@@ -2662,9 +2677,279 @@ function renderProtoPreview(container) {
     .then((html) => {
       if (S.active?.path !== path || S.tab !== "proto") return;
       const frame = document.getElementById("protoFrame");
-      if (frame) setProtoFrameHtml(frame, html);
+      if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
     })
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
+
+  // 功能标签：加载由 renderProto 完成，这里只负责画出来 + 接交互
+  renderProtoTags(P);
+  bindProtoTagsLayer(path, P);
+  bindProtoTagActions(container, path);
+  ensureProtoTagContextListener();
+}
+
+// ---------- 原型功能标签（等同项目需求，落盘 .forge/prototype/tags.json） ----------
+
+/** 保存标签：先本地回滚快照，后端失败时还原内存态，绝不静默丢失。 */
+async function saveProtoTags(path, p, next) {
+  if (p.tagsLoadError) {
+    toast(`标签文件读取失败，为防覆盖暂不能保存：${p.tagsLoadError}`, "error");
+    return false;
+  }
+  const prev = (p.tags || []).slice();
+  try {
+    const saved = await invoke("prototype_tags_save", { project: path, tags: next });
+    p.tags = saved || [];
+    p.tagsLoadError = "";
+    if (p === P && S.tab === "proto") renderProtoTags(p);
+    return true;
+  } catch (e) {
+    p.tags = prev;
+    if (p === P && S.tab === "proto") renderProtoTags(p);
+    toast(`标签保存失败（已还原，内容未丢）: ${e}`, "error");
+    return false;
+  }
+}
+
+/** 无坐标（点按钮）时的默认落点：按已有数量往下错开，避免叠在一起。 */
+function defaultTagPos(p) {
+  const n = (p.tags || []).length;
+  return { x: 0.5, y: 0.3 + (n % 6) * 0.07 };
+}
+
+function protoTagsVisible(p) {
+  return !p.viewVersion && (p.tags || []).length > 0;
+}
+
+function renderProtoTags(p = P) {
+  const layer = document.getElementById("protoTagsLayer");
+  if (!layer) return;
+  if (!protoTagsVisible(p)) {
+    layer.innerHTML = "";
+    layer.hidden = true;
+    return;
+  }
+  layer.hidden = false;
+  layer.innerHTML = (p.tags || [])
+    .map(
+      (t, i) => `<div class="proto-pin" data-id="${esc(t.id)}" style="left:${(Number(t.x) * 100).toFixed(2)}%;top:${(Number(t.y) * 100).toFixed(2)}%" title="标签 ${i + 1}（点击查看 / 编辑，拖动可移动）">
+        <span class="proto-pin-dot">${i + 1}</span>
+        <span class="proto-pin-tip">${esc(t.text)}</span>
+      </div>`
+    )
+    .join("");
+}
+
+/** 标签钉的拖动 + 点击：拖过算移动（落盘新坐标），没拖算点开编辑。 */
+function bindProtoTagsLayer(path, p) {
+  const layer = document.getElementById("protoTagsLayer");
+  if (!layer || layer.__tagBound) return;
+  layer.__tagBound = true;
+  let drag = null;
+  layer.addEventListener("pointerdown", (ev) => {
+    const pin = ev.target.closest(".proto-pin");
+    if (!pin || ev.button !== 0) return;
+    const tag = (p.tags || []).find((t) => t.id === pin.dataset.id);
+    if (!tag) return;
+    const frame = document.getElementById("protoFrame");
+    const rect = (frame || layer).getBoundingClientRect();
+    drag = { pin, tag, rect, moved: false, startX: ev.clientX, startY: ev.clientY };
+    try { pin.setPointerCapture(ev.pointerId); } catch (e) { /* 老内核没有就靠 move 目标兜底 */ }
+    ev.preventDefault();
+  });
+  layer.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < 4) return;
+    drag.moved = true;
+    drag.pin.classList.add("dragging");
+    const x = Math.min(1, Math.max(0, (ev.clientX - drag.rect.left) / drag.rect.width));
+    const y = Math.min(1, Math.max(0, (ev.clientY - drag.rect.top) / drag.rect.height));
+    drag.tag.x = x;
+    drag.tag.y = y;
+    drag.pin.style.left = (x * 100).toFixed(2) + "%";
+    drag.pin.style.top = (y * 100).toFixed(2) + "%";
+  });
+  const finish = () => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    d.pin.classList.remove("dragging");
+    if (d.moved) {
+      saveProtoTags(path, p, (p.tags || []).slice()).then((ok) => {
+        if (ok) toast("标签位置已保存", "success");
+      });
+    } else {
+      openProtoTagDialog(path, p, d.tag);
+    }
+  };
+  layer.addEventListener("pointerup", finish);
+  layer.addEventListener("pointercancel", () => {
+    if (drag) {
+      drag.pin.classList.remove("dragging");
+      drag = null;
+    }
+  });
+}
+
+/** 预览区标题右侧「添加标签」按钮 + 画布右键（iframe 外区域）：压掉默认菜单再开新增框。 */
+function bindProtoTagActions(container, path) {
+  const addBtn = document.getElementById("protoAddTag");
+  if (addBtn && !addBtn.__tagBound) {
+    addBtn.__tagBound = true;
+    addBtn.addEventListener("click", () => {
+      const p = protoState(path);
+      if (p.viewVersion) {
+        toast("正在看历史版本；切回当前版本再添加标签", "info");
+        return;
+      }
+      openProtoTagDialog(path, p, null);
+    });
+  }
+  const canvas = container.querySelector(".proto-canvas");
+  if (canvas && !canvas.__tagBound) {
+    canvas.__tagBound = true;
+    canvas.addEventListener("contextmenu", (ev) => {
+      // 展示区内一律不要浏览器默认右键菜单
+      ev.preventDefault();
+      ev.stopPropagation();
+      const p = protoState(path);
+      const pin = ev.target.closest?.(".proto-pin");
+      if (pin) {
+        const tag = (p.tags || []).find((t) => t.id === pin.dataset.id);
+        if (tag) openProtoTagDialog(path, p, tag);
+        return;
+      }
+      if (p.viewVersion) {
+        toast("正在看历史版本；切回当前版本再添加标签", "info");
+        return;
+      }
+      const frame = document.getElementById("protoFrame");
+      const rect = (frame || canvas).getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
+      openProtoTagDialog(path, p, null, { x, y });
+    });
+  }
+}
+
+/** iframe 是跨源沙箱，内部右键靠注入脚本 postMessage 上来。全局只绑一次。 */
+let protoTagContextBound = false;
+function ensureProtoTagContextListener() {
+  if (protoTagContextBound) return;
+  protoTagContextBound = true;
+  window.addEventListener("message", (ev) => {
+    if (!ev.data || ev.data.type !== "forge-proto-context") return;
+    if (S.tab !== "proto" || !S.active) return;
+    const frame = document.getElementById("protoFrame");
+    if (!frame || !ev.source || ev.source !== frame.contentWindow) return;
+    const path = S.active.path;
+    const p = protoState(path);
+    const x = Number(ev.data.x);
+    const y = Number(ev.data.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (p.viewVersion) {
+      toast("正在看历史版本；切回当前版本再添加标签", "info");
+      return;
+    }
+    openProtoTagDialog(path, p, null, { x, y });
+  });
+}
+
+/** 新增 / 编辑功能标签弹窗；editing 传已有标签，defaults 传右键落点。 */
+function openProtoTagDialog(path, p, tag = null, defaults = null) {
+  const editing = !!tag;
+  const pos = editing ? { x: Number(tag.x) || 0.5, y: Number(tag.y) || 0.5 } : defaults || defaultTagPos(p);
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal" style="max-width:520px">
+      <div class="modal-head"><h2>${editing ? "编辑功能标签" : "添加功能标签"}</h2><button class="icon-btn" id="protoTagClose">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="field">
+          <label>功能描述</label>
+          <textarea id="protoTagText" rows="4" placeholder="例如：点击提交后校验手机号，成功后跳转到订单详情页；列表支持下拉刷新…">${editing ? esc(tag.text) : ""}</textarea>
+          <div class="field-hint">标签内容<b>等同项目需求</b>：落盘到项目 <code>.forge/prototype/tags.json</code>，清空 / 重新导入原型都不会丢；之后修改原型、按 UI 规范生成代码时都会带上这条描述，便于后端理解功能（生成 UI 设计稿不使用标签）。</div>
+        </div>
+        <div class="field-hint" style="margin-top:10px">标注位置：横向 ${(pos.x * 100).toFixed(0)}% · 纵向 ${(pos.y * 100).toFixed(0)}%；保存后可在预览区直接拖动调整。</div>
+      </div>
+      <div class="modal-foot">
+        ${editing ? `<button class="btn btn-danger btn-ghost" id="protoTagDelete">${icon("trash-2", 14)} 删除标签</button>` : ""}
+        <button class="btn btn-ghost" id="protoTagCancel">取消</button>
+        <button class="btn btn-primary" id="protoTagOk">${editing ? "保存" : "添加标签"}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const $ = (id) => overlay.querySelector(`#${id}`);
+  const input = $("protoTagText");
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submit();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  $("protoTagClose").onclick = close;
+  $("protoTagCancel").onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) close();
+  };
+
+  const submit = async () => {
+    const text = input.value.trim();
+    if (!text) {
+      toast("请填写功能描述；标签等同项目需求，不能是空的", "error");
+      input.focus();
+      return;
+    }
+    let ok = false;
+    if (editing) {
+      ok = await saveProtoTags(path, p, (p.tags || []).map((t) => (t.id === tag.id ? { ...t, text } : t)));
+      if (ok) toast("标签已更新", "success");
+    } else {
+      ok = await saveProtoTags(path, p, [
+        ...(p.tags || []),
+        { id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text, x: pos.x, y: pos.y, createdAt: "" },
+      ]);
+      if (ok) toast("已添加功能标签", "success");
+    }
+    if (ok) close();
+  };
+  $("protoTagOk").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submit();
+    }
+  };
+  const del = $("protoTagDelete");
+  if (del) {
+    del.onclick = async () => {
+      const idx = (p.tags || []).findIndex((t) => t.id === tag.id);
+      const brief = tag.text.length > 40 ? `${tag.text.slice(0, 40)}…` : tag.text;
+      const sure = await confirmDialog({
+        title: "删除功能标签",
+        message: `确定删除「${brief}」？
+标签等同项目需求，删除后 Claude 理解原型时会少掉这条描述。`,
+        okText: "删除",
+        danger: true,
+      });
+      if (!sure) return;
+      const ok = await saveProtoTags(path, p, (p.tags || []).filter((t) => t.id !== tag.id));
+      if (ok) {
+        toast("标签已删除", "success");
+        close();
+      }
+    };
+  }
 }
 
 function renderProtoPasteStrip() {
@@ -2955,6 +3240,26 @@ const UI_TYPES = [
   { id: "prototype", icon: "layout-template", name: "原型", desc: "项目内原型", cls: "prototype", hidden: true },
 ];
 
+// 牵引线开关是全局偏好：记住用户最后一次选择，后续所有项目与重启后都沿用
+const LEADER_LINES_KEY = "forge.uiLeaderLines";
+function readGlobalLeaderLines() {
+  try {
+    return localStorage.getItem(LEADER_LINES_KEY) === "1";
+  } catch (e) {
+    return false;
+  }
+}
+let globalLeaderLines = readGlobalLeaderLines();
+function setGlobalLeaderLines(on) {
+  globalLeaderLines = !!on;
+  try {
+    localStorage.setItem(LEADER_LINES_KEY, globalLeaderLines ? "1" : "0");
+  } catch (e) {
+    /* localStorage 不可用时仅本次生效 */
+  }
+  for (const state of uiByPath.values()) state.leaderLines = globalLeaderLines;
+}
+
 // UI 分析状态：按项目隔离，切项目不会打断进行中的分析/复刻，切回来能看到进度/结果
 function newUIState() {
   return {
@@ -2985,7 +3290,7 @@ function newUIState() {
     pageDesigns: {}, // 页面名 → { rel, html }：按 UI 规范重绘的设计稿缓存
     designing: false, // 是否正在生成 UI 设计稿
     designDirty: false, // 生成过程中设计稿文件被重写，需清缓存重读
-    leaderLines: false, // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS）
+    leaderLines: globalLeaderLines, // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS，全局记忆）
   };
 }
 const uiByPath = new Map();
@@ -3571,7 +3876,7 @@ function uiStageHtml(page, img, protoSource) {
         ${canFrame ? `<button class="btn-sm ui-leader-toggle ${U.leaderLines ? "active" : ""}" id="uiLeaderToggle" type="button"
           title="牵引线：悬停设计稿里的元素，查看它的具体 CSS">${icon("ruler", 14)} 牵引线</button>` : ""}
         <button class="btn-sm" id="uiRedesignPage">${page.design ? "重绘本页" : "生成本页设计"}</button>
-        <button class="btn-sm" id="uiUploadImage">${img ? "更换截图" : "上传截图"}</button>
+        <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${U.pageWorking || U.replicating || U.analyzing || U.designing ? "disabled" : ""}>${icon("zap", 13)} 复刻此页</button>
       </div>
       <div class="ui-stage-img ${canFrame ? "has-frame" : ""}" data-page="${esc(page.name)}">${
         img
@@ -3580,7 +3885,7 @@ function uiStageHtml(page, img, protoSource) {
             ? `<iframe class="ui-stage-frame" data-page="${esc(page.name)}"
                  sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
                <div class="ui-stage-frame-tip">${esc(frameTip)}</div>`
-            : `<div class="ui-stage-ph"><span>${icon("image", 34)}</span><p>这一页还没有预览图</p><small>可点右上角「上传截图」设置预览图，或在下方指令框粘贴截图给 Claude 参考</small></div>`
+            : `<div class="ui-stage-ph"><span>${icon("image", 34)}</span><p>这一页还没有预览图</p><small>可在下方指令框粘贴截图给 Claude 参考</small></div>`
       }</div>
     </div>`;
 }
@@ -3626,7 +3931,6 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
         placeholder="这一页要怎么改？可直接粘贴截图；留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
       <div class="ui-composer-actions">
         <button class="btn-sm" id="uiPageModify" ${noInstruction || working ? "disabled" : ""}>${icon("send", 13)} 修改</button>
-        <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${working ? "disabled" : ""}>${icon("zap", 13)} 复刻此页</button>
       </div>
     </div>`;
 }
@@ -3680,9 +3984,11 @@ function injectPrototypeTarget(html, target) {
 function injectStageEnhancements(html, opts = {}) {
   const design = !!opts.design;
   const leaderOn = !!opts.leaderOn;
+  const proto = !!opts.proto;
   const script = `<script>(function(){
 var IS_DESIGN = ${design ? "true" : "false"};
 var LEADER_ON = ${leaderOn ? "true" : "false"};
+var PROTO_BRIDGE = ${proto ? "true" : "false"};
 function fitDesign(){
   if (!IS_DESIGN) return;
   var dev = document.querySelector('.device');
@@ -3804,6 +4110,20 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
   });
   window.addEventListener('blur', hide);
 })();
+if (PROTO_BRIDGE) {
+  // 原型标注：iframe 内右键一律压掉浏览器默认菜单，把归一化坐标回传父页面开「添加标签」
+  document.addEventListener('contextmenu', function(e){
+    e.preventDefault();
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    try {
+      window.parent.postMessage({
+        type: 'forge-proto-context',
+        x: Math.max(0, Math.min(1, e.clientX / vw)),
+        y: Math.max(0, Math.min(1, e.clientY / vh))
+      }, '*');
+    } catch (err) { /* 沙箱里 postMessage 失败就当没点 */ }
+  }, true);
+}
 })();<\/script>`;
   return /<\/body\s*>/i.test(html)
     ? html.replace(/<\/body\s*>/i, () => script + "</body>")
@@ -3924,8 +4244,6 @@ function setPageImageDom(container, name, url) {
   const stage = container.querySelector(".ui-stage-img[data-page]");
   if (stage && stage.dataset.page === name) {
     stage.innerHTML = `<img src="${url}" alt="${esc(name)}">`;
-    const btn = container.querySelector("#uiUploadImage");
-    if (btn) btn.textContent = "更换截图";
   }
   const attach = container.querySelector(".ui-composer-attach");
   if (attach && attach.dataset.page === name) {
@@ -3936,30 +4254,6 @@ function setPageImageDom(container, name, url) {
       img.alt = "";
       ph.replaceWith(img);
     }
-  }
-}
-
-async function pickPageImage(container, path, cur) {
-  try {
-    const src = await open({
-      multiple: false,
-      directory: false,
-      filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
-    });
-    if (!src) return;
-    const before = cur.pages[cur.activePage]?.name;
-    const pages = await invoke("ui_save_page_image", {
-      project: path,
-      index: cur.activePage,
-      dataUrl: null,
-      sourcePath: String(src),
-    });
-    cur.pages = pages;
-    if (before) delete cur.pageImages[before];
-    if (S.active?.path === path && S.tab === "ui") renderUIWork(container);
-    toast("已更新这一页的预览图", "success");
-  } catch (e) {
-    toast(String(e), "error");
   }
 }
 
@@ -4134,12 +4428,12 @@ function switchUIPage(container, path, cur, index) {
 /** 绑定当前页专属的按钮与指令框（切换页面后重新绑定一次）。 */
 function bindUIPageControls(container, path, cur) {
   const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
-  document.getElementById("uiUploadImage")?.addEventListener("click", () => pickPageImage(container, path, cur));
   document.getElementById("uiRedesignPage")?.addEventListener("click", () => doUIRedesign(container, cur.activePage));
   const leaderBtn = document.getElementById("uiLeaderToggle");
   if (leaderBtn) {
     leaderBtn.onclick = () => {
-      cur.leaderLines = !cur.leaderLines;
+      setGlobalLeaderLines(!cur.leaderLines);
+      cur.leaderLines = globalLeaderLines;
       leaderBtn.classList.toggle("active", cur.leaderLines);
       leaderBtn.title = cur.leaderLines
         ? "牵引线已开启：悬停设计稿元素查看 CSS，再点一次关闭"
@@ -6372,6 +6666,15 @@ function newCodeTabState() {
     fixNotices: [],
     fixError: "",
     pushing: false,
+    // 代码页内置终端（按项目保留输出与会话）
+    terminalOpen: false,
+    terminalText: "",
+    terminalSessionId: 0,
+    terminalAlive: false,
+    terminalShell: "",
+    terminalStarting: false,
+    terminalHistory: [],
+    terminalHistoryIdx: -1,
   };
 }
 const codeByPath = new Map();
@@ -6765,6 +7068,358 @@ function updateCodeGitStatus() {
   el.title = g.remote ? `origin: ${g.remote}` : "还没有填写 Git 仓库地址（调用 git推送 时会要求填写）";
 }
 
+// ---------- 代码页：内置终端 + 一键启动 ----------
+function stripTerminalAnsi(text) {
+  return String(text || "")
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
+function appendCodeTerminal(path, st, text, forceScroll = false) {
+  const clean = stripTerminalAnsi(text);
+  if (!clean) return;
+  st.terminalText = (st.terminalText || "") + clean;
+  if (st.terminalText.length > 300000) st.terminalText = st.terminalText.slice(-240000);
+  if (S.active?.path !== path || S.tab !== "code" || codeState(path) !== st) return;
+  const out = document.getElementById("codeTerminalOut");
+  const body = document.getElementById("codeTerminalBody");
+  if (!out) return;
+  const stick = body ? body.scrollHeight - body.scrollTop - body.clientHeight < 60 : true;
+  out.textContent = st.terminalText;
+  if (body && (stick || forceScroll)) body.scrollTop = body.scrollHeight;
+}
+
+function handleTerminalEvent(ev) {
+  if (!ev || !ev.project) return;
+  const st = codeState(ev.project);
+  if (ev.sessionId && st.terminalSessionId && ev.sessionId !== st.terminalSessionId) return;
+  if (ev.kind === "output") {
+    appendCodeTerminal(ev.project, st, ev.data || "");
+  } else if (ev.kind === "exit") {
+    st.terminalAlive = false;
+    st.terminalSessionId = 0;
+    appendCodeTerminal(ev.project, st, `\n[终端进程已退出，退出码 ${ev.data || "0"}]\n`);
+    syncCodeTerminalDom(ev.project, st);
+  }
+}
+
+function syncCodeTerminalDom(path, st, focusInput = false) {
+  if (S.active?.path !== path || S.tab !== "code" || codeState(path) !== st) return;
+  const panel = document.getElementById("codeTerminal");
+  if (!panel) return;
+  panel.hidden = !st.terminalOpen;
+  const toggle = document.getElementById("codeTerminalToggle");
+  if (toggle) {
+    toggle.classList.toggle("active", !!st.terminalOpen);
+    toggle.title = st.terminalOpen ? "收起集成终端" : "打开集成终端";
+  }
+  const title = document.getElementById("codeTerminalTitle");
+  if (title) title.textContent = st.terminalShell || "shell";
+  const out = document.getElementById("codeTerminalOut");
+  const body = document.getElementById("codeTerminalBody");
+  if (out) out.textContent = st.terminalText || "";
+  if (body && st.terminalOpen) body.scrollTop = body.scrollHeight;
+  const runBtn = document.getElementById("codeRunBtn");
+  if (runBtn) {
+    runBtn.disabled = !!st.terminalStarting;
+    runBtn.innerHTML = st.terminalStarting
+      ? '<span class="spinner"></span> 启动中…'
+      : `${icon("play", 14)} 一键启动`;
+  }
+  const stopBtn = document.getElementById("codeTerminalStop");
+  if (stopBtn) stopBtn.disabled = !st.terminalAlive;
+  if (st.terminalOpen && focusInput) {
+    setTimeout(() => document.getElementById("codeTerminalInput")?.focus(), 0);
+  }
+}
+
+async function ensureCodeTerminal(path, st) {
+  if (st.terminalSessionId && st.terminalAlive) return true;
+  try {
+    const info = await invoke("terminal_open", { project: path });
+    st.terminalSessionId = Number(info?.sessionId) || 0;
+    st.terminalShell = info?.shell || "shell";
+    st.terminalAlive = true;
+    syncCodeTerminalDom(path, st);
+    return true;
+  } catch (e) {
+    st.terminalAlive = false;
+    st.terminalSessionId = 0;
+    const prefix = st.terminalText && !st.terminalText.endsWith("\n") ? "\n" : "";
+    appendCodeTerminal(path, st, `${prefix}[无法打开终端] ${e}\n`, true);
+    toast(`无法打开终端: ${e}`, "error");
+    syncCodeTerminalDom(path, st);
+    return false;
+  }
+}
+
+async function openCodeTerminal(path, st, { focus = true } = {}) {
+  st.terminalOpen = true;
+  syncCodeTerminalDom(path, st, false);
+  const ok = await ensureCodeTerminal(path, st);
+  if (st === codeState(path)) {
+    if (S.active?.path === path && S.tab === "code") syncCodeTerminalDom(path, st, focus && ok);
+  }
+  return ok;
+}
+
+async function sendCodeTerminalLine(path, st, line, { echo = true } = {}) {
+  const ok = await ensureCodeTerminal(path, st);
+  if (!ok) return false;
+  if (echo) {
+    const prefix = st.terminalText && !st.terminalText.endsWith("\n") ? "\n" : "";
+    appendCodeTerminal(path, st, `${prefix}$ ${line}\n`, true);
+  }
+  try {
+    await invoke("terminal_input", { project: path, data: `${line}\n` });
+    return true;
+  } catch (e) {
+    st.terminalAlive = false;
+    st.terminalSessionId = 0;
+    appendCodeTerminal(path, st, `\n[写入终端失败] ${e}\n`, true);
+    syncCodeTerminalDom(path, st);
+    return false;
+  }
+}
+
+async function startProjectFromCode(container, path) {
+  const st = codeState(path);
+  if (st.terminalStarting) return;
+  st.terminalStarting = true;
+  st.terminalOpen = true;
+  syncCodeTerminalDom(path, st, true);
+  try {
+    const ok = await ensureCodeTerminal(path, st);
+    if (!ok) return;
+    const plan = await invoke("terminal_run_plan", { project: path });
+    const prefix = st.terminalText && !st.terminalText.endsWith("\n") ? "\n" : "";
+    appendCodeTerminal(path, st, `${prefix}[一键启动] ${plan.note || ""}\n`, true);
+    await sendCodeTerminalLine(path, st, plan.command, { echo: true });
+  } catch (e) {
+    appendCodeTerminal(path, st, `\n[一键启动失败] ${e}\n`, true);
+    toast(`一键启动失败: ${e}`, "error");
+  } finally {
+    st.terminalStarting = false;
+    syncCodeTerminalDom(path, st, true);
+  }
+}
+
+// ---------- 代码页：资源管理器右键菜单（参考 VS Code，保留常用项） ----------
+let codeMenuEl = null;
+function closeCodeTreeMenu() {
+  codeMenuEl?.remove();
+  codeMenuEl = null;
+  document.removeEventListener("mousedown", onCodeMenuOutside, true);
+  document.removeEventListener("keydown", onCodeMenuEsc, true);
+}
+function onCodeMenuOutside(e) {
+  if (codeMenuEl && !codeMenuEl.contains(e.target)) closeCodeTreeMenu();
+}
+function onCodeMenuEsc(e) {
+  if (e.key === "Escape") closeCodeTreeMenu();
+}
+
+async function copyCodeText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`已复制${label}`, "success");
+  } catch (e) {
+    toast(`复制失败: ${e}`, "error");
+  }
+}
+
+function openCodeTreeMenu(x, y, project, rel, isDir) {
+  closeCodeTreeMenu();
+  const name = rel.split("/").pop() || rel;
+  const items = [];
+  if (!isDir) items.push({ id: "open", label: "打开", icon: icon("file-code", 15) });
+  items.push({ id: "reveal", label: "在访达中显示", icon: icon("folder-open", 15) });
+  items.push({ id: "terminal", label: "在集成终端中打开", icon: icon("terminal", 15) });
+  items.push({ id: "copyPath", label: "复制路径", icon: icon("copy", 15) });
+  items.push({ id: "copyRel", label: "复制相对路径", icon: icon("copy", 15) });
+  items.push({ id: "rename", label: "重命名…", icon: icon("pencil", 15) });
+  items.push({ id: "delete", label: "删除", icon: icon("trash-2", 15), danger: true });
+
+  codeMenuEl = document.createElement("div");
+  codeMenuEl.className = "ctx-menu code-tree-menu";
+  codeMenuEl.innerHTML = `
+    <div class="ctx-title" title="${esc(rel)}">${esc(name)}</div>
+    ${items
+      .map(
+        (it) => `<button class="ctx-item ${it.danger ? "danger" : ""}" data-act="${it.id}">
+          <span class="ctx-ico">${it.icon}</span><span>${esc(it.label)}</span>
+        </button>`
+      )
+      .join("")}
+  `;
+  document.body.appendChild(codeMenuEl);
+  const rect = codeMenuEl.getBoundingClientRect();
+  const left = Math.min(x, window.innerWidth - rect.width - 8);
+  const top = Math.min(y, window.innerHeight - rect.height - 8);
+  codeMenuEl.style.left = `${Math.max(8, left)}px`;
+  codeMenuEl.style.top = `${Math.max(8, top)}px`;
+
+  codeMenuEl.querySelectorAll(".ctx-item").forEach((btn) => {
+    btn.onclick = async () => {
+      const act = btn.dataset.act;
+      closeCodeTreeMenu();
+      const st = codeState(project);
+      if (act === "open") openCodeFile(rel);
+      else if (act === "reveal")
+        invoke("code_reveal", { project, rel }).catch((e) => toast(`打开路径失败: ${e}`, "error"));
+      else if (act === "terminal") {
+        const dirRel = isDir ? rel : rel.split("/").slice(0, -1).join("/");
+        const ok = await openCodeTerminal(project, st, { focus: true });
+        if (ok && dirRel) {
+          const quoted = dirRel.replace(/"/g, '\\"');
+          await sendCodeTerminalLine(project, st, `cd "${quoted}"`, { echo: true });
+        }
+      } else if (act === "copyPath") await copyCodeText(`${project.replace(/[\\/]+$/, "")}/${rel}`, "路径");
+      else if (act === "copyRel") await copyCodeText(rel, "相对路径");
+      else if (act === "rename") openRenameCodeDialog(project, rel, isDir);
+      else if (act === "delete") await deleteCodePathFlow(project, rel, isDir);
+    };
+  });
+  setTimeout(() => {
+    document.addEventListener("mousedown", onCodeMenuOutside, true);
+    document.addEventListener("keydown", onCodeMenuEsc, true);
+  }, 0);
+}
+
+function remapCodeStateAfterRename(st, oldRel, newRel) {
+  const match = (p) => p === oldRel || p.startsWith(`${oldRel}/`);
+  const map = (p) => (p === oldRel ? newRel : `${newRel}${p.slice(oldRel.length)}`);
+  const tabs = [];
+  const files = {};
+  for (const rel of st.tabs) {
+    const nr = match(rel) ? map(rel) : rel;
+    if (!tabs.includes(nr)) tabs.push(nr);
+    if (st.files[rel]) files[nr] = st.files[rel];
+  }
+  st.tabs = tabs;
+  st.files = files;
+  if (st.active && match(st.active)) st.active = map(st.active);
+  const collapsed = new Set();
+  for (const p of st.collapsed) collapsed.add(match(p) ? map(p) : p);
+  st.collapsed = collapsed;
+}
+
+function removeCodeStatePaths(st, rel) {
+  const match = (p) => p === rel || p.startsWith(`${rel}/`);
+  const idx = st.tabs.findIndex(match);
+  st.tabs = st.tabs.filter((t) => !match(t));
+  for (const k of Object.keys(st.files)) {
+    if (match(k)) delete st.files[k];
+  }
+  for (const p of [...st.collapsed]) {
+    if (match(p)) st.collapsed.delete(p);
+  }
+  if (st.active && match(st.active)) {
+    st.active = st.tabs[Math.min(Math.max(idx, 0), st.tabs.length - 1)] || "";
+  }
+}
+
+async function reloadCodeAfterFsChange(project, st) {
+  st.treeLoaded = false;
+  await loadCodeTree(project);
+  if (!isCurrentCode(project, st)) return;
+  renderCodeTabs();
+  renderCodeExplorer();
+  renderCodeEditor();
+  updateCodeStatus();
+  void refreshCodeGitInfo(project);
+  if (st.active) {
+    const f = codeFileState(st, st.active);
+    if (!f.loaded && !f.loading) void loadCodeFile(project, st.active);
+  }
+}
+
+function openRenameCodeDialog(project, rel, isDir) {
+  const oldName = rel.split("/").pop() || rel;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal" style="max-width:440px">
+      <div class="modal-head">
+        <h2>重命名${isDir ? "目录" : "文件"}</h2>
+        <button class="icon-btn" id="crnClose">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>新名称</label>
+          <input type="text" id="crnInput" value="${esc(oldName)}" placeholder="输入新的名称" />
+          <div class="field-hint">原路径：${esc(rel)}</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="crnCancel">取消</button>
+        <button class="btn btn-primary" id="crnOk">保存</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const input = overlay.querySelector("#crnInput");
+  input.focus();
+  input.select();
+  const close = () => overlay.remove();
+  overlay.querySelector("#crnClose").onclick = close;
+  overlay.querySelector("#crnCancel").onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) close();
+  };
+  const submit = async () => {
+    const name = input.value.trim();
+    if (!name) {
+      toast("名称不能为空", "error");
+      return;
+    }
+    if (name === oldName) {
+      close();
+      return;
+    }
+    try {
+      const newRel = await invoke("code_rename", { project, rel, newName: name });
+      const st = codeState(project);
+      remapCodeStateAfterRename(st, rel, newRel);
+      close();
+      await reloadCodeAfterFsChange(project, st);
+      toast(`已重命名为 ${newRel.split("/").pop()}`, "success");
+    } catch (e) {
+      toast(`重命名失败: ${e}`, "error");
+    }
+  };
+  overlay.querySelector("#crnOk").onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    } else if (e.key === "Escape") {
+      close();
+    }
+  };
+}
+
+async function deleteCodePathFlow(project, rel, isDir) {
+  const ok = await confirmDialog({
+    title: `删除${isDir ? "目录" : "文件"}`,
+    message: `确定要删除 \`${rel}\` 吗？\n\n此操作**不可撤销**，${isDir ? "目录内的所有文件都会一并删除" : "文件将从磁盘移除"}。`,
+    okText: "删除",
+    cancelText: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await invoke("code_delete", { project, rel });
+    const st = codeState(project);
+    removeCodeStatePaths(st, rel);
+    await reloadCodeAfterFsChange(project, st);
+    toast(`已删除 ${rel}`, "success");
+  } catch (e) {
+    toast(`删除失败: ${e}`, "error");
+  }
+}
+
 function renderCode(container) {
   const active = S.active;
   if (!active) {
@@ -6784,6 +7439,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
+        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -6815,8 +7471,28 @@ function renderCode(container) {
         </div>
         <div class="code-breadcrumb" id="codeBreadcrumb"></div>
         <div class="code-editor-host" id="codeEditorHost"></div>
+        <div class="code-terminal" id="codeTerminal" ${st.terminalOpen ? "" : "hidden"}>
+          <div class="ctm-head">
+            <div class="ctm-title">
+              <span class="ctm-ico">${icon("terminal", 14)}</span>
+              <span class="ctm-tab">终端</span>
+              <span class="ctm-shell" id="codeTerminalTitle">${esc(st.terminalShell || "shell")}</span>
+            </div>
+            <div class="ctm-actions">
+              <button class="ctm-btn" id="codeTerminalStop" type="button" title="结束终端进程">${icon("square", 11)} 结束</button>
+              <button class="ctm-btn" id="codeTerminalClear" type="button" title="清空终端输出">${icon("trash-2", 13)}</button>
+              <button class="ctm-btn" id="codeTerminalClose" type="button" title="关闭终端面板">${icon("x", 13)}</button>
+            </div>
+          </div>
+          <div class="code-terminal-body" id="codeTerminalBody"><pre class="code-terminal-out" id="codeTerminalOut">${esc(st.terminalText || "")}</pre></div>
+          <div class="code-terminal-input-row">
+            <span class="ctm-prompt" id="codeTerminalPrompt">$</span>
+            <input id="codeTerminalInput" type="text" placeholder="输入命令后回车执行（↑ / ↓ 查看历史）" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
         <div class="code-status">
           <span class="cs-path" id="codeStatusPath">未打开文件</span>
+          <button class="cs-term-btn ${st.terminalOpen ? "active" : ""}" id="codeTerminalToggle" type="button" title="切换集成终端">${icon("terminal", 13)}</button>
           <span class="cs-spacer"></span>
           <span class="cs-dirty" id="codeStatusDirty"></span>
           <span class="cs-git" id="codeStatusGit">Git</span>
@@ -6852,6 +7528,73 @@ function renderCode(container) {
     };
   const pushBtn = container.querySelector("#codeGitPushBtn");
   if (pushBtn) pushBtn.onclick = () => void doCodeGitPushFlow(container);
+  const runBtn = container.querySelector("#codeRunBtn");
+  if (runBtn) runBtn.onclick = () => void startProjectFromCode(container, path);
+  const termToggle = container.querySelector("#codeTerminalToggle");
+  if (termToggle)
+    termToggle.onclick = () => {
+      if (st.terminalOpen) {
+        st.terminalOpen = false;
+        syncCodeTerminalDom(path, st);
+      } else {
+        void openCodeTerminal(path, st, { focus: true });
+      }
+    };
+  const termClose = container.querySelector("#codeTerminalClose");
+  if (termClose)
+    termClose.onclick = () => {
+      st.terminalOpen = false;
+      syncCodeTerminalDom(path, st);
+    };
+  const termClear = container.querySelector("#codeTerminalClear");
+  if (termClear)
+    termClear.onclick = () => {
+      st.terminalText = "";
+      syncCodeTerminalDom(path, st);
+    };
+  const termStop = container.querySelector("#codeTerminalStop");
+  if (termStop)
+    termStop.onclick = () => {
+      void invoke("terminal_stop", { project: path }).catch(() => {});
+      st.terminalAlive = false;
+      st.terminalSessionId = 0;
+      appendCodeTerminal(path, st, `${st.terminalText && !st.terminalText.endsWith("\n") ? "\n" : ""}[已结束终端进程]\n`, true);
+      syncCodeTerminalDom(path, st);
+    };
+  const termInput = container.querySelector("#codeTerminalInput");
+  const termBody = container.querySelector("#codeTerminalBody");
+  if (termBody) termBody.onclick = () => document.getElementById("codeTerminalInput")?.focus();
+  if (termInput) {
+    termInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const line = termInput.value;
+        if (!line.trim()) return;
+        termInput.value = "";
+        if (st.terminalHistory[st.terminalHistory.length - 1] !== line) st.terminalHistory.push(line);
+        if (st.terminalHistory.length > 100) st.terminalHistory.shift();
+        st.terminalHistoryIdx = st.terminalHistory.length;
+        void sendCodeTerminalLine(path, st, line);
+      } else if (e.key === "ArrowUp") {
+        if (!st.terminalHistory.length) return;
+        e.preventDefault();
+        st.terminalHistoryIdx = Math.max(0, (st.terminalHistoryIdx < 0 ? st.terminalHistory.length : st.terminalHistoryIdx) - 1);
+        termInput.value = st.terminalHistory[st.terminalHistoryIdx] || "";
+        termInput.setSelectionRange(termInput.value.length, termInput.value.length);
+      } else if (e.key === "ArrowDown") {
+        if (!st.terminalHistory.length) return;
+        e.preventDefault();
+        const next = Math.min(st.terminalHistory.length, (st.terminalHistoryIdx < 0 ? st.terminalHistory.length - 1 : st.terminalHistoryIdx) + 1);
+        st.terminalHistoryIdx = next;
+        termInput.value = next >= st.terminalHistory.length ? "" : st.terminalHistory[next] || "";
+        termInput.setSelectionRange(termInput.value.length, termInput.value.length);
+      } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        st.terminalText = "";
+        syncCodeTerminalDom(path, st);
+      }
+    };
+  }
   const newBtn = container.querySelector("#codeNewFileBtn");
   if (newBtn) newBtn.onclick = () => openNewCodeFileDialog();
   const refreshBtn = container.querySelector("#codeRefreshBtn");
@@ -6883,6 +7626,15 @@ function renderCode(container) {
       }
       const fileBtn = e.target.closest("[data-code-file]");
       if (fileBtn) openCodeFile(fileBtn.dataset.codeFile);
+    };
+    treeEl.oncontextmenu = (e) => {
+      const dirBtn = e.target.closest("[data-code-dir]");
+      const fileBtn = e.target.closest("[data-code-file]");
+      if (!dirBtn && !fileBtn) return;
+      e.preventDefault();
+      const rel = dirBtn ? dirBtn.dataset.codeDir : fileBtn.dataset.codeFile;
+      if (!rel) return;
+      openCodeTreeMenu(e.clientX, e.clientY, path, rel, !!dirBtn);
     };
   }
 
@@ -6929,6 +7681,7 @@ function renderCode(container) {
   renderCodeEditor();
   renderCodeReviewPanel();
   updateCodeGitStatus();
+  syncCodeTerminalDom(path, st, st.terminalOpen);
   if (!st.treeLoaded && !st.treeLoading) void loadCodeTree(path);
   if (st.active) {
     const f = codeFileState(st, st.active);

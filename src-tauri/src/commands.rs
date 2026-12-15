@@ -41,8 +41,9 @@ pub fn bootstrap(
     // 恢复上次的项目：日志从启动第一行起就归到该项目，和之后 select_project 保持一致
     match c.active_project.as_deref() {
         Some(p) if std::path::Path::new(p).is_dir() => {
-            // 启动即恢复的项目也补齐内置技能
+            // 启动即恢复的项目也补齐内置技能与忽略规则
             let _ = crate::builtin_skills::ensure(std::path::Path::new(p));
+            crate::generator::ensure_forge_ignored(std::path::Path::new(p));
             logger.set_project(Some(std::path::PathBuf::from(p)));
         }
         _ => logger.set_project(None),
@@ -614,6 +615,7 @@ pub fn select_project(
     config::save(&app, &c)?;
     // 老项目（升级前创建/导入）也补装内置技能：切到它就拥有 grilling / find-skills
     let _ = crate::builtin_skills::ensure(&dir);
+    crate::generator::ensure_forge_ignored(&dir);
     // 之后所有日志（对话 / 原型 / UI / 缺陷）都落到这个项目的 .forge/logs/
     logger.set_project(Some(dir.clone()));
     logger.log("INFO", "project", &format!("切换当前项目: {}", dir.display()));
@@ -929,6 +931,37 @@ pub async fn prototype_clues(
     })
     .await
     .map_err(|e| format!("读取原型线索异常: {}", e))?
+}
+
+/// 读取原型功能标签（用户标注，等同项目需求；清空/重导入原型不会丢）
+#[tauri::command]
+pub async fn prototype_tags(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::prototype::ProtoTag>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::read_tags(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取功能标签异常: {}", e))?
+}
+
+/// 保存原型功能标签（全量覆盖写；后端做校验/补 id/坐标归一）
+#[tauri::command]
+pub async fn prototype_tags_save(
+    app: tauri::AppHandle,
+    project: String,
+    tags: Vec<crate::prototype::ProtoTag>,
+) -> Result<Vec<crate::prototype::ProtoTag>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::prototype::save_tags(&dir, &tags)
+    })
+    .await
+    .map_err(|e| format!("保存功能标签异常: {}", e))?
 }
 
 /// 读取首版骨架进度：优先 `.forge/prototype/skeleton.json`；
@@ -1766,6 +1799,7 @@ fn prototype_to_ui_blocking(
 
     let started = std::time::Instant::now();
     let spec = crate::spec::discover(&dir);
+    // 功能标签不进 UI 生成：标签的作用是补充需求、供后端理解，UI 设计稿只按原型与规范重绘
     let base = crate::ui_design::build_prototype_ui_prompt();
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
@@ -2086,6 +2120,7 @@ fn ui_replicate_blocking(
     });
 
     let spec = crate::spec::discover(&dir);
+    // 功能标签不进 UI 复刻：标签的作用是补充需求、供后端理解，UI 复刻以设计稿为准
     let base = crate::ui_design::build_replicate_prompt(selected);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
@@ -2201,7 +2236,8 @@ fn prototype_replicate_blocking(
     });
 
     let spec = crate::spec::discover(&dir);
-    let base = crate::prototype::build_replicate_prompt();
+    let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+    let base = crate::prototype::build_replicate_prompt(&tags);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2259,7 +2295,8 @@ fn prototype_edit_blocking(
     // 关键：把工作目录限定在 prototype/ 内，Claude 的相对路径写入只能落在这里。
     let proto_dir = dir.join("prototype");
     let clues = crate::prototype::read_clues(&dir);
-    let prompt = crate::prototype::build_edit_prompt(trimmed, &clues.clues);
+    let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+    let prompt = crate::prototype::build_edit_prompt(trimmed, &clues.clues, &tags);
     logger.log_for(
         &dir,
         "INFO",
@@ -3223,22 +3260,9 @@ pub async fn tapd_fix_bug(
     .map_err(|e| format!("一键修复执行异常: {}", e))?
 }
 
-/// 确保项目 .gitignore 里有 `.forge/`。
-///
-/// 存量项目是早期版本生成的，`.gitignore` 里没有这一条，而一键修复会往
-/// `.forge/mcp-tapd.json` 写令牌。这里做一次幂等补齐，避免令牌被误提交。
+/// 确保项目 .gitignore 里有 `.forge/` 并忽略前后端 / README 以外的根目录内容。
 fn ensure_forge_ignored(project_path: &std::path::Path) {
-    let gi = project_path.join(".gitignore");
-    let cur = std::fs::read_to_string(&gi).unwrap_or_default();
-    if cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
-        return;
-    }
-    let mut next = cur;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
-    }
-    next.push_str(".forge/\n");
-    let _ = std::fs::write(&gi, next);
+    crate::generator::ensure_forge_ignored(project_path);
 }
 
 fn fix_bug_blocking(
@@ -3381,6 +3405,126 @@ pub async fn code_create(app: tauri::AppHandle, project: String, rel: String) ->
     })
     .await
     .map_err(|e| format!("新建代码文件异常: {}", e))?
+}
+
+/// 代码页重命名文件 / 目录。
+#[tauri::command]
+pub async fn code_rename(
+    app: tauri::AppHandle,
+    project: String,
+    rel: String,
+    new_name: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let renamed = crate::code::rename_path(&dir, &rel, &new_name)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "code", &format!("重命名代码路径: {} -> {}", rel, renamed));
+        Ok(renamed)
+    })
+    .await
+    .map_err(|e| format!("重命名异常: {}", e))?
+}
+
+/// 代码页删除文件 / 目录。
+#[tauri::command]
+pub async fn code_delete(app: tauri::AppHandle, project: String, rel: String) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::delete_path(&dir, &rel)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "code", &format!("删除代码路径: {}", rel));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("删除异常: {}", e))?
+}
+
+/// 在系统文件管理器中显示项目内文件 / 目录。
+#[tauri::command]
+pub async fn code_reveal(app: tauri::AppHandle, project: String, rel: String) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let dir = project_dir(&app2, &project)?;
+        let target = crate::code::resolve_existing(&dir, &rel)?;
+        if target.is_dir() {
+            app2.opener()
+                .open_path(target.to_string_lossy().to_string(), None::<&str>)
+                .map_err(|e| format!("打开目录失败: {}", e))?;
+        } else {
+            app2.opener()
+                .reveal_item_in_dir(target)
+                .map_err(|e| format!("无法在文件管理器中显示: {}", e))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("打开路径异常: {}", e))?
+}
+
+/// 打开（或复用）代码页内置终端。
+#[tauri::command]
+pub async fn terminal_open(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    let key = project.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let info = crate::terminal::open(&app2, &key, &dir)?;
+        let logger = app2.state::<crate::logger::Logger>();
+        if !info.get("reused").and_then(|v| v.as_bool()).unwrap_or(false) {
+            logger.log_for(&dir, "INFO", "terminal", "打开代码页终端");
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|e| format!("打开终端异常: {}", e))?
+}
+
+/// 向代码页终端写入输入。
+#[tauri::command]
+pub async fn terminal_input(project: String, data: String) -> Result<(), String> {
+    let key = project;
+    tauri::async_runtime::spawn_blocking(move || crate::terminal::input(&key, &data))
+        .await
+        .map_err(|e| format!("终端输入异常: {}", e))?
+}
+
+/// 结束代码页终端。
+#[tauri::command]
+pub async fn terminal_stop(app: tauri::AppHandle, project: String) -> Result<(), String> {
+    let key = project.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::terminal::stop(&key)?;
+        if let Ok(dir) = project_dir(&app, &project) {
+            app.state::<crate::logger::Logger>()
+                .log_for(&dir, "INFO", "terminal", "结束代码页终端");
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("结束终端异常: {}", e))?
+}
+
+/// 一键启动计划：检测依赖是否已安装，返回安装 / 启动命令。
+#[tauri::command]
+pub async fn terminal_run_plan(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::terminal::RunPlan, String> {
+    let app2 = app.clone();
+    let key = project.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::terminal::run_plan(&dir, &key)
+    })
+    .await
+    .map_err(|e| format!("生成启动计划异常: {}", e))?
 }
 
 /// 读取项目 Git 状态（是否仓库 / origin 地址 / 当前分支 / 改动数量与文件）。

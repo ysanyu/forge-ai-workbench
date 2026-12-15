@@ -1316,8 +1316,9 @@ fn generate_docs(
     write(&dir.join("README.md"), &readme)?;
     write(
         &dir.join(".gitignore"),
-        // .forge/ 里有 mcp-tapd.json（含 TAPD 令牌）和本地会话状态，绝不能进仓库
-        ".forge/\nnode_modules/\ndist/\n__pycache__/\n.env\ntarget/\n*.log\n",
+        // 只保留前后端工程与 README，其余内容（问题记录、原型、.claude、.forge 等）全部忽略，
+        // 避免本地记录里夹带的敏感信息随提交推到远端服务器。
+        ".forge/\nnode_modules/\ndist/\nbuild/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/README.md\n!/README.en.md\n",
     )?;
     Ok(())
 }
@@ -1330,15 +1331,29 @@ fn generate_docs(
 pub fn ensure_forge_ignored(project_dir: &Path) {
     let gi = project_dir.join(".gitignore");
     let cur = fs::read_to_string(&gi).unwrap_or_default();
-    if cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
-        return;
+    let mut next = cur.clone();
+    let mut changed = false;
+    if !cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(".forge/\n");
+        changed = true;
     }
-    let mut next = cur;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
+    // 有 frontend/ 或 backend/ 的工程：根目录除前后端与 README 外全部忽略
+    let structured = project_dir.join("frontend").is_dir() || project_dir.join("backend").is_dir();
+    if structured && !next.contains("!/frontend/") && !next.contains("!/backend/") {
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(
+            "\n# 根目录默认全部忽略：只保留前后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/README.md\n!/README.en.md\n",
+        );
+        changed = true;
     }
-    next.push_str(".forge/\n");
-    let _ = fs::write(&gi, next);
+    if changed {
+        let _ = fs::write(&gi, next);
+    }
 }
 
 /// 列出某个目录下所有项目（含 .forge/project.json 的目录）。用于老配置迁移。
@@ -1843,6 +1858,31 @@ mod tests {
         let meta = read_meta(&dir).unwrap();
         assert_eq!(meta.kind, "", "老项目没有 kind，读出来是空串而不是报错");
         assert!(meta.path.ends_with("legacy"), "path 为空时用目录路径补上");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gitignore_keeps_only_frontend_backend_and_readme() {
+        let root = tmp_root();
+        let dir = root.join("电商后台");
+        let o = opts(&root, KIND_PC, "react", "none", "antd");
+        generate(&o, "sid-gi").unwrap();
+        let gi = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.contains("/*"), "{}", gi);
+        assert!(gi.contains("!/frontend/"), "{}", gi);
+        assert!(gi.contains("!/backend/"), "{}", gi);
+        assert!(gi.contains("!/README.md"), "{}", gi);
+        assert!(gi.contains("!/.gitignore"), "{}", gi);
+        assert!(gi.contains(".forge/"), "{}", gi);
+        assert!(gi.contains("node_modules/"), "{}", gi);
+        let old = root.join("old-app");
+        fs::create_dir_all(old.join("frontend")).unwrap();
+        fs::write(old.join(".gitignore"), "node_modules/\n").unwrap();
+        ensure_forge_ignored(&old);
+        let gi2 = fs::read_to_string(old.join(".gitignore")).unwrap();
+        assert!(gi2.contains(".forge/"), "{}", gi2);
+        assert!(gi2.contains("!/frontend/"), "{}", gi2);
+        assert!(gi2.contains("/*"), "{}", gi2);
         fs::remove_dir_all(root).unwrap();
     }
 }

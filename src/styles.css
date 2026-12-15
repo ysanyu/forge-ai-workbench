@@ -2927,7 +2927,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 body { font-size: 14px; line-height: 1.5; }
 .ic { display: inline-block; vertical-align: -0.16em; flex-shrink: 0; }
-button, .btn, .btn-sm, .tab, .side-action, .new-project-btn {
+.btn, .btn-sm, .tab, .side-action, .new-project-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 }
 button:disabled, .btn:disabled, .btn-sm:disabled, .btn[disabled] {
@@ -3277,3 +3277,134 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .messages { padding: 18px 16px 10px; }
   .composer { padding: 10px 12px 12px; }
 }
+
+/* 输入框外层容器已提供焦点边框，内层 textarea 不再画第二圈蓝框 */
+.composer-box textarea:focus, .composer-box textarea:focus-visible,
+.ui-composer-input:focus, .ui-composer-input:focus-visible,
+.peb-input:focus, .peb-input:focus-visible,
+.proto-edit-bar textarea:focus, .proto-edit-bar textarea:focus-visible {
+  outline: none;
+}
+
+/* ============ 代码页：一键启动 + 集成终端 + 目录右键菜单 ============ */
+.code-top .code-action-btn.run {
+  background: #0e639c; border-color: #0e639c; color: #fff;
+}
+.code-top .code-action-btn.run:hover:not(:disabled) {
+  background: #1177bb; border-color: #1177bb; color: #fff;
+}
+.code-top .code-action-btn.history,
+.code-top .code-action-btn.review {
+  background: #2d2d30; border-color: #3c3c3c; color: #d4d4d4;
+}
+.code-top .code-action-btn.push {
+  background: #0e639c; border-color: #0e639c; color: #fff;
+}
+.code-top .code-action-btn.push:hover:not(:disabled) {
+  background: #1177bb; border-color: #1177bb;
+}
+
+.code-terminal {
+  height: 238px; flex-shrink: 0; display: flex; flex-direction: column;
+  background: #1e1e1e; border-top: 1px solid #2b2b2b; color: #cccccc;
+  font-family: "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  min-height: 120px;
+}
+.code-terminal[hidden] { display: none !important; }
+.ctm-head {
+  height: 32px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 8px 0 12px; background: #252526; border-bottom: 1px solid #2b2b2b;
+  font-family: var(--font);
+}
+.ctm-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ctm-ico { display: inline-flex; color: #9cdcfe; flex-shrink: 0; }
+.ctm-tab {
+  font-size: 11.5px; font-weight: 600; color: #e7e7e7;
+  padding: 6px 4px; border-bottom: 1px solid transparent;
+  border-bottom-color: #007acc; margin-bottom: -1px;
+}
+.ctm-shell {
+  font-size: 10.5px; color: #7d8590; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ctm-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.ctm-btn {
+  height: 24px; min-width: 24px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border-radius: 4px; border: 0; background: transparent; color: #a0a0a0;
+  font-size: 11px; font-family: var(--font); transition: background .12s, color .12s;
+}
+.ctm-btn:hover:not(:disabled) { background: #37373d; color: #fff; }
+.ctm-btn:disabled { opacity: .35; cursor: default; }
+.code-terminal-body {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 8px 12px 10px;
+  background: #1e1e1e; user-select: text; cursor: text;
+}
+.code-terminal-out {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font-family: inherit; font-size: 12px; line-height: 1.55; color: #cccccc;
+}
+.code-terminal-input-row {
+  height: 32px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
+  padding: 0 12px; background: #1e1e1e; border-top: 1px solid #2b2b2b;
+}
+.ctm-prompt { color: #3fb950; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+#codeTerminalInput {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: #e6edf3; font-family: inherit; font-size: 12px; padding: 0;
+}
+#codeTerminalInput::placeholder { color: #6e7681; }
+.cs-term-btn {
+  width: 24px; height: 20px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 4px; color: #a0a0a0; background: transparent; border: 0;
+  transition: background .12s, color .12s;
+}
+.cs-term-btn:hover { background: #2a2d2e; color: #fff; }
+.cs-term-btn.active { background: #37373d; color: #fff; box-shadow: inset 0 -2px 0 #007acc; }
+.code-tree-menu .ctx-ico { display: inline-flex; align-items: center; justify-content: center; }
+
+/* ---------- 原型功能标签（等同项目需求，落盘 .forge/prototype/tags.json） ---------- */
+.proto-add-tag { margin-left: 2px; flex-shrink: 0; }
+.proto-tags-layer {
+  position: absolute; inset: 0; z-index: 6;
+  pointer-events: none;
+}
+.proto-tags-layer[hidden] { display: none !important; }
+.proto-pin {
+  position: absolute; transform: translate(-50%, -100%);
+  pointer-events: auto; cursor: grab; user-select: none; touch-action: none;
+}
+.proto-pin-dot {
+  display: flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  font-size: 11.5px; font-weight: 700; font-family: "SF Mono", Menlo, monospace;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35), 0 0 0 2px rgba(255, 255, 255, .9);
+  transition: transform .12s ease, background .12s ease;
+}
+.proto-pin::after {
+  content: ""; position: absolute; left: 50%; top: 100%;
+  transform: translateX(-50%); margin-top: -1px;
+  border: 5px solid transparent; border-top-color: var(--accent);
+}
+.proto-pin:hover .proto-pin-dot,
+.proto-pin.dragging .proto-pin-dot { background: var(--accent-hover); transform: scale(1.12); }
+.proto-pin.dragging { cursor: grabbing; z-index: 10; }
+.proto-pin-tip {
+  position: absolute; bottom: calc(100% + 9px); left: 50%; transform: translateX(-50%);
+  max-width: 300px; width: max-content;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--accent); border-radius: 9px;
+  padding: 8px 11px; font-size: 12px; line-height: 1.65;
+  box-shadow: var(--shadow-lg);
+  white-space: pre-wrap; word-break: break-word;
+  opacity: 0; visibility: hidden; transition: opacity .12s ease;
+  pointer-events: none; z-index: 9;
+}
+.proto-pin:hover .proto-pin-tip { opacity: 1; visibility: visible; }
+#protoTagText {
+  width: 100%; box-sizing: border-box; resize: vertical; min-height: 84px;
+  font: 13px/1.7 inherit; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 9px 11px;
+}
+#protoTagText:focus, #protoTagText:focus-visible { outline: none; border-color: var(--accent); }
+.modal-foot #protoTagDelete { margin-right: auto; }

@@ -130,6 +130,12 @@ export default function StatusBar() {
         };
       case "prototype_clues":
         return { clues: window.__protoClues || [] };
+      case "prototype_tags":
+        return window.__protoTags || [];
+      case "prototype_tags_save":
+        window.__protoTagsSaved = args.tags;
+        window.__protoTags = args.tags;
+        return args.tags;
       case "prototype_skeleton_state":
         return window.__protoSkeleton || null;
       case "prototype_skeleton_save":
@@ -295,6 +301,46 @@ export default function StatusBar() {
         codeFiles[args.rel] = "";
         window.__lastCodeCreate = { project: args.project, rel: args.rel };
         return args.rel;
+      case "code_rename": {
+        const oldRel = args.rel;
+        const parent = oldRel.includes("/") ? oldRel.slice(0, oldRel.lastIndexOf("/") + 1) : "";
+        const newRel = parent + args.newName;
+        Object.keys(codeFiles).forEach((k) => {
+          if (k === oldRel || k.startsWith(oldRel + "/")) {
+            codeFiles[newRel + k.slice(oldRel.length)] = codeFiles[k];
+            delete codeFiles[k];
+          }
+        });
+        window.__lastCodeRename = { project: args.project, rel: oldRel, newRel };
+        return newRel;
+      }
+      case "code_delete": {
+        Object.keys(codeFiles).forEach((k) => {
+          if (k === args.rel || k.startsWith(args.rel + "/")) delete codeFiles[k];
+        });
+        window.__lastCodeDelete = { project: args.project, rel: args.rel };
+        return null;
+      }
+      case "code_reveal":
+        window.__lastCodeReveal = { project: args.project, rel: args.rel };
+        return null;
+      case "terminal_open":
+        window.__lastTerminalOpen = { project: args.project };
+        return { sessionId: 7, shell: "zsh", cwd: args.project, reused: false };
+      case "terminal_input":
+        window.__terminalInputs = window.__terminalInputs || [];
+        window.__terminalInputs.push({ project: args.project, data: args.data });
+        return null;
+      case "terminal_stop":
+        window.__lastTerminalStop = { project: args.project };
+        return null;
+      case "terminal_run_plan":
+        return {
+          dir: "frontend", manager: "npm", script: "dev", needInstall: true,
+          installCommand: "npm install", startCommand: "npm run dev",
+          command: 'cd "frontend" && npm install && npm run dev',
+          note: "未检测到 frontend 依赖，先自动安装依赖再启动。",
+        };
       case "code_git_info":
         return {
           isRepo: true,
@@ -742,7 +788,96 @@ def main():
         page.click('.tab[data-tab="proto"]')
         page.wait_for_timeout(900)
         assert page.eval_on_selector("#protoToUi", "el => !!el"), "原型页应有「生成 UI 设计页」入口"
-        shot(page, "05-原型页-底部指令条")
+
+        # 功能标签：预置一条落盘标签 → 预览区出现钉子；右键压掉默认菜单并可新增
+        page.evaluate("window.__protoTags = [{ id: 't1', text: '点击提交后校验手机号并跳转到订单详情页', x: 0.42, y: 0.35, createdAt: '2026-12-15 09:00' }]")
+        page.click('.tab[data-tab="chat"]')
+        page.wait_for_timeout(400)
+        page.click('.tab[data-tab="proto"]')
+        page.wait_for_timeout(900)
+        assert page.eval_on_selector("#protoAddTag", "el => !!el"), "原型页标题右侧应有「添加标签」"
+        page.wait_for_selector(".proto-pin", timeout=5000)
+        pin_left = page.eval_on_selector(".proto-pin", "el => parseFloat(el.style.left)")
+        assert abs(pin_left - 42.0) < 0.01, f"钉子应按归一化坐标定位，实际 {pin_left}%"
+        page.hover(".proto-pin")
+        page.wait_for_timeout(200)
+        shot(page, "05b-原型页-功能标签")
+
+        # 右键预览区：默认菜单被压掉，弹「添加功能标签」
+        ctx = page.evaluate("""() => {
+          const canvas = document.querySelector('.proto-canvas');
+          const frame = document.getElementById('protoFrame').getBoundingClientRect();
+          const ev = new MouseEvent('contextmenu', {
+            bubbles: true, cancelable: true,
+            clientX: frame.left + frame.width * 0.6,
+            clientY: frame.top + frame.height * 0.5,
+          });
+          canvas.dispatchEvent(ev);
+          return { prevented: ev.defaultPrevented };
+        }""")
+        assert ctx["prevented"], "展示区内右键应压掉浏览器默认菜单"
+        page.wait_for_selector("#protoTagText", timeout=5000)
+        page.fill("#protoTagText", "订单列表支持下拉刷新与分页")
+        page.click("#protoTagOk")
+        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 2", timeout=5000)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 2, "新增后应有两枚钉子"
+
+        # 点钉子打开编辑：改文案保存（等同项目需求，落盘内容要一致）
+        page.click(".proto-pin")
+        page.wait_for_selector("#protoTagText", timeout=5000)
+        assert page.eval_on_selector("#protoTagText", "el => el.value") == "点击提交后校验手机号并跳转到订单详情页"
+        page.fill("#protoTagText", "点击提交后校验手机号，成功跳订单详情")
+        page.click("#protoTagOk")
+        page.wait_for_function(
+            "window.__protoTagsSaved && window.__protoTagsSaved[0] && window.__protoTagsSaved[0].text === '点击提交后校验手机号，成功跳订单详情'",
+            timeout=5000,
+        )
+        page.wait_for_timeout(300)
+
+        # 拖动标签：位置随拖动实时更新，松手后落盘（标签可移动）
+        old_x = page.evaluate("window.__protoTagsSaved[0].x")
+        box = page.eval_on_selector(".proto-pin", "el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }")
+        page.mouse.move(box["x"], box["y"])
+        page.mouse.down()
+        page.mouse.move(box["x"] + 140, box["y"] + 70, steps=10)
+        page.mouse.up()
+        page.wait_for_function(
+            f"window.__protoTagsSaved && Math.abs(window.__protoTagsSaved[0].x - {old_x}) > 0.02",
+            timeout=5000,
+        )
+        new_left = page.eval_on_selector(".proto-pin", "el => parseFloat(el.style.left)")
+        assert abs(new_left - float(page.evaluate("window.__protoTagsSaved[0].x")) * 100) < 0.5, "拖动后钉子位置应与落盘坐标一致"
+
+        # 删除二次确认：点删除 → 危险确认框默认「取消」，确认后才删
+        page.click(".proto-pin")
+        page.wait_for_selector("#protoTagDelete", timeout=5000)
+        page.click("#protoTagDelete")
+        page.wait_for_selector("#cfCancel", timeout=5000)
+        cancel_focus = page.evaluate("document.activeElement && document.activeElement.id")
+        assert cancel_focus == "cfCancel", f"删除确认默认焦点应在「取消」，实际 {cancel_focus}"
+        page.click("#cfCancel")
+        page.wait_for_timeout(200)
+        # 取消确认后回到标签编辑弹窗，先把它关掉再重新点钉子
+        page.click("#protoTagCancel")
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 2, "取消删除不应移除标签"
+        page.click(".proto-pin")
+        page.wait_for_selector("#protoTagDelete", timeout=5000)
+        page.click("#protoTagDelete")
+        page.wait_for_selector("#cfCancel", timeout=5000)
+        page.click("#cfOk")
+        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 1", timeout=5000)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 1, "确认后应删掉一枚钉子"
+
+        # 历史版本下标签隐藏（标签属于当前版本），切回当前版本恢复
+        page.select_option("#protoVersion", "20261210-164600-000")
+        page.wait_for_timeout(500)
+        hidden = page.evaluate("document.getElementById('protoTagsLayer') ? document.getElementById('protoTagsLayer').hidden : true")
+        assert hidden, "预览历史版本时应隐藏标签钉"
+        page.select_option("#protoVersion", "")
+        page.wait_for_timeout(300)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 1, "切回当前版本应恢复标签钉"
+        shot(page, "05c-原型页-标签增删完成")
 
         # 原型历史版本：切到旧版后出现「恢复此版本」，再切回当前
         page.select_option("#protoVersion", "20261210-164600-000")
@@ -1503,6 +1638,58 @@ def main():
         page.wait_for_function("() => (document.querySelector('.crh-preview .crh-report')?.textContent || '').includes('审查结论')", timeout=4000)
         page.click("#crhClose")
         page.wait_for_timeout(120)
+
+        # 代码页：一键启动 → 自动拉起终端、显示启动命令与输出；状态栏终端图标可切换
+        page.click("#codeRunBtn")
+        page.wait_for_function("() => (window.__terminalInputs || []).some(x => x.data.includes('npm run dev'))", timeout=4000)
+        term_state = page.evaluate("""() => {
+          const panel = document.getElementById('codeTerminal');
+          const out = document.getElementById('codeTerminalOut');
+          return {
+            visible: panel && !panel.hidden,
+            text: out?.textContent || '',
+            runText: document.getElementById('codeRunBtn')?.textContent || '',
+            hasToggle: !!document.getElementById('codeTerminalToggle')?.querySelector('svg'),
+          };
+        }""")
+        assert term_state["visible"], "点击一键启动应自动拉起终端"
+        assert "未检测到 frontend 依赖" in term_state["text"], term_state["text"]
+        assert 'cd "frontend" && npm install && npm run dev' in term_state["text"], term_state["text"]
+        assert "一键启动" in term_state["runText"] and not "启动中" in term_state["runText"], term_state
+        assert term_state["hasToggle"], "状态栏应有终端图标"
+        page.evaluate("""() => {
+          const p = window.__lastTerminalOpen?.project || '';
+          window.__forge.emit('forge://terminal', {
+            project: p, sessionId: 7, kind: 'output', data: 'VITE v5 ready in 300 ms\\n'
+          });
+        }""")
+        page.wait_for_function("() => (document.getElementById('codeTerminalOut')?.textContent || '').includes('VITE v5 ready')", timeout=3000)
+        page.click("#codeTerminalToggle")
+        assert page.eval_on_selector("#codeTerminal", "el => el.hidden"), "再点状态栏终端图标应收起终端"
+        page.click("#codeTerminalToggle")
+        assert not page.eval_on_selector("#codeTerminal", "el => el.hidden"), "点状态栏终端图标应展开终端"
+        page.fill("#codeTerminalInput", "echo hi")
+        page.press("#codeTerminalInput", "Enter")
+        page.wait_for_function("() => (window.__terminalInputs || []).some(x => x.data === 'echo hi\\n')", timeout=3000)
+        shot(page, "25j-代码页-一键启动终端")
+
+        # 资源管理器右键菜单（参考 VS Code 精简版）：重命名 / 删除
+        page.click('.code-tree-row.file[data-code-file="frontend/src/NewPanel.vue"]', button="right")
+        page.wait_for_selector(".code-tree-menu .ctx-item", timeout=3000)
+        menu_text = page.eval_on_selector(".code-tree-menu", "el => el.textContent")
+        for want in ["打开", "在访达中显示", "在集成终端中打开", "复制路径", "复制相对路径", "重命名", "删除"]:
+            assert want in menu_text, f"右键菜单缺少「{want}」: {menu_text}"
+        page.click('.code-tree-menu [data-act="rename"]')
+        page.wait_for_selector("#crnInput", timeout=3000)
+        page.fill("#crnInput", "Renamed.vue")
+        page.click("#crnOk")
+        page.wait_for_selector('.code-tree-row.file[data-code-file="frontend/src/Renamed.vue"]', timeout=4000)
+        page.click('.code-tree-row.file[data-code-file="frontend/src/Renamed.vue"]', button="right")
+        page.click('.code-tree-menu [data-act="delete"]')
+        page.wait_for_selector("#cfOk", timeout=3000)
+        page.click("#cfOk")
+        page.wait_for_function("() => !document.querySelector('.code-tree-row.file[data-code-file=\"frontend/src/Renamed.vue\"]')", timeout=4000)
+        print("  · 代码页: 一键启动拉起终端、命令写入与右键菜单重命名/删除正常")
 
         # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽
         page.click('.tab[data-tab="logs"]')

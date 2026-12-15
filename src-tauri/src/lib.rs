@@ -20,6 +20,7 @@ mod preview;
 mod prototype;
 mod spec;
 mod tapd;
+mod terminal;
 mod ui_design;
 mod update;
 
@@ -83,6 +84,8 @@ pub fn run() {
             commands::export_prototype,
             commands::prototype_state,
             commands::prototype_clues,
+            commands::prototype_tags,
+            commands::prototype_tags_save,
             commands::prototype_skeleton_state,
             commands::prototype_skeleton_save,
             commands::read_prototype_html,
@@ -118,6 +121,13 @@ pub fn run() {
             commands::code_read,
             commands::code_write,
             commands::code_create,
+            commands::code_rename,
+            commands::code_delete,
+            commands::code_reveal,
+            commands::terminal_open,
+            commands::terminal_input,
+            commands::terminal_stop,
+            commands::terminal_run_plan,
             commands::code_git_info,
             commands::code_preflight,
             commands::code_git_push,
@@ -160,6 +170,7 @@ pub fn run() {
         // 退出前收掉 UI 页启动的 dev server，别在后台留 vite
         if let tauri::RunEvent::Exit = event {
             preview::stop_all();
+            terminal::stop_all();
         }
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() && busy::should_block_exit() {

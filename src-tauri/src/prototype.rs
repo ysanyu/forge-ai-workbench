@@ -264,6 +264,119 @@ pub struct ClueList {
     pub clues: Vec<Clue>,
 }
 
+/// 用户标注的原型功能标签：等同项目需求，落盘在 `.forge/prototype/tags.json`，
+/// 重新导入 / 清空原型 / 重启应用都不能丢。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtoTag {
+    #[serde(default)]
+    pub id: String,
+    /// 功能描述（必填）
+    #[serde(default)]
+    pub text: String,
+    /// 归一化坐标（0~1，相对预览区宽高）
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TagList {
+    #[serde(default)]
+    pub tags: Vec<ProtoTag>,
+}
+
+pub fn tags_path(dir: &Path) -> PathBuf {
+    dir.join(".forge/prototype/tags.json")
+}
+
+/// 读取功能标签。文件不存在当作还没有标签；内容损坏时返回错误而不是空列表，
+/// 避免前端误以为标签没了又把空列表写回去覆盖掉原内容。
+pub fn read_tags(dir: &Path) -> Result<Vec<ProtoTag>, String> {
+    let p = tags_path(dir);
+    let raw = match fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("读取功能标签失败: {}", e)),
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let list: TagList = serde_json::from_str(&raw)
+        .map_err(|_| "功能标签文件内容损坏，已保留原文件未覆盖；请检查 .forge/prototype/tags.json".to_string())?;
+    Ok(list.tags.into_iter().filter(|t| !t.text.trim().is_empty()).collect())
+}
+
+/// 保存功能标签：校验文本、坐标夹到 0~1、补齐 id/创建时间，写前先备份旧文件。
+pub fn save_tags(dir: &Path, tags: &[ProtoTag]) -> Result<Vec<ProtoTag>, String> {
+    let mut out: Vec<ProtoTag> = Vec::new();
+    for t in tags {
+        let text = t.text.trim().to_string();
+        if text.is_empty() {
+            return Err("标签内容不能为空，请填写功能描述".to_string());
+        }
+        if text.chars().count() > 4000 {
+            return Err("单个标签内容过长，请精简到 4000 字以内".to_string());
+        }
+        let mut id = t.id.trim().to_string();
+        if id.is_empty() {
+            id = uuid::Uuid::new_v4().to_string();
+        }
+        if out.iter().any(|old| old.id == id) {
+            return Err("标签标识重复，请刷新原型页后重试".to_string());
+        }
+        let norm = |v: f64| -> f64 {
+            if v.is_nan() { 0.5 } else { v.clamp(0.0, 1.0) }
+        };
+        out.push(ProtoTag {
+            id,
+            text,
+            x: norm(t.x),
+            y: norm(t.y),
+            created_at: if t.created_at.trim().is_empty() {
+                chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+            } else {
+                t.created_at.trim().to_string()
+            },
+        });
+    }
+    let p = tags_path(dir);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建标签目录失败: {}", e))?;
+    }
+    ensure_forge_ignored(dir);
+    if p.is_file() {
+        let _ = fs::copy(&p, p.with_extension("json.bak"));
+    }
+    let body = serde_json::to_string_pretty(&TagList { tags: out.clone() })
+        .map_err(|e| format!("序列化功能标签失败: {}", e))?;
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, body).map_err(|e| format!("写入功能标签失败: {}", e))?;
+    if fs::rename(&tmp, &p).is_err() {
+        // Windows 上目标存在时 rename 可能失败：退化为直接写并清理临时文件
+        let _ = fs::remove_file(&p);
+        fs::rename(&tmp, &p).or_else(|_| fs::write(&p, serde_json::to_string_pretty(&TagList { tags: out.clone() }).unwrap_or_default()))
+            .map_err(|e| format!("保存功能标签失败: {}", e))?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(out)
+}
+
+/// 把功能标签拼成提示词段落：标签等同项目需求，所有理解和实现都必须覆盖。
+pub fn tags_prompt_block(tags: &[ProtoTag]) -> String {
+    if tags.is_empty() {
+        return "（用户还没有标注功能标签）".to_string();
+    }
+    tags.iter()
+        .enumerate()
+        .map(|(i, t)| format!("{}. {}（位置：横向 {:.0}%，纵向 {:.0}%）", i + 1, t.text.trim(), t.x * 100.0, t.y * 100.0))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn clues_path(dir: &Path) -> PathBuf {
     dir.join(".forge/prototype/clues.json")
 }
@@ -848,6 +961,7 @@ pub fn clear(dir: &Path) -> Result<(), String> {
     }
     // 线索跟着原型走：重新导入视为新一轮，清掉旧线索
     let _ = fs::remove_file(clues_path(dir));
+    // 功能标签等同项目需求，按要求不允许丢失：重新导入 / 清空原型都保留 tags.json
     Ok(())
 }
 
@@ -1612,8 +1726,9 @@ pub fn replica_path(dir: &Path) -> PathBuf {
 ///
 /// 与 UI 设计稿复刻的关键差异：**不要求 1:1 像素还原原型的视觉**，
 /// 而是把原型当作「页面结构与功能意图」的来源，按项目既有 UI 规范/组件库/设计令牌生成真实源码。
-pub fn build_replicate_prompt() -> String {
-    r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。
+pub fn build_replicate_prompt(tags: &[ProtoTag]) -> String {
+    let tag_block = tags_prompt_block(tags);
+    format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。
 
 重要前提：这不是 1:1 像素还原原型。
 - 原型的配色、字体、间距、圆角等视觉细节**不必照搬**。真正的视觉规范以**项目自身的 UI 规范**为准（组件库、设计令牌、主题变量、既有页面风格）。
@@ -1635,14 +1750,17 @@ pub fn build_replicate_prompt() -> String {
 
 完成后：
 1. 把改动清单写入 `.forge/prototype/replica.md`：列出改动的文件、实现的页面/模块、如何启动预览、哪些是补全的、以及哪些视觉细节是按项目 UI 规范调整而非照搬原型。
-2. 用一两句话向用户复述做了什么。"##
-        .to_string()
+2. 用一两句话向用户复述做了什么。
+
+【功能标签（用户标注的项目需求，必须逐条覆盖实现，不得遗漏）】
+{tag_block}"##)
 }
 
 /// 构造「在现有原型上做可视化修改」的提示词。
 /// 强约束：Claude 的工作目录就是 `prototype/`，只允许改 `index.html`，
 /// 不得改动项目里的任何其它文件（源码、配置、.forge 等一律不碰）。
-pub fn build_edit_prompt(instruction: &str, clues: &[Clue]) -> String {
+pub fn build_edit_prompt(instruction: &str, clues: &[Clue], tags: &[ProtoTag]) -> String {
+    let tag_block = tags_prompt_block(tags);
     let clue_block = if clues.is_empty() {
         "（还没有历史线索，这是第一次修改）".to_string()
     } else {
@@ -1670,6 +1788,9 @@ pub fn build_edit_prompt(instruction: &str, clues: &[Clue]) -> String {
 - 不要套用任何现成 App 模板或通用组件样板；只按用户描述与线索调整现有页面。
 - 禁止新增「首页/分类/消息/我的」四格底栏或任何用户没要求的标配页面/tab。
 - 产品名、业务对象和页面名沿用原型里已有的写法，不要替换成通用词。
+
+【功能标签（用户标注的项目需求，等同项目需求，必须满足且不得删除/丢失）】
+{tag_block}
 
 【原型线索（之前历次对话提炼，务必延续）】
 {}
@@ -1701,7 +1822,7 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 没有新线索时输出 `<<<CLUES>>>[]<<<END>>>`。
 
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
-        clue_block, instruction
+        clue_block, instruction, tag_block = tag_block
     )
 }
 
@@ -2099,7 +2220,7 @@ mod tests {
 
     #[test]
     fn replicate_prompt_is_not_1to1() {
-        let p = build_replicate_prompt();
+        let p = build_replicate_prompt(&[]);
         assert!(p.contains("不是 1:1 像素还原原型"), "应明确不要照搬原型视觉");
         assert!(p.contains("项目自身的 UI 规范"), "应以项目 UI 规范为准");
         assert!(p.contains("prototype/index.html"), "应要求读取原型成品");
@@ -2238,7 +2359,7 @@ mod tests {
         assert!(prompt.contains("首页 / 地图 / 我的"), "应把页面清单明确写进提示词");
         assert!(prompt.contains("禁止增加任何额外页面或 tab"), "应明令禁止额外 tab");
         assert!(prompt.contains("反模板"), "应明确禁止套模板");
-        let edit = build_edit_prompt("改成三列", &[]);
+        let edit = build_edit_prompt("改成三列", &[], &[]);
         assert!(edit.contains("<<<CLUES>>>"), "修改提示词应要求产出线索");
         assert!(edit.contains("<<<TASKS>>>"), "修改提示词应先输出需求分析后的子任务");
         assert!(edit.contains("不要按用户的句子断句拆任务"), "子任务需由模型分析得出");
@@ -2252,6 +2373,83 @@ mod tests {
         let prompt = build_brief_prompt(brief);
         assert!(prompt.contains("单页 / 无 tab"), "提示词要明确禁止 tab: {}", prompt);
         assert!(prompt.contains("页面清单已锁定为这 1 页"), "只锁一页: {}", prompt);
+    }
+
+    #[test]
+    fn tags_roundtrip_survive_clear() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-tags-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        assert!(read_tags(&dir).unwrap().is_empty(), "没有标签文件时应返回空");
+
+        let saved = save_tags(
+            &dir,
+            &[
+                ProtoTag { id: String::new(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new() },
+                ProtoTag { id: "t2".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into() },
+            ],
+        )
+        .unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(!saved[0].id.is_empty(), "后端应补 id");
+        assert_eq!(saved[0].text, "提交订单后校验手机号并跳详情");
+        assert_eq!(saved[0].x, 0.4);
+        assert_eq!(saved[0].y, 1.0, "坐标要夹到 0~1");
+        assert!(!saved[0].created_at.is_empty(), "应补创建时间");
+        assert_eq!(saved[1].id, "t2");
+        assert_eq!(saved[1].y, 0.5, "NaN 坐标按中心兜底");
+        assert_eq!(saved[1].created_at, "2026-12-15 09:00");
+
+        let back = read_tags(&dir).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].text, "提交订单后校验手机号并跳详情");
+
+        // 清空 / 重新导入原型不能丢标签（等同项目需求）
+        fs::write(dir.join(PREVIEW_REL), "<html><body><p>占位</p></body></html>").unwrap();
+        clear(&dir).unwrap();
+        assert_eq!(read_tags(&dir).unwrap().len(), 2, "清空原型不应删除功能标签");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tags_reject_empty_text_and_corrupt_file_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-tags-err-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".forge/prototype")).unwrap();
+        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new() }]).unwrap_err();
+        assert!(err.contains("不能为空"), "{}", err);
+
+        // 文件损坏：读取出错而不是返回空，避免前端拿空列表把原文件覆盖掉
+        fs::write(tags_path(&dir), "{ not json").unwrap();
+        assert!(read_tags(&dir).is_err(), "损坏的标签文件应报错而不是当空");
+        assert!(
+            tags_path(&dir).is_file(),
+            "读取失败时不能动原文件"
+        );
+
+        // 保存失败（空文本）也不覆盖原文件
+        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new() }, ProtoTag { id: "t10".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new() }]).is_err();
+        assert!(fs::read_to_string(tags_path(&dir)).unwrap().contains("not json"), "失败保存不能覆盖原文件");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tags_prompt_block_lists_requirements() {
+        let tags = vec![
+            ProtoTag { id: "t1".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new() },
+            ProtoTag { id: "t2".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new() },
+        ];
+        let block = tags_prompt_block(&tags);
+        assert!(block.contains("提交后跳转订单详情"));
+        assert!(block.contains("横向 50%"));
+        assert!(block.contains("纵向 90%"));
+        assert!(tags_prompt_block(&[]).contains("还没有标注功能标签"));
+        let p = build_edit_prompt("改成三列", &[], &tags);
+        assert!(p.contains("必须满足且不得删除/丢失"), "修改提示词要带上标签约束");
+        assert!(p.contains("提交后跳转订单详情"));
+        let rp = build_replicate_prompt(&tags);
+        assert!(rp.contains("必须逐条覆盖实现"), "生成代码提示词要带上标签约束");
+        assert!(rp.contains("列表支持分页"));
     }
 
     #[test]

@@ -247,6 +247,71 @@ pub fn create_empty(project: &Path, rel: &str) -> Result<String, String> {
     Ok(rel.trim().replace('\\', "/"))
 }
 
+/// 解析一个已存在的项目内路径（供「在访达中显示」等操作使用）。
+pub fn resolve_existing(project: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = safe_join(project, rel)?;
+    if !path.exists() {
+        return Err(format!("路径不存在: {}", rel));
+    }
+    Ok(path)
+}
+
+/// 重命名项目内的文件或目录。
+pub fn rename_path(project: &Path, rel: &str, new_name: &str) -> Result<String, String> {
+    let name = new_name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("新名称不能为空，也不能是 . 或 ..".to_string());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err("新名称不能包含路径分隔符".to_string());
+    }
+    let old_path = safe_join(project, rel)?;
+    if !old_path.exists() {
+        return Err(format!("路径不存在: {}", rel));
+    }
+    let normalized = rel.trim().replace('\\', "/");
+    let parent_rel = normalized
+        .rsplit_once('/')
+        .map(|(p, _)| p.to_string())
+        .unwrap_or_default();
+    let new_rel = if parent_rel.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}/{}", parent_rel, name)
+    };
+    let new_path = old_path.with_file_name(name);
+    if new_path.exists() {
+        return Err(format!("目标已存在: {}", new_rel));
+    }
+    fs::rename(&old_path, &new_path).map_err(|e| format!("重命名失败: {}", e))?;
+    Ok(new_rel)
+}
+
+/// 删除项目内的文件或目录（调用方负责二次确认）。
+pub fn delete_path(project: &Path, rel: &str) -> Result<(), String> {
+    let root = fs::canonicalize(project)
+        .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
+    let normalized = rel.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return Err("不能删除项目根目录".to_string());
+    }
+    // 先用 safe_join 校验路径在项目内（且不是 .git / .forge）
+    let resolved = safe_join(&root, &normalized)?;
+    if resolved == root {
+        return Err("不能删除项目根目录".to_string());
+    }
+    let target = root.join(&normalized);
+    let meta = fs::symlink_metadata(&target).map_err(|_| format!("路径不存在: {}", rel))?;
+    if meta.file_type().is_symlink() || meta.is_file() {
+        fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))?;
+    } else if meta.is_dir() {
+        fs::remove_dir_all(&target).map_err(|e| format!("删除失败: {}", e))?;
+    } else {
+        return Err(format!("不支持的路径类型: {}", rel));
+    }
+    Ok(())
+}
+
 // ---------- Git ----------
 
 fn find_git() -> Result<String, String> {
@@ -1451,5 +1516,22 @@ mod tests {
         assert!(!res2.committed);
         assert!(res2.summary.contains("没有新的改动"), "{}", res2.summary);
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn rename_and_delete_stay_inside_project() {
+        let d = tmp_project();
+        fs::create_dir_all(d.join("frontend/src")).unwrap();
+        fs::write(d.join("frontend/src/a.js"), "x").unwrap();
+        let renamed = rename_path(&d, "frontend/src/a.js", "b.js").unwrap();
+        assert_eq!(renamed, "frontend/src/b.js");
+        assert!(d.join("frontend/src/b.js").is_file());
+        assert!(!rename_path(&d, "frontend/src/b.js", "../escape.js").is_ok());
+        assert!(!rename_path(&d, "frontend/src/b.js", "c/d.js").is_ok());
+        delete_path(&d, "frontend/src/b.js").unwrap();
+        assert!(!d.join("frontend/src/b.js").exists());
+        assert!(delete_path(&d, ".forge/x").is_err());
+        assert!(delete_path(&d, "../outside").is_err());
+        fs::remove_dir_all(d).unwrap();
     }
 }
