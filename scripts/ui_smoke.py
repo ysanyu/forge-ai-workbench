@@ -108,6 +108,11 @@ export default function StatusBar() {
     path: "/Users/demo/Projects/shop", tapd_workspace_id: "", tapd_workspace_name: "",
     pinned: false,
   };
+  // 第二个项目用于验证「录制是全局状态，切项目不丢高亮」
+  const PROJECT2 = {
+    ...PROJECT, name: "示例工具", created_at: "2026-11-01T10:00:00Z",
+    path: "/Users/demo/Projects/tool", description: "桩数据：切换项目录制测试",
+  };
 
   function mock(cmd, args) {
     switch (cmd) {
@@ -157,7 +162,7 @@ export default function StatusBar() {
           path: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
           note: "已打开微信开发者工具（项目：miniprogram/）",
         };
-      case "list_projects": return [PROJECT];
+      case "list_projects": return [PROJECT, PROJECT2];
       // 首屏的「先装 Claude CLI」引导条依赖这条，返回 null 会直接抛错
       case "claude_status":
         return { installed: true, path: "/opt/homebrew/bin/claude", version: "2.0.14", installCmd: "" };
@@ -305,7 +310,7 @@ export default function StatusBar() {
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
           : (raw && raw.id);
         const cb = callbacks.get(chId);
-        const think = "先确认项目结构和现有页面，再决定改哪里。".repeat(14);
+        const think = "先确认项目结构和现有页面，再决定改哪里。".repeat(32);
         const reply = "已经改好了：首页标题换成深色卡片风格，任务列表按状态分组，并补上了空状态。你可以切到预览页确认效果。";
         if (cb) {
           const send = (i, message) => {
@@ -550,21 +555,25 @@ export default function StatusBar() {
           : (raw && raw.id);
         const cb = callbacks.get(chId);
         const send = (i, message) => cb && cb({ index: i, message });
-        setTimeout(() => send(0, { type: "thinking", text: "先看这一页的分析与截图。" }), 80);
+        // 足够长的思考和正文，验证进度面板内部滚动也始终显示最新内容
+        const uiThink = "先看这一页的分析与截图。".repeat(36);
+        const uiReply = "已按这一页完成改动，保持与其他页面一致的间距和品牌色。".repeat(24);
+        setTimeout(() => send(0, { type: "thinking", text: uiThink }), 80);
         setTimeout(() => send(1, { type: "tool", name: "Read", input: "{}" }), 150);
         setTimeout(() => send(2, { type: "tool", name: "Edit", input: "{\"file_path\":\"src/views/CategoryView.vue\"}" }), 220);
-        setTimeout(() => send(3, { type: "text", text: "已按这一页完成改动。" }), 300);
-        setTimeout(() => send(4, { type: "result", text: "已按这一页完成改动。", sessionId: "stub-session" }), 360);
+        setTimeout(() => send(3, { type: "text", text: uiReply }), 300);
+        setTimeout(() => send(4, { type: "result", text: uiReply, sessionId: "stub-session" }), 360);
         const i = Number(args.index) || 0;
         if (uiPages[i]) {
           uiPages[i].status = args.mode === "modify" ? "modified" : "done";
           uiPages[i].updatedAt = "12/11 14:00";
         }
+        const uiDelay = window.__uiPageTaskDelay || 420;
         return new Promise((resolve) => setTimeout(() => resolve({
           hasAnalysis: true, hasReplica: true, kind: "lanhu", kindLabel: "蓝湖",
           link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/11 14:00",
           analysisPath: "", replicaPath: "", durationMs: 32000,
-        }), 420));
+        }), uiDelay));
       }
       case "ui_page_design":
         return `<!doctype html><html><head><meta charset="utf-8">
@@ -1101,10 +1110,14 @@ def main():
               const el = document.getElementById('protoProgThink');
               return el.scrollHeight <= el.clientHeight || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
             })(),
+            outerStick: (() => {
+              const el = document.querySelector('#protoProgressOverlay .pi-progress');
+              return !el || el.scrollHeight <= el.clientHeight || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+            })(),
           };
         }""")
         assert geom["insideLeft"] and geom["insideVertical"] and geom["frameUnchanged"], geom
-        assert geom["stick"], f"思考内容应自动贴底: {geom}"
+        assert geom["stick"] and geom["outerStick"], f"思考内容应自动贴底: {geom}"
         shot(page, "22-原型页-修改过程浮窗")
 
         # 过程浮窗可以往左收成窄条，再点开恢复
@@ -1343,6 +1356,8 @@ def main():
           const bubble = document.querySelector('.msg:not(.user) .bubble');
           return {
             atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 4,
+            thinkAtBottom: !think || think.scrollHeight <= think.clientHeight
+              || think.scrollTop + think.clientHeight >= think.scrollHeight - 2,
             thinking: (think?.textContent || '').length,
             text: (bubble?.textContent || '').length,
             busy: document.getElementById('sendBtn')?.classList.contains('is-stop') === true,
@@ -1361,7 +1376,7 @@ def main():
         }""", timeout=15000)
         page.wait_for_timeout(200)
         shot(page, "11-对话-完成自动收起并贴底")
-        assert mid["atBottom"] and mid["thinking"] > 0 and mid["busy"], mid
+        assert mid["atBottom"] and mid["thinkAtBottom"] and mid["thinking"] > 0 and mid["busy"], mid
 
         # 消息时间 + 右侧提问记录按日期分组（默认展开，可收起）
         date_label = page.eval_on_selector(".ai-date-head .ai-date-label", "el => el.textContent")
@@ -1471,6 +1486,7 @@ def main():
         page.fill("#uiPageInput", "把分类页改成两列")
         page.wait_for_timeout(120)
         assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"
+        page.evaluate("window.__uiPageTaskDelay = 1200")
         page.click("#uiPageModify")
         # 单页修改进行中：左栏上半部分显示 Claude 进度，画廊先隐藏
         assert page.eval_on_selector_all(".ui-gallery", "els => els.length") == 0, "修改进行中应隐藏画廊"
@@ -1480,10 +1496,33 @@ def main():
         assert task["index"] == 1, task
         assert "两列" in task["instruction"], task
         assert "paste-stub.png" in task["instruction"] and "【截图附件】" in task["instruction"], task
+        # 思考和回复都较长：进度面板内外滚动都应贴住最新一行
+        page.wait_for_function("""() => {
+          const think = document.getElementById('uiProgThink');
+          const text = document.getElementById('uiProgText');
+          return think && think.textContent.length > 300 && text && text.textContent.length > 200;
+        }""", timeout=4000)
+        page.wait_for_timeout(120)
+        ui_stick = page.evaluate("""() => {
+          const stick = (id) => {
+            const el = document.getElementById(id);
+            return !el || el.scrollHeight <= el.clientHeight
+              || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+          };
+          const top = document.querySelector('.ui-analyze-top');
+          return {
+            think: stick('uiProgThink'),
+            text: stick('uiProgText'),
+            outer: !top || top.scrollHeight <= top.clientHeight
+              || top.scrollTop + top.clientHeight >= top.scrollHeight - 2,
+          };
+        }""")
+        assert ui_stick["think"] and ui_stick["text"] and ui_stick["outer"], f"UI 进度面板应自动贴底: {ui_stick}"
         page.wait_for_function(
             """() => document.querySelector('.ui-gcard[data-index="1"] .ui-gstatus')?.textContent.includes('已修改')""",
             timeout=5000,
         )
+        page.evaluate("window.__uiPageTaskDelay = 0")
         print(f"  · UI 单页修改: index={task['index']} mode={task['mode']} 状态已回写")
         shot(page, "19-UI页-单页修改")
 
@@ -1976,6 +2015,35 @@ def main():
         assert rec_on["html"] != idle_html, "录制中图标应与空闲图标不同（两个状态）"
         assert "正在录制" in rec_on["title"], rec_on["title"]
         shot(page, "26-侧栏-高清录制中")
+        # 录制是全局状态：切到别的项目仍保持高亮并标明正在录哪个项目
+        page.click('.project-row[data-path="/Users/demo/Projects/tool"] .project-item')
+        page.wait_for_function(
+            """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/tool"] .project-item.active')""",
+            timeout=4000,
+        )
+        page.wait_for_timeout(150)
+        rec_other = page.evaluate("""() => ({
+          state: document.getElementById('recordBtn').dataset.state,
+          active: document.getElementById('recordBtn').classList.contains('active'),
+          title: document.getElementById('recordBtn').title,
+        })""")
+        assert rec_other["state"] == "on" and rec_other["active"], f"切换项目后录制高亮不应丢失: {rec_other}"
+        assert "示例商城" in rec_other["title"], f"切到别的项目后标题应说明录制所属项目: {rec_other}"
+        shot(page, "26b-侧栏-切换项目录制仍高亮")
+        # 切回原项目仍保持同一录制状态，点击停止仍按录制所属项目保存
+        page.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
+        page.wait_for_function(
+            """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/shop"] .project-item.active')""",
+            timeout=4000,
+        )
+        page.wait_for_timeout(150)
+        rec_back = page.evaluate("""() => ({
+          state: document.getElementById('recordBtn').dataset.state,
+          active: document.getElementById('recordBtn').classList.contains('active'),
+          title: document.getElementById('recordBtn').title,
+        })""")
+        assert rec_back["state"] == "on" and rec_back["active"], f"切回项目后应保持同一录制高亮: {rec_back}"
+        assert "本项目" in rec_back["title"], rec_back["title"]
         page.click("#recordBtn")
         page.wait_for_function("window.__recordingSaved && window.__recordingSaved.target", timeout=5000)
         page.wait_for_timeout(200)

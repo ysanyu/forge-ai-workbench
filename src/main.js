@@ -1017,7 +1017,7 @@ async function beginRecordingStart(path, st) {
     if (st.timer) clearInterval(st.timer);
     st.timer = setInterval(() => syncRecordBtn(), 1000);
     syncRecordBtn();
-    toast("开始高清录制本项目操作，再点一次录制图标停止", "success");
+    toast(`开始高清录制「${projectName(path)}」，再点一次录制图标停止（切换项目不影响录制）`, "success");
   } catch (e) {
     st.busy = false;
     syncRecordBtn();
@@ -1034,18 +1034,25 @@ function recState(path) {
   }
   return recordingByPath.get(path);
 }
+/** 录制是应用级状态：同一时间最多一个，切换项目不丢高亮。 */
+function activeRecording() {
+  for (const [path, st] of recordingByPath) {
+    if (st.active || st.busy) return { path, st };
+  }
+  return null;
+}
 function recElapsed(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   const mm = String(Math.floor(total / 60)).padStart(2, "0");
   const ss = String(total % 60).padStart(2, "0");
   return `${mm}:${ss}`;
 }
-/** 按当前项目的录制状态同步侧栏录制图标：空闲（录制圆点）/ 录制中（停止方块 + 计时）。 */
+/** 按全局录制状态同步侧栏录制图标：空闲（录制圆点）/ 录制中（停止方块 + 计时）。 */
 function syncRecordBtn() {
   const btn = document.getElementById("recordBtn");
   if (!btn) return;
-  const project = S.active;
-  const st = project ? recordingByPath.get(project.path) : null;
+  const rec = activeRecording();
+  const st = rec?.st;
   const active = !!(st && st.active);
   btn.classList.toggle("active", active);
   btn.disabled = !!(st && st.busy);
@@ -1055,29 +1062,18 @@ function syncRecordBtn() {
     btn.dataset.state = state;
   }
   const elapsed = active ? ` ${recElapsed(Date.now() - st.startedAt)}` : "";
-  btn.title = active
-    ? `正在录制${elapsed}（点击停止并选择保存位置）`
-    : project
-      ? "高清录制本项目所有操作"
-      : "请先选择项目再录制";
+  if (st?.busy) {
+    btn.title = active ? "正在停止录制…" : "正在准备录制…";
+  } else if (active) {
+    const where = S.active?.path === rec.path ? "本项目" : `「${projectName(rec.path)}」`;
+    btn.title = `正在录制${where}${elapsed}（切换项目不影响录制；点击停止并选择保存位置）`;
+  } else {
+    btn.title = S.active ? "高清录制本项目所有操作" : "请先选择项目再录制";
+  }
 }
 
-async function toggleProjectRecording() {
-  const project = S.active;
-  if (!project) {
-    toast("请先选择项目，再开始录制", "error");
-    return;
-  }
-  const path = project.path;
-  const st = recState(path);
-  if (st.busy) return;
-
-  if (!st.active) {
-    await beginRecordingStart(path, st);
-    return;
-  }
-
-  // 停止录制 → 弹保存位置选择
+async function stopProjectRecording(path, st) {
+  // 停止录制 → 弹保存位置选择；用录制所属项目保存，跟当前打开的项目无关
   st.busy = true;
   syncRecordBtn();
   try {
@@ -1127,9 +1123,25 @@ async function toggleProjectRecording() {
   }
 }
 
+async function toggleProjectRecording() {
+  const rec = activeRecording();
+  if (rec?.st.busy) return;
+  // 已有录制在跑：无论当前切到哪个项目，点击都是停止那一个
+  if (rec?.st.active) {
+    await stopProjectRecording(rec.path, rec.st);
+    return;
+  }
+  const project = S.active;
+  if (!project) {
+    toast("请先选择项目，再开始录制", "error");
+    return;
+  }
+  await beginRecordingStart(project.path, recState(project.path));
+}
+
 function renderApp() {
   const active = S.active;
-  const recOn = !!(active && recordingByPath.get(active.path)?.active);
+  const recOn = !!activeRecording()?.st.active;
   app.innerHTML = `
     <div class="app">
       <aside class="sidebar">
@@ -1195,6 +1207,7 @@ function renderApp() {
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
   document.getElementById("recordBtn").onclick = toggleProjectRecording;
+  syncRecordBtn();
   document.getElementById("settingsBtn").onclick = openSettings;
   document.getElementById("themeBtn").onclick = () => {
     // 跟系统 → 浅色 → 深色 → 跟系统，一眼能看到当前是哪种
@@ -2121,12 +2134,27 @@ function parseWriteTool(t) {
 }
 
 /** 把进度浮窗内的滚动区钉在最下面（思考内容/正文/通知各自独立）。 */
-function stickProgressToBottom(root) {
+function stickProgressToBottom(root, ids = ["protoProgThink", "protoProgText", "protoProgNotices"]) {
   if (!root) return;
-  for (const id of ["protoProgThink", "protoProgText", "protoProgNotices"]) {
+  // 思考块 / 回复正文 / 提示各自滚动，始终露出最新一行
+  for (const id of ids) {
     const el = root.querySelector(`#${id}`);
-    if (el && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   }
+  // 外层浮窗或进度卡片本身在长内容下也会滚动，同样钉到底部
+  for (const el of [root, root.querySelector(".pi-progress")]) {
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+}
+
+/** UI 页的进度面板：思考过程、回复正文、左栏分析区都跟随最新内容滚动。 */
+function stickUiProgressToBottom() {
+  for (const id of ["uiProgThink", "uiProgText", "uiProgNotices"]) {
+    const el = document.getElementById(id);
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+  const scroller = document.querySelector(".ui-left-pane .ui-analyze-top");
+  if (scroller) scroller.scrollTop = scroller.scrollHeight;
 }
 
 /** 线索用的 Markdown 渲染：标题 / 列表 / 引用 / 代码块 / 粗体 / 行内代码 / ==高亮==。
@@ -4057,6 +4085,8 @@ function updateUIProgress(u = U, path) {
   if (tools) tools.innerHTML = (u.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("uiProgNotices");
   if (nt) nt.innerHTML = (u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
+  // 思考和回复都始终显示最下面的最新内容，跟着流式文字滚动
+  stickUiProgressToBottom();
 }
 
 async function renderUI(container) {
