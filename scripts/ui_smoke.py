@@ -1960,6 +1960,7 @@ def main():
         page.wait_for_function("window.__screenSettingsOpened === 1", timeout=2000)
         page.click("#rpRetry")
         page.wait_for_function("() => !document.getElementById('rpStatus')?.hidden", timeout=2000)
+        assert not page.eval_on_selector("#rpRestart", "el => el.hidden"), "权限未生效时应提供重启 Forge 入口"
         page.evaluate("window.__recordingPermissionGranted = true")
         page.click("#rpRetry")
         page.wait_for_selector(".record-countdown-overlay", timeout=3000)

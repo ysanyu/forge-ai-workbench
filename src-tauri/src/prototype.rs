@@ -1377,7 +1377,13 @@ fn pages_block(pages: &[String]) -> String {
 /// Claude 就把页面模板留成了 `/* __ROUTES__ */` 占位符，预览一片空白。
 /// 所以现在明确要求分批写入、禁止占位符、给出页面预算，并要求写完自检。
 pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
-    let rel = &prepared.entry;
+    // 工作目录限定在 `prototype/`，提示词里的路径也统一按相对该目录书写。
+    let rel = prepared
+        .entry
+        .strip_prefix("prototype/")
+        .unwrap_or(&prepared.entry)
+        .to_string();
+    let rel = &rel;
     let is_dir = matches!(source, ProtoSource::Dir { .. });
     let hint = if prepared.inline.trim().is_empty() {
         "源文件是图片 / PDF 等非文本内容：请用 Read 工具直接查看它，理解视觉与结构。".to_string()
@@ -1402,7 +1408,7 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
         r##"
 【这是一份 Axure / 墨刀在线原型，务必按下面的方式理解】
 - 来源网页的外层只是 Axure 播放器外壳（leftPanel / mainFrame / interfaceControlFrame 之类），**那不是页面内容，千万别照着它复刻**。
-- 真正的页面已逐页抓取并落盘到 `prototype/source/axure/NN/`：`page.html` 是页面的 div 骨架，`data.js` 里是真实文案 / 字段 / 组件。
+- 真正的页面已逐页抓取并落盘到 `source/axure/NN/`（相对当前工作目录 `prototype/`）：`page.html` 是页面的 div 骨架，`data.js` 里是真实文案 / 字段 / 组件。
 - 上面「源文件内容摘录」里的「文案与字段」就是各页真实文字，优先按它还原；需要更细节时用 Read 打开对应 NN 目录下的 `data.js` 与 `page.html`。
 - 页面清单（微信授权、手机号登录、首页…）就是站点结构，按这个顺序做导航。
 - 图片资源名只在摘要里列出，成品里用 CSS 画的色块 / 图标或可靠在线图占位即可，不要引用 `images/xxx` 这种本地相对路径（预览会空白）。
@@ -1411,7 +1417,8 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
         ""
     };
     format!(
-        r##"用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
+        r##"{marker}
+用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
 
 来源类型：{}
 来源标注：{}
@@ -1424,7 +1431,7 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
 
 请严格按以下步骤执行：
 1. 用 Read 工具查看源文件（文件夹来源请先看主入口，再按清单读取每个一级模块的代表页面、样式与脚本），理解页面结构、信息层级、文案、配色与交互。
-2. 用 Write 工具把成品写入 `prototype/index.html`（相对当前工作目录，覆盖旧文件）。这是一个**单文件、自包含**的原型：
+2. 用 Write 工具把成品写入 `index.html`（当前工作目录就是 `prototype/`，覆盖旧文件）。这是一个**单文件、自包含**的原型：
    - 所有 CSS 放进 <style>，所有 JS 放进 <script>；不要引用本地相对路径的图片/样式/脚本，否则预览会空白。图片用可靠的在线地址或 data URI。
    - 桌面原型用响应式宽屏布局；移动端来源用 375~430px 手机画幅居中展示。
    - 不依赖构建工具或后端，双击即可用浏览器打开。
@@ -1436,16 +1443,21 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
    - 首页与各一级模块的首屏做完整（筛选、表格、分页、表单、弹窗、详情抽屉等关键交互）。
    - 其余页面可以用统一的「列表 + 筛选 + 分页」与「表单」骨架生成可用版本，但**要有真实数据与文案**，不要空表。
    - 成品控制在 2500 行以内：靠样式复用与组件函数收敛体积，不要靠删页面。
-5. 写完后**自检**：用 Read 打开 `prototype/index.html`，确认没有占位符、每个导航项都能跳到实际页面、`<style>`/`<script>`/`<body>` 都已闭合、正文有真实内容。发现问题立刻用 Edit 修好，不要在回复里解释，直接改文件。
+5. 写完后**自检**：用 Read 打开 `index.html`，确认没有占位符、每个导航项都能跳到实际页面、`<style>`/`<script>`/`<body>` 都已闭合、正文有真实内容。发现问题立刻用 Edit 修好，不要在回复里解释，直接改文件。
 6. 最后用两三句话说明实现了哪些页面 / 区块。
 
-现在开始：先读源文件，再按「骨架 + 分批追加」的方式写 prototype/index.html。"##,
+【范围限制（硬性要求）】
+- 当前工作目录是 `prototype/`，你只能创建 / 修改 `index.html`，不得改动项目源码、配置或 `prototype/` 之外的任何文件。
+- 不要运行会改动项目其它位置的命令。
+
+现在开始：先读源文件，再按「骨架 + 分批追加」的方式写 index.html。"##,
         source.kind(),
         source.label(),
         source_line,
         axure_note,
         pages,
-        hint
+        hint,
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -1622,15 +1634,17 @@ pub fn verify_brief_pages(html: &str, brief: &str) -> Vec<String> {
 /// 重新讲一遍，让 Claude 在新会话里接着改同一个文件。
 pub fn build_repair_prompt(source: &ProtoSource, prepared: &PreparedSource, issues: &[String]) -> String {
     format!(
-        r##"上一轮生成 `prototype/index.html` 时没有写完，验收没通过：
+        r##"{marker}
+上一轮生成 `index.html` 时没有写完，验收没通过：
 
 {}
 
 页面清单：
 {}
 
+当前工作目录就是 `prototype/`，只允许改 `index.html`，不要碰项目源码或其它文件。
 现在请**接着改同一个文件**（用 Read 看清现状，再用 Edit 补写），把它修成可用的成品：
-1. 先 Read `prototype/index.html`，确认哪些部分已经实现、哪些还是占位符或空壳。
+1. 先 Read `index.html`，确认哪些部分已经实现、哪些还是占位符或空壳。
 2. 用 Edit 逐个补齐缺失的页面模板：**一次只改一处、每次改完文件都要保持可运行**。
    - 把所有占位符（`/* __ROUTES__ */`、`TODO`、`待补充` 等）替换成真实的页面内容。
    - 每个导航项都要能跳到实际存在的页面，且页面里有真实数据（表格行、表单字段、筛选项），不要空表空卡片。
@@ -1648,7 +1662,8 @@ pub fn build_repair_prompt(source: &ProtoSource, prepared: &PreparedSource, issu
             .join("\n"),
         pages_block(&prepared.pages),
         source.label(),
-        source.kind()
+        source.kind(),
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -1779,7 +1794,8 @@ pub fn build_edit_prompt(instruction: &str, clues: &[Clue], tags: &[ProtoTag]) -
             .join("\n")
     };
     format!(
-        r##"用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
+        r##"{marker}
+用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
 
 【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。
 
@@ -1830,7 +1846,8 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 没有新线索时输出 `<<<CLUES>>>[]<<<END>>>`。
 
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
-        clue_block, instruction, tag_block = tag_block
+        clue_block, instruction, tag_block = tag_block,
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -1949,7 +1966,8 @@ pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
     let unit_rule = layout_unit_rule(kind);
     format!(
-        r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
+        r##"{marker}
+用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
 【用户的一句话】
 {}
@@ -1963,7 +1981,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
 - 同一描述里的产品名、业务对象和页面名要原样使用，不要替换成通用词或英文占位。
 
 【产出】
-把成品写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
+把成品写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，所有 JS 放进 `<script>`；不引用本地相对路径资源，图片用可靠在线地址或 data URI 或纯 CSS 图形。
 {}
 - **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的入口，数量严格等于页面数。
@@ -1975,7 +1993,8 @@ pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
 - 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
-        brief, page_lock, nav_rule, unit_rule
+        brief, page_lock, nav_rule, unit_rule,
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -1987,7 +2006,8 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
     let unit_rule = layout_unit_rule(kind);
     format!(
-        r##"用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
+        r##"{marker}
+用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
 
 【用户的一句话】
 {}
@@ -2002,7 +2022,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
 - 产品名、业务对象、页面名用用户原话，不要换成通用词或英文占位。
 
 【产出（求快）】
-把首版骨架写到当前工作目录的 `prototype/index.html`（单文件、自包含）：
+把首版骨架写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，JS 放进 `<script>`；图片用 data URI、在线地址或纯 CSS 图形。
 {}
 - 这是骨架不是高保真：每页画出清晰的区块层级、关键字段和少量真实文案即可，不做精致配色与复杂动效。
@@ -2013,7 +2033,8 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
 - 写完后只用 Read 自检一次：页面数量、导航项、标签闭合；有问题直接改，不要反复重写。
 
 完成后用两三句话说明你理解的产品和页面结构。"##,
-        brief, page_lock, nav_rule, unit_rule
+        brief, page_lock, nav_rule, unit_rule,
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -2042,10 +2063,12 @@ pub fn build_page_task_prompt(
         "这是后续任务：**沿用原型里已经建立的视觉语言与组件风格**，不要另起一套设计。"
     };
     format!(
-        r##"用户用一句话描述了一个产品：{brief}
+        r##"{marker}
+用户用一句话描述了一个产品：{brief}
 
 你现在的工作目录就是 `prototype/`。当前 `index.html` 已经有全部页面、顶部/底部导航和切页逻辑，
 但页面内容还是初始线框。现在按任务逐页完善，本轮只处理第 {cur}/{total} 项：**{page}**。
+只能修改当前目录的 `index.html`，严禁修改项目源码、配置或 `prototype/` 之外的任何文件。
 
 【本轮任务】
 - {stage}
@@ -2060,7 +2083,8 @@ pub fn build_page_task_prompt(
 
 完成后用一两句话说明这一页做了什么。"##,
         cur = index + 1,
-        unit_rule = unit_rule
+        unit_rule = unit_rule,
+        marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
 
@@ -2716,8 +2740,8 @@ return _();})());"#;
             "必须提醒 Claude 外壳不是内容"
         );
         assert!(
-            prompt.contains("prototype/source/axure"),
-            "必须告诉 Claude 逐页资源在哪"
+            prompt.contains("source/axure"),
+            "必须告诉 Claude 逐页资源在哪（相对 prototype/ 工作目录）"
         );
         assert!(prompt.contains("首页"), "页面清单要进提示词");
 

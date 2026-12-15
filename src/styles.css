@@ -3461,6 +3461,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .proto-note.dragging { cursor: grabbing; z-index: 5; box-shadow: 0 8px 24px rgba(244, 114, 182, .32); }
 .proto-note.is-editing {
   cursor: default; user-select: auto; z-index: 4;
+  width: 380px; max-width: min(560px, 86%);
+  min-height: 150px; padding: 14px 16px;
   border-style: solid; border-color: #ec4899;
   background: #fff7fb;
   box-shadow: 0 0 0 3px rgba(236, 72, 153, .18), 0 8px 24px rgba(244, 114, 182, .26);
@@ -3470,9 +3472,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   display: block; width: 100%; box-sizing: border-box;
   margin: 0; padding: 0; border: 0; outline: none; resize: none;
   background: transparent; color: inherit;
-  font: inherit; line-height: inherit;
-  min-height: 24px; max-height: 360px; overflow-y: auto;
+  font: inherit; font-size: 14px; line-height: inherit;
+  min-height: 104px; max-height: 360px; overflow-y: auto;
 }
+/* 便签本身就是输入容器，焦点不要再套一圈全局蓝框 */
+.proto-note .proto-note-input:focus,
+.proto-note .proto-note-input:focus-visible { outline: none; box-shadow: none; }
 .proto-note-input::placeholder { color: rgba(214, 51, 132, .55); }
 .proto-note-hint {
   margin-top: 6px; padding-top: 5px;

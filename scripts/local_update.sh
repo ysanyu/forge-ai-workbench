@@ -44,7 +44,18 @@ fi
 cp -a "$APP_SRC" "$APP_DEST"
 xattr -cr "$APP_DEST" 2>/dev/null || true
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DEST" >/dev/null 2>&1 || true
+  # 用稳定的 designated requirement 做本地 ad-hoc 签名：
+  # 默认 ad-hoc 签名会绑定 cdhash，改动代码后 macOS 屏幕录制授权会失效，
+  # 系统设置里还会出现多个 Forge；这里只按 bundle identifier 约束，
+  # 本地版本更新后 TCC 授权可以继续生效，不会再重复弹授权窗口。
+  REQ_FILE="$(mktemp)"
+  printf 'designated => identifier "com.forge.workbench"\n' > "$REQ_FILE"
+  if ! codesign --force --deep --sign - -r "$REQ_FILE" "$APP_DEST" >/dev/null 2>&1; then
+    rm -f "$REQ_FILE"
+    echo "本地代码签名失败" >&2
+    exit 1
+  fi
+  rm -f "$REQ_FILE"
 fi
 
 open -a "$APP_DEST"

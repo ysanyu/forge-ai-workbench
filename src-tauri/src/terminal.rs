@@ -339,6 +339,17 @@ fn package_manager(dir: &Path) -> &'static str {
     }
 }
 
+/// 安装命令带上「非 TTY 也持续输出」的参数。
+/// 内置终端是管道而非 PTY，npm / pnpm 默认检测到非 TTY 后不打印进度，
+/// 用户会以为卡住；显式打开逐条日志后安装过程能实时看到。
+fn install_command_for(manager: &str) -> String {
+    match manager {
+        "npm" => format!("{} install --loglevel=http --no-audit --no-fund", manager),
+        "pnpm" => format!("{} install --reporter=append-only", manager),
+        _ => format!("{} install", manager),
+    }
+}
+
 fn command_available(name: &str) -> bool {
     let exe = if cfg!(windows) {
         format!("{}.exe", name)
@@ -441,7 +452,7 @@ pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
     };
 
     let manager = package_manager(&dir);
-    let install_command = format!("{} install", manager);
+    let install_command = install_command_for(manager);
     let start_command = format!("{} run {}", manager, script);
     let need_install = !dir.join("node_modules").is_dir();
 
@@ -520,7 +531,8 @@ mod tests {
         assert_eq!(plan.manager, "npm");
         assert_eq!(plan.script, "dev");
         assert!(plan.need_install);
-        assert!(plan.command.contains("npm install"));
+        assert!(plan.command.contains("npm install"), "{}", plan.command);
+        assert!(plan.command.contains("--loglevel=http"), "安装过程要实时输出日志: {}", plan.command);
         assert!(plan.command.contains("npm run dev"));
         assert!(plan.command.contains("cd \"frontend\"") || plan.command.contains("cd /d \"frontend\""));
         std::fs::remove_dir_all(d).unwrap();
@@ -543,6 +555,10 @@ mod tests {
         assert!(!plan.need_install);
         assert!(!plan.command.contains("pnpm install"));
         assert!(plan.command.contains("pnpm run start"));
+        // 依赖缺失时 pnpm 也要走非 TTY 可实时输出的 reporter
+        std::fs::remove_dir_all(fe.join("node_modules")).unwrap();
+        let missing = run_plan(&d, "x").unwrap();
+        assert!(missing.command.contains("pnpm install --reporter=append-only"), "{}", missing.command);
         std::fs::remove_dir_all(d).unwrap();
     }
 

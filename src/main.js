@@ -854,6 +854,7 @@ function stackLine(p) {
 const SCREEN_PERMISSION_MARKER = "SCREEN_PERMISSION_REQUIRED:";
 const recordingByPath = new Map();
 let recPermissionGuideOpen = false;
+let recordingPermissionPrompted = false;
 
 function isScreenPermissionError(e) {
   const s = String(e || "");
@@ -921,12 +922,13 @@ function openRecordingPermissionGuide(onGranted) {
           <li>在「隐私与安全性 → 屏幕录制」里勾选 <b>Forge</b></li>
           <li>回到这里点击「我已授权，重试」</li>
         </ol>
-        <div class="rec-perm-note">如果系统里已经勾选 Forge 但仍提示未授权，请完全退出并重新打开 Forge 后再试。</div>
+        <div class="rec-perm-note">系统里已经勾选 Forge 却仍提示未授权时，点「重启 Forge」即可让权限生效；之后更新版本不会再重复授权。</div>
         <div class="rec-perm-status" id="rpStatus" hidden></div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" id="rpCancel">取消</button>
         <button class="btn btn-ghost" id="rpOpen">打开系统设置</button>
+        <button class="btn btn-ghost" id="rpRestart" hidden>重启 Forge</button>
         <button class="btn btn-primary" id="rpRetry">我已授权，重试</button>
       </div>
     </div>`;
@@ -947,19 +949,36 @@ function openRecordingPermissionGuide(onGranted) {
       toast(`打开系统设置失败: ${e}`, "error");
     }
   };
+  const restart = ov.querySelector("#rpRestart");
+  restart.onclick = async () => {
+    restart.disabled = true;
+    try {
+      await relaunch();
+    } catch (e) {
+      restart.disabled = false;
+      toast(`重启失败，请手动退出并重新打开 Forge: ${e}`, "error");
+    }
+  };
   const retry = ov.querySelector("#rpRetry");
   retry.onclick = async () => {
     const status = ov.querySelector("#rpStatus");
     retry.disabled = true;
     try {
-      const perm = await invoke("recording_permission", { request: false });
+      let perm = await invoke("recording_permission", { request: false });
+      // 刚从系统设置勾选回来时，系统偶尔会晚一点才把新权限同步给当前进程
+      if (!perm?.granted) {
+        await new Promise((r) => setTimeout(r, 350));
+        perm = await invoke("recording_permission", { request: false });
+      }
       if (perm?.granted) {
         close();
         await onGranted?.();
         return;
       }
       status.hidden = false;
-      status.textContent = "仍未获得屏幕录制权限：请确认已在系统设置中勾选 Forge；勾选后可能需重启应用。";
+      status.textContent =
+        "仍未获得屏幕录制权限：请确认已在系统设置中勾选 Forge；若已勾选，请点「重启 Forge」。";
+      restart.hidden = false;
     } catch (e) {
       status.hidden = false;
       status.textContent = `检查权限失败: ${e}`;
@@ -974,8 +993,10 @@ async function beginRecordingStart(path, st) {
   st.busy = true;
   syncRecordBtn();
   try {
-    const perm = await invoke("recording_permission", { request: true });
+    // 每个应用进程只触发一次系统授权弹窗；授权后再点录制不会重复弹窗
+    const perm = await invoke("recording_permission", { request: !recordingPermissionPrompted });
     if (!perm?.granted) {
+      recordingPermissionPrompted = true;
       st.busy = false;
       syncRecordBtn();
       openRecordingPermissionGuide(() => beginRecordingStart(path, st));
@@ -4470,9 +4491,10 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
       </div>
       <div class="paste-strip" id="uiPasteStrip" hidden></div>
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
-        placeholder="这一页要怎么改？可直接粘贴截图；留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
+        placeholder="这一页 UI 要怎么改？只修改设计稿；要落成源码点「复刻此页」">${esc(cur.pageInstruction || "")}</textarea>
       <div class="ui-composer-actions">
-        <button class="btn-sm" id="uiPageModify" ${noInstruction || working ? "disabled" : ""}>${icon("send", 13)} 修改</button>
+        <button class="btn-sm" id="uiPageModify" title="只修改 UI 设计稿，不改项目源码；源码由「复刻此页 / 一键复刻」更新"
+          ${noInstruction || working ? "disabled" : ""}>${icon("send", 13)} 修改设计稿</button>
       </div>
     </div>`;
 }

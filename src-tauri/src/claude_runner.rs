@@ -194,7 +194,9 @@ pub fn run_chat_collect_mcp(
     let text2 = text.clone();
     // 原型 / UI / 缺陷修复这类「一次性任务」也要默认开启内置技能：
     // find-skills 先搜合适的做法，grilling 在关键决策没定时追问。
-    let prompt = if prompt.contains("【技能使用约定") {
+    let prompt = if prompt.contains("【技能使用约定")
+        || prompt.contains(crate::builtin_skills::SKIP_POLICY_MARKER)
+    {
         prompt.to_string()
     } else {
         format!("{}\n\n---\n\n{}", crate::builtin_skills::policy_block(), prompt)

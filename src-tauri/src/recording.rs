@@ -12,8 +12,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+static SCREEN_PERMISSION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// 前端据此识别「需要先授权屏幕录制」，弹出授权引导而不是普通报错。
 pub const SCREEN_PERMISSION_MARKER: &str = "SCREEN_PERMISSION_REQUIRED:";
@@ -37,12 +42,15 @@ pub fn screen_permission_granted() -> bool {
     }
 }
 
-/// 请求屏幕录制权限：已授权直接 true；未授权时触发一次系统授权提示并返回 false。
+/// 请求屏幕录制权限：已授权直接 true；未授权时每个应用进程只触发一次系统授权提示。
 pub fn request_screen_permission() -> bool {
     #[cfg(target_os = "macos")]
     {
         if unsafe { CGPreflightScreenCaptureAccess() } {
             return true;
+        }
+        if SCREEN_PERMISSION_REQUESTED.swap(true, Ordering::SeqCst) {
+            return false;
         }
         unsafe { CGRequestScreenCaptureAccess() }
     }

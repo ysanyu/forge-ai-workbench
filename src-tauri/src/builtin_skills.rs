@@ -68,6 +68,8 @@ pub fn ensure(project: &Path) -> Result<(usize, String), String> {
 ///
 /// 关键行为：find-skills 要自动去搜、替用户选最合适的方案并直接调用；
 /// grilling 在关键决策没定时分轮追问，确认后再动手。
+pub const SKIP_POLICY_MARKER: &str = "【本次任务仅在限定目录内修改，不搜索或安装技能】";
+
 pub fn policy_block() -> &'static str {
     "【技能使用约定（默认开启）】\n\
      本项目已内置 grilling 与 find-skills 两个技能，任何对话都要主动使用：\n\

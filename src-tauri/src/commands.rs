@@ -11,6 +11,61 @@ fn cfg(app: &tauri::AppHandle) -> Config {
     config::load(app)
 }
 
+/// 受限工作目录（原型 / UI 设计稿）里的任务看不到项目 `.forge/paste/` 下的截图附件：
+/// 复制到工作目录内的临时子目录，并把指令里的绝对路径改写成相对路径，任务结束后自动清理。
+struct ScopedAttachGuard(Option<std::path::PathBuf>);
+
+impl Drop for ScopedAttachGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+fn stage_paste_attachments(
+    project_dir: &std::path::Path,
+    work_dir: &std::path::Path,
+    text: &str,
+) -> (String, ScopedAttachGuard) {
+    let paste = project_dir.join(".forge/paste");
+    if !paste.is_dir() {
+        return (text.to_string(), ScopedAttachGuard(None));
+    }
+    let Ok(entries) = std::fs::read_dir(&paste) else {
+        return (text.to_string(), ScopedAttachGuard(None));
+    };
+    let dest_dir = work_dir.join(".forge-attachments");
+    let mut out = text.to_string();
+    let mut staged = false;
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let abs = p.to_string_lossy().to_string();
+        if !out.contains(&abs) {
+            continue;
+        }
+        if std::fs::create_dir_all(&dest_dir).is_err() {
+            continue;
+        }
+        if std::fs::copy(&p, dest_dir.join(&name)).is_err() {
+            continue;
+        }
+        out = out.replace(&abs, &format!(".forge-attachments/{}", name));
+        staged = true;
+    }
+    if staged {
+        (out, ScopedAttachGuard(Some(dest_dir)))
+    } else {
+        (out, ScopedAttachGuard(None))
+    }
+}
+
 /// 把用户输入写进项目日志（单行、截断过长内容），日志页就能看见用户到底问了什么。
 fn log_user_input(logger: &crate::logger::Logger, dir: &std::path::Path, label: &str, text: &str) {
     let clean: String = text
@@ -1218,6 +1273,10 @@ fn import_prototype_blocking(
 
     let prepared = crate::prototype::prepare_source(&dir, &source)?;
     let prompt = crate::prototype::build_prompt(&source, &prepared);
+    // 原型页的一切生成都限定在 `prototype/`，Claude 的读写权限范围也只覆盖这里，
+    // 不会误改项目源码、配置或 `.forge/`。
+    let proto_dir = dir.join("prototype");
+    std::fs::create_dir_all(&proto_dir).map_err(|e| format!("创建原型目录失败: {}", e))?;
     let page_count = prepared.pages.len() as u32;
     if page_count > 1 {
         let _ = channel.send(StreamEvent::Notice {
@@ -1231,7 +1290,7 @@ fn import_prototype_blocking(
 
     let (_session, collected) = claude_runner::run_chat_collect(
         &bin,
-        &dir.to_string_lossy(),
+        &proto_dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
         Some(("prototype", &dir.to_string_lossy())),
@@ -1272,7 +1331,7 @@ fn import_prototype_blocking(
             &format!("原型成品验收未通过（第 {} 轮补写前）: {}", round, check.issues.join("；")),
         );
         let repair = crate::prototype::build_repair_prompt(&source, &prepared, &check.issues);
-        match claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
+        match claude_runner::run_chat_collect(&bin, &proto_dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
             Ok((_, text)) => {
                 // 补写轮里 Claude 也可能只在回复里贴代码，兜底一次
                 let _ = crate::prototype::ensure_preview(&dir, &text);
@@ -1599,7 +1658,7 @@ fn ui_page_task_blocking(
     }
     let _ = channel.send(StreamEvent::Notice {
         message: if mode == "modify" {
-            format!("正在修改「{}」这一页，只改这一页涉及的源码…", page.name)
+            format!("正在修改「{}」的 UI 设计稿（只改 UI，不动项目源码）…", page.name)
         } else {
             format!("正在复刻「{}」这一页…", page.name)
         },
@@ -1637,16 +1696,43 @@ fn ui_page_task_blocking(
         meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
     );
 
-    let spec = crate::spec::discover(&dir);
-    let base = crate::ui_design::build_page_prompt(&page, &page.image, mode, instruction);
-    let prompt = crate::ui_design::with_project_meta(
-        crate::spec::wrap(&spec, &base, true),
-        &meta_hint,
+    // UI 页对话（modify）只能改 UI 设计稿：把工作目录限定在 `.forge/ui/`，
+    // Claude CLI 的权限范围会拒绝这里的写入到达项目源码 / 原型 / 配置。
+    // 复刻（replicate）才允许落源码，仍以项目根目录为工作目录。
+    let ui_dir = dir.join(".forge/ui");
+    let (staged_instruction, _attach_guard) = if mode == "modify" {
+        std::fs::create_dir_all(&ui_dir)
+            .map_err(|e| format!("创建 UI 设计稿目录失败: {}", e))?;
+        stage_paste_attachments(&dir, &ui_dir, instruction)
+    } else {
+        (instruction.to_string(), ScopedAttachGuard(None))
+    };
+    let base = crate::ui_design::build_page_prompt(
+        &page,
+        &page.image,
+        mode,
+        &staged_instruction,
     );
+    let (work_dir, prompt) = if mode == "modify" {
+        (
+            ui_dir,
+            crate::ui_design::with_project_meta(base, &meta_hint),
+        )
+    } else {
+        let spec = crate::spec::discover(&dir);
+        (
+            dir.clone(),
+            crate::ui_design::with_project_meta(
+                crate::spec::wrap(&spec, &base, true),
+                &meta_hint,
+            ),
+        )
+    };
+    let work = work_dir.to_string_lossy().to_string();
     let result = if let Some(ref mcp) = mcp {
         claude_runner::run_chat_collect_mcp(
             &bin,
-            &dir.to_string_lossy(),
+            &work,
             &prompt,
             c.model.as_deref(),
             Some(mcp),
@@ -1656,7 +1742,7 @@ fn ui_page_task_blocking(
     } else {
         claude_runner::run_chat_collect(
             &bin,
-            &dir.to_string_lossy(),
+            &work,
             &prompt,
             c.model.as_deref(),
             Some(("ui", &dir.to_string_lossy())),
@@ -2313,7 +2399,8 @@ fn prototype_edit_blocking(
     let proto_dir = dir.join("prototype");
     let clues = crate::prototype::read_clues(&dir);
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
-    let prompt = crate::prototype::build_edit_prompt(trimmed, &clues.clues, &tags);
+    let (staged_instruction, _attach_guard) = stage_paste_attachments(&dir, &proto_dir, trimmed);
+    let prompt = crate::prototype::build_edit_prompt(&staged_instruction, &clues.clues, &tags);
     logger.log_for(
         &dir,
         "INFO",
@@ -2529,14 +2616,17 @@ fn prototype_create_brief_blocking(
     let started = std::time::Instant::now();
     let _ = channel.send(StreamEvent::Notice {
         message: if skeleton {
-            "Claude 正在理解这句话，快速生成首版骨架…".to_string()
+            "Claude 正在理解这句话，快速生成首版骨架（只改 prototype/）…".to_string()
         } else {
-            "Claude 正在按你的描述生成原型骨架…".to_string()
+            "Claude 正在按你的描述生成原型骨架（只改 prototype/）…".to_string()
         },
     });
+    // 原型页任务一律限定工作目录为 `prototype/`，避免误改项目源码或配置。
+    let proto_dir = dir.join("prototype");
+    std::fs::create_dir_all(&proto_dir).map_err(|e| format!("创建原型目录失败: {}", e))?;
     let (_session, collected) = claude_runner::run_chat_collect(
         &bin,
-        &dir.to_string_lossy(),
+        &proto_dir.to_string_lossy(),
         &prompt,
         c.model.as_deref(),
         Some(("prototype", &dir.to_string_lossy())),
@@ -2559,10 +2649,10 @@ fn prototype_create_brief_blocking(
             message: format!("骨架还不完整（{}），正在补写第 {} 轮…", check.issues.join("；"), round),
         });
         let repair = format!(
-            "继续补全 `prototype/index.html`，修掉这些问题：{}。用 Edit 逐处补齐，不要留占位符，每次改动保持文件可运行。",
+            "继续补全 `index.html`（当前工作目录是 prototype/），修掉这些问题：{}。用 Edit 逐处补齐，不要留占位符，每次改动保持文件可运行；只改这个文件，不要碰项目源码或其它文件。",
             check.issues.join("；")
         );
-        if let Ok((_, text)) = claude_runner::run_chat_collect(&bin, &dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
+        if let Ok((_, text)) = claude_runner::run_chat_collect(&bin, &proto_dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
             let _ = crate::prototype::ensure_preview(&dir, &text);
         }
         check = crate::prototype::verify_preview(&dir);

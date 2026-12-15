@@ -1117,6 +1117,7 @@ pub fn build_design_prompt(pages: &[UiPageInfo]) -> String {
 
 {list}
 
+- **范围限制（硬性）**：这一步只生成 UI 设计稿，只能写 `.forge/ui/designs/` 下的 HTML（以及 `.forge/ui/analysis.md` 的补充说明）；严禁修改项目源码、`prototype/`、配置、依赖或任何其它文件。要把设计落成源码，必须等用户明确点击「复刻此页 / 一键复刻」。
 - 每个文件都是可以直接打开的完整 HTML，`<style>` 内联，不依赖本地相对路径的 CSS/JS。
 - 页面尺寸用清单里的宽高；外围留一点画布背景，把页面居中展示。
 - 必须覆盖原型的全部主要内容和功能入口，不能删页面、少模块。
@@ -1423,10 +1424,29 @@ pub fn build_replicate_prompt(selected: &[String]) -> String {
 /// 构造「单页复刻 / 修改」提示词。
 ///
 /// 图片路径存在时让 Claude 用 Read 看一下（视觉对照），不存在就只按分析文档做。
-/// `mode`：`replicate`（按设计实现这一页）或 `modify`（在现有实现上按用户要求改）。
+/// `mode`：`replicate`（按设计把这一页落进项目源码）或 `modify`（只改 UI 设计稿，
+/// 不碰项目源码；工作目录是 `.forge/ui/`，路径都按相对 `.forge/ui/` 写）。
 pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruction: &str) -> String {
     let report = page_report_rel(&page.name);
-    let design_line = if page.design.trim().is_empty() {
+    let is_modify = mode == "modify";
+    let design_rel_path = if page.design.trim().is_empty() {
+        design_rel(&page.name)
+    } else {
+        page.design.trim().to_string()
+    };
+    let design_line = if is_modify {
+        if page.design.trim().is_empty() {
+            format!(
+                "UI 设计稿：`{}`（这一页还没有设计稿，请按 `analysis.md` 与原型信息新建，并落实本次修改）。",
+                design_rel_path
+            )
+        } else {
+            format!(
+                "UI 设计稿：`{}`。当前工作目录就是 `.forge/ui/`，动手前先用 Read 打开它；这是按设计系统重绘的版本，视觉以它为准。",
+                design_rel_path
+            )
+        }
+    } else if page.design.trim().is_empty() {
         "UI 设计稿：（这一页还没生成，按 analysis.md 与原型内容实现）".to_string()
     } else {
         format!(
@@ -1434,7 +1454,16 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
             page.design.trim()
         )
     };
-    let image_line = if image_rel.trim().is_empty() {
+    let image_line = if is_modify {
+        if image_rel.trim().is_empty() {
+            "预览图：这一页没有预览图，只按设计稿与分析文档修改。".to_string()
+        } else {
+            format!(
+                "预览图：`{}`（相对 `.forge/ui/`）。动手前用 Read 看一眼，只作视觉对照。",
+                image_rel.trim()
+            )
+        }
+    } else if image_rel.trim().is_empty() {
         let nav = match (page.route.trim(), page.target.trim()) {
             ("", "") => String::new(),
             (route, "") => format!("路由 `{}`", route),
@@ -1455,14 +1484,60 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
             image_rel.trim()
         )
     };
-    let task = if mode == "modify" {
+    let task = if is_modify {
         format!(
-            "用户要修改这一页：\n{}\n\n请在**现有实现**上只做这次修改；这一页还没实现过就先按分析文档实现，再落实修改。",
-            instruction.trim()
+            "用户要修改这一页的 UI：\n{}\n\n只改 UI，不改项目源码。请在现有设计稿 `{}` 上落实本次修改（保持整份 HTML 完整、可独立打开、自包含，不改其他页面）；如果这一页还没有设计稿，就按 `analysis.md` 新建 `{}`。\n严禁修改项目源码（frontend/、src/、backend/ 等）、prototype/、配置或任何其它文件；源码只在用户点击「复刻此页 / 一键复刻」时才改。",
+            instruction.trim(),
+            design_rel_path,
+            design_rel_path
         )
     } else {
         "请按分析文档里这一页的结构、尺寸、组件和设计令牌，把这一页复刻进当前项目源码；如果之前已经实现过，就在原实现上调整到与设计一致。".to_string()
     };
+    if is_modify {
+        return format!(
+            r##"{marker}
+现在只修改 UI 设计稿里的**一页/一个画板**；这是 UI 页的设计稿修改任务，不涉及项目源码。
+
+页面：{name}
+画板标识：{id}
+备注：{note}
+原型路由：{route}
+原型切页选择器：{target}
+{design_line}
+{image_line}
+
+任务：
+{task}
+
+必读与约束：
+1. 当前工作目录是 `.forge/ui/`。先用 Read 打开 `analysis.md`，只看与「{name}」相关的章节；需要时也看同目录的 `pages.json` 与其它设计稿。
+2. 在现有设计稿上做**最小范围**的修改，保留现有页面的整体风格与信息结构，只改与要求相关的部分；不要整体重写。
+3. **只能写这一页的设计稿 `{design_rel_path}` 与本页改动记录 `{report}`**；严禁修改或新建任何其它文件（尤其是项目源码、`prototype/`、配置、`.forge/ui` 之外的任何路径）。
+4. 设计稿保持单文件、自包含，可直接用浏览器打开；所有 CSS/JS 内联或引用同目录已有资源，不新增外部依赖。
+5. 布局用 Flexbox / Grid 等语义化方式，不要整页绝对定位堆坐标。
+6. 信息不足时按合理产品直觉补齐，并在结果里说明哪些是补全的。
+7. 图片只作视觉对照，不要把预览图当生产素材裁切。
+
+{guide}
+
+完成后：
+1. 把本次改动写入 `{report}`（当前目录，即 `.forge/ui/{report}`）：列出改动内容、补全/未实现的部分。
+2. 用一两句话向用户说明设计稿改了什么。"##,
+            name = page.name.trim(),
+            id = if page.id.trim().is_empty() { "（未提供）" } else { page.id.trim() },
+            note = if page.note.trim().is_empty() { "（无）" } else { page.note.trim() },
+            route = if page.route.trim().is_empty() { "（无，按单页处理）" } else { page.route.trim() },
+            target = if page.target.trim().is_empty() { "（无）" } else { page.target.trim() },
+            design_line = design_line,
+            image_line = image_line,
+            task = task,
+            design_rel_path = design_rel_path,
+            report = report,
+            guide = design_quality_guide(),
+            marker = crate::builtin_skills::SKIP_POLICY_MARKER,
+        );
+    }
     format!(
         r##"现在只处理 UI 设计稿里的**一页/一个画板**，不要动其他页面，也不要顺手重构无关代码。
 
@@ -1807,9 +1882,19 @@ mod tests {
 
         let m = build_page_prompt(&page, "", "modify", "把主按钮改成橙色");
         assert!(m.contains("把主按钮改成橙色"));
-        assert!(m.contains("这一页还没有预览图"));
-        let m2 = build_page_prompt(&page, "", "modify", "把主按钮改成橙色");
-        assert!(m2.contains("现有实现"));
+        assert!(m.contains("这一页没有预览图"));
+        // UI 页对话只改设计稿，不碰项目源码；源码由「复刻此页 / 一键复刻」执行
+        assert!(m.contains("只改 UI，不改项目源码"), "{}", m);
+        assert!(m.contains("严禁修改项目源码"), "{}", m);
+        assert!(m.contains("designs/订单页.html"), "{}", m);
+        assert!(m.contains("当前工作目录是 `.forge/ui/`"), "{}", m);
+
+        let mut with_design = page.clone();
+        with_design.design = "designs/订单页.html".into();
+        let md = build_page_prompt(&with_design, "", "modify", "用更丰富的配色");
+        assert!(md.contains("designs/订单页.html"), "{}", md);
+        assert!(md.contains("只改 UI，不改项目源码"), "{}", md);
+        assert!(!md.contains("把这一页复刻进当前项目源码"), "{}", md);
     }
 
     #[test]
