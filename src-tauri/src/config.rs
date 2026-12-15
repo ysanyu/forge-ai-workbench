@@ -62,6 +62,102 @@ pub struct Config {
     /// 界面主题：system（跟随系统）| light | dark。空 = 跟随系统
     #[serde(default)]
     pub theme: Option<String>,
+    /// 微信开发者工具路径（CLI / .app / exe 均可）。只存本机，留空自动探测。
+    #[serde(default)]
+    pub wechat_devtools_path: Option<String>,
+    /// HBuilderX 路径（CLI / .app / exe 均可）。只存本机，留空自动探测。
+    #[serde(default)]
+    pub hbuilderx_path: Option<String>,
+}
+
+fn non_empty_path(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn first_existing(candidates: Vec<std::path::PathBuf>) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|p| p.is_file() || p.is_dir())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+}
+
+/// 自动探测微信开发者工具。支持环境变量覆盖，其次查常见安装位置。
+pub fn detect_wechat_devtools() -> Option<String> {
+    if let Some(p) = non_empty_path(std::env::var("WECHAT_DEVTOOLS_PATH").ok().as_deref()) {
+        if std::path::Path::new(&p).exists() {
+            return Some(p);
+        }
+    }
+    let mut c = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        for root in ["/Applications", "/Applications/Utilities"] {
+            c.push(std::path::PathBuf::from(root).join("wechatwebdevtools.app/Contents/MacOS/cli"));
+            c.push(std::path::PathBuf::from(root).join("微信web开发者工具.app/Contents/MacOS/cli"));
+            c.push(std::path::PathBuf::from(root).join("微信开发者工具.app/Contents/MacOS/cli"));
+            c.push(std::path::PathBuf::from(root).join("wechatwebdevtools.app"));
+        }
+        if let Some(home) = home_dir() {
+            c.push(home.join("Applications/wechatwebdevtools.app/Contents/MacOS/cli"));
+            c.push(home.join("Applications/微信开发者工具.app/Contents/MacOS/cli"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(key) {
+                let b = std::path::PathBuf::from(base);
+                c.push(b.join("Tencent/微信web开发者工具/cli.bat"));
+                c.push(b.join("Tencent/微信开发者工具/cli.bat"));
+                c.push(b.join("微信开发者工具/cli.bat"));
+                c.push(b.join("Programs/微信开发者工具/cli.bat"));
+            }
+        }
+    }
+    first_existing(c)
+}
+
+/// 自动探测 HBuilderX（uni-app 运行环境）。支持环境变量覆盖。
+pub fn detect_hbuilderx() -> Option<String> {
+    if let Some(p) = non_empty_path(std::env::var("HBUILDERX_PATH").ok().as_deref()) {
+        if std::path::Path::new(&p).exists() {
+            return Some(p);
+        }
+    }
+    let mut c = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        c.push(std::path::PathBuf::from("/Applications/HBuilderX.app/Contents/MacOS/cli"));
+        c.push(std::path::PathBuf::from("/Applications/HBuilderX.app/Contents/MacOS/HBuilderX"));
+        c.push(std::path::PathBuf::from("/Applications/HBuilderX.app"));
+        if let Some(home) = home_dir() {
+            c.push(home.join("Applications/HBuilderX.app/Contents/MacOS/cli"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(key) {
+                let b = std::path::PathBuf::from(base);
+                c.push(b.join("HBuilderX/HBuilderX.exe"));
+                c.push(b.join("HBuilderX/cli.exe"));
+                c.push(b.join("Programs/HBuilderX/HBuilderX.exe"));
+            }
+        }
+    }
+    if let Some(home) = home_dir() {
+        c.push(home.join("HBuilderX/cli"));
+        c.push(home.join("HBuilderX/HBuilderX"));
+    }
+    first_existing(c)
 }
 
 /// 只认这三个值，别的一律当「跟随系统」，避免脏配置把界面搞成无色。
@@ -193,5 +289,21 @@ mod tests {
     fn old_config_without_theme_loads() {
         let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
         assert!(c.theme.is_none());
+    }
+
+    #[test]
+    fn old_config_without_devtools_paths_loads() {
+        let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
+        assert!(c.wechat_devtools_path.is_none());
+        assert!(c.hbuilderx_path.is_none());
+    }
+
+    #[test]
+    fn devtools_detection_ignores_blank_saved_path() {
+        assert_eq!(non_empty_path(Some("   ")), None);
+        assert_eq!(non_empty_path(Some("  /Applications/x ")), Some("/Applications/x".into()));
+        // 自动检测不会因为常见目录都不存在而报错，只返回 None
+        let _ = detect_wechat_devtools();
+        let _ = detect_hbuilderx();
     }
 }

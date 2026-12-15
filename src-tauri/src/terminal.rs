@@ -327,6 +327,73 @@ pub fn stop_all() {
     }
 }
 
+fn package_manager(dir: &Path) -> &'static str {
+    if dir.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else if dir.join("yarn.lock").is_file() {
+        "yarn"
+    } else if dir.join("bun.lockb").is_file() || dir.join("bun.lock").is_file() {
+        "bun"
+    } else {
+        "npm"
+    }
+}
+
+fn command_available(name: &str) -> bool {
+    let exe = if cfg!(windows) {
+        format!("{}.exe", name)
+    } else {
+        name.to_string()
+    };
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+    .collect();
+    dirs.extend(crate::path_ext::candidate_dirs());
+    dirs.iter().any(|d| d.join(&exe).is_file())
+}
+
+/// 检测 backend/ 工程需要补装的依赖步骤（在 backend 目录内执行）。
+/// 只返回确实缺少依赖的工程，已装好的不重复安装。
+fn backend_install_steps(root: &Path) -> Vec<String> {
+    let bd = root.join("backend");
+    if !bd.is_dir() {
+        return Vec::new();
+    }
+    let pkg = bd.join("package.json");
+    if pkg.is_file() {
+        if bd.join("node_modules").is_dir() {
+            return Vec::new();
+        }
+        return vec![format!("{} install", package_manager(&bd))];
+    }
+    if bd.join("requirements.txt").is_file() {
+        if bd.join(".venv").is_dir() {
+            return Vec::new();
+        }
+        #[cfg(windows)]
+        let step = "python -m venv .venv && .venv\\Scripts\\python -m pip install -r requirements.txt".to_string();
+        #[cfg(not(windows))]
+        let step = "python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt".to_string();
+        return vec![step];
+    }
+    if bd.join("pom.xml").is_file() && !bd.join("target").is_dir() && command_available("mvn") {
+        return vec!["mvn -q -DskipTests dependency:go-offline".to_string()];
+    }
+    Vec::new()
+}
+
+fn cd_command(rel: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("cd /d \"{}\"", rel)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("cd \"{}\"", rel)
+    }
+}
+
 fn read_scripts(pkg_path: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(pkg_path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -373,25 +440,27 @@ pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
         return Err("没有找到可启动的项目：需要 frontend/（或根目录 / backend/）下存在带 dev / start 脚本的 package.json。".to_string());
     };
 
-    let manager = if dir.join("pnpm-lock.yaml").is_file() {
-        "pnpm"
-    } else if dir.join("yarn.lock").is_file() {
-        "yarn"
-    } else if dir.join("bun.lockb").is_file() || dir.join("bun.lock").is_file() {
-        "bun"
-    } else {
-        "npm"
-    };
+    let manager = package_manager(&dir);
     let install_command = format!("{} install", manager);
     let start_command = format!("{} run {}", manager, script);
     let need_install = !dir.join("node_modules").is_dir();
 
+    // 有独立后端工程时，先把后端依赖也装上（前端启动命令放在最后，避免互相阻塞）。
+    let backend_exists = root.join("backend").is_dir() && dir_rel != "backend";
+    let backend_steps = if backend_exists {
+        backend_install_steps(&root)
+    } else {
+        Vec::new()
+    };
+
     let mut parts: Vec<String> = Vec::new();
+    if !backend_steps.is_empty() {
+        parts.push(cd_command("backend"));
+        parts.extend(backend_steps.iter().cloned());
+        parts.push(cd_command(".."));
+    }
     if !dir_rel.is_empty() {
-        #[cfg(windows)]
-        parts.push(format!("cd /d \"{}\"", dir_rel));
-        #[cfg(not(windows))]
-        parts.push(format!("cd \"{}\"", dir_rel));
+        parts.push(cd_command(&dir_rel));
     }
     if need_install {
         parts.push(install_command.clone());
@@ -405,8 +474,12 @@ pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
     } else {
         format!("已检测到 {} 依赖，直接启动。", dir_label)
     };
-    if root.join("backend").is_dir() && dir_rel != "backend" {
-        note.push_str(" 检测到 backend/ 后端工程，本按钮先启动前端开发服务。");
+    if backend_exists {
+        if backend_steps.is_empty() {
+            note.push_str(" 检测到 backend/ 后端工程，后端依赖已就绪；本按钮先启动前端开发服务。");
+        } else {
+            note.push_str(" 检测到 backend/ 后端工程，会先安装后端依赖；本按钮先启动前端开发服务。");
+        }
     }
     let _ = key;
 
@@ -470,6 +543,61 @@ mod tests {
         assert!(!plan.need_install);
         assert!(!plan.command.contains("pnpm install"));
         assert!(plan.command.contains("pnpm run start"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn run_plan_installs_backend_deps_before_starting_frontend() {
+        let d = tmp();
+        let fe = d.join("frontend");
+        let be = d.join("backend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::create_dir_all(&be).unwrap();
+        std::fs::write(fe.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(be.join("package.json"), r#"{"scripts":{"dev":"node src/index.js"}}"#).unwrap();
+        let plan = run_plan(&d, "x").unwrap();
+        assert!(plan.command.contains("backend"), "{}", plan.command);
+        assert!(plan.command.contains("cd \"..\""), "装完后端依赖要回到项目根目录: {}", plan.command);
+        assert!(plan.command.contains("npm run dev"), "{}", plan.command);
+        let be_at = plan.command.find("backend").unwrap();
+        let fe_at = plan.command.rfind("frontend").unwrap();
+        assert!(be_at < fe_at, "后端依赖应在前端启动前安装: {}", plan.command);
+        assert!(plan.note.contains("会先安装后端依赖"), "{}", plan.note);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn run_plan_skips_backend_install_when_deps_exist() {
+        let d = tmp();
+        let fe = d.join("frontend");
+        let be = d.join("backend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::create_dir_all(be.join("node_modules")).unwrap();
+        std::fs::write(fe.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(be.join("package.json"), r#"{"scripts":{"dev":"node src/index.js"}}"#).unwrap();
+        let plan = run_plan(&d, "x").unwrap();
+        assert!(!plan.command.contains("backend"), "已装好的后端不应重复安装: {}", plan.command);
+        assert!(plan.note.contains("后端依赖已就绪"), "{}", plan.note);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn run_plan_python_backend_uses_local_venv() {
+        let d = tmp();
+        let fe = d.join("frontend");
+        let be = d.join("backend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::create_dir_all(&be).unwrap();
+        std::fs::write(fe.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(be.join("requirements.txt"), "fastapi==0.115.0
+").unwrap();
+        let plan = run_plan(&d, "x").unwrap();
+        assert!(plan.command.contains("venv"), "{}", plan.command);
+        assert!(plan.command.contains("pip install -r requirements.txt"), "{}", plan.command);
+        // 已有 .venv 就不再创建 / 安装
+        std::fs::create_dir_all(be.join(".venv")).unwrap();
+        let again = run_plan(&d, "x").unwrap();
+        assert!(!again.command.contains("venv"), "{}", again.command);
         std::fs::remove_dir_all(d).unwrap();
     }
 

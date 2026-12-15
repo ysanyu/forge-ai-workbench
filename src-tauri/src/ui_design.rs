@@ -1509,7 +1509,16 @@ pub fn with_project_meta(prompt: String, project_meta: &str) -> String {
     if project_meta.trim().is_empty() {
         return prompt;
     }
-    format!("{}\n\n---\n项目登记的技术栈（供参考，以实际代码为准）：\n{}", prompt, project_meta)
+    let mini = project_meta.contains("miniprogram") || project_meta.contains("uniapp");
+    let mini_rule = if mini {
+        "\n\n---\n小程序 / uni-app 界面约束：按 750rpx 标准视图（设计稿宽 750rpx）设计；顶部预留状态栏 + 导航栏（合计约 176rpx），右上角保留胶囊按钮区域（约 174×64rpx，距右约 14rpx），标题/操作不得与胶囊重叠；顶部壳层保持平台无关，后续需要兼容抖音等其他小程序时只替换壳层。"
+    } else {
+        ""
+    };
+    format!(
+        "{}\n\n---\n项目登记的技术栈（供参考，以实际代码为准）：\n{}{}",
+        prompt, project_meta, mini_rule
+    )
 }
 
 /// 归一化复刻结果文档并写回时间。
@@ -1568,6 +1577,19 @@ mod tests {
         remove_mcp_config(&dir, UiKind::Lanhu);
         assert!(!mcp_path(&dir, UiKind::Lanhu).exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn miniprogram_project_meta_adds_status_bar_and_capsule_rules() {
+        let p = with_project_meta(
+            "生成首页".into(),
+            "类型: miniprogram / 前端: wechat-native / UI: native / 后端: none / 数据库: ",
+        );
+        assert!(p.contains("750rpx"), "{p}");
+        assert!(p.contains("状态栏") && p.contains("胶囊"), "{p}");
+        assert!(p.contains("抖音"), "要为其他小程序平台留兼容说明: {p}");
+        let pc = with_project_meta("生成首页".into(), "类型: pc / 前端: react / UI: antd");
+        assert!(!pc.contains("胶囊"));
     }
 
     #[test]

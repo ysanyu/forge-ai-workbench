@@ -2,7 +2,7 @@ import "./styles.css";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import appIcon from "./assets/app-icon.png";
 import workspaceHero from "./assets/workspace-hero.jpg";
@@ -850,14 +850,133 @@ function stackLine(p) {
   return parts.join(" · ");
 }
 
+// ---------- 高清录制本项目操作（录到项目 .forge/recordings/，停止后选保存位置） ----------
+const recordingByPath = new Map();
+function recState(path) {
+  if (!recordingByPath.has(path)) {
+    recordingByPath.set(path, { active: false, busy: false, startedAt: 0, timer: null, tempPath: "" });
+  }
+  return recordingByPath.get(path);
+}
+function recElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const mm = String(Math.floor(total / 60)).padStart(2, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+/** 按当前项目的录制状态同步侧栏录制图标：空闲（录制圆点）/ 录制中（停止方块 + 计时）。 */
+function syncRecordBtn() {
+  const btn = document.getElementById("recordBtn");
+  if (!btn) return;
+  const project = S.active;
+  const st = project ? recordingByPath.get(project.path) : null;
+  const active = !!(st && st.active);
+  btn.classList.toggle("active", active);
+  btn.disabled = !!(st && st.busy);
+  const state = active ? "on" : "off";
+  if (btn.dataset.state !== state) {
+    btn.innerHTML = icon(active ? "circle-stop" : "disc", 18);
+    btn.dataset.state = state;
+  }
+  const elapsed = active ? ` ${recElapsed(Date.now() - st.startedAt)}` : "";
+  btn.title = active
+    ? `正在录制${elapsed}（点击停止并选择保存位置）`
+    : project
+      ? "高清录制本项目所有操作"
+      : "请先选择项目再录制";
+}
+
+async function toggleProjectRecording() {
+  const project = S.active;
+  if (!project) {
+    toast("请先选择项目，再开始录制", "error");
+    return;
+  }
+  const path = project.path;
+  const st = recState(path);
+  if (st.busy) return;
+
+  if (!st.active) {
+    st.busy = true;
+    syncRecordBtn();
+    try {
+      const tempPath = await invoke("recording_start", { project: path });
+      st.active = true;
+      st.busy = false;
+      st.startedAt = Date.now();
+      st.tempPath = tempPath || "";
+      if (st.timer) clearInterval(st.timer);
+      st.timer = setInterval(() => syncRecordBtn(), 1000);
+      syncRecordBtn();
+      toast("开始高清录制本项目操作，再点一次录制图标停止", "success");
+    } catch (e) {
+      st.busy = false;
+      syncRecordBtn();
+      toast(`开始录制失败: ${e}`, "error");
+    }
+    return;
+  }
+
+  // 停止录制 → 弹保存位置选择
+  st.busy = true;
+  syncRecordBtn();
+  try {
+    const stopped = await invoke("recording_stop", { project: path });
+    st.active = false;
+    st.busy = false;
+    if (st.timer) clearInterval(st.timer);
+    st.timer = null;
+    syncRecordBtn();
+    const tempPath = stopped?.path || st.tempPath;
+    if (!tempPath) {
+      toast("录制已停止，但没有拿到录制文件", "error");
+      return;
+    }
+    const sep = tempPath.includes("\\") || path.includes("\\") ? "\\" : "/";
+    const base = tempPath.split(/[\\/]/).pop() || "forge-recording";
+    const ext = (base.split(".").pop() || "mov").toLowerCase();
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
+    let target = null;
+    try {
+      target = await save({
+        title: "保存录制视频",
+        defaultPath: `${path.replace(/[\\/]+$/, "")}${sep}forge-录制-${stamp}.${ext}`,
+        filters: [{ name: ext === "mp4" ? "MP4 视频" : "QuickTime 视频", extensions: [ext] }],
+      });
+    } catch (e) {
+      target = null;
+    }
+    if (!target) {
+      toast(`未选择保存位置，录制已暂存到 .forge/recordings/${base}`, "info");
+      return;
+    }
+    try {
+      const savedTo = await invoke("recording_save", { project: path, src: tempPath, target });
+      toast(`录制已保存: ${savedTo}`, "success");
+    } catch (e) {
+      toast(`保存录制失败（可到 .forge/recordings/${base} 手动取）: ${e}`, "error");
+    }
+  } catch (e) {
+    st.active = false;
+    st.busy = false;
+    if (st.timer) clearInterval(st.timer);
+    st.timer = null;
+    syncRecordBtn();
+    toast(`停止录制失败: ${e}`, "error");
+  }
+}
+
 function renderApp() {
   const active = S.active;
+  const recOn = !!(active && recordingByPath.get(active.path)?.active);
   app.innerHTML = `
     <div class="app">
       <aside class="sidebar">
         <div class="sidebar-head">
           <div class="brand"><img class="logo" src="${appIcon}" alt="Forge" /> Forge</div>
           <div class="head-actions">
+            <button class="icon-btn rec-btn ${recOn ? "active" : ""}" id="recordBtn" data-state="${recOn ? "on" : "off"}" title="${recOn ? "正在录制本项目操作，点击停止并选择保存位置" : (active ? "高清录制本项目所有操作" : "请先选择项目再录制")}">${icon(recOn ? "circle-stop" : "disc", 18)}</button>
             <button class="icon-btn" id="themeBtn" title="主题：${THEME_LABEL[themeMode]}（点击切换）">${themeBtnIcon()}</button>
             <button class="icon-btn" id="settingsBtn" title="设置">${icon("settings", 18)}</button>
           </div>
@@ -915,6 +1034,7 @@ function renderApp() {
 
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
+  document.getElementById("recordBtn").onclick = toggleProjectRecording;
   document.getElementById("settingsBtn").onclick = openSettings;
   document.getElementById("themeBtn").onclick = () => {
     // 跟系统 → 浅色 → 深色 → 跟系统，一眼能看到当前是哪种
@@ -1404,8 +1524,9 @@ function newProtoState() {
     viewVersion: "", // 非空 = 正在预览某个历史版本
     clues: [], // 每次修改原型后由 Claude 提炼的线索
     cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
-    tags: [], // 用户标注的功能标签（等同项目需求，落盘 .forge/prototype/tags.json，清空/重导入不丢）
+    tags: [], // 用户标注的标签 / 需求文本（等同项目需求，落盘 .forge/prototype/tags.json，清空/重导入不丢）
     tagsLoadError: "", // 标签文件读取失败时置位：防止前端拿内存数据覆盖原文件
+    noteDraft: null, // 正在录入 / 修改需求文本的草稿：{id,path,text,x,y,isNew}
     overlayCollapsed: false, // 预览区左侧「思考过程」浮窗是否往左收成窄条
     // 修改队列：{id,text,status:"running"|"queued",createdAt,steps:[string]}
     // steps 是从这句话里拆出的需求点，左侧按「1 父线索 + n 子线索」展示
@@ -2491,7 +2612,6 @@ function renderProtoPreview(container) {
           ${protoTaskActive(P) ? `<span class="pb-badge running" title="Claude 正在按页面逐项生成首版骨架，完成一项会立即刷新预览"><span class="spinner pc-spin"></span>首版骨架生成中</span>` : ""}
           <span class="pb-src" title="${esc(st.sourceLabel || "")}">${esc(st.sourceLabel || "原型预览")}</span>
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
-          <button class="btn-sm proto-add-tag" id="protoAddTag" title="在预览区标注功能描述；标签等同项目需求，会交给后续修改 / 生成代码理解">${icon("tag", 13)} 添加标签</button>
           ${done ? `<span class="pb-badge done" title="${esc(st.replicaAt)}">已按 UI 规范生成代码</span>` : ""}
         </div>
         <div class="pb-actions">
@@ -2503,6 +2623,8 @@ function renderProtoPreview(container) {
           <button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">${icon("layout-template", 14)} 生成 UI 设计页</button>
           <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">${icon("zap", 14)} 按 UI 规范生成代码</button>
           <button class="btn-sm" id="protoOpen">${icon("globe", 14)} 浏览器打开</button>
+          <button class="btn-sm proto-add-tag" id="protoAddNote" title="在预览区添加说明（补充需求，便于后端理解功能）">${icon("message-square", 14)} 添加说明</button>
+          <button class="btn-sm proto-add-tag" id="protoAddTag" title="在预览区添加编号标签（等同于项目需求，便于后端理解功能）">${icon("tag", 14)} 添加标签</button>
         </div>
       </div>
       <div class="proto-stage">
@@ -2688,15 +2810,33 @@ function renderProtoPreview(container) {
   ensureProtoTagContextListener();
 }
 
-// ---------- 原型功能标签（等同项目需求，落盘 .forge/prototype/tags.json） ----------
+// ---------- 原型标签 / 录入需求文本（等同项目需求，落盘 .forge/prototype/tags.json） ----------
+// 两种形态共用 tags.json：
+// - pin  「标签」：编号钉，悬浮显示描述，点击/右键菜单修改，拖动移动
+// - note 「说明」：粉色虚线文本框（默认只读，右键菜单「修改」才变输入框）；新增时居中/点击处带蒙版输入，Enter 保存
+// 两者本质一致，都是补充需求的表现形式
 
-/** 保存标签：先本地回滚快照，后端失败时还原内存态，绝不静默丢失。 */
-async function saveProtoTags(path, p, next) {
+const PROTO_NOTE_PLACEHOLDER = "输入说明，例如：1、显示用户头像和昵称；2、点击可查看条形数据";
+
+function protoTagKind(t) {
+  return t && t.kind === "note" ? "note" : "pin";
+}
+
+function clampNum(v, min, max) {
+  return Math.min(max, Math.max(min, v));
+}
+
+function protoTagId() {
+  return `tag-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 保存标签：先记录回滚快照，后端失败时还原内存态，绝不静默丢失。 */
+async function saveProtoTags(path, p, next, prevSnapshot) {
   if (p.tagsLoadError) {
     toast(`标签文件读取失败，为防覆盖暂不能保存：${p.tagsLoadError}`, "error");
     return false;
   }
-  const prev = (p.tags || []).slice();
+  const prev = prevSnapshot ? prevSnapshot.slice() : (p.tags || []).slice();
   try {
     const saved = await invoke("prototype_tags_save", { project: path, tags: next });
     p.tags = saved || [];
@@ -2711,14 +2851,14 @@ async function saveProtoTags(path, p, next) {
   }
 }
 
-/** 无坐标（点按钮）时的默认落点：按已有数量往下错开，避免叠在一起。 */
+/** 编号钉点按钮新增时的默认落点：按已有数量往下错开，避免叠在一起。 */
 function defaultTagPos(p) {
   const n = (p.tags || []).length;
   return { x: 0.5, y: 0.3 + (n % 6) * 0.07 };
 }
 
 function protoTagsVisible(p) {
-  return !p.viewVersion && (p.tags || []).length > 0;
+  return !p.viewVersion && ((p.tags || []).length > 0 || !!p.noteDraft);
 }
 
 function renderProtoTags(p = P) {
@@ -2730,104 +2870,376 @@ function renderProtoTags(p = P) {
     return;
   }
   layer.hidden = false;
-  layer.innerHTML = (p.tags || [])
-    .map(
-      (t, i) => `<div class="proto-pin" data-id="${esc(t.id)}" style="left:${(Number(t.x) * 100).toFixed(2)}%;top:${(Number(t.y) * 100).toFixed(2)}%" title="标签 ${i + 1}（点击查看 / 编辑，拖动可移动）">
-        <span class="proto-pin-dot">${i + 1}</span>
+  let pinNo = 0;
+  const parts = [];
+  if (p.noteDraft && p.noteDraft.isNew) {
+    const d = p.noteDraft;
+    parts.push(`<div class="proto-tag-mask" data-forge-mask="1"></div>`);
+    parts.push(`<div class="proto-note is-editing is-new" data-draft="1" style="left:${(Number(d.x) * 100).toFixed(2)}%;top:${(Number(d.y) * 100).toFixed(2)}%">
+      <textarea class="proto-note-input" placeholder="${esc(PROTO_NOTE_PLACEHOLDER)}">${esc(d.text || "")}</textarea>
+      <div class="proto-note-hint">Enter 保存 · Shift+Enter 换行 · Esc 取消</div>
+    </div>`);
+  }
+  for (const t of p.tags || []) {
+    const kind = protoTagKind(t);
+    const style = `left:${(Number(t.x) * 100).toFixed(2)}%;top:${(Number(t.y) * 100).toFixed(2)}%`;
+    if (kind === "note") {
+      const editing = p.noteDraft && !p.noteDraft.isNew && p.noteDraft.id === t.id;
+      if (editing) {
+        parts.push(`<div class="proto-note is-editing" data-id="${esc(t.id)}" style="${style}">
+          <textarea class="proto-note-input" placeholder="${esc(PROTO_NOTE_PLACEHOLDER)}">${esc(p.noteDraft.text || "")}</textarea>
+          <div class="proto-note-hint">Enter 保存 · Shift+Enter 换行 · Esc 取消</div>
+        </div>`);
+      } else {
+        parts.push(`<div class="proto-note" data-id="${esc(t.id)}" style="${style}" title="右键可修改或删除，拖动可移动">${esc(t.text)}</div>`);
+      }
+    } else {
+      pinNo += 1;
+      parts.push(`<div class="proto-pin" data-id="${esc(t.id)}" style="${style}" title="标签 ${pinNo}（点击查看 / 编辑，拖动可移动，右键可修改 / 删除）">
+        <span class="proto-pin-dot">${pinNo}</span>
         <span class="proto-pin-tip">${esc(t.text)}</span>
-      </div>`
-    )
-    .join("");
+      </div>`);
+    }
+  }
+  layer.innerHTML = parts.join("");
+  if (p.noteDraft) bindProtoNoteEditor(p);
 }
 
-/** 标签钉的拖动 + 点击：拖过算移动（落盘新坐标），没拖算点开编辑。 */
+/** 所有正在编辑的需求文本 textarea 绑定：自动增高、Enter 保存、Esc 取消、失焦保存。 */
+function bindProtoNoteEditor(p) {
+  const layer = document.getElementById("protoTagsLayer");
+  const ta = layer?.querySelector(".proto-note.is-editing .proto-note-input");
+  const d = p.noteDraft;
+  if (!ta || !d) return;
+  const grow = () => {
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 360) + "px";
+  };
+  grow();
+  ta.focus();
+  try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
+  requestAnimationFrame(() => {
+    grow();
+    if (document.activeElement !== ta && p.noteDraft === d) ta.focus();
+  });
+  ta.oninput = () => {
+    d.text = ta.value;
+    grow();
+  };
+  ta.onkeydown = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancelProtoNoteDraft(p);
+      return;
+    }
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commitProtoNoteDraft(d.path, p);
+    }
+  };
+  ta.onblur = () => {
+    if (p.noteDraft !== d) return;
+    const text = String(ta.value || "").trim();
+    if (!text) {
+      // 空白输入：取消；编辑已有需求文本时保留原内容
+      if (d.isNew) cancelProtoNoteDraft(p);
+      else cancelProtoNoteDraft(p);
+      return;
+    }
+    commitProtoNoteDraft(d.path, p);
+  };
+}
+
+function cancelProtoNoteDraft(p) {
+  if (!p.noteDraft) return;
+  p.noteDraft = null;
+  if (p === P && S.tab === "proto") renderProtoTags(p);
+}
+
+/** 新建并立刻进入带蒙版的居中 / 指定位置输入框。 */
+function startNewProtoNote(path, p, pos) {
+  if (p.viewVersion) {
+    toast("正在看历史版本；切回当前版本再添加说明", "info");
+    return;
+  }
+  closeProtoCtxMenu();
+  const base = pos || { x: 0.5, y: 0.5 };
+  p.noteDraft = {
+    id: null,
+    path,
+    text: "",
+    x: clampNum(Number(base.x) || 0, 0, 1),
+    y: clampNum(Number(base.y) || 0, 0, 1),
+    isNew: true,
+  };
+  if (p === P && S.tab === "proto") renderProtoTags(p);
+}
+
+/** 右键菜单点「修改」：就地变回输入框（无蒙版）。 */
+function startEditProtoNote(path, p, tag) {
+  if (p.viewVersion) return;
+  closeProtoCtxMenu();
+  p.noteDraft = {
+    id: tag.id,
+    path,
+    text: tag.text || "",
+    x: Number(tag.x) || 0.5,
+    y: Number(tag.y) || 0.5,
+    isNew: false,
+  };
+  if (p === P && S.tab === "proto") renderProtoTags(p);
+}
+
+/** Enter / 失焦保存需求文本：成功后立即变回只读文本框；失败恢复草稿，内容不丢。 */
+async function commitProtoNoteDraft(path, p) {
+  const d = p.noteDraft;
+  if (!d || p.noteCommitting) return;
+  const text = String(d.text || "").trim();
+  if (!text) {
+    toast("说明不能为空；按 Esc 取消", "error");
+    const layer = document.getElementById("protoTagsLayer");
+    layer?.querySelector(".proto-note.is-editing .proto-note-input")?.focus();
+    return;
+  }
+  const prevTags = (p.tags || []).slice();
+  p.noteCommitting = true;
+  p.noteDraft = null;
+  let next;
+  if (d.isNew) {
+    next = [
+      ...prevTags,
+      { id: protoTagId(), kind: "note", text, x: clampNum(d.x, 0, 1), y: clampNum(d.y, 0, 1), createdAt: "" },
+    ];
+  } else {
+    next = prevTags.map((t) => (t.id === d.id ? { ...t, text } : t));
+  }
+  p.tags = next;
+  if (p === P && S.tab === "proto") renderProtoTags(p);
+  const ok = await saveProtoTags(path, p, next, prevTags);
+  p.noteCommitting = false;
+  if (!ok) {
+    // 保存失败：恢复草稿，避免用户刚输入的内容丢失
+    p.noteDraft = d;
+    if (p === P && S.tab === "proto") renderProtoTags(p);
+    return;
+  }
+  toast(d.isNew ? "已添加说明" : "说明已更新", "success");
+}
+
+/** 解绑保存的标签钉拖动 + 点击；需求文本只允许拖动（修改必须走右键菜单）。 */
 function bindProtoTagsLayer(path, p) {
   const layer = document.getElementById("protoTagsLayer");
   if (!layer || layer.__tagBound) return;
   layer.__tagBound = true;
   let drag = null;
   layer.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest(".proto-note.is-editing")) return;
     const pin = ev.target.closest(".proto-pin");
-    if (!pin || ev.button !== 0) return;
-    const tag = (p.tags || []).find((t) => t.id === pin.dataset.id);
+    const note = pin ? null : ev.target.closest(".proto-note");
+    if (!pin && !note) return;
+    const el = pin || note;
+    const tag = (p.tags || []).find((t) => t.id === el.dataset.id);
     if (!tag) return;
     const frame = document.getElementById("protoFrame");
     const rect = (frame || layer).getBoundingClientRect();
-    drag = { pin, tag, rect, moved: false, startX: ev.clientX, startY: ev.clientY };
-    try { pin.setPointerCapture(ev.pointerId); } catch (e) { /* 老内核没有就靠 move 目标兜底 */ }
+    drag = {
+      el, tag, rect,
+      kind: pin ? "pin" : "note",
+      moved: false,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      originX: Number(tag.x) || 0,
+      originY: Number(tag.y) || 0,
+    };
+    try { el.setPointerCapture(ev.pointerId); } catch (e) { /* 老内核没有就靠 move 目标兜底 */ }
     ev.preventDefault();
   });
   layer.addEventListener("pointermove", (ev) => {
     if (!drag) return;
     if (!drag.moved && Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < 4) return;
     drag.moved = true;
-    drag.pin.classList.add("dragging");
-    const x = Math.min(1, Math.max(0, (ev.clientX - drag.rect.left) / drag.rect.width));
-    const y = Math.min(1, Math.max(0, (ev.clientY - drag.rect.top) / drag.rect.height));
+    drag.el.classList.add("dragging");
+    const rect = drag.rect;
+    const dx = (ev.clientX - drag.startX) / rect.width;
+    const dy = (ev.clientY - drag.startY) / rect.height;
+    let x = drag.originX + dx;
+    let y = drag.originY + dy;
+    if (drag.kind === "note") {
+      // 需求文本框以中心定位：夹住边界避免整块跑出预览区
+      const w = drag.el.offsetWidth || 240;
+      const h = drag.el.offsetHeight || 60;
+      const hw = Math.min(0.5, w / (2 * rect.width));
+      const hh = Math.min(0.5, h / (2 * rect.height));
+      x = clampNum(x, hw, Math.max(hw, 1 - hw));
+      y = clampNum(y, hh, Math.max(hh, 1 - hh));
+    } else {
+      x = clampNum(x, 0, 1);
+      y = clampNum(y, 0, 1);
+    }
     drag.tag.x = x;
     drag.tag.y = y;
-    drag.pin.style.left = (x * 100).toFixed(2) + "%";
-    drag.pin.style.top = (y * 100).toFixed(2) + "%";
+    drag.el.style.left = (x * 100).toFixed(2) + "%";
+    drag.el.style.top = (y * 100).toFixed(2) + "%";
   });
   const finish = () => {
     if (!drag) return;
     const d = drag;
     drag = null;
-    d.pin.classList.remove("dragging");
+    d.el.classList.remove("dragging");
     if (d.moved) {
       saveProtoTags(path, p, (p.tags || []).slice()).then((ok) => {
-        if (ok) toast("标签位置已保存", "success");
+        if (ok) toast(d.kind === "note" ? "说明位置已保存" : "标签位置已保存", "success");
       });
-    } else {
+    } else if (d.kind === "pin") {
       openProtoTagDialog(path, p, d.tag);
     }
+    // 说明文本框单击保持不变，修改只能通过右键菜单
   };
   layer.addEventListener("pointerup", finish);
   layer.addEventListener("pointercancel", () => {
     if (drag) {
-      drag.pin.classList.remove("dragging");
+      drag.el.classList.remove("dragging");
       drag = null;
     }
   });
 }
 
-/** 预览区标题右侧「添加标签」按钮 + 画布右键（iframe 外区域）：压掉默认菜单再开新增框。 */
+// ---------- 原型自定义右键菜单（压掉浏览器默认菜单） ----------
+
+let protoCtxMenuEl = null;
+function closeProtoCtxMenu() {
+  if (protoCtxMenuEl) protoCtxMenuEl.remove();
+  protoCtxMenuEl = null;
+  document.removeEventListener("mousedown", onProtoCtxOutside, true);
+  document.removeEventListener("keydown", onProtoCtxEsc, true);
+  window.removeEventListener("blur", closeProtoCtxMenu);
+}
+function onProtoCtxOutside(ev) {
+  if (protoCtxMenuEl && !protoCtxMenuEl.contains(ev.target)) closeProtoCtxMenu();
+}
+function onProtoCtxEsc(ev) {
+  if (ev.key === "Escape") closeProtoCtxMenu();
+}
+function openProtoCtxMenu(x, y, items) {
+  closeProtoCtxMenu();
+  protoCtxMenuEl = document.createElement("div");
+  protoCtxMenuEl.className = "ctx-menu proto-ctx-menu";
+  protoCtxMenuEl.innerHTML = items
+    .map(
+      (it, i) => `<button class="ctx-item ${it.danger ? "danger" : ""}" data-idx="${i}">
+        <span class="ctx-ico">${it.icon || ""}</span><span>${esc(it.label)}</span>
+      </button>`
+    )
+    .join("");
+  document.body.appendChild(protoCtxMenuEl);
+  const rect = protoCtxMenuEl.getBoundingClientRect();
+  protoCtxMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  protoCtxMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  protoCtxMenuEl.querySelectorAll(".ctx-item").forEach((btn) => {
+    btn.onclick = () => {
+      const it = items[Number(btn.dataset.idx)];
+      closeProtoCtxMenu();
+      if (it && it.onClick) it.onClick();
+    };
+  });
+  setTimeout(() => {
+    document.addEventListener("mousedown", onProtoCtxOutside, true);
+    document.addEventListener("keydown", onProtoCtxEsc, true);
+    window.addEventListener("blur", closeProtoCtxMenu);
+  }, 0);
+}
+
+/** 展示区空白处右键菜单：选择「添加标签」或「添加说明」。 */
+function openProtoCanvasMenu(path, p, norm, clientX, clientY) {
+  openProtoCtxMenu(clientX, clientY, [
+    {
+      label: "添加标签",
+      icon: icon("tag", 15),
+      onClick: () => openProtoTagDialog(path, p, null, norm),
+    },
+    {
+      label: "添加说明",
+      icon: icon("message-square", 15),
+      onClick: () => startNewProtoNote(path, p, norm),
+    },
+  ]);
+}
+
+/** 标签 / 说明自身的右键菜单：修改 / 删除。 */
+function openProtoTagMenu(path, p, tag, clientX, clientY) {
+  if (protoTagKind(tag) === "note") {
+    openProtoCtxMenu(clientX, clientY, [
+      { label: "修改", icon: icon("pencil", 15), onClick: () => startEditProtoNote(path, p, tag) },
+      { label: "删除", icon: icon("trash-2", 15), danger: true, onClick: () => deleteProtoTagFlow(path, p, tag) },
+    ]);
+  } else {
+    openProtoCtxMenu(clientX, clientY, [
+      { label: "修改标签", icon: icon("pencil", 15), onClick: () => openProtoTagDialog(path, p, tag) },
+      { label: "删除标签", icon: icon("trash-2", 15), danger: true, onClick: () => deleteProtoTagFlow(path, p, tag) },
+    ]);
+  }
+}
+
+/** 删除标签 / 说明：二次确认（危险操作默认焦点在「取消」）。 */
+async function deleteProtoTagFlow(path, p, tag) {
+  const isNote = protoTagKind(tag) === "note";
+  const label = isNote ? "说明" : "标签";
+  const brief = tag.text.length > 40 ? `${tag.text.slice(0, 40)}…` : tag.text;
+  const sure = await confirmDialog({
+    title: `删除${label}`,
+    message: `确定删除「${brief}」？\n${label}和标签本质一致，都是补充需求；删除后 Claude 理解原型时会少掉这条描述。`,
+    okText: "删除",
+    danger: true,
+  });
+  if (!sure) return;
+  const ok = await saveProtoTags(path, p, (p.tags || []).filter((t) => t.id !== tag.id));
+  if (ok) toast(`${label}已删除`, "success");
+}
+
+/** 预览区标题右侧按钮 + 画布右键（iframe 外区域）：压掉默认菜单再开自定义菜单。 */
 function bindProtoTagActions(container, path) {
-  const addBtn = document.getElementById("protoAddTag");
-  if (addBtn && !addBtn.__tagBound) {
-    addBtn.__tagBound = true;
-    addBtn.addEventListener("click", () => {
+  const bindBtn = (id, fn) => {
+    const btn = document.getElementById(id);
+    if (!btn || btn.__tagBound) return;
+    btn.__tagBound = true;
+    btn.addEventListener("click", () => {
       const p = protoState(path);
       if (p.viewVersion) {
-        toast("正在看历史版本；切回当前版本再添加标签", "info");
+        toast("正在看历史版本；切回当前版本再标注", "info");
         return;
       }
-      openProtoTagDialog(path, p, null);
+      fn(p);
     });
-  }
+  };
+  bindBtn("protoAddTag", (p) => openProtoTagDialog(path, p, null));
+  bindBtn("protoAddNote", (p) => startNewProtoNote(path, p, { x: 0.5, y: 0.5 }));
   const canvas = container.querySelector(".proto-canvas");
   if (canvas && !canvas.__tagBound) {
     canvas.__tagBound = true;
     canvas.addEventListener("contextmenu", (ev) => {
-      // 展示区内一律不要浏览器默认右键菜单
+      if (ev.target.closest?.(".proto-note-input")) return; // 输入框内保留系统菜单，方便粘贴
       ev.preventDefault();
       ev.stopPropagation();
       const p = protoState(path);
-      const pin = ev.target.closest?.(".proto-pin");
-      if (pin) {
-        const tag = (p.tags || []).find((t) => t.id === pin.dataset.id);
-        if (tag) openProtoTagDialog(path, p, tag);
+      if (p.noteDraft) return; // 正在编辑说明时不再叠一层菜单
+      if (p.viewVersion) {
+        toast("正在看历史版本；切回当前版本再标注", "info");
         return;
       }
-      if (p.viewVersion) {
-        toast("正在看历史版本；切回当前版本再添加标签", "info");
+      const el = ev.target.closest?.(".proto-pin, .proto-note");
+      const tag = el ? (p.tags || []).find((t) => t.id === el.dataset.id) : null;
+      if (tag) {
+        openProtoTagMenu(path, p, tag, ev.clientX, ev.clientY);
         return;
       }
       const frame = document.getElementById("protoFrame");
       const rect = (frame || canvas).getBoundingClientRect();
-      const x = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
-      const y = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
-      openProtoTagDialog(path, p, null, { x, y });
+      const x = clampNum((ev.clientX - rect.left) / rect.width, 0, 1);
+      const y = clampNum((ev.clientY - rect.top) / rect.height, 0, 1);
+      openProtoCanvasMenu(path, p, { x, y }, ev.clientX, ev.clientY);
     });
   }
 }
@@ -2847,15 +3259,19 @@ function ensureProtoTagContextListener() {
     const x = Number(ev.data.x);
     const y = Number(ev.data.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (p.noteDraft) return;
     if (p.viewVersion) {
-      toast("正在看历史版本；切回当前版本再添加标签", "info");
+      toast("正在看历史版本；切回当前版本再标注", "info");
       return;
     }
-    openProtoTagDialog(path, p, null, { x, y });
+    const nx = clampNum(x, 0, 1);
+    const ny = clampNum(y, 0, 1);
+    const rect = frame.getBoundingClientRect();
+    openProtoCanvasMenu(path, p, { x: nx, y: ny }, rect.left + nx * rect.width, rect.top + ny * rect.height);
   });
 }
 
-/** 新增 / 编辑功能标签弹窗；editing 传已有标签，defaults 传右键落点。 */
+/** 新增 / 编辑编号标签弹窗；editing 传已有标签，defaults 传右键落点。 */
 function openProtoTagDialog(path, p, tag = null, defaults = null) {
   const editing = !!tag;
   const pos = editing ? { x: Number(tag.x) || 0.5, y: Number(tag.y) || 0.5 } : defaults || defaultTagPos(p);
@@ -2863,17 +3279,17 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
   overlay.className = "overlay";
   overlay.innerHTML = `
     <div class="modal" style="max-width:520px">
-      <div class="modal-head"><h2>${editing ? "编辑功能标签" : "添加功能标签"}</h2><button class="icon-btn" id="protoTagClose">${icon("x", 16)}</button></div>
+      <div class="modal-head"><h2>${editing ? "编辑标签" : "添加标签"}</h2><button class="icon-btn" id="protoTagClose">${icon("x", 16)}</button></div>
       <div class="modal-body">
         <div class="field">
           <label>功能描述</label>
           <textarea id="protoTagText" rows="4" placeholder="例如：点击提交后校验手机号，成功后跳转到订单详情页；列表支持下拉刷新…">${editing ? esc(tag.text) : ""}</textarea>
-          <div class="field-hint">标签内容<b>等同项目需求</b>：落盘到项目 <code>.forge/prototype/tags.json</code>，清空 / 重新导入原型都不会丢；之后修改原型、按 UI 规范生成代码时都会带上这条描述，便于后端理解功能（生成 UI 设计稿不使用标签）。</div>
+          <div class="field-hint">标签与说明本质一致，都是<b>补充需求</b>的表现形式：一起落盘到项目 <code>.forge/prototype/tags.json</code>，清空 / 重新导入原型都不会丢；之后修改原型、按 UI 规范生成代码时都会带上，便于后端理解功能（生成 UI 设计稿不使用）。</div>
         </div>
         <div class="field-hint" style="margin-top:10px">标注位置：横向 ${(pos.x * 100).toFixed(0)}% · 纵向 ${(pos.y * 100).toFixed(0)}%；保存后可在预览区直接拖动调整。</div>
       </div>
       <div class="modal-foot">
-        ${editing ? `<button class="btn btn-danger btn-ghost" id="protoTagDelete">${icon("trash-2", 14)} 删除标签</button>` : ""}
+        ${editing ? `<button class="btn btn-danger-ghost" id="protoTagDelete">${icon("trash-2", 14)} 删除标签</button>` : ""}
         <button class="btn btn-ghost" id="protoTagCancel">取消</button>
         <button class="btn btn-primary" id="protoTagOk">${editing ? "保存" : "添加标签"}</button>
       </div>
@@ -2906,7 +3322,7 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
   const submit = async () => {
     const text = input.value.trim();
     if (!text) {
-      toast("请填写功能描述；标签等同项目需求，不能是空的", "error");
+      toast("请填写功能描述；标签是补充需求，不能是空的", "error");
       input.focus();
       return;
     }
@@ -2917,9 +3333,9 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
     } else {
       ok = await saveProtoTags(path, p, [
         ...(p.tags || []),
-        { id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text, x: pos.x, y: pos.y, createdAt: "" },
+        { id: protoTagId(), kind: "pin", text, x: pos.x, y: pos.y, createdAt: "" },
       ]);
-      if (ok) toast("已添加功能标签", "success");
+      if (ok) toast("已添加标签", "success");
     }
     if (ok) close();
   };
@@ -2933,21 +3349,8 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
   const del = $("protoTagDelete");
   if (del) {
     del.onclick = async () => {
-      const idx = (p.tags || []).findIndex((t) => t.id === tag.id);
-      const brief = tag.text.length > 40 ? `${tag.text.slice(0, 40)}…` : tag.text;
-      const sure = await confirmDialog({
-        title: "删除功能标签",
-        message: `确定删除「${brief}」？
-标签等同项目需求，删除后 Claude 理解原型时会少掉这条描述。`,
-        okText: "删除",
-        danger: true,
-      });
-      if (!sure) return;
-      const ok = await saveProtoTags(path, p, (p.tags || []).filter((t) => t.id !== tag.id));
-      if (ok) {
-        toast("标签已删除", "success");
-        close();
-      }
+      close();
+      await deleteProtoTagFlow(path, p, tag);
     };
   }
 }
@@ -6675,6 +7078,8 @@ function newCodeTabState() {
     terminalStarting: false,
     terminalHistory: [],
     terminalHistoryIdx: -1,
+    terminalHeight: 320,
+    terminalMax: false,
   };
 }
 const codeByPath = new Map();
@@ -7077,6 +7482,27 @@ function stripTerminalAnsi(text) {
     .replace(/\r/g, "\n");
 }
 
+/** 把终端纯文本渲染成可点击链接的 HTML（类似 VS Code：Ctrl / ⌘ + 点击打开）。
+ *  只识别 http(s) 链接，其余文本一律转义，避免终端输出里的 HTML 被当成标签执行。 */
+function renderTerminalHtml(text) {
+  const src = String(text || "");
+  const re = /https?:\/\/[^\s<>"'`]+/g;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = re.exec(src))) {
+    let url = m[0].replace(/[.,;:!?)\]]+$/, "");
+    if (!url) continue;
+    const start = m.index;
+    out += esc(src.slice(last, start));
+    out += `<span class="ctm-link" data-url="${esc(url)}" title="Ctrl / ⌘ + 点击打开链接">${esc(url)}</span>`;
+    last = start + url.length;
+    re.lastIndex = last;
+  }
+  out += esc(src.slice(last));
+  return out;
+}
+
 function appendCodeTerminal(path, st, text, forceScroll = false) {
   const clean = stripTerminalAnsi(text);
   if (!clean) return;
@@ -7087,7 +7513,7 @@ function appendCodeTerminal(path, st, text, forceScroll = false) {
   const body = document.getElementById("codeTerminalBody");
   if (!out) return;
   const stick = body ? body.scrollHeight - body.scrollTop - body.clientHeight < 60 : true;
-  out.textContent = st.terminalText;
+  out.innerHTML = renderTerminalHtml(st.terminalText);
   if (body && (stick || forceScroll)) body.scrollTop = body.scrollHeight;
 }
 
@@ -7110,6 +7536,14 @@ function syncCodeTerminalDom(path, st, focusInput = false) {
   const panel = document.getElementById("codeTerminal");
   if (!panel) return;
   panel.hidden = !st.terminalOpen;
+  const main = document.getElementById("codeMain");
+  if (main) main.classList.toggle("terminal-max", !!st.terminalMax);
+  if (!st.terminalMax) panel.style.height = `${st.terminalHeight || 320}px`;
+  const maxBtn = document.getElementById("codeTerminalMax");
+  if (maxBtn) {
+    maxBtn.innerHTML = icon(st.terminalMax ? "minimize-2" : "maximize", 13);
+    maxBtn.title = st.terminalMax ? "退出终端全屏" : "终端全屏（只占代码区域，不遮挡左侧目录）";
+  }
   const toggle = document.getElementById("codeTerminalToggle");
   if (toggle) {
     toggle.classList.toggle("active", !!st.terminalOpen);
@@ -7119,7 +7553,7 @@ function syncCodeTerminalDom(path, st, focusInput = false) {
   if (title) title.textContent = st.terminalShell || "shell";
   const out = document.getElementById("codeTerminalOut");
   const body = document.getElementById("codeTerminalBody");
-  if (out) out.textContent = st.terminalText || "";
+  if (out) out.innerHTML = renderTerminalHtml(st.terminalText || "");
   if (body && st.terminalOpen) body.scrollTop = body.scrollHeight;
   const runBtn = document.getElementById("codeRunBtn");
   if (runBtn) {
@@ -7195,8 +7629,16 @@ async function startProjectFromCode(container, path) {
     if (!ok) return;
     const plan = await invoke("terminal_run_plan", { project: path });
     const prefix = st.terminalText && !st.terminalText.endsWith("\n") ? "\n" : "";
-    appendCodeTerminal(path, st, `${prefix}[一键启动] ${plan.note || ""}\n`, true);
-    await sendCodeTerminalLine(path, st, plan.command, { echo: true });
+    appendCodeTerminal(path, st, `${prefix}[一键启动] ${plan.note || ""}\n$ ${plan.command}\n`, true);
+    try {
+      await invoke("terminal_exec", { project: path, command: plan.command });
+    } catch (e) {
+      st.terminalAlive = false;
+      st.terminalSessionId = 0;
+      appendCodeTerminal(path, st, `\n[执行启动命令失败] ${e}\n`, true);
+      syncCodeTerminalDom(path, st);
+      return;
+    }
   } catch (e) {
     appendCodeTerminal(path, st, `\n[一键启动失败] ${e}\n`, true);
     toast(`一键启动失败: ${e}`, "error");
@@ -7461,7 +7903,7 @@ function renderCode(container) {
         <div class="ce-tree" id="codeTree"></div>
         <div class="ce-foot" id="codeTreeFoot"></div>
       </aside>
-      <section class="code-main">
+      <section class="code-main ${st.terminalMax ? "terminal-max" : ""}" id="codeMain">
         <div class="code-tabbar">
           <div class="code-tabs" id="codeTabs"></div>
           <div class="code-tabbar-actions">
@@ -7471,7 +7913,8 @@ function renderCode(container) {
         </div>
         <div class="code-breadcrumb" id="codeBreadcrumb"></div>
         <div class="code-editor-host" id="codeEditorHost"></div>
-        <div class="code-terminal" id="codeTerminal" ${st.terminalOpen ? "" : "hidden"}>
+        <div class="code-terminal" id="codeTerminal" ${st.terminalOpen ? "" : "hidden"} style="height:${st.terminalHeight || 320}px">
+          <div class="ctm-resizer" id="codeTerminalResizer" title="拖动调整终端高度"></div>
           <div class="ctm-head">
             <div class="ctm-title">
               <span class="ctm-ico">${icon("terminal", 14)}</span>
@@ -7479,12 +7922,13 @@ function renderCode(container) {
               <span class="ctm-shell" id="codeTerminalTitle">${esc(st.terminalShell || "shell")}</span>
             </div>
             <div class="ctm-actions">
+              <button class="ctm-btn" id="codeTerminalMax" type="button" title="${st.terminalMax ? "退出终端全屏" : "终端全屏（只占代码区域，不遮挡左侧目录）"}">${icon(st.terminalMax ? "minimize-2" : "maximize", 13)}</button>
               <button class="ctm-btn" id="codeTerminalStop" type="button" title="结束终端进程">${icon("square", 11)} 结束</button>
               <button class="ctm-btn" id="codeTerminalClear" type="button" title="清空终端输出">${icon("trash-2", 13)}</button>
               <button class="ctm-btn" id="codeTerminalClose" type="button" title="关闭终端面板">${icon("x", 13)}</button>
             </div>
           </div>
-          <div class="code-terminal-body" id="codeTerminalBody"><pre class="code-terminal-out" id="codeTerminalOut">${esc(st.terminalText || "")}</pre></div>
+          <div class="code-terminal-body" id="codeTerminalBody"><pre class="code-terminal-out" id="codeTerminalOut">${renderTerminalHtml(st.terminalText || "")}</pre></div>
           <div class="code-terminal-input-row">
             <span class="ctm-prompt" id="codeTerminalPrompt">$</span>
             <input id="codeTerminalInput" type="text" placeholder="输入命令后回车执行（↑ / ↓ 查看历史）" autocomplete="off" spellcheck="false" />
@@ -7546,6 +7990,33 @@ function renderCode(container) {
       st.terminalOpen = false;
       syncCodeTerminalDom(path, st);
     };
+  const termMax = container.querySelector("#codeTerminalMax");
+  if (termMax)
+    termMax.onclick = () => {
+      st.terminalMax = !st.terminalMax;
+      syncCodeTerminalDom(path, st, true);
+    };
+  const termResizer = container.querySelector("#codeTerminalResizer");
+  if (termResizer)
+    termResizer.onpointerdown = (e) => {
+      if (st.terminalMax) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = st.terminalHeight || 320;
+      const main = document.getElementById("codeMain");
+      const maxH = Math.max(180, (main?.clientHeight || 600) - 96);
+      const onMove = (ev) => {
+        st.terminalHeight = Math.max(160, Math.min(maxH, startH - (ev.clientY - startY)));
+        const panel = document.getElementById("codeTerminal");
+        if (panel) panel.style.height = `${st.terminalHeight}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    };
   const termClear = container.querySelector("#codeTerminalClear");
   if (termClear)
     termClear.onclick = () => {
@@ -7563,7 +8034,18 @@ function renderCode(container) {
     };
   const termInput = container.querySelector("#codeTerminalInput");
   const termBody = container.querySelector("#codeTerminalBody");
-  if (termBody) termBody.onclick = () => document.getElementById("codeTerminalInput")?.focus();
+  if (termBody)
+    termBody.onclick = (e) => {
+      const link = e.target.closest?.(".ctm-link");
+      if (link && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const url = link.dataset.url;
+        if (url) invoke("open_external", { url }).catch((err) => toast(`打开链接失败: ${err}`, "error"));
+        return;
+      }
+      document.getElementById("codeTerminalInput")?.focus();
+    };
   if (termInput) {
     termInput.onkeydown = (e) => {
       if (e.key === "Enter") {
@@ -8706,8 +9188,8 @@ const KIND_OPTS = [
 const KIND_HINT = {
   pc: "桌面 Web（后台 / 官网），原型画板 1280×800",
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
-  miniprogram: "微信原生小程序，开发者工具直接打开 miniprogram/",
-  uniapp: "uni-app 一套代码多端，HBuilderX 直接打开 uniapp/",
+  miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
+  uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
 };
 const FE_LABEL = { react: "React", vue: "Vue", "wechat-native": "微信原生（WXML）", "uni-app": "uni-app（Vue 3）" };
 const UI_LABEL = {
@@ -8861,9 +9343,9 @@ function openGenerator() {
           <div class="db-line" id="dbLine"></div>
         </div>
         <div class="field">
-          <label>原型骨架</label>
-          <textarea id="gBrief" rows="3" placeholder="一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
-          <div class="field-hint">Claude 先按这句话搭出原型骨架（页面 + 每页区块），后续可在原型页继续细化；这句话也会记入原型线索</div>
+          <label>原型骨架 <span class="opt-tag">选填</span></label>
+          <textarea id="gBrief" rows="3" placeholder="（选填）一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
+          <div class="field-hint">填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充</div>
         </div>
         <div class="field">
           <label>绑定 TAPD 项目 <span class="opt-tag">选填</span></label>
@@ -9030,28 +9512,25 @@ function openGenerator() {
       toast("请选择项目存放位置", "error");
       return;
     }
-    if (!brief) {
-      toast("用一句话描述要做的原型", "error");
-      $("gBrief").focus();
-      return;
-    }
     const btn = $("doGen");
     btn.disabled = true;
     S.generating = true;
     syncTabBusy();
     try {
-      // 1) 先让 Claude 把这句话拆成「页面 + 每页区块」。规划失败会自动降级，不阻断生成。
-      btn.innerHTML = '<span class="spinner"></span> Claude 拆解架构…';
+      // 1) 填了原型骨架才让 Claude 把这句话拆成「页面 + 每页区块」。留空直接生成无原型项目。
       let plan = null;
-      try {
-        plan = await invoke("plan_architecture", {
-          name,
-          kind: state.kind,
-          ui: state.ui,
-          brief,
-        });
-      } catch (e) {
-        console.warn("架构规划失败，交给生成端兜底", e);
+      if (brief) {
+        btn.innerHTML = '<span class="spinner"></span> Claude 拆解架构…';
+        try {
+          plan = await invoke("plan_architecture", {
+            name,
+            kind: state.kind,
+            ui: state.ui,
+            brief,
+          });
+        } catch (e) {
+          console.warn("架构规划失败，交给生成端兜底", e);
+        }
       }
 
       // 2) 用规划结果生成骨架与原型（arch 原样传回，避免再调一次模型）
@@ -9088,12 +9567,16 @@ function openGenerator() {
       void loadChatHistory(meta.path);
       const pages = plan?.pages?.length || 0;
       const byClaude = plan?.source === "claude";
-      toast(
-        `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…`,
-        "success"
-      );
-      // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
-      void generateSkeletonForProject(meta.path, brief, plan);
+      if (brief) {
+        toast(
+          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…`,
+          "success"
+        );
+        // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
+        void generateSkeletonForProject(meta.path, brief, plan);
+      } else {
+        toast(`项目「${name}」已生成 · 未填写原型骨架，可在原型页补充`, "success");
+      }
     } catch (e) {
       toast(`生成失败: ${e}`, "error");
     } finally {
@@ -9488,6 +9971,19 @@ function openSettings() {
         </div>
 
         <div class="field">
+          <label>开发者工具</label>
+          <div class="dir-row">
+            <input type="text" id="setWechatDevtools" placeholder="微信开发者工具路径（留空自动检测）" value="${esc(S.boot.wechatDevtoolsPath || "")}" />
+            <button class="btn-sm" id="detectWechatDevtools">自动检测</button>
+          </div>
+          <div class="dir-row" style="margin-top:8px">
+            <input type="text" id="setHbuilderx" placeholder="HBuilderX 路径（留空自动检测）" value="${esc(S.boot.hbuilderxPath || "")}" />
+            <button class="btn-sm" id="detectHbuilderx">自动检测</button>
+          </div>
+          <div class="field-hint">小程序用微信开发者工具、uni-app 用 HBuilderX；路径只保存在本机配置，留空时自动探测常见安装位置</div>
+        </div>
+
+        <div class="field">
           <label>环境状态</label>
           <div class="env-card">
             <div class="env-top">
@@ -9573,7 +10069,7 @@ function openSettings() {
       // 顶栏的主题图标也跟着换
       const btn = document.getElementById("themeBtn");
       if (btn) {
-        btn.textContent = themeBtnIcon();
+        btn.innerHTML = themeBtnIcon();
         btn.title = `主题：${THEME_LABEL[themeMode]}（点击切换）`;
       }
       toast(`主题：${THEME_LABEL[mode]}`, "success");
@@ -9633,12 +10129,37 @@ function openSettings() {
   document.getElementById("setLanhuCred").onclick = () => { close(); openUICredSettings("lanhu"); };
   document.getElementById("setCodesignCred").onclick = () => { close(); openUICredSettings("codesign"); };
 
+  document.getElementById("detectWechatDevtools").onclick = async () => {
+    try {
+      const d = await invoke("detect_developer_tools");
+      if (d?.wechatDevtoolsPath) {
+        document.getElementById("setWechatDevtools").value = d.wechatDevtoolsPath;
+        toast("已检测到微信开发者工具", "success");
+      } else toast("没有在常见位置找到微信开发者工具，请手动填写路径", "info");
+    } catch (e) {
+      toast(`检测失败: ${e}`, "error");
+    }
+  };
+  document.getElementById("detectHbuilderx").onclick = async () => {
+    try {
+      const d = await invoke("detect_developer_tools");
+      if (d?.hbuilderxPath) {
+        document.getElementById("setHbuilderx").value = d.hbuilderxPath;
+        toast("已检测到 HBuilderX", "success");
+      } else toast("没有在常见位置找到 HBuilderX，请手动填写路径", "info");
+    } catch (e) {
+      toast(`检测失败: ${e}`, "error");
+    }
+  };
+
   document.getElementById("saveSettings").onclick = async () => {
     try {
       await invoke("update_settings", {
         model: document.getElementById("setModel").value.trim(),
         claudeBin: document.getElementById("setClaude").value.trim(),
         theme: themeMode,
+        wechatDevtoolsPath: document.getElementById("setWechatDevtools").value.trim(),
+        hbuilderxPath: document.getElementById("setHbuilderx").value.trim(),
       });
       S.boot = await invoke("bootstrap");
       close();

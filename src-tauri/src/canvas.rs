@@ -35,9 +35,12 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA_VERSION: u32 = 4;
 pub const PAGE_W: f64 = 1280.0;
 pub const PAGE_H: f64 = 800.0;
-/// 移动端 / 小程序项目的默认画板尺寸（iPhone 14 逻辑分辨率）
+/// 移动端 H5 项目的默认画板尺寸（iPhone 14 逻辑分辨率）
 pub const MOBILE_W: f64 = 390.0;
 pub const MOBILE_H: f64 = 844.0;
+/// 小程序 / uni-app 的默认画板尺寸：750rpx 标准视图宽度（1rpx = 屏幕宽 / 750）
+pub const MINI_W: f64 = 750.0;
+pub const MINI_H: f64 = 1624.0;
 /// linkTo 的保留值：返回上一个访问过的页面（不会与页面 id 冲突，页面 id 由客户端生成为 p 前缀）
 pub const LINK_BACK: &str = "@back";
 
@@ -536,6 +539,7 @@ pub fn default_canvas_for_plan(
     brief: &str,
 ) -> Canvas {
     let mobile = matches!(kind, "mobile" | "miniprogram" | "uniapp");
+    let mini = matches!(kind, "miniprogram" | "uniapp");
     let fallback = PlanPage {
         name: "首页".to_string(),
         ..Default::default()
@@ -563,7 +567,12 @@ pub fn default_canvas_for_plan(
             .enumerate()
             .map(|(i, p)| {
                 if mobile {
-                    wireframe_plan_mobile(p, i, project, &nav)
+                    let mut page = wireframe_plan_mobile(p, i, project, &nav);
+                    if mini {
+                        scale_page(&mut page, MINI_W, MINI_H);
+                        add_mini_capsule(&mut page);
+                    }
+                    page
                 } else {
                     wireframe_plan_page(p, i, project, &nav)
                 }
@@ -808,6 +817,59 @@ fn wireframe_mobile(name: &str, index: usize, project: &str, nav: &[String]) -> 
         overlay: Overlay::default(),
         nodes: b.nodes,
     }
+}
+
+/// 把手机线框整体缩放成目标画板尺寸（小程序 / uni-app 使用 750rpx 标准视图）。
+/// 所有几何与字号等比缩放，保证节点仍落在画板内。
+/// 小程序 / uni-app 的顶部胶囊按钮：状态栏 + 导航栏右上角保留真实胶囊位置，
+/// 原型/UI 生成时不能把标题和操作压到这块区域上。
+fn add_mini_capsule(page: &mut Page) {
+    let w = 174.0;
+    let h = 64.0;
+    let x = page.width - w - 14.0;
+    let y = 94.0;
+    page.nodes.push(Node {
+        id: "mini-capsule".into(),
+        kind: "rect".into(),
+        x,
+        y,
+        w,
+        h,
+        fill: "#ffffff".into(),
+        stroke: "#dfe3ea".into(),
+        radius: h / 2.0,
+        ..Default::default()
+    });
+    page.nodes.push(Node {
+        id: "mini-capsule-text".into(),
+        kind: "text".into(),
+        x,
+        y: y + 18.0,
+        w,
+        h: 26.0,
+        text: "···  ◉".into(),
+        font_size: 22.0,
+        font_weight: 600.0,
+        align: "center".into(),
+        color: "#1a1f2b".into(),
+        ..Default::default()
+    });
+}
+
+fn scale_page(page: &mut Page, width: f64, height: f64) {
+    let sx = width / MOBILE_W;
+    let sy = height / MOBILE_H;
+    let r = |v: f64| (v * 100.0).round() / 100.0;
+    for n in page.nodes.iter_mut() {
+        n.x = r(n.x * sx);
+        n.y = r(n.y * sy);
+        n.w = r(n.w * sx);
+        n.h = r(n.h * sy);
+        n.font_size = r(n.font_size * sx);
+        n.radius = r(n.radius * sx);
+    }
+    page.width = width;
+    page.height = height;
 }
 
 /// 读取/迁移：能解析且版本正确就直接用，否则按已有页面名重建。
@@ -1468,20 +1530,34 @@ mod tests {
 
     #[test]
     fn mobile_kinds_get_phone_sized_canvas() {
-        for kind in ["mobile", "miniprogram", "uniapp"] {
+        let cases = [
+            ("mobile", MOBILE_W, MOBILE_H),
+            ("miniprogram", MINI_W, MINI_H),
+            ("uniapp", MINI_W, MINI_H),
+        ];
+        for (kind, w, h) in cases {
             let plan = crate::architect::from_pages(&["首页".into()]);
             let c = default_canvas_for_plan(kind, "移动应用", "vant", &plan, "");
             let p = &c.pages[0];
-            assert_eq!((p.width, p.height), (MOBILE_W, MOBILE_H), "{} 应该是手机画板", kind);
+            assert_eq!((p.width, p.height), (w, h), "{} 应该是手机画板", kind);
             // 手机线框不能画到画板外，否则导出后一半内容看不见
             for n in &p.nodes {
                 assert!(n.x >= 0.0 && n.y >= 0.0, "节点 {} 越界", n.id);
-                assert!(n.x + n.w <= MOBILE_W + 0.5, "节点 {} 横向越界", n.id);
-                assert!(n.y + n.h <= MOBILE_H + 0.5, "节点 {} 纵向越界", n.id);
+                assert!(n.x + n.w <= w + 0.5, "节点 {} 横向越界", n.id);
+                assert!(n.y + n.h <= h + 0.5, "节点 {} 纵向越界", n.id);
             }
             let html = export_html(&c);
-            assert!(html.contains(&format!("width:{}px", MOBILE_W)));
+            assert!(html.contains(&format!("width:{}px", w)));
+            let has_capsule = p.nodes.iter().any(|n| n.id == "mini-capsule");
+            assert_eq!(has_capsule, kind != "mobile", "{} 胶囊按钮只应出现在小程序 / uni-app", kind);
+            if kind != "mobile" {
+                let cap = p.nodes.iter().find(|n| n.id == "mini-capsule").unwrap();
+                assert!(cap.x + cap.w <= w + 0.5, "胶囊不能画出画板");
+                assert!(cap.y >= 85.0, "胶囊要位于状态栏下方");
+            }
         }
+        // 小程序 / uni-app 固定 750rpx 标准视图
+        assert_eq!(MINI_W, 750.0);
         // 桌面类型保持原样
         let pc = default_canvas_for_plan("pc", "后台", "antd", &crate::architect::from_pages(&[]), "");
         assert_eq!(pc.pages[0].width, PAGE_W);

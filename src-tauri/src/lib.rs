@@ -18,6 +18,7 @@ mod menu;
 mod path_ext;
 mod preview;
 mod prototype;
+mod recording;
 mod spec;
 mod tapd;
 mod terminal;
@@ -126,8 +127,12 @@ pub fn run() {
             commands::code_reveal,
             commands::terminal_open,
             commands::terminal_input,
+            commands::terminal_exec,
             commands::terminal_stop,
             commands::terminal_run_plan,
+            commands::recording_start,
+            commands::recording_stop,
+            commands::recording_save,
             commands::code_git_info,
             commands::code_preflight,
             commands::code_git_push,
@@ -145,6 +150,7 @@ pub fn run() {
             commands::open_path,
             commands::open_external,
             commands::update_settings,
+            commands::detect_developer_tools,
             commands::credential_test,
             commands::claude_status,
             commands::install_claude,
@@ -171,6 +177,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             preview::stop_all();
             terminal::stop_all();
+            recording::stop_all();
         }
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() && busy::should_block_exit() {

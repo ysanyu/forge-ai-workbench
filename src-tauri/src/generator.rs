@@ -275,11 +275,22 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
 
     let created_at = chrono::Local::now().to_rfc3339();
 
+    // 原型骨架选填：没写一句话、也没给页面规划时直接生成「无原型项目」，
+    // 用户之后可在原型页用「一句话创建」补充，不自动塞一套通用三页占位。
+    let has_proto = !opts.brief.trim().is_empty()
+        || !opts.pages.is_empty()
+        || opts.arch.as_ref().map(|a| !a.pages.is_empty()).unwrap_or(false);
     // 原型架构：Claude 规划 > 手填页面名 > 描述关键词 > 通用三页
-    let plan = resolve_plan(opts);
-    // 画布是单一数据源：先建画布数据，再由它导出成品原型
-    // brief 一起传进去：单页 / 无 tab 的硬约束要在画布上生效
-    let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan, &opts.brief);
+    let plan = if has_proto {
+        resolve_plan(opts)
+    } else {
+        crate::architect::ArchPlan {
+            summary: String::new(),
+            pages: Vec::new(),
+            source: "empty".to_string(),
+            note: "新建时未填写原型骨架，可在原型页补充".to_string(),
+        }
+    };
 
     match kind {
         KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
@@ -287,10 +298,15 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         _ => generate_web_frontend(&project_dir, opts, kind, &frontend, &ui)?,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
-    generate_prototype(&project_dir, &canvas)?;
-    // 把新建项目时这句话归档成全局线索，并按页面规划拆出每页的区块线索，
-    // 后续修改原型时能具体看到「哪一页有哪些区块」，而不是只有一句笼统描述。
-    let _ = crate::prototype::seed_clues_from_plan(&project_dir, &opts.brief, &plan.pages);
+    if has_proto {
+        // 画布是单一数据源：先建画布数据，再由它导出成品原型
+        // brief 一起传进去：单页 / 无 tab 的硬约束要在画布上生效
+        let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan, &opts.brief);
+        generate_prototype(&project_dir, &canvas)?;
+        // 把新建项目时这句话归档成全局线索，并按页面规划拆出每页的区块线索，
+        // 后续修改原型时能具体看到「哪一页有哪些区块」，而不是只有一句笼统描述。
+        let _ = crate::prototype::seed_clues_from_plan(&project_dir, &opts.brief, &plan.pages);
+    }
 
     let meta = ProjectMeta {
         name: opts.name.clone(),
@@ -313,7 +329,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         ui_duration_ms: 0,
     };
 
-    generate_docs(&project_dir, opts, &meta, &plan)?;
+    generate_docs(&project_dir, opts, &meta, &plan, has_proto)?;
     generate_arch(&project_dir, opts, &plan)?;
 
     // 写元数据到 .forge/project.json
@@ -1235,6 +1251,7 @@ fn generate_docs(
     opts: &GenerateOptions,
     meta: &ProjectMeta,
     plan: &crate::architect::ArchPlan,
+    has_proto: bool,
 ) -> Result<(), String> {
     let structure = match meta.kind.as_str() {
         KIND_MINIPROGRAM => "- `miniprogram/` — 微信原生小程序（开发者工具直接打开这个目录）",
@@ -1254,31 +1271,48 @@ fn generate_docs(
     };
 
     // 原型架构：让接手的人一眼看到「这些页面是按什么结构生成的」
-    let mut arch = format!(
-        "## 原型架构（{}）\n{}\n\n",
-        match plan.source.as_str() {
-            crate::architect::SOURCE_CLAUDE => "由 Claude 依据一句话描述规划",
-            crate::architect::SOURCE_FALLBACK => "Claude 未参与，按描述关键词拆分（可在原型编辑器里改）",
-            _ => "通用结构",
-        },
-        if plan.summary.trim().is_empty() {
-            String::new()
-        } else {
-            format!("> {}\n", plan.summary.trim())
-        }
-    );
-    for p in &plan.pages {
-        let purpose = if p.purpose.trim().is_empty() {
-            String::new()
-        } else {
-            format!(" — {}", p.purpose.trim())
-        };
-        arch.push_str(&format!("- **{}**{}\n", p.name, purpose));
-        if !p.blocks.is_empty() {
-            arch.push_str(&format!("  - {}\n", p.blocks.join(" · ")));
+    let mut arch = if !has_proto {
+        "## 原型架构\n新建时未填写原型骨架，暂未生成原型；之后可在 Forge 的原型页用「一句话创建」补充。\n\n".to_string()
+    } else {
+        format!(
+            "## 原型架构（{}）\n{}\n\n",
+            match plan.source.as_str() {
+                crate::architect::SOURCE_CLAUDE => "由 Claude 依据一句话描述规划",
+                crate::architect::SOURCE_FALLBACK => "Claude 未参与，按描述关键词拆分（可在原型编辑器里改）",
+                _ => "通用结构",
+            },
+            if plan.summary.trim().is_empty() {
+                String::new()
+            } else {
+                format!("> {}\n", plan.summary.trim())
+            }
+        )
+    };
+    if has_proto {
+        for p in &plan.pages {
+            let purpose = if p.purpose.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", p.purpose.trim())
+            };
+            arch.push_str(&format!("- **{}**{}\n", p.name, purpose));
+            if !p.blocks.is_empty() {
+                arch.push_str(&format!("  - {}\n", p.blocks.join(" · ")));
+            }
         }
     }
 
+    let proto_doc = if has_proto {
+        "- `prototype/` — 原型目录（与上面几项同级）\n  - `canvas.json` — 可编辑的画布源文件，客户端原型编辑器直接读写\n  - `index.html` — 由画布导出的成品原型，可直接用浏览器打开\n"
+    } else {
+        "- 原型未生成：新建时没有填写原型骨架，可在 Forge 的原型页用「一句话创建」补齐\n"
+    };
+    let unit_doc = match meta.kind.as_str() {
+        KIND_MINIPROGRAM | KIND_UNIAPP => {
+            "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n"
+        }
+        _ => "",
+    };
     let readme = format!(
         r#"# {name}
 
@@ -1293,13 +1327,10 @@ fn generate_docs(
 
 ## 目录结构
 {structure}
-- `prototype/` — 原型目录（与上面几项同级）
-  - `canvas.json` — 可编辑的画布源文件，客户端原型编辑器直接读写
-  - `index.html` — 由画布导出的成品原型，可直接用浏览器打开
-- `.forge/project.json` — 项目元数据
+{proto_doc}- `.forge/project.json` — 项目元数据
 - `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
 
-{arch}
+{arch}{unit_doc}
 ## 开发方式
 在 Forge 桌面端选中本项目后，直接用对话让 Claude 继续开发，无需手写代码。
 "#,
@@ -1311,14 +1342,16 @@ fn generate_docs(
         backend = meta.backend.to_uppercase(),
         db = db_line,
         structure = structure,
-        arch = arch
+        proto_doc = proto_doc,
+        arch = arch,
+        unit_doc = unit_doc
     );
     write(&dir.join("README.md"), &readme)?;
     write(
         &dir.join(".gitignore"),
-        // 只保留前后端工程与 README，其余内容（问题记录、原型、.claude、.forge 等）全部忽略，
-        // 避免本地记录里夹带的敏感信息随提交推到远端服务器。
-        ".forge/\nnode_modules/\ndist/\nbuild/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/README.md\n!/README.en.md\n",
+        // 只保留前端 / 后端工程与 README，其余内容（问题记录、原型、.claude、.forge 等）全部忽略，
+        // 避免本地记录里夹带的敏感信息随提交推到远端服务器。小程序 / uni-app 本身也是前端工程。
+        ".forge/\nnode_modules/\ndist/\nbuild/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前端 / 后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/miniprogram/\n!/uniapp/\n!/README.md\n!/README.en.md\n",
     )?;
     Ok(())
 }
@@ -1613,6 +1646,38 @@ mod tests {
     }
 
     #[test]
+    fn empty_brief_creates_project_without_prototype() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        o.name = "no-proto".into();
+        o.pages = vec![];
+        o.brief = String::new();
+        o.arch = None;
+        generate(&o, "").unwrap();
+        let dir = root.join("no-proto");
+        assert!(dir.join("frontend/package.json").exists(), "无原型项目仍要生成代码骨架");
+        assert!(!dir.join("prototype").exists(), "没填原型骨架就不该生成 prototype/");
+        let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+        assert!(readme.contains("原型未生成"), "README 要说明原型可后补: {}", readme);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn miniprogram_readme_states_rpx_standard_view() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIPROGRAM, "react", "none", "");
+        o.name = "rpx-app".into();
+        generate(&o, "").unwrap();
+        let readme = fs::read_to_string(root.join("rpx-app/README.md")).unwrap();
+        assert!(readme.contains("rpx") && readme.contains("750rpx"), "{}", readme);
+        // 生成的样式文件默认用 rpx，不混入 px
+        let wxss = fs::read_to_string(root.join("rpx-app/miniprogram/app.wxss")).unwrap();
+        assert!(wxss.contains("rpx"), "{}", wxss);
+        assert!(!wxss.replace("rpx", "").contains("px"), "样式里不应混用 px: {}", wxss);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn miniprogram_scaffold_is_native() {
         let root = tmp_root();
         let mut o = opts(&root, KIND_MINIPROGRAM, "react", "none", "");
@@ -1871,6 +1936,8 @@ mod tests {
         assert!(gi.contains("/*"), "{}", gi);
         assert!(gi.contains("!/frontend/"), "{}", gi);
         assert!(gi.contains("!/backend/"), "{}", gi);
+        assert!(gi.contains("!/miniprogram/"), "{}", gi);
+        assert!(gi.contains("!/uniapp/"), "{}", gi);
         assert!(gi.contains("!/README.md"), "{}", gi);
         assert!(gi.contains("!/.gitignore"), "{}", gi);
         assert!(gi.contains(".forge/"), "{}", gi);

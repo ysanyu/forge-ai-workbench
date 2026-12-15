@@ -271,6 +271,9 @@ pub struct ClueList {
 pub struct ProtoTag {
     #[serde(default)]
     pub id: String,
+    /// 类型：pin = 编号标签钉（默认，兼容老数据）；note = 录入需求文本（粉色虚线文本框）
+    #[serde(default = "tag_kind_pin")]
+    pub kind: String,
     /// 功能描述（必填）
     #[serde(default)]
     pub text: String,
@@ -333,6 +336,7 @@ pub fn save_tags(dir: &Path, tags: &[ProtoTag]) -> Result<Vec<ProtoTag>, String>
         };
         out.push(ProtoTag {
             id,
+            kind: if t.kind.trim() == "note" { "note".to_string() } else { "pin".to_string() },
             text,
             x: norm(t.x),
             y: norm(t.y),
@@ -375,6 +379,10 @@ pub fn tags_prompt_block(tags: &[ProtoTag]) -> String {
         .map(|(i, t)| format!("{}. {}（位置：横向 {:.0}%，纵向 {:.0}%）", i + 1, t.text.trim(), t.x * 100.0, t.y * 100.0))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn tag_kind_pin() -> String {
+    "pin".to_string()
 }
 
 fn clues_path(dir: &Path) -> PathBuf {
@@ -1928,8 +1936,18 @@ fn brief_page_rules(brief: &str) -> (String, String) {
 }
 
 /// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
-pub fn build_brief_prompt(brief: &str) -> String {
+fn layout_unit_rule(kind: &str) -> &'static str {
+    match kind {
+        "miniprogram" | "uniapp" => {
+            "这是小程序 / uni-app 项目：设计视图固定为 750rpx 标准视图（宽度 750rpx，1rpx 按 1px 书写，根容器宽 750px 居中）；所有尺寸、间距、字号、圆角按 750rpx 设计稿书写，不要用 375~430px 画幅。顶部必须预留状态栏 + 导航栏（合计约 176rpx），右上角保留胶囊按钮区域（约 174×64rpx，距右约 14rpx），标题与操作不能压住胶囊；把顶部壳层抽象成独立区域，方便以后兼容抖音等其他小程序。"
+        }
+        _ => "移动端产品保持 375~430px 手机画幅；桌面产品保持宽屏布局。",
+    }
+}
+
+pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
+    let unit_rule = layout_unit_rule(kind);
     format!(
         r##"用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
@@ -1950,14 +1968,14 @@ pub fn build_brief_prompt(brief: &str) -> String {
 {}
 - **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的入口，数量严格等于页面数。
 - 每个页面要有真实文案与数据（表格行、表单字段、卡片标题等），首页与各核心页首屏做完整，其余用统一的「列表 + 筛选 + 分页」或「表单」骨架，不要空壳。
-- 用响应式布局：桌面宽屏；如果描述明显是移动端产品则用 375~430px 手机画幅居中展示。
+- {}
 - **严禁占位符**（`/* __ROUTES__ */`、`TODO`、`待补充`、空函数、只有导航没内容的空壳）。
 - 分批写入：先写骨架 + 首页，再用 Edit 逐批追加其余页面，每次改动后文件都保持可运行。
 - 成品控制在 2500 行以内。
 - 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
-        brief, page_lock, nav_rule
+        brief, page_lock, nav_rule, unit_rule
     )
 }
 
@@ -1965,8 +1983,9 @@ pub fn build_brief_prompt(brief: &str) -> String {
 ///
 /// 与 `build_brief_prompt` 的差异：目标是**快**，一次写完一个结构骨架，
 /// 不做精细视觉与大量假数据；页面结构必须由这句话推导，严禁套通用模板。
-pub fn build_skeleton_prompt(brief: &str) -> String {
+pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
+    let unit_rule = layout_unit_rule(kind);
     format!(
         r##"用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
 
@@ -1987,14 +2006,14 @@ pub fn build_skeleton_prompt(brief: &str) -> String {
 - 所有 CSS 放进 `<style>`，JS 放进 `<script>`；图片用 data URI、在线地址或纯 CSS 图形。
 {}
 - 这是骨架不是高保真：每页画出清晰的区块层级、关键字段和少量真实文案即可，不做精致配色与复杂动效。
-- 移动端产品用 375~430px 手机画幅居中；桌面产品用宽屏布局。
+- {}
 - 允许页面内滚动，但导航项之间必须能点切换；导航数量严格等于页面清单。
 - **严禁占位符**（TODO、待补充、空函数、只有导航没有内容的空壳）。
 - **一次写完整份文件**，不要分批；总行数控制在 800 行以内。
 - 写完后只用 Read 自检一次：页面数量、导航项、标签闭合；有问题直接改，不要反复重写。
 
 完成后用两三句话说明你理解的产品和页面结构。"##,
-        brief, page_lock, nav_rule
+        brief, page_lock, nav_rule, unit_rule
     )
 }
 
@@ -2009,7 +2028,9 @@ pub fn build_page_task_prompt(
     blocks: &[String],
     index: usize,
     total: usize,
+    kind: &str,
 ) -> String {
+    let unit_rule = layout_unit_rule(kind);
     let block_line = if blocks.is_empty() {
         "按用户描述推导这一页从上到下的主要区块。".to_string()
     } else {
@@ -2032,13 +2053,14 @@ pub fn build_page_task_prompt(
 - 页面要有真实文案和少量可信数据，区块层级清楚，主要按钮/输入可点击。
 - **只改这一页**：找到 `data-page="{page}"` 的 `.frame` 容器，只替换它内部的结构与样式；
   不要整体重写文件，不要改动其它页面的内容，不要改坏导航与切页脚本。
-- 移动端产品保持 375~430px 手机画幅；桌面产品保持宽屏布局。
+- {unit_rule}
 - 单文件自包含，CSS/JS 内联，不引用本地相对路径资源。
 - **严禁占位符**（TODO、待补充、空壳、只有标题没有内容）。
 - 写完后用 Read 自检一次：本页区块齐全、导航仍能切页、标签闭合。
 
 完成后用一两句话说明这一页做了什么。"##,
-        cur = index + 1
+        cur = index + 1,
+        unit_rule = unit_rule
     )
 }
 
@@ -2355,7 +2377,7 @@ mod tests {
         assert!(pages.contains(&"首页".to_string()), "{:?}", pages);
         assert!(pages.contains(&"地图".to_string()), "{:?}", pages);
         assert!(pages.contains(&"我的".to_string()), "{:?}", pages);
-        let prompt = build_brief_prompt("首页/地图/我的三个页面");
+        let prompt = build_brief_prompt("首页/地图/我的三个页面", "");
         assert!(prompt.contains("首页 / 地图 / 我的"), "应把页面清单明确写进提示词");
         assert!(prompt.contains("禁止增加任何额外页面或 tab"), "应明令禁止额外 tab");
         assert!(prompt.contains("反模板"), "应明确禁止套模板");
@@ -2370,7 +2392,7 @@ mod tests {
     fn single_page_no_tab_brief_locks_one_page_and_rules() {
         let brief = "单页项目，无tab";
         assert_eq!(brief_page_names(brief), vec!["首页".to_string()], "约束词不能当成页面");
-        let prompt = build_brief_prompt(brief);
+        let prompt = build_brief_prompt(brief, "");
         assert!(prompt.contains("单页 / 无 tab"), "提示词要明确禁止 tab: {}", prompt);
         assert!(prompt.contains("页面清单已锁定为这 1 页"), "只锁一页: {}", prompt);
     }
@@ -2384,8 +2406,8 @@ mod tests {
         let saved = save_tags(
             &dir,
             &[
-                ProtoTag { id: String::new(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new() },
-                ProtoTag { id: "t2".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into() },
+                ProtoTag { id: String::new(), kind: "pin".into(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new() },
+                ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into() },
             ],
         )
         .unwrap();
@@ -2415,7 +2437,7 @@ mod tests {
     fn tags_reject_empty_text_and_corrupt_file_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("forge-proto-tags-err-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join(".forge/prototype")).unwrap();
-        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new() }]).unwrap_err();
+        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), kind: "pin".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new() }]).unwrap_err();
         assert!(err.contains("不能为空"), "{}", err);
 
         // 文件损坏：读取出错而不是返回空，避免前端拿空列表把原文件覆盖掉
@@ -2427,17 +2449,47 @@ mod tests {
         );
 
         // 保存失败（空文本）也不覆盖原文件
-        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new() }, ProtoTag { id: "t10".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new() }]).is_err();
+        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), kind: "pin".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new() }, ProtoTag { id: "t10".into(), kind: "pin".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new() }]).is_err();
         assert!(fs::read_to_string(tags_path(&dir)).unwrap().contains("not json"), "失败保存不能覆盖原文件");
 
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
+    fn tags_kind_defaults_to_pin_and_keeps_note() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-tags-kind-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".forge/prototype")).unwrap();
+        // 老数据没有 kind 字段：读出来按标签钉处理
+        fs::write(
+            tags_path(&dir),
+            r#"{"tags":[{"id":"old","text":"旧标签","x":0.5,"y":0.4}]}"#,
+        )
+        .unwrap();
+        let old = read_tags(&dir).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].kind, "pin", "缺少 kind 的老标签应默认为 pin");
+
+        let saved = save_tags(
+            &dir,
+            &[
+                ProtoTag { id: "n1".into(), kind: "note".into(), text: "1、显示头像\n2、点击查看数据".into(), x: 0.3, y: 0.4, created_at: String::new() },
+                ProtoTag { id: "p1".into(), kind: "".into(), text: "提交后校验".into(), x: 0.6, y: 0.5, created_at: String::new() },
+            ],
+        )
+        .unwrap();
+        assert_eq!(saved[0].kind, "note");
+        assert_eq!(saved[1].kind, "pin", "未知 kind 归一到 pin");
+        let back = read_tags(&dir).unwrap();
+        assert_eq!(back[0].kind, "note");
+        assert!(back[0].text.contains("点击查看数据"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn tags_prompt_block_lists_requirements() {
         let tags = vec![
-            ProtoTag { id: "t1".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new() },
-            ProtoTag { id: "t2".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new() },
+            ProtoTag { id: "t1".into(), kind: "pin".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new() },
+            ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new() },
         ];
         let block = tags_prompt_block(&tags);
         assert!(block.contains("提交后跳转订单详情"));
@@ -2726,7 +2778,7 @@ return _();})());"#;
 
     #[test]
     fn skeleton_prompt_locks_explicit_pages_and_forbids_templates() {
-        let prompt = build_skeleton_prompt("积分商城小程序，三个tab:首页、订单、我的");
+        let prompt = build_skeleton_prompt("积分商城小程序，三个tab:首页、订单、我的", "miniprogram");
         assert!(
             prompt.contains("首页 / 订单 / 我的"),
             "明确列出的页面必须原样锁定: {prompt}"
@@ -2743,8 +2795,20 @@ return _();})());"#;
     }
 
     #[test]
+    fn miniprogram_prompts_reserve_status_bar_and_capsule() {
+        let brief = build_brief_prompt("积分商城小程序", "miniprogram");
+        assert!(brief.contains("750rpx 标准视图"), "{brief}");
+        assert!(brief.contains("胶囊按钮"), "{brief}");
+        assert!(brief.contains("抖音"), "要留出其他小程序平台的兼容说明: {brief}");
+        let skeleton = build_skeleton_prompt("积分商城小程序", "uniapp");
+        assert!(skeleton.contains("750rpx 标准视图") && skeleton.contains("胶囊按钮"), "{skeleton}");
+        let task = build_page_task_prompt("积分商城", "首页", &[], 0, 1, "miniprogram");
+        assert!(task.contains("状态栏") && task.contains("胶囊"), "{task}");
+    }
+
+    #[test]
     fn skeleton_prompt_honors_single_page_without_tabs() {
-        let prompt = build_skeleton_prompt("单页待办 App，无 tab");
+        let prompt = build_skeleton_prompt("单页待办 App，无 tab", "");
         assert!(prompt.contains("单页 / 无 tab"), "单页约束要写进导航规则");
         assert!(
             prompt.contains("不要做任何底部 tab 栏"),
@@ -2760,6 +2824,7 @@ return _();})());"#;
             &["筛选栏".to_string(), "约战列表".to_string()],
             1,
             3,
+            "",
         );
         assert!(prompt.contains("第 2/3 项"), "要标出当前是第几项任务");
         assert!(prompt.contains("**约战大厅**"), "要明确本轮只做哪一页");

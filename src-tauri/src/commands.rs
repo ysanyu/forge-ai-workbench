@@ -70,6 +70,23 @@ pub fn bootstrap(
         "uiFigmaMode": c.ui_figma_mode.clone().unwrap_or_else(|| "remote".into()),
         // 主题：system | light | dark（脏值一律回落 system）
         "theme": config::normalize_theme(c.theme.as_deref()),
+        // 开发者工具路径：优先用已保存的，留空时自动探测常见安装位置
+        "wechatDevtoolsPath": c
+            .wechat_devtools_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(config::detect_wechat_devtools)
+            .unwrap_or_default(),
+        "hbuilderxPath": c
+            .hbuilderx_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(config::detect_hbuilderx)
+            .unwrap_or_default(),
     }))
 }
 
@@ -2390,7 +2407,8 @@ fn prototype_page_task_blocking(
     let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
     let proto_dir = dir.join("prototype");
     let before = std::fs::read_to_string(crate::prototype::preview_path(&dir)).ok();
-    let prompt = crate::prototype::build_page_task_prompt(brief.trim(), page, blocks, index, total);
+    let kind = crate::generator::read_meta(&dir).map(|m| m.kind).unwrap_or_default();
+    let prompt = crate::prototype::build_page_task_prompt(brief.trim(), page, blocks, index, total, &kind);
     logger.log_for(
         &dir,
         "INFO",
@@ -2490,10 +2508,11 @@ fn prototype_create_brief_blocking(
     let source = crate::prototype::ProtoSource::Url {
         url: "一句话描述".to_string(),
     };
+    let kind = crate::generator::read_meta(&dir).map(|m| m.kind).unwrap_or_default();
     let prompt = if skeleton {
-        crate::prototype::build_skeleton_prompt(trimmed)
+        crate::prototype::build_skeleton_prompt(trimmed, &kind)
     } else {
-        crate::prototype::build_brief_prompt(trimmed)
+        crate::prototype::build_brief_prompt(trimmed, &kind)
     };
     logger.log_for(
         &dir,
@@ -2734,7 +2753,18 @@ fn chat_blocking(
     if !spec.files.is_empty() || spec.skills > 0 {
         logger.log_for(&project_path, "INFO", "chat", &format!("已加载项目规范: {}", spec.summary));
     }
-    let full_prompt = crate::spec::wrap(&spec, prompt, sid.is_empty());
+    let unit_rule = match meta.kind.as_str() {
+        "miniprogram" | "uniapp" => {
+            "\n\n---\n项目约定：这是小程序 / uni-app 项目，样式尺寸默认统一使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写，不要混用 px / rem。"
+        }
+        _ => "",
+    };
+    let prompt_with_unit = if unit_rule.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{}{}", prompt, unit_rule)
+    };
+    let full_prompt = crate::spec::wrap(&spec, &prompt_with_unit, sid.is_empty());
 
     let model = c.model.clone();
     let path_str = project_path.to_string_lossy().to_string();
@@ -2915,19 +2945,38 @@ pub fn open_external(url: String, logger: State<'_, crate::logger::Logger>) -> R
     Ok(())
 }
 
-/// 更新设置（模型、claude 路径）
+/// 重新探测微信开发者工具 / HBuilderX 的常见安装位置（不写配置，只返回给前端填入）。
+#[tauri::command]
+pub fn detect_developer_tools() -> serde_json::Value {
+    serde_json::json!({
+        "wechatDevtoolsPath": config::detect_wechat_devtools().unwrap_or_default(),
+        "hbuilderxPath": config::detect_hbuilderx().unwrap_or_default(),
+    })
+}
+
+/// 更新设置（模型、claude 路径、开发者工具路径）
 #[tauri::command]
 pub fn update_settings(
     app: tauri::AppHandle,
     model: Option<String>,
     claude_bin: Option<String>,
     theme: Option<String>,
+    wechat_devtools_path: Option<String>,
+    hbuilderx_path: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut c = cfg(&app);
     if let Some(m) = model { c.model = Some(m); }
     if let Some(b) = claude_bin { c.claude_bin = Some(b); }
     if let Some(t) = theme {
         c.theme = Some(config::normalize_theme(Some(&t)).to_string());
+    }
+    if let Some(p) = wechat_devtools_path {
+        let t = p.trim();
+        c.wechat_devtools_path = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    if let Some(p) = hbuilderx_path {
+        let t = p.trim();
+        c.hbuilderx_path = if t.is_empty() { None } else { Some(t.to_string()) };
     }
     config::save(&app, &c)?;
     Ok(serde_json::json!({
@@ -3495,6 +3544,21 @@ pub async fn terminal_input(project: String, data: String) -> Result<(), String>
         .map_err(|e| format!("终端输入异常: {}", e))?
 }
 
+/// 一键启动用：直接把命令写入终端并回车执行（不依赖用户再按回车）。
+#[tauri::command]
+pub async fn terminal_exec(project: String, command: String) -> Result<(), String> {
+    let key = project;
+    let cmd = command.trim().to_string();
+    if cmd.is_empty() {
+        return Err("没有可执行的启动命令".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::terminal::input(&key, &format!("{}\n", cmd))
+    })
+    .await
+    .map_err(|e| format!("执行终端命令异常: {}", e))?
+}
+
 /// 结束代码页终端。
 #[tauri::command]
 pub async fn terminal_stop(app: tauri::AppHandle, project: String) -> Result<(), String> {
@@ -3528,6 +3592,67 @@ pub async fn terminal_run_plan(
 }
 
 /// 读取项目 Git 状态（是否仓库 / origin 地址 / 当前分支 / 改动数量与文件）。
+/// 开始高清录制本项目操作（录到项目 `.forge/recordings/`，停止后再选保存位置）
+#[tauri::command]
+pub async fn recording_start(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let path = crate::recording::start(&dir)?;
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(&dir, "INFO", "recording", &format!("开始录制项目操作 → {}", dir.display()));
+        Ok(path)
+    })
+    .await
+    .map_err(|e| format!("开始录制异常: {}", e))?
+}
+
+/// 停止录制并收尾文件，返回临时文件信息
+#[tauri::command]
+pub async fn recording_stop(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::recording::RecordingStopped, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let stopped = crate::recording::stop(&dir)?;
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(
+            &dir,
+            "INFO",
+            "recording",
+            &format!("停止录制（{} 字节，{} ms）", stopped.size, stopped.duration_ms),
+        );
+        Ok(stopped)
+    })
+    .await
+    .map_err(|e| format!("停止录制异常: {}", e))?
+}
+
+/// 把录制临时文件保存到用户选择的位置
+#[tauri::command]
+pub async fn recording_save(
+    app: tauri::AppHandle,
+    project: String,
+    src: String,
+    target: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let saved = crate::recording::save_file(&dir, &src, &target)?;
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(&dir, "INFO", "recording", &format!("录制保存到: {}", target));
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| format!("保存录制异常: {}", e))?
+}
+
 #[tauri::command]
 pub async fn code_git_info(app: tauri::AppHandle, project: String) -> Result<crate::code::GitInfo, String> {
     let app2 = app.clone();
