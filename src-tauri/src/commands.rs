@@ -11,6 +11,25 @@ fn cfg(app: &tauri::AppHandle) -> Config {
     config::load(app)
 }
 
+/// 把用户输入写进项目日志（单行、截断过长内容），日志页就能看见用户到底问了什么。
+fn log_user_input(logger: &crate::logger::Logger, dir: &std::path::Path, label: &str, text: &str) {
+    let clean: String = text
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if clean.is_empty() {
+        return;
+    }
+    logger.log_for(
+        dir,
+        "INFO",
+        "user",
+        &format!("用户输入（{}）：{}", label, truncate(&clean, 800)),
+    );
+}
+
 /// 应用启动后返回当前配置与环境检测
 #[tauri::command]
 pub fn bootstrap(
@@ -240,6 +259,7 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
     config::save(app, &c)?;
 
     logger.log_for(std::path::Path::new(&meta.path), "INFO", "generate", &format!("项目生成完成: {}", meta.path));
+    log_user_input(&logger, std::path::Path::new(&meta.path), "创建项目", &opts.brief);
     Ok(meta)
 }
 
@@ -1524,6 +1544,9 @@ fn ui_page_task_blocking(
             if page.image.is_empty() { "无" } else { &page.image }
         ),
     );
+    if mode == "modify" {
+        log_user_input(&logger, &dir, &format!("UI 单页修改（{}）", page.name), instruction);
+    }
     let _ = channel.send(StreamEvent::Notice {
         message: if mode == "modify" {
             format!("正在修改「{}」这一页，只改这一页涉及的源码…", page.name)
@@ -1631,6 +1654,7 @@ fn ui_analyze_blocking(
         "ui",
         &format!("分析设计稿（{}）: {} → {}", k.label(), link, dir.display()),
     );
+    log_user_input(&logger, &dir, "UI 设计稿地址", link);
     let started = std::time::Instant::now();
     let _ = channel.send(StreamEvent::Notice {
         message: format!("正在连接 {} MCP 并读取设计稿…", k.label()),
@@ -2242,6 +2266,7 @@ fn prototype_edit_blocking(
         "prototype",
         &format!("可视化修改原型（工作目录限定 prototype/）: {} → {}", project, proto_dir.display()),
     );
+    log_user_input(&logger, &dir, "原型修改", trimmed);
     let _ = channel.send(StreamEvent::Notice {
         message: "Claude 正在修改原型（仅允许改 prototype/index.html）…".to_string(),
     });
@@ -2444,6 +2469,7 @@ fn prototype_create_brief_blocking(
             dir.display()
         ),
     );
+    log_user_input(&logger, &dir, "原型描述", trimmed);
     let started = std::time::Instant::now();
     let _ = channel.send(StreamEvent::Notice {
         message: if skeleton {
@@ -2661,6 +2687,7 @@ fn chat_blocking(
 
     let claude_bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
     logger.log_for(&project_path, "INFO", "chat", &format!("对话 -> 项目 {} | prompt: {}", project, truncate(prompt, 60)));
+    log_user_input(&logger, &project_path, "对话", prompt);
 
     let sid = meta.session_id.clone();
 
@@ -2708,6 +2735,7 @@ pub fn stop_task(
         "chat" => ("chat", "用户停止了本轮对话（claude 子进程已结束）"),
         "prototype" => ("prototype", "用户停止了原型任务（claude 子进程已结束）"),
         "ui" => ("ui", "用户停止了 UI 任务（claude 子进程已结束）"),
+        "code" => ("code", "用户停止了代码任务（claude 子进程已结束）"),
         other => return Err(format!("不支持停止的任务类型: {}", other)),
     };
     let dir = project_dir(&app, &project)?;
@@ -3227,6 +3255,9 @@ fn fix_bug_blocking(
     let project_path = project_dir(app, project)?;
 
     logger.log_for(&project_path, "INFO", "tapd", &format!("一键修复缺陷 {} -> 项目 {}", bug_id, project));
+    if !extra.trim().is_empty() {
+        log_user_input(&logger, &project_path, &format!("缺陷 {} 补充说明", bug_id), extra);
+    }
 
     // 1) 拉详情：列表接口不含 description，修复必须带上复现步骤
     let bug = crate::tapd::fetch_bug_detail(&token, &ws, bug_id)?;
@@ -3289,6 +3320,195 @@ fn run_fix(
         channel,
     )?;
     Ok(())
+}
+
+// ---------- 代码 tab：资源管理器 / 编辑 / 审查 / Git 推送 ----------
+
+/// 列出项目内可浏览的代码文件（相对路径，已排除依赖 / 构建 / 内部产物目录）。
+#[tauri::command]
+pub async fn code_tree(app: tauri::AppHandle, project: String) -> Result<Vec<String>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::list_files(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取代码目录异常: {}", e))?
+}
+
+/// 读取单个文件内容（拒绝二进制 / 超大文件 / 项目外路径）。
+#[tauri::command]
+pub async fn code_read(app: tauri::AppHandle, project: String, rel: String) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::read_text(&dir, &rel)
+    })
+    .await
+    .map_err(|e| format!("读取代码文件异常: {}", e))?
+}
+
+/// 保存文件内容（可写入已有文件）。
+#[tauri::command]
+pub async fn code_write(
+    app: tauri::AppHandle,
+    project: String,
+    rel: String,
+    content: String,
+) -> Result<usize, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let bytes = crate::code::write_text(&dir, &rel, &content)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "code", &format!("保存代码文件: {}", rel));
+        Ok(bytes)
+    })
+    .await
+    .map_err(|e| format!("保存代码文件异常: {}", e))?
+}
+
+/// 在项目里插入一个新文件（已存在则拒绝覆盖）。
+#[tauri::command]
+pub async fn code_create(app: tauri::AppHandle, project: String, rel: String) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let created = crate::code::create_empty(&dir, &rel)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "code", &format!("新建代码文件: {}", created));
+        Ok(created)
+    })
+    .await
+    .map_err(|e| format!("新建代码文件异常: {}", e))?
+}
+
+/// 读取项目 Git 状态（是否仓库 / origin 地址 / 当前分支 / 改动数量与文件）。
+#[tauri::command]
+pub async fn code_git_info(app: tauri::AppHandle, project: String) -> Result<crate::code::GitInfo, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::git_info(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取 Git 状态异常: {}", e))?
+}
+
+/// 推送前确定性检查：项目是否存在 .gitignore、待提交内容是否含敏感信息。
+#[tauri::command]
+pub async fn code_preflight(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::code::Preflight, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::code::preflight_check(&dir)
+    })
+    .await
+    .map_err(|e| format!("推送前检查异常: {}", e))?
+}
+
+/// Git 推送：必须携带合格的审查报告 → 推送前检查 → 归纳改动 → 切/建 forge-dev 分支 → 提交 → 推送到 origin。
+/// `url` 非空时先保存为 origin 地址；为空则使用已有 remote。
+/// `review_report` 不含通过结论时后端直接拒绝，不创建分支也不提交。
+#[tauri::command]
+pub async fn code_git_push(
+    app: tauri::AppHandle,
+    project: String,
+    url: Option<String>,
+    review_report: String,
+) -> Result<crate::code::GitPushResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let logger = app2.state::<crate::logger::Logger>();
+        let dir = project_dir(&app2, &project)?;
+        let given = url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(u) = given {
+            crate::code::validate_remote_url(u)?;
+        }
+        let res = crate::code::git_push(&dir, given, &review_report)?;
+        if let Some(u) = given {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "git",
+                &format!("设置 Git 仓库地址: {}", crate::code::redact_remote(u)),
+            );
+        }
+        logger.log_for(
+            &dir,
+            "INFO",
+            "git",
+            &format!(
+                "已推送到 forge-dev（{}）| {} | {}",
+                crate::code::redact_remote(&res.remote),
+                res.summary,
+                res.commit
+            ),
+        );
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Git 推送异常: {}", e))?
+}
+
+/// 强制审查代码：合规性 / 漏洞与 Bug / 敏感信息泄露风险，流式返回进度与最终报告。
+#[tauri::command]
+pub async fn code_review(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || code_review_blocking(&app2, &project, &channel))
+        .await
+        .map_err(|e| format!("代码审查异常: {}", e))?
+}
+
+fn code_review_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    let _busy = crate::busy::BusyGuard::new("code", "审查代码", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    logger.log_for(
+        &dir,
+        "INFO",
+        "code",
+        "开始代码审查（强制检查：合规性 / 漏洞与 Bug / 敏感信息泄露风险 / .gitignore）",
+    );
+    let _ = channel.send(StreamEvent::Notice {
+        message: "Claude 正在只读审查项目代码：合规性、漏洞与 Bug、敏感信息泄露风险与 .gitignore 检查…".to_string(),
+    });
+    let spec = crate::spec::discover(&dir);
+    let base_prompt = crate::code::review_prompt();
+    let prompt = crate::spec::wrap(&spec, base_prompt, true);
+    let (_session, collected) = claude_runner::run_chat_collect(
+        &bin,
+        &dir.to_string_lossy(),
+        &prompt,
+        c.model.as_deref(),
+        Some(("code", &dir.to_string_lossy())),
+        channel,
+    )?;
+    let report = collected.trim().to_string();
+    if report.is_empty() {
+        logger.log_for(&dir, "WARN", "code", "代码审查没有返回报告");
+        return Err("Claude 没有返回审查报告，请重试或检查 Claude CLI 是否正常。".to_string());
+    }
+    logger.log_for(
+        &dir,
+        "INFO",
+        "code",
+        &format!("代码审查完成（{} 字）", report.chars().count()),
+    );
+    Ok(report)
 }
 
 

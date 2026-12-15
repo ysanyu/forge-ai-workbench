@@ -48,6 +48,27 @@ STUB = r"""
     link: "lanhuapp.com/web/#/item/project/stage?type=share", updatedAt: "12/10 16:03",
     analysisPath: "", replicaPath: "", durationMs: 32000,
   };
+  // 代码 tab 桩：前后端文件、修改保存、新建、审查与 git 推送
+  let codeFiles = {
+    "frontend/src/App.vue": `<template>
+  <div id="app">
+    <h1>示例商城</h1>
+    <p>共 {{ count }} 件商品</p>
+  </div>
+</template>
+
+<script setup>
+import { ref } from "vue";
+const count = ref(12);
+</script>`,
+    "frontend/src/views/HomeView.vue": `<template><div class="home">首页</div></template>`,
+    "backend/src/main.py": `from fastapi import FastAPI\n\napp = FastAPI()\n\n@app.get("/api/health")\ndef health():\n    return {"ok": True}\n`,
+    "README.md": "# 示例商城\n\n桩数据项目\n",
+    ".gitignore": "node_modules/\n.forge/\ndist/\n",
+  };
+  let gitRemote = "";
+  let gitPushCount = 0;
+
   const PNG_DATA = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="375" height="812">' +
     '<rect width="375" height="812" fill="#f4f6fa"/>' +
@@ -242,6 +263,78 @@ STUB = r"""
         return new Promise((resolve) => setTimeout(() => resolve({ sessionId: "stub-session" }), 450));
       }
 
+      // ---- 代码 tab ----
+      case "code_tree":
+        return Object.keys(codeFiles).sort();
+      case "code_read":
+        if (!(args.rel in codeFiles)) {
+          return Promise.reject(new Error("文件不存在: " + args.rel));
+        }
+        return codeFiles[args.rel];
+      case "code_write":
+        codeFiles[args.rel] = args.content;
+        window.__lastCodeWrite = { project: args.project, rel: args.rel, content: args.content };
+        return String(args.content || "").length;
+      case "code_create":
+        if (args.rel in codeFiles) {
+          return Promise.reject(new Error("文件已存在: " + args.rel));
+        }
+        codeFiles[args.rel] = "";
+        window.__lastCodeCreate = { project: args.project, rel: args.rel };
+        return args.rel;
+      case "code_git_info":
+        return {
+          isRepo: true,
+          remote: gitRemote,
+          branch: gitRemote ? "forge-dev" : "main",
+          changes: 2,
+          files: ["frontend/src/App.vue", "backend/src/main.py"],
+        };
+      case "code_preflight":
+        return window.__preflight || {
+          ok: true, gitignoreExists: true, sensitiveFiles: [], issues: [], checkedFiles: 5,
+        };
+      case "code_review": {
+        window.__lastCodeReview = { project: args.project };
+        window.__codeReviewCount = (window.__codeReviewCount || 0) + 1;
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        const verdict = window.__reviewVerdict || "PASS";
+        const report = verdict === "PASS"
+          ? "REVIEW_VERDICT: PASS\n## 审查结论\n- 结论：通过\n- 未发现阻断性问题\n\n## 1. 合规性\n未发现阻断性问题。\n\n## 2. 漏洞与 Bug\n未发现高危漏洞与明显 bug。\n\n## 3. 敏感信息泄露风险\n未发现敏感信息泄露；`.gitignore` 存在并包含 `.forge/`、`node_modules/`。"
+          : "REVIEW_VERDICT: FAIL\n## 审查结论\n- 结论：需修复\n- 发现 1 个高危问题：`backend/src/main.py:8` 存在未授权访问\n\n## 1. 合规性\n未发现问题。\n\n## 2. 漏洞与 Bug\n- 高危：`backend/src/main.py:8` 接口缺少鉴权，建议补充登录校验。\n\n## 3. 敏感信息泄露风险\n未发现。";
+        setTimeout(() => send(0, { type: "thinking", text: "先看 .gitignore 和待提交文件，再扫描代码。" }), 40);
+        setTimeout(() => send(1, { type: "tool", name: "Read", input: "{}" }), 90);
+        setTimeout(() => send(2, { type: "text", text: verdict === "PASS" ? "审查完成，整体合规。" : "发现需要修复的问题。" }), 140);
+        setTimeout(() => send(3, { type: "result", text: report }), 180);
+        return new Promise((resolve) => setTimeout(() => resolve(report), 210));
+      }
+      case "code_git_push": {
+        window.__lastGitPush = {
+          project: args.project, url: args.url || null, reviewReport: args.reviewReport || "",
+        };
+        gitPushCount++;
+        window.__gitPushCount = gitPushCount;
+        if (!String(args.reviewReport || "").includes("REVIEW_VERDICT: PASS")) {
+          return Promise.reject(new Error("代码审查未通过，已阻止提交。"));
+        }
+        if (args.url) gitRemote = args.url;
+        return {
+          branch: "forge-dev",
+          remote: gitRemote || "https://github.com/demo/shop.git",
+          summary: "共 2 个文件：新增 1 / 修改 1；涉及 frontend/src/App.vue、backend/src/main.py",
+          files: ["frontend/src/App.vue", "backend/src/main.py"],
+          committed: true,
+          commit: "abc1234",
+        };
+      }
+
       // ---- UI 设计页 ----
       case "ui_state":
         return uiStateStub;
@@ -418,6 +511,7 @@ export default router;`],
           { id: 3, time: "2026-12-11 10:20:03", level: "INFO", scope: "chat", message: "对话完成，session: stub" },
           { id: 2, time: "2026-12-11 10:20:01", level: "INFO", scope: "prototype", message: "原型验收通过" },
           { id: 1, time: "2026-12-11 10:19:58", level: "INFO", scope: "project", message: "切换当前项目" },
+          { id: 0, time: "2026-12-11 10:19:55", level: "INFO", scope: "user", message: "用户输入（对话）：把首页标题换成深色卡片风格，并确保时间列加宽后这一整条日志仍然保持单行显示而不是换行撑高行高；" + "补充说明需要完整显示在提示里。".repeat(12) },
         ];
       case "clear_logs": return null;
       case "check_update":
@@ -462,6 +556,8 @@ export default router;`],
     emit(event, payload) {
       (listeners[event] || []).forEach((cb) => cb({ event, id: 1, payload }));
     },
+    setGitRemote(v) { gitRemote = v; },
+    getGitRemote() { return gitRemote; },
   };
 
   // listen() 的 unlisten 由事件插件内部调用，缺了会报 undefined
@@ -1121,7 +1217,142 @@ def main():
         assert "querySelector" in target_src, target_src
         print("  · 原型转 UI: 2 个页面，设计稿 / target 预览都正常")
 
-        # 日志页：只看当前项目，且最新一条在最上面
+        # 代码 tab：VS Code 布局、语法高亮、修改保存、新建文件
+        page.click('.tab[data-tab="code"]')
+        page.wait_for_selector("#codeTree .code-tree-row.file", timeout=5000)
+        tree_text = page.eval_on_selector("#codeTree", "el => el.textContent")
+        assert "frontend" in tree_text and "backend" in tree_text and "App.vue" in tree_text, tree_text
+        assert "node_modules" not in tree_text, tree_text
+        page.click('.code-tree-row.file[data-code-file="frontend/src/App.vue"]')
+        page.wait_for_selector("#codeEditArea", timeout=5000)
+        ed = page.evaluate("""() => {
+          const ta = document.getElementById('codeEditArea');
+          const hl = document.getElementById('codeHighlight');
+          const gutter = document.getElementById('codeGutter');
+          return {
+            value: ta.value,
+            lines: ta.value.split('\\n').length,
+            gutterLines: gutter.children.length,
+            tokens: hl.querySelectorAll('.tok-tag, .tok-kw, .tok-str').length,
+            lang: document.getElementById('codeLangBadge').textContent,
+            path: document.getElementById('codeStatusPath').textContent,
+          };
+        }""")
+        assert "<template>" in ed["value"] and "示例商城" in ed["value"], ed
+        assert ed["lines"] == ed["gutterLines"], ed
+        assert ed["tokens"] >= 2, ed
+        assert ed["lang"] == "Vue" and "App.vue" in ed["path"], ed
+        page.fill(
+            "#codeEditArea",
+            ed["value"] + "\n<!-- edited in code tab -->\n",
+        )
+        page.wait_for_function("() => !document.getElementById('codeSaveBtn').disabled", timeout=3000)
+        assert page.eval_on_selector_all("#codeTabs .code-tab-dirty", "els => els.length") == 1, "修改后页签应显示未保存圆点"
+        page.click("#codeSaveBtn")
+        page.wait_for_function(
+            "() => window.__lastCodeWrite && window.__lastCodeWrite.rel === 'frontend/src/App.vue'",
+            timeout=5000,
+        )
+        saved_code = page.evaluate("window.__lastCodeWrite")
+        assert "edited in code tab" in saved_code["content"], saved_code
+        page.wait_for_function("() => document.querySelectorAll('#codeTabs .code-tab-dirty').length === 0", timeout=3000)
+
+        # 插入新文件：自动建目录、出现在文件树并直接打开
+        page.click("#codeNewFileBtn")
+        page.wait_for_selector("#cnPath", timeout=3000)
+        page.fill("#cnPath", "frontend/src/NewPanel.vue")
+        page.click("#cnOk")
+        page.wait_for_function(
+            "() => window.__lastCodeCreate && window.__lastCodeCreate.rel === 'frontend/src/NewPanel.vue'",
+            timeout=5000,
+        )
+        page.wait_for_selector('.code-tab[data-code-tab="frontend/src/NewPanel.vue"]', timeout=5000)
+        assert "NewPanel.vue" in page.eval_on_selector("#codeTree", "el => el.textContent"), "新文件应加入文件树"
+        assert page.eval_on_selector("#codeEditArea", "el => el.value") == "", "新文件应为空文件"
+        shot(page, "25-代码页-VSCode编辑")
+
+        # 右上角「审查代码」：只读审查 + 推送前检查（.gitignore / 敏感信息）
+        page.click("#codeReviewBtn")
+        page.wait_for_selector("#codeReviewPanel:not([hidden])", timeout=3000)
+        page.wait_for_function(
+            """() => {
+              const v = document.querySelector('.crp-verdict.pass');
+              const r = document.querySelector('.crp-report');
+              return !!v && !!r && r.textContent.includes('审查结论');
+            }""",
+            timeout=6000,
+        )
+        pf_text = page.eval_on_selector(".crp-preflight", "el => el.textContent")
+        assert ".gitignore 存在" in pf_text and "敏感信息检查" in pf_text, pf_text
+        shot(page, "25b-代码页-审查通过")
+        page.click("#codeReviewClose")
+        page.wait_for_timeout(120)
+
+        # git推送：点击后必须重新触发代码审查；未填写地址时弹窗要求填写 Git 地址
+        page.evaluate("window.__codeReviewCount = 0; window.__gitPushCount = 0; window.__forge.setGitRemote('')")
+        page.click("#codeGitPushBtn")
+        page.wait_for_selector("#codeReviewPanel:not([hidden])", timeout=3000)
+        page.wait_for_selector(".git-push-modal", timeout=7000)
+        assert page.evaluate("window.__codeReviewCount || 0") >= 1, "点击 git推送 必须先进行代码审查"
+        assert page.eval_on_selector("#gmUrl", "el => el.value") == "", "未填 Git 地址时应显示地址输入框"
+        page.fill("#gmUrl", "https://github.com/demo/shop.git")
+        page.click("#gmOk")
+        page.wait_for_selector("#gmResult:not([hidden])", timeout=6000)
+        push1 = page.evaluate("window.__lastGitPush")
+        assert push1["url"] == "https://github.com/demo/shop.git", push1
+        assert "REVIEW_VERDICT: PASS" in push1["reviewReport"], "推送时必须携带合格审查结论"
+        gm_text = page.eval_on_selector("#gmResult", "el => el.textContent")
+        assert "forge-dev" in gm_text and "共 2 个文件" in gm_text and "abc1234" in gm_text, gm_text
+        assert page.evaluate("window.__gitPushCount") == 1
+        shot(page, "25c-代码页-git推送结果")
+        page.click("#gmOk")
+        page.wait_for_timeout(160)
+
+        # 已填写远程地址：点 git推送 仍会先审查，通过后自动创建 forge-dev 并推送
+        page.click("#codeGitPushBtn")
+        page.wait_for_function("() => window.__gitPushCount === 2", timeout=8000)
+        assert page.evaluate("window.__codeReviewCount") >= 2, "每次 git推送 都必须重新审查"
+        page.wait_for_selector("#gmResult:not([hidden])", timeout=5000)
+        assert "forge-dev" in page.eval_on_selector("#gmResult", "el => el.textContent")
+        shot(page, "25d-代码页-git自动推送")
+        page.click("#gmOk")
+        page.wait_for_timeout(160)
+
+        # 审查不合格：阻止提交，不弹推送确认/上传
+        page.evaluate("window.__reviewVerdict = 'FAIL'")
+        page.click("#codeGitPushBtn")
+        page.wait_for_function("() => !!document.querySelector('.crp-verdict.fail')", timeout=6000)
+        page.wait_for_timeout(120)
+        assert page.eval_on_selector_all(".git-push-modal", "els => els.length") == 0, "审查不合格必须阻止推送"
+        assert "已阻止提交" in page.eval_on_selector(".crp-verdict.fail", "el => el.textContent")
+        shot(page, "25e-代码页-审查不合格阻止推送")
+        page.click("#codeReviewClose")
+        page.wait_for_timeout(120)
+
+        # 缺少 .gitignore / 发现敏感信息：即使模型结论 PASS 也必须阻止提交
+        page.evaluate("""() => {
+          window.__reviewVerdict = 'PASS';
+          window.__preflight = {
+            ok: false, gitignoreExists: false, sensitiveFiles: ['.env'],
+            issues: [
+              '项目根目录缺少 .gitignore：请先创建并忽略 .forge/、node_modules/、dist/、.env 等目录与文件',
+              '即将提交敏感文件：.env',
+            ],
+            checkedFiles: 3,
+          };
+        }""")
+        page.click("#codeGitPushBtn")
+        page.wait_for_function("() => !!document.querySelector('.crp-verdict.fail')", timeout=6000)
+        page.wait_for_timeout(120)
+        assert page.eval_on_selector_all(".git-push-modal", "els => els.length") == 0, "推送前检查未通过必须阻止推送"
+        pf_text = page.eval_on_selector(".crp-preflight", "el => el.textContent")
+        assert ".gitignore" in pf_text and ".env" in pf_text, pf_text
+        shot(page, "25f-代码页-推送前检查阻止提交")
+        page.evaluate("window.__preflight = null")
+        page.click("#codeReviewClose")
+        page.wait_for_timeout(120)
+
+        # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽
         page.click('.tab[data-tab="logs"]')
         page.wait_for_selector(".log-row", timeout=5000)
         first = page.eval_on_selector(".log-row .log-time", "el => el.textContent")
@@ -1129,6 +1360,29 @@ def main():
         print(f"  · 日志: 标题={title!r} 第一条时间={first!r}")
         assert first == "2026-12-11 10:20:03", f"日志应倒序（最新在前），实际第一条={first}"
         assert "示例商城" in title, title
+        log_style = page.evaluate("""() => {
+          const row = document.querySelector('.log-row.log-user');
+          const time = row?.querySelector('.log-time');
+          const msg = row?.querySelector('.log-msg');
+          const rows = [...document.querySelectorAll('.log-row')];
+          return {
+            hasUser: !!row,
+            text: row?.textContent || '',
+            rowWhite: row ? getComputedStyle(row).whiteSpace : '',
+            timeWidth: time ? Math.round(time.getBoundingClientRect().width) : 0,
+            timeWhite: time ? getComputedStyle(time).whiteSpace : '',
+            msgWhite: msg ? getComputedStyle(msg).whiteSpace : '',
+            msgOverflow: msg ? getComputedStyle(msg).textOverflow : '',
+            msgTruncated: msg ? msg.scrollWidth > msg.clientWidth : false,
+            maxHeight: Math.max(...rows.map((r) => r.getBoundingClientRect().height)),
+          };
+        }""")
+        assert log_style["hasUser"] and "用户输入" in log_style["text"], log_style
+        assert log_style["rowWhite"] == "nowrap", log_style
+        assert log_style["timeWhite"] == "nowrap" and log_style["timeWidth"] >= 160, log_style
+        assert log_style["msgWhite"] == "nowrap" and log_style["msgOverflow"] == "ellipsis", log_style
+        assert log_style["msgTruncated"], f"超长日志正文应单行省略而不是换行: {log_style}"
+        assert log_style["maxHeight"] <= 40, f"日志应保持单行，不应换行撑高: {log_style}"
         shot(page, "17-日志-按项目倒序")
 
         browser.close()

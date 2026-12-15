@@ -105,7 +105,7 @@ async function stopTask(kind) {
   const session = kind === "chat" ? chatState(path) : null;
   const key = `${kind}|${path}`;
   if (stoppingTasks.has(key) || session?.stopping) return;
-  const label = { chat: "对话", prototype: "原型任务", ui: "UI 任务" }[kind] || "任务";
+  const label = { chat: "对话", prototype: "原型任务", ui: "UI 任务", code: "代码任务" }[kind] || "任务";
   stoppingTasks.add(key);
   if (session) {
     session.stopping = true;
@@ -227,7 +227,7 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "proto", "ui", "bugs", "logs"].includes(name)) return;
+  if (!["chat", "proto", "ui", "code", "bugs", "logs"].includes(name)) return;
   S.tab = name;
   // 点页签视作「离开当前面板」，下次回来直接看列表/预览而不是停留在子页面
   T.settings = false;
@@ -274,10 +274,12 @@ function tabBusyState() {
   const path = S.active?.path;
   const p = path ? protoState(path) : null;
   const u = path ? uiState(path) : null;
+  const c = path ? codeState(path) : null;
   return {
     chat: !!S.chatting || !!S.generating,
     proto: !!(p && (p.importing || p.editing || p.replicating || protoTaskActive(p))),
     ui: !!(u && (u.analyzing || u.replicating || u.pageWorking || u.designing)),
+    code: !!(c && c.reviewing),
   };
 }
 
@@ -757,7 +759,7 @@ async function openShortcuts() {
     ["⌘ N", "新建项目"],
     ["⌘ ⇧ O", "导入已有项目"],
     ["⌘ ,", "设置"],
-    ["⌘ 1 ~ 5", "切换对话 / 原型 / UI / 缺陷 / 日志"],
+    ["⌘ 1 ~ 6", "切换对话 / 原型 / UI / 代码 / 缺陷 / 日志"],
     ["⌘ R", "刷新界面"],
     ["⌥ ⌘ I", "开发者工具"],
     ["Enter", "发送消息"],
@@ -875,6 +877,7 @@ function renderApp() {
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">对话</button>
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">原型</button>
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">UI 设计</button>
+            <button class="tab ${S.tab === "code" ? "active" : ""}" data-tab="code">代码</button>
             <button class="tab ${S.tab === "bugs" ? "active" : ""}" data-tab="bugs">缺陷</button>
             <button class="tab ${S.tab === "logs" ? "active" : ""}" data-tab="logs">日志</button>
           </div>
@@ -1360,6 +1363,8 @@ function renderView() {
     renderProto(c);
   } else if (S.tab === "ui") {
     renderUI(c);
+  } else if (S.tab === "code") {
+    renderCode(c);
   } else if (S.tab === "bugs") {
     renderBugs(c);
   } else {
@@ -2219,25 +2224,42 @@ function protoOverlayProgressHtml(title) {
 
 /** 给代码做极简语法高亮（转义 + 关键字/字符串/注释/标签着色）。
  *  用占位符先把字符串与注释保护起来，避免后面的关键字/标签正则命中 span 属性造成嵌套错乱。 */
-function highlightCode(code, lang) {
+function highlightCode(code, lang = "") {
   const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  let s = escHtml(code);
+  let s = escHtml(String(code ?? ""));
   if (!s) return "";
+  const id = String(lang || "").toLowerCase();
+  const hashComment = /^(py|python|sh|bash|zsh|shell|yaml|yml|toml|rb|ruby|dockerfile|makefile|conf|ini|env)$/.test(id);
+  const htmlLike = /^(html|htm|vue|svelte|xml|svg)$/.test(id);
   const store = [];
   const stash = (html) => {
     store.push(html);
     return `\u0000${store.length - 1}\u0000`;
   };
-  // 先保护注释与字符串（转义后引号仍是 " ）
-  s = s.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
-  s = s.replace(/("(?:[^"\\]|\\.){0,200}"|'(?:[^'\\]|\\.){0,200}')/g, (m) => stash(`<span class="tok-str">${m}</span>`));
-  // 再把整段 HTML 标签（&lt;...&gt;）占位保护，避免关键字正则命中标签里的 class 等属性
+  // 1. HTML 注释（&lt;!-- ... --&gt;）
+  if (htmlLike) {
+    s = s.replace(/(&lt;!--[\s\S]*?--&gt;)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
+  }
+  // 2. 行注释 / 块注释；# 注释只对 Python/Shell/YAML 等语言启用，避免误伤 CSS 颜色与 Markdown 标题
+  if (hashComment) {
+    s = s.replace(/(#[^\n]*)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
+  } else if (!htmlLike) {
+    s = s.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, (m) => stash(`<span class="tok-com">${m}</span>`));
+  }
+  // 3. 字符串（双引号 / 单引号 / 模板字符串）
+  s = s.replace(
+    /("(?:[^"\\]|\\.){0,500}"|'(?:[^'\\]|\\.){0,500}'|`(?:[^`\\]|\\.){0,500}`)/g,
+    (m) => stash(`<span class="tok-str">${m}</span>`)
+  );
+  // 4. HTML 标签整段保护，避免关键字/数字正则命中标签内部属性
   s = s.replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, (m) => stash(`<span class="tok-tag">${m}</span>`));
-  // 关键字只给标签之外的正文着色
-  const kw = /\b(const|let|var|function|return|if|else|for|while|class|new|import|export|from|default|async|await|def|interface|type|extends|implements|public|private|this|true|false|null|undefined|template|script|style)\b/g;
+  // 5. 关键字 / 字面量
+  const kw = /\b(const|let|var|function|return|if|else|elif|for|while|do|switch|case|break|continue|class|new|this|super|import|export|from|as|default|async|await|try|catch|finally|throw|typeof|instanceof|in|of|void|delete|yield|def|lambda|pass|with|struct|enum|impl|trait|pub|fn|mut|match|use|mod|crate|self|where|unsafe|loop|package|interface|type|extends|implements|public|private|protected|static|final|abstract|synchronized|volatile|transient|native|func|go|defer|chan|select|map|range|true|false|null|undefined|nil|None|True|False|template|script|style)\b/g;
   s = s.replace(kw, '<span class="tok-kw">$1</span>');
+  // 6. 数字（十六进制 / 小数 / 整数）
+  s = s.replace(/\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
   // 还原被保护内容（字符串/注释/标签）；标签里可能嵌着字符串占位符，循环到干净为止
-  for (let k = 0; k < 5 && s.includes("\u0000"); k++) {
+  for (let k = 0; k < 8 && s.includes("\u0000"); k++) {
     s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => store[Number(i)]);
   }
   return s;
@@ -6222,6 +6244,1274 @@ function updateScrollBtn() {
   if (btn) btn.classList.toggle("show", !S.chatting && !followScroll);
 }
 
+// ---------- 代码 tab（VS Code 风格文件树 / 编辑器 / 审查 / Git 推送） ----------
+const CODE_EXT_STYLE = {
+  js: { t: "JS", c: "#f1e05a" },
+  mjs: { t: "JS", c: "#f1e05a" },
+  cjs: { t: "JS", c: "#f1e05a" },
+  jsx: { t: "JSX", c: "#61dafb" },
+  ts: { t: "TS", c: "#3178c6" },
+  tsx: { t: "TSX", c: "#3178c6" },
+  vue: { t: "V", c: "#41b883" },
+  py: { t: "PY", c: "#3572a5" },
+  json: { t: "{}", c: "#cbcb41" },
+  css: { t: "#", c: "#a074c4" },
+  scss: { t: "S", c: "#c6538c" },
+  less: { t: "L", c: "#5b9bd5" },
+  html: { t: "<>", c: "#e34c26" },
+  htm: { t: "<>", c: "#e34c26" },
+  xml: { t: "<>", c: "#e37933" },
+  md: { t: "M↓", c: "#519aba" },
+  rs: { t: "RS", c: "#dea584" },
+  go: { t: "GO", c: "#00add8" },
+  java: { t: "J", c: "#b07219" },
+  kt: { t: "KT", c: "#a97bff" },
+  yml: { t: "Y", c: "#cb171e" },
+  yaml: { t: "Y", c: "#cb171e" },
+  sh: { t: "$", c: "#89e051" },
+  sql: { t: "DB", c: "#e38c00" },
+  txt: { t: "≡", c: "#9aa4b2" },
+  svg: { t: "◇", c: "#ffb13b" },
+  lock: { t: "🔒", c: "#8b949e" },
+};
+const CODE_LANG_NAMES = {
+  js: "JavaScript",
+  mjs: "JavaScript",
+  cjs: "JavaScript",
+  jsx: "JavaScript (JSX)",
+  ts: "TypeScript",
+  tsx: "TypeScript (TSX)",
+  vue: "Vue",
+  py: "Python",
+  json: "JSON",
+  css: "CSS",
+  scss: "SCSS",
+  less: "Less",
+  html: "HTML",
+  htm: "HTML",
+  xml: "XML",
+  md: "Markdown",
+  rs: "Rust",
+  go: "Go",
+  java: "Java",
+  kt: "Kotlin",
+  yml: "YAML",
+  yaml: "YAML",
+  sh: "Shell",
+  sql: "SQL",
+  svg: "SVG",
+  toml: "TOML",
+  ini: "INI",
+  txt: "纯文本",
+};
+
+function newCodeTabState() {
+  return {
+    tree: [],
+    treeLoaded: false,
+    treeLoading: false,
+    treeError: "",
+    collapsed: new Set(),
+    filter: "",
+    tabs: [],
+    active: "",
+    files: {},
+    git: null,
+    gitLoading: false,
+    reviewing: false,
+    reviewOpen: false,
+    reviewText: "",
+    reviewThinking: "",
+    reviewTools: [],
+    reviewNotices: [],
+    reviewError: "",
+    reviewPreflight: null,
+    reviewDone: false,
+    reviewVerdict: false,
+    reviewPassed: false,
+    reviewForPush: false,
+    reviewWaitPush: false,
+    _reviewTimer: 0,
+    _reviewLoadingText: "",
+    pushing: false,
+  };
+}
+const codeByPath = new Map();
+function codeState(path) {
+  if (!path) return newCodeTabState();
+  if (!codeByPath.has(path)) codeByPath.set(path, newCodeTabState());
+  return codeByPath.get(path);
+}
+let C = newCodeTabState(); // 当前展示项目的代码状态指针（renderCode 重新绑定）
+
+function codeFileState(st, rel) {
+  if (!st.files[rel]) {
+    st.files[rel] = {
+      content: "",
+      saved: "",
+      loaded: false,
+      loading: false,
+      error: "",
+      saving: false,
+    };
+  }
+  return st.files[rel];
+}
+
+function codeFileDirty(st, rel) {
+  const f = st.files[rel];
+  return !!(f && f.loaded && !f.error && f.content !== f.saved);
+}
+
+function codeLangFor(rel) {
+  const name = String(rel || "").split("/").pop() || "";
+  const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  return { id: ext, label: CODE_LANG_NAMES[ext] || (ext ? ext.toUpperCase() : "文本") };
+}
+
+function codeFileBadge(name) {
+  const ext = String(name || "").includes(".") ? String(name).split(".").pop().toLowerCase() : "";
+  const style = CODE_EXT_STYLE[ext] || { t: ext ? ext.slice(0, 2).toUpperCase() : "·", c: "#8b949e" };
+  return `<span class="ct-file-ext" style="color:${style.c}">${esc(style.t)}</span>`;
+}
+
+function lineNumbersHtml(count) {
+  let out = "";
+  for (let i = 1; i <= Math.max(1, count); i++) out += `<div>${i}</div>`;
+  return out;
+}
+
+function isCurrentCode(path, st) {
+  return S.active?.path === path && S.tab === "code" && C === st && !!document.getElementById("codeShell");
+}
+
+function codeTreeMatches(st) {
+  const q = String(st.filter || "").trim().toLowerCase();
+  if (!q) return st.tree;
+  return st.tree.filter((p) => p.toLowerCase().includes(q));
+}
+
+function buildCodeTree(paths) {
+  const root = { dirs: new Map(), files: [] };
+  for (const raw of paths) {
+    const rel = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!rel) continue;
+    const parts = rel.split("/");
+    let node = root;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const last = i === parts.length - 1;
+      if (last) {
+        node.files.push({ name: part, path: parts.slice(0, i + 1).join("/") });
+      } else {
+        if (!node.dirs.has(part)) {
+          node.dirs.set(part, {
+            name: part,
+            path: parts.slice(0, i + 1).join("/"),
+            dirs: new Map(),
+            files: [],
+          });
+        }
+        node = node.dirs.get(part);
+      }
+    }
+  }
+  return root;
+}
+
+function renderCodeTreeNodes(node, depth, st) {
+  let out = "";
+  const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const files = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
+  for (const d of dirs) {
+    const collapsed = st.collapsed.has(d.path);
+    out += `<button class="code-tree-row dir ${collapsed ? "collapsed" : ""}" type="button" data-code-dir="${esc(d.path)}" style="padding-left:${8 + depth * 14}px" title="${esc(d.path)}">
+      <span class="ct-chev">${collapsed ? "▸" : "▾"}</span>
+      <span class="ct-dir-ico">${collapsed ? "▸" : "▾"}</span>
+      <span class="ct-name">${esc(d.name)}</span>
+    </button>`;
+    if (!collapsed) out += renderCodeTreeNodes(d, depth + 1, st);
+  }
+  for (const f of files) {
+    out += `<button class="code-tree-row file ${st.active === f.path ? "active" : ""}" type="button" data-code-file="${esc(f.path)}" style="padding-left:${8 + depth * 14 + 16}px" title="${esc(f.path)}">
+      ${codeFileBadge(f.name)}
+      <span class="ct-name">${esc(f.name)}</span>
+      ${codeFileDirty(st, f.path) ? '<span class="ct-dirty" title="未保存">●</span>' : ""}
+    </button>`;
+  }
+  return out;
+}
+
+function renderCodeExplorer() {
+  const st = C;
+  const treeEl = document.getElementById("codeTree");
+  if (!treeEl) return;
+  if (!S.active?.path || st !== codeState(S.active.path) || S.tab !== "code") return;
+  const q = String(st.filter || "").trim().toLowerCase();
+  let html = "";
+  if (st.treeLoading && !st.treeLoaded) {
+    html = `<div class="ce-empty"><span class="spinner"></span> 加载文件列表…</div>`;
+  } else if (st.treeError) {
+    html = `<div class="ce-empty err"><div>${esc(st.treeError)}</div><button class="btn-sm" type="button" id="codeTreeRetry">重试</button></div>`;
+  } else if (!st.tree.length) {
+    html = `<div class="ce-empty">还没有可浏览的文件<br><span>点击右上角 ＋ 新建文件</span></div>`;
+  } else if (q) {
+    const matches = codeTreeMatches(st);
+    html = matches.length
+      ? matches
+          .slice(0, 800)
+          .map(
+            (p) => `<button class="code-tree-row file ${st.active === p ? "active" : ""}" type="button" data-code-file="${esc(p)}" title="${esc(p)}">
+              ${codeFileBadge(p.split("/").pop())}
+              <span class="ct-name">${esc(p)}</span>
+              ${codeFileDirty(st, p) ? '<span class="ct-dirty" title="未保存">●</span>' : ""}
+            </button>`
+          )
+          .join("")
+      : `<div class="ce-empty">没有匹配「${esc(st.filter.trim())}」的文件</div>`;
+  } else {
+    html = renderCodeTreeNodes(buildCodeTree(st.tree), 0, st);
+  }
+  treeEl.innerHTML = html;
+  const count = q ? codeTreeMatches(st).length : st.tree.length;
+  const foot = document.getElementById("codeTreeFoot");
+  if (foot) foot.textContent = `${count} 个文件${q ? "（筛选）" : ""}`;
+  const retry = document.getElementById("codeTreeRetry");
+  if (retry) retry.onclick = () => S.active?.path && loadCodeTree(S.active.path);
+}
+
+function renderCodeTabs() {
+  const st = C;
+  const tabsEl = document.getElementById("codeTabs");
+  if (!tabsEl) return;
+  tabsEl.innerHTML = st.tabs.length
+    ? st.tabs
+        .map((rel) => {
+          const name = rel.split("/").pop() || rel;
+          const dirty = codeFileDirty(st, rel);
+          return `<div class="code-tab ${rel === st.active ? "active" : ""}" role="button" tabindex="0" data-code-tab="${esc(rel)}" title="${esc(rel)}">
+            <span class="code-tab-name">${esc(name)}</span>
+            ${dirty ? '<span class="code-tab-dirty" title="未保存">●</span>' : ""}
+            <button class="code-tab-close" type="button" data-code-close="${esc(rel)}" title="关闭文件">✕</button>
+          </div>`;
+        })
+        .join("")
+    : `<span class="code-tabs-empty">未打开文件</span>`;
+}
+
+function updateCodeTabDirtyDom(rel, dirty) {
+  const tab = [...document.querySelectorAll("#codeTabs [data-code-tab]")].find(
+    (el) => el.dataset.codeTab === rel
+  );
+  if (!tab) return;
+  const exists = !!tab.querySelector(".code-tab-dirty");
+  if (dirty && !exists) {
+    const close = tab.querySelector(".code-tab-close");
+    const dot = document.createElement("span");
+    dot.className = "code-tab-dirty";
+    dot.title = "未保存";
+    dot.textContent = "●";
+    if (close) tab.insertBefore(dot, close);
+    else tab.appendChild(dot);
+  } else if (!dirty && exists) {
+    tab.querySelector(".code-tab-dirty")?.remove();
+  }
+}
+
+function updateCodeHighlightDom(st, rel) {
+  const pre = document.getElementById("codeHighlight");
+  if (!pre) return;
+  const f = st.files[rel];
+  if (!f) return;
+  const lang = codeLangFor(rel);
+  const codeEl = pre.querySelector("code") || pre;
+  codeEl.innerHTML = highlightCode(f.content, lang.id) + "\n";
+}
+
+function updateCodeGutterDom(rel) {
+  const gutter = document.getElementById("codeGutter");
+  const f = C.files[rel];
+  if (!gutter || !f) return;
+  const scrollTop = gutter.scrollTop;
+  const lines = Math.max(1, String(f.content || "").split("\n").length);
+  gutter.innerHTML = lineNumbersHtml(lines);
+  gutter.scrollTop = scrollTop;
+}
+
+function updateCodeSaveButton() {
+  const btn = document.getElementById("codeSaveBtn");
+  if (!btn) return;
+  const f = C.active ? codeFileState(C, C.active) : null;
+  const dirty = !!(C.active && codeFileDirty(C, C.active));
+  const can = !!(f && f.loaded && !f.error && !f.saving && dirty);
+  btn.disabled = !can;
+  btn.textContent = f?.saving ? "保存中…" : "保存";
+  btn.title = can ? "保存（⌘S / Ctrl+S）" : "没有未保存的修改";
+}
+
+function updateCodeStatus() {
+  const pathEl = document.getElementById("codeStatusPath");
+  if (!pathEl) return;
+  const st = C;
+  if (!st.active) {
+    pathEl.textContent = "未打开文件";
+    const dirtyEl = document.getElementById("codeStatusDirty");
+    if (dirtyEl) dirtyEl.textContent = "";
+    updateCodeSaveButton();
+    return;
+  }
+  const f = codeFileState(st, st.active);
+  const lang = codeLangFor(st.active);
+  const lines = Math.max(1, String(f.content || "").split("\n").length);
+  if (f.loading && !f.loaded) {
+    pathEl.textContent = `正在读取 ${st.active}`;
+  } else if (f.error) {
+    pathEl.textContent = `${st.active} · 读取失败`;
+  } else {
+    pathEl.textContent = `${st.active} · ${lines} 行 · ${lang.label} · UTF-8`;
+  }
+  const dirtyEl = document.getElementById("codeStatusDirty");
+  if (dirtyEl) {
+    if (f.saving) {
+      dirtyEl.textContent = "保存中…";
+      dirtyEl.className = "cs-dirty saving";
+    } else if (f.error) {
+      dirtyEl.textContent = "无法编辑";
+      dirtyEl.className = "cs-dirty err";
+    } else if (codeFileDirty(st, st.active)) {
+      dirtyEl.textContent = "● 未保存";
+      dirtyEl.className = "cs-dirty dirty";
+    } else {
+      dirtyEl.textContent = "已保存";
+      dirtyEl.className = "cs-dirty";
+    }
+  }
+  const badge = document.getElementById("codeLangBadge");
+  if (badge) badge.textContent = lang.label;
+  updateCodeSaveButton();
+}
+
+function renderCodeEditor() {
+  const host = document.getElementById("codeEditorHost");
+  if (!host) return;
+  const st = C;
+  const rel = st.active;
+  if (!rel) {
+    host.innerHTML = `<div class="code-empty-editor">
+      <div class="cev-icon">⌨</div>
+      <div class="cev-title">选择一个文件开始编辑</div>
+      <div class="cev-hint">从左侧资源管理器打开文件，或点击「＋」新建文件。支持修改后保存、插入新文件。</div>
+      <div class="cev-keys"><span>⌘S / Ctrl+S 保存</span><span>Tab 缩进 2 空格</span></div>
+    </div>`;
+    updateCodeStatus();
+    return;
+  }
+  const f = codeFileState(st, rel);
+  if (f.loading && !f.loaded) {
+    host.innerHTML = `<div class="code-empty-editor"><span class="spinner"></span><div class="cev-hint">正在读取 ${esc(rel)}…</div></div>`;
+    updateCodeStatus();
+    return;
+  }
+  if (f.error) {
+    host.innerHTML = `<div class="code-empty-editor">
+      <div class="cev-icon err">!</div>
+      <div class="cev-title">无法打开这个文件</div>
+      <div class="cev-hint err">${esc(f.error)}</div>
+      <button class="btn-sm" type="button" id="codeFileRetry">重新读取</button>
+    </div>`;
+    const retry = document.getElementById("codeFileRetry");
+    if (retry) retry.onclick = () => S.active?.path && loadCodeFile(S.active.path, rel);
+    updateCodeStatus();
+    return;
+  }
+  const lang = codeLangFor(rel);
+  const content = String(f.content || "");
+  const lines = Math.max(1, content.split("\n").length);
+  host.innerHTML = `<div class="code-edit-wrap">
+    <div class="code-gutter" id="codeGutter" aria-hidden="true">${lineNumbersHtml(lines)}</div>
+    <div class="code-editor-stack">
+      <pre class="code-highlight" id="codeHighlight" aria-hidden="true"><code>${highlightCode(content, lang.id)}\n</code></pre>
+      <textarea class="code-edit-area" id="codeEditArea" spellcheck="false" wrap="off" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="代码编辑器">${esc(content)}</textarea>
+    </div>
+  </div>`;
+  const ta = host.querySelector("#codeEditArea");
+  const pre = host.querySelector("#codeHighlight");
+  const gutter = host.querySelector("#codeGutter");
+  const syncScroll = () => {
+    if (!ta || !pre || !gutter) return;
+    pre.scrollTop = ta.scrollTop;
+    pre.scrollLeft = ta.scrollLeft;
+    gutter.scrollTop = ta.scrollTop;
+  };
+  ta.addEventListener("scroll", syncScroll);
+  ta.addEventListener("input", () => {
+    const oldDirty = codeFileDirty(st, rel);
+    f.content = ta.value;
+    const nowDirty = codeFileDirty(st, rel);
+    updateCodeHighlightDom(st, rel);
+    updateCodeGutterDom(rel);
+    if (oldDirty !== nowDirty) updateCodeTabDirtyDom(rel, nowDirty);
+    updateCodeStatus();
+    syncScroll();
+  });
+  ta.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      e.stopPropagation();
+      void saveActiveCodeFile();
+      return;
+    }
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + "  " + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + 2;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  updateCodeStatus();
+  syncScroll();
+}
+
+function updateCodeGitStatus() {
+  const el = document.getElementById("codeStatusGit");
+  if (!el) return;
+  const g = C.git;
+  if (!g) {
+    el.textContent = C.gitLoading ? "Git 检查中…" : "Git";
+    el.title = "";
+    return;
+  }
+  if (!g.isRepo) {
+    el.textContent = "未初始化 Git";
+    el.title = "点击右上角「git推送」会自动初始化并创建 forge-dev 分支";
+    return;
+  }
+  const branch = g.branch || "（无分支）";
+  const changes = g.changes ? ` · ${g.changes} 处改动` : " · 无改动";
+  el.textContent = `${branch}${changes}${g.remote ? " · 远程已配置" : ""}`;
+  el.title = g.remote ? `origin: ${g.remote}` : "还没有填写 Git 仓库地址（调用 git推送 时会要求填写）";
+}
+
+function renderCode(container) {
+  const active = S.active;
+  if (!active) {
+    container.innerHTML = `<div class="empty-state"><h2>选择一个项目</h2><p>选择或新建项目后即可查看和修改前后端代码。</p></div>`;
+    return;
+  }
+  const path = active.path;
+  C = codeState(path);
+  const st = C;
+  container.innerHTML = `<div class="code-view">
+    <div class="code-top">
+      <div class="ctb-info">
+        <span class="ctb-icon">&lt;/&gt;</span>
+        <div>
+          <div class="ctb-title">代码</div>
+          <div class="ctb-sub">${esc(active.name)} · 前端 / 后端源码 · 可直接修改与插入文件</div>
+        </div>
+      </div>
+      <div class="ctb-actions">
+        <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">🛡 审查代码</button>
+        <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">⇪ git推送</button>
+      </div>
+    </div>
+    <div class="code-shell ${st.reviewOpen ? "with-review" : ""}" id="codeShell">
+      <aside class="code-explorer">
+        <div class="ce-head">
+          <span class="ce-title">资源管理器</span>
+          <div class="ce-head-btns">
+            <button class="ce-icon-btn" id="codeNewFileBtn" type="button" title="新建文件">＋</button>
+            <button class="ce-icon-btn" id="codeRefreshBtn" type="button" title="刷新文件列表">↻</button>
+          </div>
+        </div>
+        <div class="ce-search-wrap">
+          <span class="ce-search-ico">⌕</span>
+          <input id="codeTreeFilter" type="text" placeholder="筛选文件…" value="${esc(st.filter || "")}" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="ce-tree" id="codeTree"></div>
+        <div class="ce-foot" id="codeTreeFoot"></div>
+      </aside>
+      <section class="code-main">
+        <div class="code-tabbar">
+          <div class="code-tabs" id="codeTabs"></div>
+          <div class="code-tabbar-actions">
+            <span class="code-lang" id="codeLangBadge"></span>
+            <button class="btn-sm code-save-btn" id="codeSaveBtn" type="button" disabled>保存</button>
+          </div>
+        </div>
+        <div class="code-editor-host" id="codeEditorHost"></div>
+        <div class="code-status">
+          <span class="cs-path" id="codeStatusPath">未打开文件</span>
+          <span class="cs-spacer"></span>
+          <span class="cs-dirty" id="codeStatusDirty"></span>
+          <span class="cs-git" id="codeStatusGit">Git</span>
+        </div>
+      </section>
+      <aside class="code-review-panel" id="codeReviewPanel" ${st.reviewOpen ? "" : "hidden"}>
+        <div class="crp-head">
+          <div class="crp-head-title">
+            <span class="crp-head-ico">🛡</span>
+            <div>
+              <div class="crp-title">代码审查</div>
+              <div class="crp-state" id="codeReviewState">只读审查 · 不改动任何文件</div>
+            </div>
+          </div>
+          <div class="crp-head-btns">
+            <button class="btn-sm crp-stop" id="codeReviewStop" type="button" data-stop-task="code" hidden>■ 停止</button>
+            <button class="ce-icon-btn" id="codeReviewClose" type="button" title="关闭审查面板">✕</button>
+          </div>
+        </div>
+        <div class="crp-body" id="codeReviewBody"></div>
+      </aside>
+    </div>
+  </div>`;
+
+  // 顶部操作
+  const reviewBtn = container.querySelector("#codeReviewBtn");
+  if (reviewBtn) reviewBtn.onclick = () => void startCodeReview(container, { forPush: false });
+  const pushBtn = container.querySelector("#codeGitPushBtn");
+  if (pushBtn) pushBtn.onclick = () => void doCodeGitPushFlow(container);
+  const newBtn = container.querySelector("#codeNewFileBtn");
+  if (newBtn) newBtn.onclick = () => openNewCodeFileDialog();
+  const refreshBtn = container.querySelector("#codeRefreshBtn");
+  if (refreshBtn)
+    refreshBtn.onclick = () => {
+      st.treeLoaded = false;
+      void loadCodeTree(path);
+    };
+
+  // 资源管理器筛选 / 点击
+  const filterInput = container.querySelector("#codeTreeFilter");
+  if (filterInput) {
+    filterInput.oninput = () => {
+      st.filter = filterInput.value;
+      renderCodeExplorer();
+    };
+  }
+  const treeEl = container.querySelector("#codeTree");
+  if (treeEl) {
+    treeEl.onclick = (e) => {
+      const dirBtn = e.target.closest("[data-code-dir]");
+      if (dirBtn) {
+        const p = dirBtn.dataset.codeDir;
+        if (!p) return;
+        if (st.collapsed.has(p)) st.collapsed.delete(p);
+        else st.collapsed.add(p);
+        renderCodeExplorer();
+        return;
+      }
+      const fileBtn = e.target.closest("[data-code-file]");
+      if (fileBtn) openCodeFile(fileBtn.dataset.codeFile);
+    };
+  }
+
+  // 编辑器页签 / 保存
+  const tabsEl = container.querySelector("#codeTabs");
+  if (tabsEl) {
+    tabsEl.onclick = (e) => {
+      const closeBtn = e.target.closest("[data-code-close]");
+      if (closeBtn) {
+        e.stopPropagation();
+        void closeCodeTab(closeBtn.dataset.codeClose);
+        return;
+      }
+      const tab = e.target.closest("[data-code-tab]");
+      if (tab) openCodeFile(tab.dataset.codeTab);
+    };
+    tabsEl.onkeydown = (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const tab = e.target.closest("[data-code-tab]");
+      if (!tab) return;
+      e.preventDefault();
+      openCodeFile(tab.dataset.codeTab);
+    };
+  }
+  const saveBtn = container.querySelector("#codeSaveBtn");
+  if (saveBtn) saveBtn.onclick = () => void saveActiveCodeFile();
+
+  // 审查面板关闭
+  const reviewClose = container.querySelector("#codeReviewClose");
+  if (reviewClose)
+    reviewClose.onclick = () => {
+      st.reviewOpen = false;
+      renderCodeReviewPanel();
+    };
+
+  renderCodeExplorer();
+  renderCodeTabs();
+  renderCodeEditor();
+  renderCodeReviewPanel();
+  updateCodeGitStatus();
+  if (!st.treeLoaded && !st.treeLoading) void loadCodeTree(path);
+  if (st.active) {
+    const f = codeFileState(st, st.active);
+    if (!f.loaded && !f.loading) void loadCodeFile(path, st.active);
+  }
+  void refreshCodeGitInfo(path);
+}
+
+async function loadCodeTree(path) {
+  const st = codeState(path);
+  if (st.treeLoading) return;
+  st.treeLoading = true;
+  st.treeError = "";
+  if (isCurrentCode(path, st)) renderCodeExplorer();
+  try {
+    const list = await invoke("code_tree", { project: path });
+    if (st !== codeState(path)) return;
+    st.tree = Array.isArray(list) ? list.map((x) => String(x)) : [];
+    st.treeLoaded = true;
+    st.treeLoading = false;
+    if (isCurrentCode(path, st)) renderCodeExplorer();
+  } catch (e) {
+    if (st !== codeState(path)) return;
+    st.treeLoading = false;
+    st.treeError = String(e);
+    if (isCurrentCode(path, st)) renderCodeExplorer();
+  }
+}
+
+async function loadCodeFile(path, rel) {
+  const st = codeState(path);
+  const f = codeFileState(st, rel);
+  if (f.loading || (f.loaded && !f.error)) {
+    if (f.loaded && isCurrentCode(path, st) && st.active === rel) document.getElementById("codeEditArea")?.focus();
+    return;
+  }
+  f.loading = true;
+  f.error = "";
+  if (isCurrentCode(path, st) && st.active === rel) renderCodeEditor();
+  try {
+    const content = await invoke("code_read", { project: path, rel });
+    f.content = String(content ?? "");
+    f.saved = f.content;
+    f.loaded = true;
+    f.loading = false;
+    f.error = "";
+    if (isCurrentCode(path, st) && st.active === rel) {
+      renderCodeTabs();
+      renderCodeEditor();
+      document.getElementById("codeEditArea")?.focus({ preventScroll: true });
+    } else if (isCurrentCode(path, st)) {
+      renderCodeTabs();
+    }
+  } catch (e) {
+    f.loading = false;
+    f.error = String(e);
+    if (isCurrentCode(path, st) && st.active === rel) {
+      renderCodeTabs();
+      renderCodeEditor();
+    }
+  }
+}
+
+function openCodeFile(rel) {
+  if (!rel) return;
+  const st = C;
+  if (!st.tabs.includes(rel)) st.tabs.push(rel);
+  st.active = rel;
+  renderCodeTabs();
+  renderCodeExplorer();
+  renderCodeEditor();
+  const f = codeFileState(st, rel);
+  if (!f.loaded && !f.loading) void loadCodeFile(S.active.path, rel);
+  else document.getElementById("codeEditArea")?.focus({ preventScroll: true });
+}
+
+async function closeCodeTab(rel) {
+  if (!rel) return;
+  const st = C;
+  if (!st.tabs.includes(rel)) return;
+  if (codeFileDirty(st, rel)) {
+    const ok = await confirmDialog({
+      title: "关闭未保存的文件",
+      message: `\`${rel}\` 有**未保存的修改**，关闭后会丢失。确定放弃修改并关闭吗？`,
+      okText: "放弃修改",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  const idx = st.tabs.indexOf(rel);
+  st.tabs.splice(idx, 1);
+  delete st.files[rel];
+  if (st.active === rel) {
+    st.active = st.tabs[Math.min(idx, st.tabs.length - 1)] || "";
+    if (st.active) {
+      const nf = codeFileState(st, st.active);
+      if (!nf.loaded && !nf.loading) void loadCodeFile(S.active.path, st.active);
+    }
+  }
+  if (isCurrentCode(S.active?.path, st)) {
+    renderCodeTabs();
+    renderCodeExplorer();
+    renderCodeEditor();
+  }
+}
+
+async function saveActiveCodeFile() {
+  const path = S.active?.path;
+  if (!path) return;
+  const st = C;
+  const rel = st.active;
+  if (!rel) return;
+  const f = codeFileState(st, rel);
+  if (!f.loaded || f.error || f.saving) return;
+  if (!codeFileDirty(st, rel)) {
+    updateCodeStatus();
+    return;
+  }
+  f.saving = true;
+  const sent = f.content;
+  updateCodeStatus();
+  renderCodeTabs();
+  try {
+    const bytes = await invoke("code_write", { project: path, rel, content: sent });
+    f.saved = sent;
+    f.saving = false;
+    const dirty = codeFileDirty(st, rel);
+    if (isCurrentCode(path, st)) {
+      if (st.active === rel) updateCodeTabDirtyDom(rel, dirty);
+      renderCodeTabs();
+      if (st.active === rel) updateCodeStatus();
+      renderCodeExplorer();
+    }
+    toast(`已保存 ${rel.split("/").pop()}（${bytes} 字节）`, "success");
+    void refreshCodeGitInfo(path);
+  } catch (e) {
+    f.saving = false;
+    if (isCurrentCode(path, st) && st.active === rel) {
+      updateCodeStatus();
+      renderCodeTabs();
+    }
+    toast(`保存失败：${e}`, "error");
+  }
+}
+
+async function refreshCodeGitInfo(path) {
+  const st = codeState(path);
+  if (st.gitLoading) return;
+  st.gitLoading = true;
+  if (C === st && S.tab === "code") updateCodeGitStatus();
+  try {
+    const info = await invoke("code_git_info", { project: path });
+    st.git = info;
+    st.gitLoading = false;
+    if (C === st && S.tab === "code") updateCodeGitStatus();
+  } catch {
+    st.gitLoading = false;
+    if (C === st && S.tab === "code") updateCodeGitStatus();
+  }
+}
+
+function openNewCodeFileDialog() {
+  const path = S.active?.path;
+  if (!path) return;
+  const st = C;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal code-new-modal" style="max-width:480px">
+      <div class="modal-head">
+        <h2>插入新文件</h2>
+        <button class="icon-btn" id="cnClose" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>项目内相对路径</label>
+          <input type="text" id="cnPath" placeholder="例如 src/components/NewPanel.vue" autocomplete="off" spellcheck="false" />
+          <div class="field-hint">会自动创建所在目录；已存在的文件不会被覆盖。支持前端 / 后端任意文本文件。</div>
+          <div class="cn-error" id="cnError" hidden></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="cnCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="cnOk" type="button">创建并打开</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const $ = (id) => overlay.querySelector(`#${id}`);
+  const input = $("cnPath");
+  const errEl = $("cnError");
+  const okBtn = $("cnOk");
+  const close = () => overlay.remove();
+  input.focus();
+  $("cnClose").onclick = close;
+  $("cnCancel").onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) close();
+  };
+  const showErr = (msg) => {
+    errEl.textContent = msg;
+    errEl.hidden = false;
+  };
+  const submit = async () => {
+    const rel = input.value.trim().replace(/\\/g, "/");
+    if (!rel) {
+      showErr("请输入文件路径，例如 src/app.js");
+      input.focus();
+      return;
+    }
+    okBtn.disabled = true;
+    okBtn.textContent = "创建中…";
+    errEl.hidden = true;
+    try {
+      const created = String(await invoke("code_create", { project: path, rel }));
+      close();
+      if (st === codeState(path)) {
+        if (!st.tree.includes(created)) {
+          st.tree.push(created);
+          st.tree.sort();
+        }
+        st.treeLoaded = true;
+        st.treeError = "";
+        if (isCurrentCode(path, st)) {
+          renderCodeExplorer();
+          openCodeFile(created);
+        }
+        void refreshCodeGitInfo(path);
+      }
+      toast(`已新建 ${created}`, "success");
+    } catch (e) {
+      okBtn.disabled = false;
+      okBtn.textContent = "创建并打开";
+      showErr(String(e));
+    }
+  };
+  okBtn.onclick = submit;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void submit();
+    } else if (e.key === "Escape") {
+      close();
+    }
+  };
+}
+
+// ---------- 代码审查（推送前强制）+ Git 推送 ----------
+
+function parseCodeReviewVerdict(report) {
+  const text = String(report || "").trim();
+  if (!text) return false;
+  const upper = text.toUpperCase();
+  for (const line of upper.split("\n")) {
+    const pos = line.indexOf("REVIEW_VERDICT");
+    if (pos < 0) continue;
+    const rest = line
+      .slice(pos + "REVIEW_VERDICT".length)
+      .replace(/^[\s:`*#\->]+/, "");
+    if (rest.startsWith("FAIL")) return false;
+    if (rest.startsWith("PASS")) return true;
+    if (rest.includes("FAIL")) return false;
+    if (rest.includes("PASS")) return true;
+  }
+  for (const raw of text.split("\n")) {
+    const l = raw.trim();
+    if (!l.includes("结论")) continue;
+    if (/需修复|不通过|未通过|失败/.test(l)) return false;
+    if (l.includes("通过")) return true;
+  }
+  return false;
+}
+
+function scheduleCodeReviewDom(st) {
+  if (st._reviewTimer) return;
+  st._reviewTimer = setTimeout(() => {
+    st._reviewTimer = 0;
+    updateCodeReviewDom(st);
+  }, 60);
+}
+
+function renderCodeReviewPanel() {
+  const st = C;
+  const panel = document.getElementById("codeReviewPanel");
+  const shell = document.getElementById("codeShell");
+  if (panel) panel.hidden = !st.reviewOpen;
+  if (shell) shell.classList.toggle("with-review", !!st.reviewOpen);
+  updateCodeReviewDom(st);
+}
+
+function codePreflightHtml(pf) {
+  if (!pf) return "";
+  const gitignoreOk = !!pf.gitignoreExists;
+  const sensitive = Array.isArray(pf.sensitiveFiles) ? pf.sensitiveFiles : [];
+  const okChecks = [
+    { ok: gitignoreOk, label: ".gitignore 存在", bad: "缺少 .gitignore" },
+    { ok: !sensitive.length, label: "敏感信息检查", bad: `发现 ${sensitive.length} 个敏感文件` },
+  ];
+  return `<div class="crp-preflight ${pf.ok ? "ok" : "bad"}">
+    <div class="crp-pf-title">推送前检查</div>
+    ${okChecks
+      .map(
+        (c) => `<div class="crp-pf-item ${c.ok ? "ok" : "bad"}">
+          <span class="crp-pf-mark">${c.ok ? "✓" : "✕"}</span>
+          <span>${esc(c.ok ? c.label : c.bad)}</span>
+        </div>`
+      )
+      .join("")}
+    ${
+      Array.isArray(pf.issues) && pf.issues.length
+        ? `<ul class="crp-pf-issues">${pf.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+        : ""
+    }
+    <div class="crp-pf-meta">已检查 ${Number(pf.checkedFiles || 0)} 个待提交文件</div>
+  </div>`;
+}
+
+function updateCodeReviewDom(st) {
+  if (st !== C) return;
+  const path = S.active?.path;
+  if (!path || S.tab !== "code" || codeState(path) !== st) return;
+  const body = document.getElementById("codeReviewBody");
+  if (!body) return;
+  const stateEl = document.getElementById("codeReviewState");
+  const stopBtn = document.getElementById("codeReviewStop");
+  if (stateEl) {
+    if (st.reviewing) stateEl.textContent = "正在只读审查：合规性 / 漏洞与 Bug / 敏感信息 / .gitignore";
+    else if (st.reviewError) stateEl.textContent = "审查失败";
+    else if (st.reviewDone) stateEl.textContent = st.reviewPassed ? "审查通过 · 允许提交" : "审查未通过 · 已阻止提交";
+    else stateEl.textContent = "只读审查 · 不改动任何文件";
+  }
+  if (stopBtn) stopBtn.hidden = !st.reviewing;
+
+  let html = "";
+  if (st.reviewPreflight) html += codePreflightHtml(st.reviewPreflight);
+  if (st.reviewNotices.length) {
+    html += `<div class="crp-notices">${st.reviewNotices
+      .map((n) => `<div class="crp-notice">ℹ️ ${esc(n)}</div>`)
+      .join("")}</div>`;
+  }
+  if (st.reviewing) {
+    const label = st.reviewText
+      ? "正在生成审查报告…"
+      : st.reviewThinking
+        ? "Claude 正在阅读代码并分析…"
+        : "Claude 正在审查项目代码…";
+    html += `<div class="crp-progress"><span class="spinner"></span> ${esc(label)}</div>`;
+  }
+  if (st.reviewThinking && st.reviewing) {
+    html += `<details class="crp-think" ${st.reviewThinking.length < 4000 ? "open" : ""}>
+      <summary>思考过程 <span class="think-caret">▾</span></summary>
+      <pre>${esc(thinkingToRender(st.reviewThinking))}</pre>
+    </details>`;
+  }
+  if (st.reviewTools.length) {
+    html += `<div class="crp-tools">${st.reviewTools
+      .slice(-8)
+      .map((t) => `<span class="crp-tool">🛠 ${esc(t.name || "tool")}</span>`)
+      .join("")}</div>`;
+  }
+  if (st.reviewDone && st.reviewText) {
+    html += st.reviewPassed
+      ? `<div class="crp-verdict pass">✓ 审查合格，允许提交</div>`
+      : `<div class="crp-verdict fail">✕ 审查不合格，已阻止提交代码</div>`;
+  }
+  if (st.reviewText) {
+    html += `<div class="md-report crp-report">${renderClueMarkdown(st.reviewText)}</div>`;
+    if (st.reviewing) html += `<span class="crp-cursor">▍</span>`;
+  } else if (!st.reviewing && !st.reviewError && !st.reviewDone) {
+    html += `<div class="crp-empty">点击右上角「审查代码」或「git推送」开始强制审查。</div>`;
+  }
+  if (st.reviewError) {
+    html += `<div class="crp-error">${esc(st.reviewError)}</div>`;
+  }
+  body.innerHTML = html || `<div class="crp-empty">等待审查…</div>`;
+  body.scrollTop = body.scrollHeight;
+}
+
+async function startCodeReview(container, { forPush = false } = {}) {
+  const active = S.active;
+  if (!active) return;
+  const path = active.path;
+  const st = C;
+  if (st.reviewing) {
+    st.reviewOpen = true;
+    if (forPush) {
+      st.reviewForPush = true;
+      st.reviewWaitPush = true;
+      toast("代码审查进行中，审查通过后将自动继续推送");
+    }
+    renderCodeReviewPanel();
+    return;
+  }
+  st.reviewing = true;
+  st.reviewDone = false;
+  st.reviewOpen = true;
+  st.reviewForPush = !!forPush;
+  st.reviewWaitPush = false;
+  st.reviewText = "";
+  st.reviewThinking = "";
+  st.reviewTools = [];
+  st.reviewNotices = [];
+  st.reviewError = "";
+  st.reviewPreflight = null;
+  st.reviewVerdict = false;
+  st.reviewPassed = false;
+  if (st._reviewTimer) {
+    clearTimeout(st._reviewTimer);
+    st._reviewTimer = 0;
+  }
+  syncTabBusy();
+  if (isCurrentCode(path, st)) {
+    renderCodeReviewPanel();
+  }
+
+  // 先做确定性检查：.gitignore 是否存在 + 待提交内容敏感信息扫描
+  try {
+    const pf = await invoke("code_preflight", { project: path });
+    st.reviewPreflight = pf;
+    if (st === C && S.tab === "code") scheduleCodeReviewDom(st);
+  } catch (e) {
+    st.reviewNotices.push(`推送前检查失败：${e}`);
+    if (st === C && S.tab === "code") scheduleCodeReviewDom(st);
+  }
+
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (e.type === "text") {
+      st.reviewText += String(e.text || "");
+    } else if (e.type === "thinking") {
+      const t = String(e.text || "");
+      if (st.reviewThinking && !st.reviewThinking.endsWith("\n") && t && !t.startsWith("\n")) {
+        st.reviewThinking += "\n\n";
+      }
+      st.reviewThinking += t;
+    } else if (e.type === "tool") {
+      st.reviewTools.push({ name: String(e.name || "tool"), input: e.input || "" });
+    } else if (e.type === "notice") {
+      st.reviewNotices.push(String(e.message || ""));
+    } else if (e.type === "error") {
+      st.reviewNotices.push(`⚠️ ${e.message || ""}`);
+    } else if (e.type === "result") {
+      if (!st.reviewText && e.text) st.reviewText = String(e.text);
+    }
+    if (st === C && S.tab === "code") scheduleCodeReviewDom(st);
+  };
+
+  try {
+    const report = await invoke("code_review", { project: path, channel });
+    if (report) st.reviewText = String(report);
+    st.reviewing = false;
+    st.reviewDone = true;
+    st.reviewVerdict = parseCodeReviewVerdict(st.reviewText);
+    const preflightOk = !st.reviewPreflight || !!st.reviewPreflight.ok;
+    st.reviewPassed = st.reviewVerdict && preflightOk;
+    if (!preflightOk) {
+      const issues = (st.reviewPreflight?.issues || []).join("；");
+      st.reviewNotices.push(`推送前检查未通过：${issues || "请检查 .gitignore 与敏感信息"}`);
+    }
+    if (!st.reviewPassed) {
+      st.reviewNotices.push("审查不合格：已阻止提交代码，请修复后重新发起");
+      toast("代码审查未通过，已阻止提交", "error");
+      if (st._reviewTimer) {
+        clearTimeout(st._reviewTimer);
+        st._reviewTimer = 0;
+      }
+      if (isCurrentCode(path, st)) {
+        renderCodeReviewPanel();
+        const body = document.getElementById("codeReviewBody");
+        if (body) body.scrollTop = body.scrollHeight;
+      }
+      return;
+    }
+    if (st._reviewTimer) {
+      clearTimeout(st._reviewTimer);
+      st._reviewTimer = 0;
+    }
+    if (isCurrentCode(path, st)) renderCodeReviewPanel();
+    toast(forPush || st.reviewWaitPush ? "代码审查合格，继续 Git 推送" : "代码审查合格", "success");
+    if (forPush || st.reviewWaitPush) {
+      st.reviewWaitPush = false;
+      st.reviewForPush = false;
+      if (S.active?.path === path && codeState(path) === st) await openCodePushFlow(path, st);
+    }
+  } catch (e) {
+    st.reviewing = false;
+    st.reviewDone = true;
+    st.reviewPassed = false;
+    const msg = String(e);
+    if (/停止|已取消|aborted|cancel/i.test(msg)) {
+      st.reviewNotices.push("已停止代码审查");
+    } else {
+      st.reviewError = msg;
+    }
+    if (st._reviewTimer) {
+      clearTimeout(st._reviewTimer);
+      st._reviewTimer = 0;
+    }
+    if (isCurrentCode(path, st)) renderCodeReviewPanel();
+    toast(
+      /停止|已取消|aborted|cancel/i.test(msg) ? "已停止代码审查" : `代码审查失败：${msg}`,
+      "error"
+    );
+  } finally {
+    if (st === C) syncTabBusy();
+  }
+}
+
+async function doCodeGitPushFlow(container) {
+  const active = S.active;
+  if (!active) return;
+  const path = active.path;
+  const st = C;
+  if (st.pushing) return;
+  if (st.reviewing) {
+    st.reviewOpen = true;
+    st.reviewForPush = true;
+    st.reviewWaitPush = true;
+    renderCodeReviewPanel();
+    toast("代码审查进行中，审查通过后将自动继续推送");
+    return;
+  }
+  // 推送前必须重新进行代码审查（不沿用旧结论）
+  await startCodeReview(container, { forPush: true });
+}
+
+async function openCodePushFlow(path, st) {
+  let info;
+  try {
+    info = await invoke("code_git_info", { project: path });
+    st.git = info;
+    if (C === st && S.tab === "code") updateCodeGitStatus();
+  } catch (e) {
+    toast(`读取 Git 状态失败：${e}`, "error");
+    return;
+  }
+  openGitPushModal(path, info, st);
+}
+
+function openGitPushModal(path, info, st) {
+  const report = st.reviewText || "";
+  const hasRemote = !!(info?.remote && String(info.remote).trim());
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `
+    <div class="modal git-push-modal" style="max-width:560px">
+      <div class="modal-head">
+        <h2>Git 推送</h2>
+        <button class="icon-btn" id="gmClose" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="gm-review-ok">✓ 推送前代码审查已通过</div>
+        <div class="field">
+          <label>Git 仓库地址</label>
+          <input type="text" id="gmUrl" placeholder="https://github.com/user/repo.git 或 git@github.com:user/repo.git" value="${esc(info?.remote || "")}" autocomplete="off" spellcheck="false" ${hasRemote ? "" : ""} />
+          <div class="field-hint">${
+            hasRemote
+              ? "已保存 origin；可直接推送到 forge-dev 分支，也可以修改地址后重新保存。"
+              : "还没有填写 Git 地址，填写后会自动保存为 origin，并推送到 forge-dev 分支。"
+          }</div>
+        </div>
+        <div class="gm-info-grid">
+          <div class="gm-info-cell"><span>推送分支</span><b>forge-dev</b></div>
+          <div class="gm-info-cell"><span>待提交改动</span><b>${info?.changes ? `${info.changes} 个文件` : "无未提交改动"}</b></div>
+        </div>
+        <div class="gm-summary" id="gmSummary"></div>
+        <div class="gm-status" id="gmStatus"></div>
+        <div class="gm-error" id="gmError" hidden></div>
+        <div class="gm-result" id="gmResult" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="gmCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="gmOk" type="button">${hasRemote ? "开始推送" : "保存并推送"}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const $ = (id) => overlay.querySelector(`#${id}`);
+  const urlInput = $("gmUrl");
+  const statusEl = $("gmStatus");
+  const errEl = $("gmError");
+  const resultEl = $("gmResult");
+  const okBtn = $("gmOk");
+  const cancelBtn = $("gmCancel");
+  const close = () => overlay.remove();
+  let finished = false;
+  $("gmClose").onclick = close;
+  cancelBtn.onclick = close;
+  overlay.onclick = (e) => {
+    if (e.target === overlay && !st.pushing) close();
+  };
+  urlInput.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!okBtn.disabled) void submit();
+    } else if (e.key === "Escape" && !st.pushing) {
+      close();
+    }
+  };
+
+  const showError = (msg) => {
+    errEl.textContent = msg;
+    errEl.hidden = false;
+  };
+  const submit = async () => {
+    if (st.pushing) return;
+    const rawUrl = urlInput.value.trim();
+    if (!rawUrl && !hasRemote) {
+      showError("请先填写 Git 仓库地址，例如 https://github.com/user/repo.git");
+      urlInput.focus();
+      return;
+    }
+    const urlToSend = rawUrl || null;
+    errEl.hidden = true;
+    resultEl.hidden = true;
+    statusEl.innerHTML = `<span class="spinner"></span> 正在归纳改动、创建 forge-dev 分支并推送…`;
+    cancelBtn.disabled = true;
+    urlInput.disabled = true;
+    okBtn.disabled = true;
+    okBtn.textContent = "推送中…";
+    st.pushing = true;
+    try {
+      const res = await invoke("code_git_push", {
+        project: path,
+        url: urlToSend,
+        reviewReport: report,
+      });
+      st.pushing = false;
+      finished = true;
+      statusEl.innerHTML = `<span class="gm-ok-mark">✓</span> 已成功推送到 forge-dev 分支`;
+      resultEl.hidden = false;
+      const files = Array.isArray(res?.files) ? res.files : [];
+      resultEl.innerHTML = `
+        <div class="gm-result-row"><span>分支</span><b>${esc(res?.branch || "forge-dev")}</b></div>
+        <div class="gm-result-row"><span>改动归纳</span><b>${esc(res?.summary || "")}</b></div>
+        <div class="gm-result-row"><span>提交</span><b>${res?.committed ? `已创建 ${esc(res?.commit || "")}` : "没有新的改动，未创建新提交"}</b></div>
+        <div class="gm-result-row"><span>仓库地址</span><b class="gm-remote">${esc(res?.remote || rawUrl || "")}</b></div>
+        ${files.length ? `<div class="gm-result-files">${files.slice(0, 12).map((f) => `<span>${esc(f)}</span>`).join("")}${files.length > 12 ? `<span>… 等 ${files.length} 个文件</span>` : ""}</div>` : ""}
+      `;
+      cancelBtn.hidden = true;
+      okBtn.disabled = false;
+      okBtn.textContent = "完成";
+      okBtn.onclick = close;
+      urlInput.disabled = true;
+      toast("已推送到 forge-dev 分支", "success");
+      st.git = { ...(st.git || {}), isRepo: true, remote: res?.remote || rawUrl || info?.remote || "", branch: "forge-dev", changes: 0, files: [] };
+      if (C === st && S.tab === "code") updateCodeGitStatus();
+      void refreshCodeGitInfo(path);
+    } catch (e) {
+      st.pushing = false;
+      const msg = String(e);
+      statusEl.innerHTML = "";
+      showError(msg);
+      toast(`推送失败：${msg}`, "error");
+      cancelBtn.disabled = false;
+      urlInput.disabled = false;
+      okBtn.disabled = false;
+      okBtn.textContent = "重试推送";
+    }
+  };
+  okBtn.onclick = submit;
+  if (hasRemote) {
+    // 已填写过 Git 地址：打开即开始推送，不再让用户多点一次
+    void submit();
+  } else {
+    urlInput.focus();
+  }
+}
+
 // ---------- 日志 ----------
 async function renderLogs(container) {
   const active = S.active;
@@ -6270,7 +7560,7 @@ async function loadLogs() {
     el.innerHTML = logs.length
       ? logs
           .map(
-            (l) => `<div class="log-row"><span class="log-time">${esc(l.time)}</span><span class="log-level ${esc(l.level)}">${esc(l.level)}</span><span class="log-scope">${esc(l.scope)}</span><span class="log-msg">${esc(l.message)}</span></div>`
+            (l) => `<div class="log-row ${l.scope === "user" ? "log-user" : ""}" title="${esc(l.time)} ${esc(l.level)} ${esc(l.scope)} · ${esc(l.message)}"><span class="log-time">${esc(l.time)}</span><span class="log-level ${esc(l.level)}">${esc(l.level)}</span><span class="log-scope scope-${esc(l.scope)}">${esc(l.scope)}</span><span class="log-msg">${esc(l.message)}</span></div>`
           )
           .join("")
       : `<div style="padding:20px;color:var(--muted)">${S.active ? "这个项目还没有日志" : "暂无日志"}</div>`;

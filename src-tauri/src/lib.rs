@@ -2,6 +2,7 @@ mod architect;
 mod builtin_skills;
 mod busy;
 mod canvas;
+mod code;
 mod chat_history;
 mod claude_runner;
 mod commands;
@@ -113,6 +114,14 @@ pub fn run() {
             commands::ui_redesign,
             commands::ui_replicate,
             commands::chat,
+            commands::code_tree,
+            commands::code_read,
+            commands::code_write,
+            commands::code_create,
+            commands::code_git_info,
+            commands::code_preflight,
+            commands::code_git_push,
+            commands::code_review,
             commands::stop_task,
             commands::chat_history_load,
             commands::chat_history_append,
