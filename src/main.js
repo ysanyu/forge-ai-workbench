@@ -5,6 +5,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import appIcon from "./assets/app-icon.png";
+import workspaceHero from "./assets/workspace-hero.jpg";
+import codeHero from "./assets/code-hero.jpg";
+import { icon } from "./icons.js";
 
 const app = document.getElementById("app");
 
@@ -68,7 +71,8 @@ function toast(msg, type = "") {
   document.querySelector(".toast")?.remove();
   const el = document.createElement("div");
   el.className = `toast ${type}`;
-  el.innerHTML = `<span>${type === "success" ? "✓" : type === "error" ? "✕" : "ℹ"}</span><span>${esc(msg)}</span>`;
+  const toastIco = type === "success" ? "circle-check" : type === "error" ? "circle-x" : "info";
+  el.innerHTML = `<span class="toast-ico">${icon(toastIco, 16)}</span><span>${esc(msg)}</span>`;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3200);
 }
@@ -221,8 +225,8 @@ try {
 }
 
 function themeBtnIcon() {
-  if (themeMode === "system") return "◐";
-  return themeMode === "light" ? "☀" : "☾";
+  if (themeMode === "system") return icon("sun-moon", 18);
+  return themeMode === "light" ? icon("sun", 18) : icon("moon", 18);
 }
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
@@ -324,8 +328,8 @@ function fmtDuration(ms) {
 /** 项目条目的耗时徽标：原型解析 / UI 分析各自的用时 */
 function durationBadges(p) {
   const out = [];
-  if (p?.protoDurationMs) out.push(`<span class="p-dur" title="上次原型解析用时">⏱ 原型 ${esc(fmtDuration(p.protoDurationMs))}</span>`);
-  if (p?.uiDurationMs) out.push(`<span class="p-dur" title="上次 UI 设计稿分析用时">⏱ UI ${esc(fmtDuration(p.uiDurationMs))}</span>`);
+  if (p?.protoDurationMs) out.push(`<span class="p-dur" title="上次原型解析用时">${icon("clock", 11)} 原型 ${esc(fmtDuration(p.protoDurationMs))}</span>`);
+  if (p?.uiDurationMs) out.push(`<span class="p-dur" title="上次 UI 设计稿分析用时">${icon("clock", 11)} UI ${esc(fmtDuration(p.uiDurationMs))}</span>`);
   return out.join("");
 }
 
@@ -345,7 +349,7 @@ function showQuitConfirm(tasks) {
     <div class="modal" style="width:440px">
       <div class="modal-head">
         <h2>还有任务没跑完</h2>
-        <button class="icon-btn" id="qClose">✕</button>
+        <button class="icon-btn" id="qClose">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="cf-msg">
@@ -560,7 +564,7 @@ function showUpdateDialog(info, manual = false) {
     <div class="modal upd-modal">
       <div class="modal-head">
         <h2>${info.has_update ? "发现新版本" : "检查更新"}</h2>
-        <button class="icon-btn" id="updClose">✕</button>
+        <button class="icon-btn" id="updClose">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="upd-head">
@@ -708,7 +712,7 @@ async function openAbout() {
   overlay.className = "overlay";
   overlay.innerHTML = `
     <div class="modal" style="max-width:440px">
-      <div class="modal-head"><h2>关于 Forge</h2><button class="icon-btn" id="abClose">✕</button></div>
+      <div class="modal-head"><h2>关于 Forge</h2><button class="icon-btn" id="abClose">${icon("x", 16)}</button></div>
       <div class="modal-body">
         <div class="about-block">
           <img class="about-logo" src="${appIcon}" alt="Forge" />
@@ -769,7 +773,7 @@ async function openShortcuts() {
   overlay.className = "overlay";
   overlay.innerHTML = `
     <div class="modal" style="max-width:430px">
-      <div class="modal-head"><h2>快捷键说明</h2><button class="icon-btn" id="skClose">✕</button></div>
+      <div class="modal-head"><h2>快捷键说明</h2><button class="icon-btn" id="skClose">${icon("x", 16)}</button></div>
       <div class="modal-body">
         <div class="sk-list">
           ${rows.map(([k, d]) => `<div class="sk-row"><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join("")}
@@ -853,14 +857,14 @@ function renderApp() {
           <div class="brand"><img class="logo" src="${appIcon}" alt="Forge" /> Forge</div>
           <div class="head-actions">
             <button class="icon-btn" id="themeBtn" title="主题：${THEME_LABEL[themeMode]}（点击切换）">${themeBtnIcon()}</button>
-            <button class="icon-btn" id="settingsBtn" title="设置">⚙</button>
+            <button class="icon-btn" id="settingsBtn" title="设置">${icon("settings", 18)}</button>
           </div>
         </div>
-        <button class="new-project-btn" id="newProjectBtn">＋ 新建项目</button>
+        <button class="new-project-btn" id="newProjectBtn">${icon("plus", 16)}<span>新建项目</span></button>
         <div class="project-label">项目列表</div>
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
-          <button class="side-action" id="importProjectBtn" title="导入已有项目，自动识别架构">↥ 导入已有项目</button>
+          <button class="side-action" id="importProjectBtn" title="导入已有项目，自动识别架构">${icon("upload", 15)}<span>导入已有项目</span></button>
           <div class="side-hint">项目可以放在任意目录，导入时会自动识别类型</div>
         </div>
       </aside>
@@ -872,14 +876,14 @@ function renderApp() {
             ${active ? `<div class="t-spec" id="specBadge" title="对话与一键修复时会自动加载这些规范，并要求 Claude 严格遵守"></div>` : ""}
           </div>
           <div class="t-spacer"></div>
-          ${active ? `<button class="btn-sm" id="openProtoBtn" title="在浏览器打开原型">🌐<span class="btn-label">预览原型</span></button><button class="btn-sm" id="openDirBtn" title="打开项目目录">📂<span class="btn-label">目录</span></button>` : ""}
+          ${active ? `<button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
           <div class="tabs">
-            <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">对话</button>
-            <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">原型</button>
-            <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">UI 设计</button>
-            <button class="tab ${S.tab === "code" ? "active" : ""}" data-tab="code">代码</button>
-            <button class="tab ${S.tab === "bugs" ? "active" : ""}" data-tab="bugs">缺陷</button>
-            <button class="tab ${S.tab === "logs" ? "active" : ""}" data-tab="logs">日志</button>
+            <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
+            <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>原型</span></button>
+            <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>UI 设计</span></button>
+            <button class="tab ${S.tab === "code" ? "active" : ""}" data-tab="code">${icon("code-2", 15)}<span>代码</span></button>
+            <button class="tab ${S.tab === "bugs" ? "active" : ""}" data-tab="bugs">${icon("bug", 15)}<span>缺陷</span></button>
+            <button class="tab ${S.tab === "logs" ? "active" : ""}" data-tab="logs">${icon("scroll-text", 15)}<span>日志</span></button>
           </div>
         </div>
         <div id="setupBanner"></div>
@@ -901,7 +905,7 @@ function renderApp() {
         const el = document.getElementById("specBadge");
         if (!el) return;
         if (specs?.files?.length || specs?.skills) {
-          el.textContent = `📑 项目规范：${specs.summary}`;
+          el.innerHTML = `${icon("file-text", 13)}<span>项目规范：${esc(specs.summary)}</span>`;
         }
       })
       .catch(() => {});
@@ -946,7 +950,7 @@ function renderProjectList() {
   const list = document.getElementById("projectList");
   if (!list) return;
   if (S.projects.length === 0) {
-    list.innerHTML = `<div class="empty-projects">还没有项目<br>新建一个，或导入已有的</div>`;
+    list.innerHTML = `<div class="empty-projects">${icon("folder-plus", 26)}<b>还没有项目</b><span>新建一个，或导入已有目录</span></div>`;
     return;
   }
   // 列表重建了，之前滑开的那一行也就不存在了
@@ -956,10 +960,10 @@ function renderProjectList() {
     .map(
       (p) => `
       <div class="project-row" data-path="${esc(p.path)}">
-        <button class="swipe-btn pin" data-act="pin" title="${p.pinned ? "取消置顶" : "置顶"}">★<span>${p.pinned ? "取消置顶" : "置顶"}</span></button>
-        <button class="swipe-btn del" data-act="remove" title="从列表移除">🗑<span>移除</span></button>
+        <button class="swipe-btn pin" data-act="pin" title="${p.pinned ? "取消置顶" : "置顶"}">${icon("pin", 16)}<span>${p.pinned ? "取消置顶" : "置顶"}</span></button>
+        <button class="swipe-btn del" data-act="remove" title="从列表移除">${icon("trash-2", 16)}<span>移除</span></button>
         <div class="project-item ${S.active?.path === p.path ? "active" : ""}">
-          <div class="p-avatar" style="background:linear-gradient(135deg, ${avatarColor(p.name)}, ${avatarColor(p.name + "x")})">${esc(p.name[0] || "P")}</div>
+          <div class="p-avatar" style="background:${avatarColor(p.name)}">${esc(p.name[0] || "P")}</div>
           <div class="p-info">
             <div class="p-name" title="${esc(p.path)}">${esc(p.name)}</div>
             <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc((p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
@@ -969,7 +973,7 @@ function renderProjectList() {
                 : ""
             }
           </div>
-          <div class="p-tail">${p.pinned ? `<span class="p-star" title="已置顶">★</span>` : ""}<span class="p-dot"></span></div>
+          <div class="p-tail">${p.pinned ? `<span class="p-star" title="已置顶">${icon("pin", 13)}</span>` : ""}<span class="p-dot"></span></div>
         </div>
       </div>`
     )
@@ -1200,11 +1204,11 @@ function onProjMenuEsc(e) {
 function openProjectMenu(x, y, project) {
   closeProjectMenu();
   const items = [
-    { id: "pin", label: project.pinned ? "取消置顶" : "置顶", icon: project.pinned ? "☆" : "★" },
-    { id: "rename", label: "重命名", icon: "✏️" },
-    { id: "openDir", label: "在访达中打开目录", icon: "📁" },
-    { id: "select", label: "切换到该项目", icon: "↩︎" },
-    { id: "remove", label: "从列表移除（不删文件）", icon: "🗑", danger: true },
+    { id: "pin", label: project.pinned ? "取消置顶" : "置顶", icon: icon("pin", 15) },
+    { id: "rename", label: "重命名", icon: icon("pencil", 15) },
+    { id: "openDir", label: "在访达中打开目录", icon: icon("folder-open", 15) },
+    { id: "select", label: "切换到该项目", icon: icon("corner-down-left", 15) },
+    { id: "remove", label: "从列表移除（不删文件）", icon: icon("trash-2", 15), danger: true },
   ];
   projMenuEl = document.createElement("div");
   projMenuEl.className = "ctx-menu";
@@ -1255,7 +1259,7 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
       .replace(/\n/g, "<br>");
     overlay.innerHTML = `
       <div class="modal" style="max-width:440px">
-        <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" id="cfClose">✕</button></div>
+        <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" id="cfClose">${icon("x", 16)}</button></div>
         <div class="modal-body"><div class="cf-msg">${body}</div></div>
         <div class="modal-foot">
           <button class="btn btn-ghost" id="cfCancel">${esc(cancelText)}</button>
@@ -1293,7 +1297,7 @@ async function promptRenameProject(project) {
     <div class="modal" style="max-width:440px">
       <div class="modal-head">
         <h2>重命名项目</h2>
-        <button class="icon-btn" id="renameClose">✕</button>
+        <button class="icon-btn" id="renameClose">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -1435,7 +1439,7 @@ async function renderProto(container) {
   if (!S.active) {
     container.innerHTML = `
       <div class="chat-view"><div class="chat-main"><div class="messages"><div class="chat-empty">
-        <div class="ce-icon">▭</div><h2>还没有选择项目</h2>
+        <div class="ce-icon">${icon("layout-template", 32)}</div><h2>还没有选择项目</h2>
         <p>先在左侧新建或选择一个项目，然后把原型文件导入进来，或直接粘贴原型地址。</p>
       </div></div></div></div>`;
     return;
@@ -1496,15 +1500,15 @@ function renderProtoImport(container) {
   container.innerHTML = `
     <div class="proto-import-view">
       <div class="pi-head">
-        <div class="pi-icon">▤</div>
+        <div class="pi-icon">${icon("layout-template", 22)}</div>
         <h2>导入原型</h2>
         <p>导入原型文件，或粘贴原型地址。Claude 会解析内容，生成一份可在本应用内直接预览的高保真原型。</p>
       </div>
       <div class="pi-card">
         <div class="pi-seg">
-          <button class="pi-seg-btn ${P.source === "file" ? "active" : ""}" data-src="file">📄 本地文件</button>
-          <button class="pi-seg-btn ${P.source === "url" ? "active" : ""}" data-src="url">🔗 原型地址</button>
-          <button class="pi-seg-btn ${P.source === "brief" ? "active" : ""}" data-src="brief">💬 一句话创建</button>
+          <button class="pi-seg-btn ${P.source === "file" ? "active" : ""}" data-src="file">${icon("file-text", 14)} 本地文件</button>
+          <button class="pi-seg-btn ${P.source === "url" ? "active" : ""}" data-src="url">${icon("link", 14)} 原型地址</button>
+          <button class="pi-seg-btn ${P.source === "brief" ? "active" : ""}" data-src="brief">${icon("message-square", 14)} 一句话创建</button>
         </div>
         <div class="pi-body">
           ${P.source === "brief" ? `
@@ -1512,8 +1516,8 @@ function renderProtoImport(container) {
             <div class="field-hint">用一句话描述你的产品，Claude 会据此生成可预览的原型骨架（无需素材或链接）</div>
           ` : P.source === "file" ? `
             <div class="pi-pick-mode">
-              <button class="pi-mode-btn ${P.pickType === "file" ? "active" : ""}" data-pick="file">📄 单个文件</button>
-              <button class="pi-mode-btn ${P.pickType === "dir" ? "active" : ""}" data-pick="dir">📁 整个文件夹</button>
+              <button class="pi-mode-btn ${P.pickType === "file" ? "active" : ""}" data-pick="file">${icon("file-text", 14)} 单个文件</button>
+              <button class="pi-mode-btn ${P.pickType === "dir" ? "active" : ""}" data-pick="dir">${icon("folder", 14)} 整个文件夹</button>
             </div>
             <button class="pi-pick ${P.filePath ? "has-file" : ""}" id="protoPickFile">${P.filePath ? `已选：${esc(P.filePath)}` : P.pickType === "dir" ? "选择原型文件夹…" : "选择原型文件…"}</button>
             <div class="field-hint">${P.pickType === "dir" ? "选择整个文件夹，自动读取其中的 HTML 及关联资源（跳过依赖、构建等目录）" : "支持 HTML / Markdown / 图片 / PDF / 代码文件等（≤8MB）"}</div>
@@ -2039,7 +2043,7 @@ function skeletonTaskHtml(p) {
           ${blocks ? `<div class="pc-src" title="${esc(blocks)}">${esc(blocks)}</div>` : ""}
           <div class="pc-foot">
             ${clueStatusBadge(t.status, queuedNo, queuedTotal)}
-            ${t.status === "failed" ? `<button class="pc-retry" type="button" data-skel-retry="1">↻ 重试</button>` : ""}
+            ${t.status === "failed" ? `<button class="pc-retry" type="button" data-skel-retry="1">${icon("refresh-cw", 11)} 重试</button>` : ""}
           </div>
         </div>
       </li>`;
@@ -2061,19 +2065,19 @@ function skeletonTaskHtml(p) {
   <div class="pc-group pc-skel-group">
     <div class="pc-group-head pc-group-toggle" data-skel-toggle="1" role="button"
       title="${open ? "收起首版骨架小任务" : "展开首版骨架小任务"}">
-      <span class="pc-folder">${open ? "▾" : "▸"}</span>
+      <span class="pc-folder">${icon(open ? "chevron-down" : "chevron-right", 12)}</span>
       <span class="pc-group-name">首版骨架</span>
       <span class="pc-count">${tasks.length}</span>
     </div>
     <ul class="pc-list">
       <li class="pc-item ${protoTaskActive(p) ? "pc-item-running" : ""}">
-        <span class="pc-idx">${protoTaskActive(p) ? '<span class="spinner pc-spin"></span>' : failed ? "✕" : "✓"}</span>
+        <span class="pc-idx">${protoTaskActive(p) ? '<span class="spinner pc-spin"></span>' : failed ? icon("circle-x", 13) : icon("circle-check", 13)}</span>
         <div class="pc-main">
           <div class="pc-text md">${renderClueMarkdown(s.brief || "按一句话生成首版原型")}</div>
           <div class="pc-foot">
             ${skeletonTaskBadge(s.status)}
             ${summary ? `<span class="pc-src">${esc(summary)}</span>` : ""}
-            ${failed ? `<button class="pc-retry" type="button" data-skel-retry="1">↻ 重试</button>` : ""}
+            ${failed ? `<button class="pc-retry" type="button" data-skel-retry="1">${icon("refresh-cw", 11)} 重试</button>` : ""}
             ${protoTaskActive(p) ? "" : `<button class="pc-skel-toggle" type="button" data-skel-toggle="1">${open ? "收起小任务" : "展开小任务"}</button>`}
           </div>
         </div>
@@ -2107,7 +2111,7 @@ function protoCluesHtml(p) {
         return `
         <details class="pc-group pc-queue-group" open>
           <summary class="pc-group-head">
-            <span class="pc-folder">▾</span>
+            <span class="pc-folder">${icon("chevron-down", 12)}</span>
             <span class="pc-group-name">本次修改</span>
             <span class="pc-count">${queue.length}</span>
           </summary>
@@ -2125,7 +2129,7 @@ function protoCluesHtml(p) {
                   ? "Claude 正在分析需求…"
                   : "";
                 const parent = `<li class="pc-item ${running ? "pc-item-running" : queued ? "pc-item-queued" : "pc-item-done"}">
-                  <span class="pc-idx">${running ? '<span class="spinner pc-spin"></span>' : queued ? "⏳" : "✓"}</span>
+                  <span class="pc-idx">${running ? '<span class="spinner pc-spin"></span>' : queued ? icon("clock", 13) : icon("circle-check", 13)}</span>
                   <div class="pc-main">
                     <div class="pc-text md">${renderClueMarkdown(e.text)}</div>
                     <div class="pc-foot">
@@ -2169,7 +2173,7 @@ function protoCluesHtml(p) {
       ([page, items]) => `
       <details class="pc-group" open>
         <summary class="pc-group-head">
-          <span class="pc-folder">▾</span>
+          <span class="pc-folder">${icon("chevron-down", 12)}</span>
           <span class="pc-group-name">${esc(page)}</span>
           <span class="pc-count">${items.length}</span>
         </summary>
@@ -2182,7 +2186,7 @@ function protoCluesHtml(p) {
                   <div class="pc-text md">${renderClueMarkdown(c.text)}</div>
                   <div class="pc-foot">
                     ${clueStatusBadge(c.status || "done")}
-                    ${c.source ? `<span class="pc-src" title="${esc(c.source)}">↳ ${esc(c.source)}</span>` : ""}
+                    ${c.source ? `<span class="pc-src" title="${esc(c.source)}">${icon("corner-down-left", 11)} ${esc(c.source)}</span>` : ""}
                   </div>
                 </div>
               </li>`
@@ -2286,12 +2290,12 @@ function protoProgressHtml(title = "Claude 正在解析原型…") {
   const open = P.collapsed ? "" : "open";
   return `
     <div class="pi-progress">
-      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="prototype">■ 停止</button></div>
+      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="prototype">${icon("square", 11)} 停止</button></div>
       <details class="think-block" id="protoThink" ${open}>
-        <summary>思考过程 <span class="think-caret">▾</span></summary>
+        <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
         <div class="think-body" id="protoProgThink">${esc(thinkingToRender(P.thinking) || "（暂无思考内容）")}</div>
       </details>
-      <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("")}</div>
+      <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="protoProgText">${esc(P.progress || "")}</div>
       <div class="pip-notices" id="protoProgNotices">${(P.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
     </div>`;
@@ -2381,7 +2385,7 @@ function updateProtoProgress(p = P) {
   const txt = document.getElementById("protoProgText");
   if (txt) txt.textContent = p.progress || "";
   const tools = document.getElementById("protoProgTools");
-  if (tools) tools.innerHTML = (p.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("");
+  if (tools) tools.innerHTML = (p.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("protoProgNotices");
   if (nt) nt.innerHTML = (p.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
   // 像对话一样，新内容来了始终显示最下面
@@ -2483,9 +2487,9 @@ function renderProtoPreview(container) {
           </select>` : ""}
           <button class="btn-sm" id="protoRestore" title="把当前原型恢复成选中的历史版本" ${P.viewVersion ? "" : "hidden"}>恢复此版本</button>
           <button class="btn-sm" id="protoReupload">重新上传原型</button>
-          <button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">◫ 生成 UI 设计页</button>
-          <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">⚡ 按 UI 规范生成代码</button>
-          <button class="btn-sm" id="protoOpen">🌐 浏览器打开</button>
+          <button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">${icon("layout-template", 14)} 生成 UI 设计页</button>
+          <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">${icon("zap", 14)} 按 UI 规范生成代码</button>
+          <button class="btn-sm" id="protoOpen">${icon("globe", 14)} 浏览器打开</button>
         </div>
       </div>
       <div class="proto-stage">
@@ -2494,7 +2498,7 @@ function renderProtoPreview(container) {
             <span class="ps-title">原型线索</span>
             <span class="pc-count">${protoClueCount(P)}</span>
             <button class="ps-toggle" id="protoCluesToggle" type="button"
-              title="${P.cluesOpen === false ? "展开线索目录" : "收起线索目录（往左）"}">${P.cluesOpen === false ? "›" : "‹"}</button>
+              title="${P.cluesOpen === false ? "展开线索目录" : "收起线索目录（往左）"}">${P.cluesOpen === false ? icon("chevron-right", 15) : icon("chevron-left", 15)}</button>
           </div>
           <div class="ps-body" id="protoClues">${protoCluesHtml(P)}</div>
           <div class="ps-rail" id="protoCluesRail" title="展开线索目录">
@@ -2509,7 +2513,7 @@ function renderProtoPreview(container) {
         </div>
       </div>
       <div class="proto-edit-bar">
-        <div class="peb-hint">💬 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 可直接粘贴截图 · Claude 会先分析需求再拆成子线索</div>
+        <div class="peb-hint">${icon("message-square", 14)} 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 可直接粘贴截图 · Claude 会先分析需求再拆成子线索</div>
         <div class="paste-strip" id="protoPasteStrip" hidden></div>
         <div class="peb-row">
           <textarea class="peb-input" id="protoEditInput" rows="3" placeholder="例如：把首页的卡片改成三列，主色调换成橙色，加一个搜索框…（可直接粘贴截图；修改进行中时提交会加入队列）">${esc(P.editText || "")}</textarea>
@@ -2712,7 +2716,7 @@ function updateProtoEditButton(p = P) {
   const btn = document.getElementById("protoEditDo");
   if (!btn) return;
   const taskActive = protoTaskActive(p);
-  btn.innerHTML = taskActive ? "首版骨架生成中…" : p.editing ? "＋ 加入队列" : "修改原型";
+  btn.innerHTML = taskActive ? "首版骨架生成中…" : p.editing ? `${icon("plus", 13)} 加入队列` : "修改原型";
   btn.disabled = taskActive;
 }
 
@@ -2870,14 +2874,14 @@ function renderProtoReplicate(container) {
   container.innerHTML = `
     <div class="proto-import-view">
       <div class="pi-head">
-        <div class="pi-icon">⚡</div>
+        <div class="pi-icon">${icon("zap", 22)}</div>
         <h2>按项目 UI 规范生成代码</h2>
         <p>不是 1:1 还原原型视觉。Claude 会读取 ${esc(st.sourceLabel || "原型")} 的结构与交互意图，
            按项目既有的 UI 规范 / 组件库 / 设计令牌，把页面落成真实源码。</p>
       </div>
       ${P.replicating ? protoProgressHtml("正在按项目 UI 规范生成源码…") : ""}
       <div class="pi-foot" style="margin-top:18px;justify-content:center">
-        <button class="btn-sm" id="protoRepBack" ${P.replicating ? "disabled" : ""}>${P.replicating ? "生成中…" : "← 返回预览"}</button>
+        <button class="btn-sm" id="protoRepBack" ${P.replicating ? "disabled" : ""}>${P.replicating ? "生成中…" : `${icon("arrow-left", 14)} 返回预览`}</button>
       </div>
     </div>`;
   document.getElementById("protoRepBack").onclick = () => {
@@ -2944,11 +2948,11 @@ async function doProtoReplicate(container) {
 // ---------- UI 设计稿：蓝湖 / CoDesign / Figma ----------
 // 独立状态，不参与对话消息流
 const UI_TYPES = [
-  { id: "lanhu", icon: "湖", name: "蓝湖", desc: "lanhuapp.com 设计稿", cls: "lanhu" },
-  { id: "codesign", icon: "Co", name: "CoDesign", desc: "腾讯 CoDesign 设计稿", cls: "codesign" },
-  { id: "figma", icon: "F", name: "Figma", desc: "Figma 设计文件", cls: "figma" },
+  { id: "lanhu", icon: "layout-template", name: "蓝湖", desc: "lanhuapp.com 设计稿", cls: "lanhu" },
+  { id: "codesign", icon: "palette", name: "CoDesign", desc: "腾讯 CoDesign 设计稿", cls: "codesign" },
+  { id: "figma", icon: "pencil", name: "Figma", desc: "Figma 设计文件", cls: "figma" },
   // 不出现在平台卡片里：由「从原型生成」入口进入
-  { id: "prototype", icon: "◫", name: "原型", desc: "项目内原型", cls: "prototype", hidden: true },
+  { id: "prototype", icon: "layout-template", name: "原型", desc: "项目内原型", cls: "prototype", hidden: true },
 ];
 
 // UI 分析状态：按项目隔离，切项目不会打断进行中的分析/复刻，切回来能看到进度/结果
@@ -3108,9 +3112,9 @@ function startUIArtifactWatch(u, path, container) {
 /** 复刻失败时留在左栏的提示：比一闪而过的 toast 更容易看清原因。 */
 function uiErrorHtml(msg) {
   return `<div class="pip-fail">
-    <b>⚠️ 复刻没有完成</b>
+    <b>${icon("triangle-alert", 14)} 复刻没有完成</b>
     <div>${esc(msg)}</div>
-    <div class="pip-fail-hint">修好上面的问题后再点「⚡ 一键复刻」；已经写入的文件不会回滚。</div>
+    <div class="pip-fail-hint">修好上面的问题后再点「一键复刻」；已经写入的文件不会回滚。</div>
   </div>`;
 }
 
@@ -3118,12 +3122,12 @@ function uProgressHtml(title, u = U) {
   const open = u.collapsed ? "" : "open";
   return `
     <div class="pi-progress">
-      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="ui">■ 停止</button></div>
+      <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="ui">${icon("square", 11)} 停止</button></div>
       <details class="think-block" id="uiThink" ${open}>
-        <summary>思考过程 <span class="think-caret">▾</span></summary>
+        <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
         <div class="think-body" id="uiProgThink">${esc(u.thinking || "（暂无思考内容）")}</div>
       </details>
-      <div class="pip-tools" id="uiProgTools">${(u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("")}</div>
+      <div class="pip-tools" id="uiProgTools">${(u.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="uiProgText">${esc(u.progress || "")}</div>
       <div class="pip-notices" id="uiProgNotices">${(u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
     </div>`;
@@ -3140,7 +3144,7 @@ function renderCodeTypewriter(u) {
   const writes = u.writes || [];
   if (badge) badge.textContent = writes.length ? `${writes.length} 个文件` : "等待 Claude 写入";
   if (!writes.length) {
-    box.innerHTML = `<div class="ct-empty"><div class="ct-empty-icon">⌨</div><p>点击「一键复刻」后，Claude 写入的每个文件会实时显示在这里</p></div>`;
+    box.innerHTML = `<div class="ct-empty"><div class="ct-empty-icon">${icon("terminal", 28)}</div><p>点击「一键复刻」后，Claude 写入的每个文件会实时显示在这里</p></div>`;
     return;
   }
   box.innerHTML = writes
@@ -3182,7 +3186,7 @@ function updateUIProgress(u = U, path) {
   const txt = document.getElementById("uiProgText");
   if (txt) txt.textContent = u.progress || "";
   const tools = document.getElementById("uiProgTools");
-  if (tools) tools.innerHTML = (u.tools || []).map((t) => `<span class="pip-tool">🛠 ${esc(toolLabel(t))}</span>`).join("");
+  if (tools) tools.innerHTML = (u.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("");
   const nt = document.getElementById("uiProgNotices");
   if (nt) nt.innerHTML = (u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
 }
@@ -3192,7 +3196,7 @@ async function renderUI(container) {
   if (!S.active) {
     container.innerHTML = `
       <div class="chat-view"><div class="chat-main"><div class="messages"><div class="chat-empty">
-        <div class="ce-icon">◈</div><h2>还没有选择项目</h2>
+        <div class="ce-icon">${icon("palette", 32)}</div><h2>还没有选择项目</h2>
         <p>先在左侧新建或选择一个项目，再把蓝湖 / CoDesign / Figma 设计稿复刻进去。</p>
       </div></div></div></div>`;
     return;
@@ -3230,10 +3234,10 @@ function renderUIPicker(container) {
   container = ensureViewContainer(container);
   const types = UI_TYPES.filter((t) => !t.hidden).map((t) => `
     <button class="ui-type-card ${U.kind === t.id ? "selected" : ""} ${t.cls}" data-kind="${t.id}">
-      <span class="utc-icon">${esc(t.icon)}</span>
+      <span class="utc-icon">${icon(t.icon, 22)}</span>
       <span class="utc-name">${esc(t.name)}</span>
       <span class="utc-desc">${esc(t.desc)}</span>
-      <span class="utc-check">✓</span>
+      <span class="utc-check">${icon("check", 13)}</span>
     </button>`).join("");
 
   const configured = U.kind === "lanhu" ? S.boot.uiLanhuConfigured
@@ -3242,7 +3246,7 @@ function renderUIPicker(container) {
   container.innerHTML = `
     <div class="ui-import-view">
       <div class="pi-head">
-        <div class="pi-icon">◈</div>
+        <div class="pi-icon">${icon("palette", 22)}</div>
         <h2>UI 设计稿 → 代码</h2>
         <p>先选设计平台，粘贴设计稿地址。Claude 会通过对应 MCP 读取设计，产出还原分析与页面清单，再按项目组件库和大厂 UI 规范复刻到当前项目。</p>
       </div>
@@ -3283,7 +3287,7 @@ function renderUIPicker(container) {
           <b>已有原型？</b>
           <span>把原型里的页面整理成 UI 设计页，之后可以逐页预览、复刻、修改，不用重新分析设计稿。</span>
         </div>
-        <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>◫ 从原型生成</button>
+        <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>${icon("layout-template", 14)} 从原型生成</button>
       </div>
       ${U.analyzing ? uProgressHtml("Claude 正在整理原型页面…") : ""}
     </div>`;
@@ -3441,7 +3445,7 @@ async function doPrototypeToUI(container) {
     const designed = u.pages.filter((p) => p.design).length;
     const msg = designed > 0
       ? `已从原型生成 ${designed} 页 UI 设计稿，可以逐页复刻或修改`
-      : "页面清单已生成，但 UI 设计稿没生成成功，可点「✨ 生成 UI 设计稿」重试";
+      : "页面清单已生成，但 UI 设计稿没生成成功，可点「生成 UI 设计稿」重试";
     if (S.active?.path === path && S.tab === "ui") {
       renderUI(view);
       toast(msg, designed > 0 ? "success" : "error");
@@ -3487,10 +3491,10 @@ function uiGalleryHtml() {
   const protoSource = U.state?.kind === "prototype";
   const hint = designed === 0
     ? (protoSource
-      ? "当前显示的是原型预览。点右上角「✨ 生成 UI 设计稿」，Claude 会按项目 UI 规范重新设计页面，而不是复制原型。"
-      : "还没有生成 UI 设计稿，点右上角「✨ 生成 UI 设计稿」按项目规范重绘页面。")
+      ? "当前显示的是原型预览。点右上角「生成 UI 设计稿」，Claude 会按项目 UI 规范重新设计页面，而不是复制原型。"
+      : "还没有生成 UI 设计稿，点右上角「生成 UI 设计稿」按项目规范重绘页面。")
     : designed < U.pages.length
-      ? `还有 ${U.pages.length - designed} 页没生成 UI 设计稿，点「✨ 生成 UI 设计稿」补齐；缩略图带「UI」的才是按规范重绘的版本。`
+      ? `还有 ${U.pages.length - designed} 页没生成 UI 设计稿，点「生成 UI 设计稿」补齐；缩略图带「UI」的才是按规范重绘的版本。`
       : "";
   return `
     <div class="ui-gallery">
@@ -3515,7 +3519,7 @@ function uiGalleryHtml() {
                     : live
                       ? `<iframe class="ui-gframe" sandbox="allow-scripts allow-forms allow-popups allow-modals"
                            loading="lazy" title="${esc(p.name)}"></iframe><span class="ui-gthumb-tag ${p.design ? "design" : ""}">${p.design ? "UI" : "原型"}</span>`
-                      : `<span class="ui-gph">🖼</span>`
+                      : `<span class="ui-gph">${icon("image", 26)}</span>`
                 }</span>
               <span class="ui-gmeta">
                 <b>${esc(p.name)}</b>
@@ -3546,7 +3550,7 @@ function uiPageTabsHtml() {
 function uiStageHtml(page, img, protoSource) {
   if (!page) {
     const busy = U.analyzing || U.designing;
-    return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>◫</span><p>${
+    return `<div class="ui-stage ui-stage-empty"><div class="ui-stage-ph"><span>${icon("layout-template", 34)}</span><p>${
       busy ? "Claude 正在分析，产物生成后会立即显示在这里" : "分析完成后，这里按页展示设计图"
     }</p></div></div>`;
   }
@@ -3565,7 +3569,7 @@ function uiStageHtml(page, img, protoSource) {
         ${page.design ? `<span class="ui-src-tag design">UI 设计稿</span>` : protoSource ? `<span class="ui-src-tag proto">原型预览</span>` : ""}
         <span class="ui-stage-note">${esc(page.note || "")}</span>
         ${canFrame ? `<button class="btn-sm ui-leader-toggle ${U.leaderLines ? "active" : ""}" id="uiLeaderToggle" type="button"
-          title="牵引线：悬停设计稿里的元素，查看它的具体 CSS">◹ 牵引线</button>` : ""}
+          title="牵引线：悬停设计稿里的元素，查看它的具体 CSS">${icon("ruler", 14)} 牵引线</button>` : ""}
         <button class="btn-sm" id="uiRedesignPage">${page.design ? "重绘本页" : "生成本页设计"}</button>
         <button class="btn-sm" id="uiUploadImage">${img ? "更换截图" : "上传截图"}</button>
       </div>
@@ -3576,7 +3580,7 @@ function uiStageHtml(page, img, protoSource) {
             ? `<iframe class="ui-stage-frame" data-page="${esc(page.name)}"
                  sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
                <div class="ui-stage-frame-tip">${esc(frameTip)}</div>`
-            : `<div class="ui-stage-ph"><span>🖼</span><p>这一页还没有预览图</p><small>可点右上角「上传截图」设置预览图，或在下方指令框粘贴截图给 Claude 参考</small></div>`
+            : `<div class="ui-stage-ph"><span>${icon("image", 34)}</span><p>这一页还没有预览图</p><small>可点右上角「上传截图」设置预览图，或在下方指令框粘贴截图给 Claude 参考</small></div>`
       }</div>
     </div>`;
 }
@@ -3613,7 +3617,7 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
   return `
     <div class="ui-composer">
       <div class="ui-composer-attach" data-page="${esc(page.name)}">
-        ${img ? `<img src="${img}" alt="">` : `<span class="ui-ca-ph">${designPage || protoPage ? "◫" : "🖼"}</span>`}
+        ${img ? `<img src="${img}" alt="">` : `<span class="ui-ca-ph">${designPage || protoPage ? icon("layout-template", 16) : icon("image", 16)}</span>`}
         <span class="ui-ca-name">${esc(page.name)}</span>
         ${designPage ? `<span class="ui-ca-hint design">UI 设计稿</span>` : protoPage ? `<span class="ui-ca-hint">原型页</span>` : ""}
       </div>
@@ -3621,8 +3625,8 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
         placeholder="这一页要怎么改？可直接粘贴截图；留空点「复刻此页」按设计实现">${esc(cur.pageInstruction || "")}</textarea>
       <div class="ui-composer-actions">
-        <button class="btn-sm" id="uiPageModify" ${noInstruction || working ? "disabled" : ""}>➤ 修改</button>
-        <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${working ? "disabled" : ""}>⚡ 复刻此页</button>
+        <button class="btn-sm" id="uiPageModify" ${noInstruction || working ? "disabled" : ""}>${icon("send", 13)} 修改</button>
+        <button class="btn btn-primary btn-sm" id="uiPageReplicate" title="把这一页 UI 复刻成项目源码" ${working ? "disabled" : ""}>${icon("zap", 13)} 复刻此页</button>
       </div>
     </div>`;
 }
@@ -3867,7 +3871,7 @@ function hydratePrototypeFrame(container, path, cur, page, protoSource) {
     const live = container.querySelector(".ui-stage-frame");
     if (live) live.replaceWith(Object.assign(document.createElement("div"), {
       className: "ui-stage-ph",
-      innerHTML: `<span>⚠️</span><p>${page.design ? "UI 设计稿" : "原型"}加载失败</p><small>${esc(String(e))}</small>`,
+      innerHTML: `<span>${icon("triangle-alert", 28)}</span><p>${page.design ? "UI 设计稿" : "原型"}加载失败</p><small>${esc(String(e))}</small>`,
     }));
   }
 }
@@ -3904,7 +3908,7 @@ function hydratePrototypeThumbs(container, path, cur) {
       showThumbPlaceholder();
     });
     function showThumbPlaceholder() {
-      if (thumb.isConnected) thumb.innerHTML = `<span class="ui-gph ui-gph-proto">◫<small>${page.design ? "设计稿" : "原型页"}</small></span>`;
+      if (thumb.isConnected) thumb.innerHTML = `<span class="ui-gph ui-gph-proto">${icon("layout-template", 22)}<small>${page.design ? "设计稿" : "原型页"}</small></span>`;
     }
   });
 }
@@ -3965,7 +3969,7 @@ async function openUIReport(path, u) {
   overlay.className = "overlay";
   overlay.innerHTML = `
     <div class="modal ui-report-modal" role="dialog" aria-label="设计稿分析报告">
-      <div class="modal-head"><h2>设计稿分析报告</h2><button class="icon-btn" id="urClose">✕</button></div>
+      <div class="modal-head"><h2>设计稿分析报告</h2><button class="icon-btn" id="urClose">${icon("x", 16)}</button></div>
       <div class="modal-body"><div class="ui-analysis-text" id="uiReportText">正在读取分析文档…</div></div>
       <div class="modal-foot"><button class="btn btn-primary" id="urOk">关闭</button></div>
     </div>`;
@@ -4023,16 +4027,16 @@ async function renderUIWork(container) {
           <span class="pb-time">${esc(st.updatedAt || "")}</span>
         </div>
         <div class="pb-actions">
-          <button class="btn-sm" id="uiOpenReport" title="查看完整设计稿分析报告">📄 分析报告</button>
-          ${st.hasReplica ? `<button class="btn-sm btn-preview" id="uiPreview">▶ 查看页面</button>` : ""}
+          <button class="btn-sm" id="uiOpenReport" title="查看完整设计稿分析报告">${icon("file-text", 14)} 分析报告</button>
+          ${st.hasReplica ? `<button class="btn-sm btn-preview" id="uiPreview">${icon("play", 14)} 查看页面</button>` : ""}
           <button class="btn-sm" id="uiReanalyze">重新上传</button>
-          <button class="btn-sm" id="uiFromPrototype" title="重新整理原型页面清单" ${working ? "disabled" : ""}>◫ 原型转 UI</button>
+          <button class="btn-sm" id="uiFromPrototype" title="重新整理原型页面清单" ${working ? "disabled" : ""}>${icon("layout-template", 14)} 原型转 UI</button>
           <button class="btn-sm" id="uiRedesign" title="按项目 UI 规范重绘静态设计稿" ${working ? "disabled" : ""}>
-            ${cur.designing ? '<span class="spinner"></span> 生成中…' : "✨ 生成 UI 设计稿"}
+            ${cur.designing ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 14)} 生成 UI 设计稿`}
           </button>
           <button class="btn btn-primary btn-sm" id="uiReplicate" title="把 UI 设计稿复刻成项目源码"
             ${working ? "disabled" : ""}>
-            ${cur.replicating ? '<span class="spinner"></span> 复刻中…' : "⚡ 一键复刻"}
+            ${cur.replicating ? '<span class="spinner"></span> 复刻中…' : `${icon("zap", 14)} 一键复刻`}
           </button>
         </div>
       </div>
@@ -4438,15 +4442,15 @@ function renderUIPreview() {
         <div class="pv-tabs"><span class="pv-tab active"><span class="pv-tab-dot"></span>页面预览</span></div>
         <div class="pv-url" id="pvUrl" title="${esc(url || uiPreview.dir || "")}">${esc(url || (loading ? "正在启动本地开发服务…" : "预览"))}</div>
         <div class="pv-actions">
-          <button class="pv-btn" id="pvReload" title="刷新" ${url ? "" : "disabled"}>↻</button>
-          <button class="pv-btn" id="pvBrowser" title="在浏览器打开" ${url ? "" : "disabled"}>↗</button>
-          <button class="pv-btn pv-close" id="pvClose" title="关闭并停止开发服务">✕</button>
+          <button class="pv-btn" id="pvReload" title="刷新" ${url ? "" : "disabled"}>${icon("refresh-cw", 14)}</button>
+          <button class="pv-btn" id="pvBrowser" title="在浏览器打开" ${url ? "" : "disabled"}>${icon("external-link", 14)}</button>
+          <button class="pv-btn pv-close" id="pvClose" title="关闭并停止开发服务">${icon("x", 16)}</button>
         </div>
       </div>
       <div class="pv-body">
         ${loading ? `<div class="pv-loading"><span class="spinner"></span><div><b>正在启动前端开发服务</b><p>首次启动 Vite 可能需要几秒…</p></div></div>` : ""}
         ${err ? `<div class="pv-error">
-          <div class="pv-error-icon">⚠</div>
+          <div class="pv-error-icon">${icon("triangle-alert", 28)}</div>
           <h3>没能启动页面预览</h3>
           <pre>${esc(err)}</pre>
           <p>确认前端依赖已安装（在 <code>frontend</code> 目录执行 <code>npm install</code>），再重试。</p>
@@ -4502,7 +4506,7 @@ function openUICredSettings(kind) {
   const name = isLanhu ? "蓝湖" : "CoDesign";
   overlay.innerHTML = `
     <div class="modal" style="width:500px">
-      <div class="modal-head"><h2>${name} 凭证</h2><button class="icon-btn" id="uccClose">✕</button></div>
+      <div class="modal-head"><h2>${name} 凭证</h2><button class="icon-btn" id="uccClose">${icon("x", 16)}</button></div>
       <div class="modal-body">
         <div class="field">
           <label>Cookie</label>
@@ -4624,7 +4628,7 @@ async function renderBugs(container) {
   if (!S.active) {
     container.innerHTML = `
       <div class="chat-view"><div class="chat-main"><div class="messages"><div class="chat-empty">
-        <div class="ce-icon">🐞</div><h2>还没有选择项目</h2>
+        <div class="ce-icon">${icon("bug", 32)}</div><h2>还没有选择项目</h2>
         <p>缺陷修复要落到具体项目的代码里，先在左侧选一个项目，再回来关联 TAPD。</p>
       </div></div></div></div>`;
     return;
@@ -4716,7 +4720,7 @@ function bugListPaneHtml() {
           </select>
           <button class="btn-sm" id="bugRefresh" ${T.loadingBugs ? "disabled" : ""}>刷新</button>`
             : ""}
-          <button class="btn-sm" id="bugSettings" title="TAPD 设置">⚙</button>
+          <button class="btn-sm" id="bugSettings" title="TAPD 设置">${icon("settings", 14)}</button>
         </div>
         ${
           binding
@@ -4746,7 +4750,7 @@ function bugListPaneHtml() {
         </div>`
             : `
         <div class="bug-bind">
-          <div class="ce-icon">🔗</div>
+          <div class="ce-icon">${icon("link", 30)}</div>
           <h3>还没绑定 TAPD 项目</h3>
           <p>绑定后，这个项目的缺陷列表、筛选和一键修复都直接对准选中的 TAPD 工作区。</p>
           <button class="btn-primary" id="bindTapd">绑定 TAPD 项目</button>
@@ -4785,7 +4789,7 @@ function wsPickerPaneHtml() {
 /** 缺陷详情。描述是 TAPD 返回的富文本，按纯文本展示（不注入 HTML）。 */
 function bugDetailHtml() {
   const d = T.detail;
-  const back = `<button class="btn-sm" id="bdBack">← 返回列表</button>`;
+  const back = `<button class="btn-sm" id="bdBack">${icon("arrow-left", 14)} 返回列表</button>`;
   if (d.loading) {
     return `<div class="bug-list-pane"><div class="bug-detail">
       <div class="bd-head">${back}<span class="bd-id">#${esc(d.id)}</span></div>
@@ -4843,7 +4847,7 @@ function fixConsoleHtml() {
   const c = T.console;
   if (!c) {
     return `<div class="fix-empty">
-      <div class="ce-icon">🔧</div>
+      <div class="ce-icon">${icon("wrench", 30)}</div>
       <h3>一键修复</h3>
       <p>点右侧列表里任意缺陷的「一键修复」。Claude 会读取缺陷详情、在项目里定位代码、改完后
       自动到 TAPD 写修复评论并把状态流转为已解决。</p>
@@ -4853,21 +4857,21 @@ function fixConsoleHtml() {
   const think = c.thinking || c.pending
     ? `<div class="think ${c.openThink ? "open" : ""}" id="fThink">
          <button class="think-head" type="button" id="fThinkHead">
-           <span class="think-icon">✧</span>
+           <span class="think-icon">${icon("sparkles", 14)}</span>
            <span class="think-label">${c.thinking ? "思考过程" : "正在思考"}</span>
            ${c.thinking ? `<span class="think-meta">${c.thinking.length} 字</span>` : '<span class="think-dots"><i></i><i></i><i></i></span>'}
-           <span class="think-chev">▸</span>
+           <span class="think-chev">${icon("chevron-right", 13)}</span>
          </button>
          <div class="think-body" id="fThinkBody">${esc(c.thinking || "")}</div>
        </div>`
     : "";
-  const tools = (c.tools || []).map((t) => `<div class="tool-call">🔧 ${esc(t.name)}</div>`).join("");
+  const tools = (c.tools || []).map((t) => `<div class="tool-call">${icon("wrench", 13)}<span>${esc(t.name)}</span></div>`).join("");
   // 提示（如"已拉取缺陷…"）单独成行，别和回复正文混在一起
   const notices = (c.notices || []).map((n) => `<div class="fix-notice">${esc(n)}</div>`).join("");
   const body = c.pending && !c.text ? '<span class="typing"></span>' : esc(c.text);
   return `<div class="fix-console" id="fixMessages">
     <div class="msg">
-      <div class="msg-avatar">✦</div>
+      <div class="msg-avatar">${icon("sparkles", 15)}</div>
       <div class="msg-body">
         <div class="msg-name">Claude · 修复 ${esc(c.bugTitle || "")}</div>
         ${think}${notices}${tools}
@@ -5003,7 +5007,7 @@ function renderTapdSettings(container) {
           <span>清除后回到接入引导页，需要重新粘贴令牌。此操作需要点两次确认。</span>
         </div>
         <div class="ts-error" id="tsError"></div>
-        <div class="ts-foot"><button class="btn-sm" id="tapdBack">← 返回缺陷列表</button></div>
+        <div class="ts-foot"><button class="btn-sm" id="tapdBack">${icon("arrow-left", 14)} 返回缺陷列表</button></div>
       </div>
     </div>`;
 
@@ -5385,9 +5389,9 @@ function thinkHtml(m) {
     if (!m.pending) return "";
     return `<div class="think thinking ${S.closedThinking.has(m.id) ? "" : "open"}" id="think-${m.id}" data-id="${m.id}">
       <button class="think-head" type="button" data-think="${m.id}">
-        <span class="think-icon">✧</span><span class="think-label">正在思考</span>
+        <span class="think-icon">${icon("sparkles", 14)}</span><span class="think-label">正在思考</span>
         <span class="think-dots"><i></i><i></i><i></i></span>
-        <span class="think-chev">▸</span>
+        <span class="think-chev">${icon("chevron-right", 13)}</span>
       </button>
       <div class="think-body"></div>
     </div>`;
@@ -5399,10 +5403,10 @@ function thinkHtml(m) {
   const chars = shown.length;
   return `<div class="think ${open}" id="think-${m.id}" data-id="${m.id}">
     <button class="think-head" type="button" data-think="${m.id}">
-      <span class="think-icon">✧</span><span class="think-label">思考过程</span>
+      <span class="think-icon">${icon("sparkles", 14)}</span><span class="think-label">思考过程</span>
       <span class="think-meta">${chars} 字</span>
       ${m.pending ? '<span class="think-dots"><i></i><i></i><i></i></span>' : ""}
-      <span class="think-chev">▸</span>
+      <span class="think-chev">${icon("chevron-right", 13)}</span>
     </button>
     <div class="think-body">${esc(shown)}</div>
   </div>`;
@@ -5419,19 +5423,27 @@ function msgHtml(m) {
       )
       .join("");
     const body = `${m.text ? esc(m.text) : ""}${imgs ? `<div class="msg-imgs">${imgs}</div>` : ""}`;
-    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">我</div><div class="msg-body"><div class="msg-name">你${timeHtml}</div><div class="bubble">${body}</div></div></div>`;
+    return `<div class="msg user" id="msg-${m.id}"><div class="msg-avatar">${icon("user", 15)}</div><div class="msg-body"><div class="msg-name">你${timeHtml}</div><div class="bubble">${body}</div></div></div>`;
   }
-  const tools = (m.tools || []).map((t) => `<div class="tool-call">🔧 ${esc(t.name)}</div>`).join("");
+  const tools = (m.tools || []).map((t) => `<div class="tool-call">${icon("wrench", 13)}<span>${esc(t.name)}</span></div>`).join("");
   const shown = m.textShown ?? m.text;
   const body = m.pending && !shown ? '<span class="typing"></span>' : esc(shown);
-  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">✦</div><div class="msg-body"><div class="msg-name">Claude${timeHtml}</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
+  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">${icon("sparkles", 15)}</div><div class="msg-body"><div class="msg-name">Claude${timeHtml}</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
 }
 
 function emptyChatHtml(active) {
-  return `<div class="chat-empty">
-    <div class="ce-icon">✦</div>
-    <h2>${esc(active.name)}</h2>
-    <p>项目已就绪。直接告诉 Claude 你想做什么，例如「把首页改成深色卡片风格」或「给后端加一个用户列表接口」。</p>
+  return `<div class="chat-empty project-ready">
+    <div class="pr-media"><img src="${codeHero}" alt="代码工作台" /></div>
+    <div class="pr-copy">
+      <span class="pr-kicker">${icon("circle-check", 13)} 项目已就绪</span>
+      <h2>${esc(active.name)}</h2>
+      <p>直接告诉 Claude 你想做什么，或从下方快捷指令开始。例如「把首页改成深色卡片风格」或「给后端加一个用户列表接口」。</p>
+      <div class="pr-chips">
+        <span>${icon("message-square", 13)} 读写代码</span>
+        <span>${icon("image", 13)} 粘贴截图</span>
+        <span>${icon("git-branch", 13)} 版本可回溯</span>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -5462,7 +5474,7 @@ function renderPasteStrip() {
     .map(
       (im, i) => `<div class="paste-chip" title="${esc(im.path || im.name)}">
         <img src="${esc(im.dataUrl || "")}" alt="${esc(im.name || "截图")}" />
-        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">×</button>
+        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">${icon("x", 11)}</button>
       </div>`
     )
     .join("");
@@ -5499,7 +5511,7 @@ function renderAttachStrip(host, list, onChange) {
     .map(
       (im, i) => `<div class="paste-chip" title="${esc(im.path || im.name)}">
         <img src="${esc(im.dataUrl || "")}" alt="${esc(im.name || "截图")}" />
-        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">×</button>
+        <button class="paste-x" type="button" data-paste-remove="${i}" title="移除这张截图">${icon("x", 11)}</button>
       </div>`
     )
     .join("");
@@ -5526,10 +5538,20 @@ function renderChat(container) {
       <div class="chat-view">
         <div class="chat-main">
           <div class="messages">
-            <div class="chat-empty">
-              <div class="ce-icon">💬</div>
-              <h2>开始用对话开发</h2>
-              <p>先创建一个项目，或选择已有项目。Forge 会把项目目录注入对话，Claude 将直接在项目里读写代码。</p>
+            <div class="chat-empty chat-empty-welcome">
+              <div class="we-hero">
+                <img src="${workspaceHero}" alt="开发者工作台" />
+                <span class="we-badge">${icon("sparkles", 13)} Forge AI Workbench</span>
+              </div>
+              <div class="we-copy">
+                <h2>开始用对话开发</h2>
+                <p>先创建一个项目，或选择已有项目。Forge 会把项目目录注入对话，Claude 将直接在项目里读写代码。</p>
+                <div class="we-steps">
+                  <div class="we-step"><span class="we-step-ico">${icon("folder-plus", 16)}</span><b>新建 / 导入项目</b><small>任意目录，自动识别技术栈</small></div>
+                  <div class="we-step"><span class="we-step-ico">${icon("message-square", 16)}</span><b>对话生成与修改</b><small>Claude 直接读写项目代码</small></div>
+                  <div class="we-step"><span class="we-step-ico">${icon("layout-template", 16)}</span><b>原型 / UI / 代码 / 缺陷</b><small>一条线完成开发与交付</small></div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -5544,19 +5566,19 @@ function renderChat(container) {
       <div class="chat-main">
         <div class="msg-wrap">
           <div class="messages" id="messages">${msgsHtml || emptyChatHtml(active)}</div>
-          <button class="scroll-bottom" id="scrollBottom">↓ 回到底部</button>
+          <button class="scroll-bottom" id="scrollBottom">${icon("arrow-down", 14)}<span>回到底部</span></button>
         </div>
         <div class="composer">
           <div class="preset-row">
-            <button class="preset-btn" data-preset="proto">▤ 生成原型</button>
-            <button class="preset-btn" data-preset="fe">🎨 改前端</button>
-            <button class="preset-btn" data-preset="be">🧩 改后端</button>
-            <button class="preset-btn" data-preset="analyze">🔍 分析项目</button>
+            <button class="preset-btn" data-preset="proto">${icon("layout-template", 15)}<span>生成原型</span></button>
+            <button class="preset-btn" data-preset="fe">${icon("palette", 15)}<span>改前端</span></button>
+            <button class="preset-btn" data-preset="be">${icon("code-2", 15)}<span>改后端</span></button>
+            <button class="preset-btn" data-preset="analyze">${icon("search", 15)}<span>分析项目</span></button>
           </div>
           <div class="paste-strip" id="pasteStrip" hidden></div>
           <div class="composer-box">
             <textarea id="promptInput" rows="3" placeholder="输入指令，让 Claude 直接在项目里开发…（可直接粘贴截图）"></textarea>
-            <button class="send-btn" id="sendBtn" title="发送">➤</button>
+            <button class="send-btn" id="sendBtn" title="发送">${icon("send", 18)}</button>
           </div>
           <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 可直接粘贴截图 · 默认使用 Claude CLI</div>
         </div>
@@ -5750,7 +5772,7 @@ function renderAskIndex() {
         <button class="ai-date-head" type="button" data-ask-date="${esc(day)}">
           <span class="ai-date-label">${esc(day)}</span>
           <span class="ai-date-count">${items.length}</span>
-          <span class="ai-date-chev">▾</span>
+          <span class="ai-date-chev">${icon("chevron-down", 12)}</span>
         </button>
         <div class="ai-date-body">${rows}</div>
       </div>`;
@@ -6168,7 +6190,7 @@ function updateComposerState() {
   const input = document.getElementById("promptInput");
   if (btn) {
     btn.classList.toggle("is-stop", S.chatting);
-    btn.textContent = S.chatting ? (S.stopping ? "…" : "■") : "➤";
+    btn.innerHTML = S.chatting ? (S.stopping ? '<span class="spinner"></span>' : icon("square", 15)) : icon("send", 18);
     btn.title = S.chatting ? "停止本轮对话" : "发送";
     btn.disabled = !!S.stopping;
   }
@@ -6187,7 +6209,7 @@ function renderChatMessagesOnly() {
   if (!container) return;
   const follow = followScroll;
   const prevTop = container.scrollTop;
-  container.innerHTML = S.messages.map(msgHtml).join("") || `<div class="chat-empty"><div class="ce-icon">✦</div><h2>开始对话</h2></div>`;
+  container.innerHTML = S.messages.map(msgHtml).join("") || `<div class="chat-empty"><div class="ce-icon">${icon("sparkles", 34)}</div><h2>开始对话</h2></div>`;
   if (follow) {
     scrollMessages(true);
   } else {
@@ -6481,7 +6503,7 @@ function renderCodeExplorer() {
   } else if (st.treeError) {
     html = `<div class="ce-empty err"><div>${esc(st.treeError)}</div><button class="btn-sm" type="button" id="codeTreeRetry">重试</button></div>`;
   } else if (!st.tree.length) {
-    html = `<div class="ce-empty">还没有可浏览的文件<br><span>点击右上角 ＋ 新建文件</span></div>`;
+    html = `<div class="ce-empty">还没有可浏览的文件<br><span>点击右上角新建文件按钮开始</span></div>`;
   } else if (q) {
     const matches = codeTreeMatches(st);
     html = matches.length
@@ -6520,7 +6542,7 @@ function renderCodeTabs() {
           return `<div class="code-tab ${rel === st.active ? "active" : ""}" role="button" tabindex="0" data-code-tab="${esc(rel)}" title="${esc(rel)}">
             <span class="code-tab-name">${esc(name)}</span>
             ${dirty ? '<span class="code-tab-dirty" title="未保存">●</span>' : ""}
-            <button class="code-tab-close" type="button" data-code-close="${esc(rel)}" title="关闭文件">✕</button>
+            <button class="code-tab-close" type="button" data-code-close="${esc(rel)}" title="关闭文件">${icon("x", 12)}</button>
           </div>`;
         })
         .join("")
@@ -6647,9 +6669,9 @@ function renderCodeEditor() {
   updateCodeBreadcrumb(rel);
   if (!rel) {
     host.innerHTML = `<div class="code-empty-editor">
-      <div class="cev-icon">⌨</div>
+      <div class="cev-icon">${icon("terminal", 30)}</div>
       <div class="cev-title">选择一个文件开始编辑</div>
-      <div class="cev-hint">从左侧资源管理器打开文件，或点击「＋」新建文件。支持修改后保存、插入新文件。</div>
+      <div class="cev-hint">从左侧资源管理器打开文件，或点击「新建文件」按钮。支持修改后保存、插入新文件。</div>
       <div class="cev-keys"><span>⌘S / Ctrl+S 保存</span><span>Tab 缩进 2 空格</span></div>
     </div>`;
     updateCodeStatus();
@@ -6762,9 +6784,9 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
-        <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">🕘 审查历史</button>
-        <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">🛡 审查代码</button>
-        <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">⇪ git推送</button>
+        <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
+        <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
+        <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
       </div>
     </div>
     <div class="code-shell ${st.reviewOpen ? "with-review" : ""}" id="codeShell">
@@ -6772,12 +6794,12 @@ function renderCode(container) {
         <div class="ce-head">
           <span class="ce-title">资源管理器</span>
           <div class="ce-head-btns">
-            <button class="ce-icon-btn" id="codeNewFileBtn" type="button" title="新建文件">＋</button>
-            <button class="ce-icon-btn" id="codeRefreshBtn" type="button" title="刷新文件列表">↻</button>
+            <button class="ce-icon-btn" id="codeNewFileBtn" type="button" title="新建文件">${icon("file-plus-2", 15)}</button>
+            <button class="ce-icon-btn" id="codeRefreshBtn" type="button" title="刷新文件列表">${icon("refresh-cw", 15)}</button>
           </div>
         </div>
         <div class="ce-search-wrap">
-          <span class="ce-search-ico">⌕</span>
+          <span class="ce-search-ico">${icon("search", 14)}</span>
           <input id="codeTreeFilter" type="text" placeholder="筛选文件…" value="${esc(st.filter || "")}" autocomplete="off" spellcheck="false" />
         </div>
         <div class="ce-tree" id="codeTree"></div>
@@ -6803,7 +6825,7 @@ function renderCode(container) {
       <aside class="code-review-panel" id="codeReviewPanel" ${st.reviewOpen ? "" : "hidden"}>
         <div class="crp-head">
           <div class="crp-head-title">
-            <span class="crp-head-ico">🛡</span>
+            <span class="crp-head-ico">${icon("shield-check", 18)}</span>
             <div>
               <div class="crp-title" id="codeReviewTitle">代码审查</div>
               <div class="crp-state" id="codeReviewState">只读审查 · 不改动任何文件</div>
@@ -6811,8 +6833,8 @@ function renderCode(container) {
           </div>
           <div class="crp-head-btns">
             <button class="btn-sm crp-history-btn" id="codeReviewHistoryBtn" type="button" title="查看历史审查与复查报告">历史</button>
-            <button class="btn-sm crp-stop" id="codeReviewStop" type="button" data-stop-task="code" hidden>■ 停止</button>
-            <button class="ce-icon-btn" id="codeReviewClose" type="button" title="关闭审查面板">✕</button>
+            <button class="btn-sm crp-stop" id="codeReviewStop" type="button" data-stop-task="code" hidden>${icon("square", 11)} 停止</button>
+            <button class="ce-icon-btn" id="codeReviewClose" type="button" title="关闭审查面板">${icon("x", 16)}</button>
           </div>
         </div>
         <div class="crp-body" id="codeReviewBody"></div>
@@ -7079,7 +7101,7 @@ function openNewCodeFileDialog() {
     <div class="modal code-new-modal" style="max-width:480px">
       <div class="modal-head">
         <h2>插入新文件</h2>
-        <button class="icon-btn" id="cnClose" type="button">✕</button>
+        <button class="icon-btn" id="cnClose" type="button">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -7210,7 +7232,7 @@ function codePreflightHtml(pf) {
     ${okChecks
       .map(
         (c) => `<div class="crp-pf-item ${c.ok ? "ok" : "bad"}">
-          <span class="crp-pf-mark">${c.ok ? "✓" : "✕"}</span>
+          <span class="crp-pf-mark">${c.ok ? icon("circle-check", 14) : icon("circle-x", 14)}</span>
           <span>${esc(c.ok ? c.label : c.bad)}</span>
         </div>`
       )
@@ -7268,7 +7290,7 @@ function updateCodeReviewDom(st) {
       ${
         st.fixThinking
           ? `<details class="crp-think" ${st.fixThinking.length < 3000 ? "open" : ""}>
-              <summary>修复思考过程 <span class="think-caret">▾</span></summary>
+              <summary>修复思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
               <pre>${esc(thinkingToRender(st.fixThinking))}</pre>
             </details>`
           : ""
@@ -7277,7 +7299,7 @@ function updateCodeReviewDom(st) {
         st.fixTools.length
           ? `<div class="crp-tools">${st.fixTools
               .slice(-8)
-              .map((t) => `<span class="crp-tool">🛠 ${esc(t.name || "tool")}</span>`)
+              .map((t) => `<span class="crp-tool">${icon("wrench", 12)} ${esc(t.name || "tool")}</span>`)
               .join("")}</div>`
           : ""
       }
@@ -7294,23 +7316,23 @@ function updateCodeReviewDom(st) {
   }
   if (st.reviewThinking && st.reviewing) {
     html += `<details class="crp-think" ${st.reviewThinking.length < 4000 ? "open" : ""}>
-      <summary>思考过程 <span class="think-caret">▾</span></summary>
+      <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
       <pre>${esc(thinkingToRender(st.reviewThinking))}</pre>
     </details>`;
   }
   if (st.reviewTools.length) {
     html += `<div class="crp-tools">${st.reviewTools
       .slice(-8)
-      .map((t) => `<span class="crp-tool">🛠 ${esc(t.name || "tool")}</span>`)
+      .map((t) => `<span class="crp-tool">${icon("wrench", 12)} ${esc(t.name || "tool")}</span>`)
       .join("")}</div>`;
   }
   if (st.reviewDone && st.reviewText) {
     html += st.reviewPassed
-      ? `<div class="crp-verdict pass">✓ ${esc(reviewLabel)}合格，允许提交</div>`
-      : `<div class="crp-verdict fail">✕ ${esc(reviewLabel)}不合格，已阻止提交代码</div>`;
+      ? `<div class="crp-verdict pass">${icon("circle-check", 15)} ${esc(reviewLabel)}合格，允许提交</div>`
+      : `<div class="crp-verdict fail">${icon("circle-x", 15)} ${esc(reviewLabel)}不合格，已阻止提交代码</div>`;
     if (!st.reviewing && !st.fixing) {
       html += `<div class="crp-actions">
-        <button class="btn-sm crp-fix-btn" id="codeReviewFixBtn" type="button" title="按当前报告自动修复问题，完成后自动复查">🔧 一键修复</button>
+        <button class="btn-sm crp-fix-btn" id="codeReviewFixBtn" type="button" title="按当前报告自动修复问题，完成后自动复查">${icon("wrench", 14)} 一键修复</button>
         ${st.reviewFileName ? `<span class="crp-saved" title=".forge/code-reviews/${esc(st.reviewFileName)}">已保存：${esc(st.reviewFileName)}</span>` : ""}
       </div>`;
     }
@@ -7622,7 +7644,7 @@ async function openCodeReviewHistoryModal(path) {
           <h2>历史审查报告</h2>
           <div class="crh-sub">保存在 \`.forge/code-reviews/\`，默认随 \`.forge/\` 被 git 忽略</div>
         </div>
-        <button class="icon-btn" id="crhClose" type="button">✕</button>
+        <button class="icon-btn" id="crhClose" type="button">${icon("x", 16)}</button>
       </div>
       <div class="modal-body crh-modal-body">
         <div class="crh-layout">
@@ -7678,7 +7700,7 @@ async function openCodeReviewHistoryModal(path) {
   listEl.innerHTML = reports
     .map((r, i) => {
       const kindLabel = r.kind === "recheck" ? "复查" : "审查";
-      const verdict = r.passed === true ? "✓ 通过" : r.passed === false ? "✕ 未通过" : "—";
+      const verdict = r.passed === true ? `${icon("circle-check", 12)} 通过` : r.passed === false ? `${icon("circle-x", 12)} 未通过` : "—";
       return `<button class="crh-item ${i === 0 ? "active" : ""}" type="button" data-crh-i="${i}" title="${esc(r.name || "")}">
         <span class="crh-item-title">${esc(r.title || r.name || "")}</span>
         <span class="crh-item-meta">
@@ -7741,10 +7763,10 @@ function openGitPushModal(path, info, st) {
     <div class="modal git-push-modal" style="max-width:560px">
       <div class="modal-head">
         <h2>Git 推送</h2>
-        <button class="icon-btn" id="gmClose" type="button">✕</button>
+        <button class="icon-btn" id="gmClose" type="button">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
-        <div class="gm-review-ok">✓ 推送前代码审查已通过</div>
+        <div class="gm-review-ok">${icon("circle-check", 15)} 推送前代码审查已通过</div>
         <div class="field">
           <label>Git 仓库地址</label>
           <input type="text" id="gmUrl" placeholder="https://github.com/user/repo.git 或 git@github.com:user/repo.git" value="${esc(info?.remote || "")}" autocomplete="off" spellcheck="false" ${hasRemote ? "" : ""} />
@@ -7821,7 +7843,7 @@ function openGitPushModal(path, info, st) {
       });
       st.pushing = false;
       finished = true;
-      statusEl.innerHTML = `<span class="gm-ok-mark">✓</span> 已成功推送到 forge-dev 分支`;
+      statusEl.innerHTML = `<span class="gm-ok-mark">${icon("circle-check", 16)}</span> 已成功推送到 forge-dev 分支`;
       resultEl.hidden = false;
       const files = Array.isArray(res?.files) ? res.files : [];
       resultEl.innerHTML = `
@@ -7999,7 +8021,7 @@ async function pickTapdInModal(onPick) {
   ov.className = "overlay";
   ov.innerHTML = `
     <div class="modal" style="width:520px">
-      <div class="modal-head"><h2>选择 TAPD 项目</h2><button class="icon-btn" id="tClose">✕</button></div>
+      <div class="modal-head"><h2>选择 TAPD 项目</h2><button class="icon-btn" id="tClose">${icon("x", 16)}</button></div>
       <div class="modal-body"><div class="ws-picker" style="max-height:50vh" id="tList">
         ${projects
           .map(
@@ -8042,7 +8064,7 @@ function openGenerator() {
     <div class="modal">
       <div class="modal-head">
         <h2>新建项目</h2>
-        <button class="icon-btn" id="closeModal">✕</button>
+        <button class="icon-btn" id="closeModal">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -8199,7 +8221,7 @@ function openGenerator() {
     if (state.tapd) {
       row.innerHTML = `<div class="tapd-bound">
         <span class="ws-name">${esc(state.tapd.name)}</span><span class="ws-id">${esc(state.tapd.id)}</span>
-        <button class="btn-sm" id="clearTapd">✕ 解除</button>
+        <button class="btn-sm" id="clearTapd">${icon("x", 12)} 解除</button>
       </div>`;
       $("clearTapd").onclick = () => {
         state.tapd = null;
@@ -8373,7 +8395,7 @@ async function openImport() {
     <div class="modal" style="width:560px">
       <div class="modal-head">
         <h2>导入项目</h2>
-        <button class="icon-btn" id="closeImport">✕</button>
+        <button class="icon-btn" id="closeImport">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -8478,7 +8500,7 @@ async function openImport() {
     if (state.tapd) {
       row.innerHTML = `<div class="tapd-bound">
         <span class="ws-name">${esc(state.tapd.name)}</span><span class="ws-id">${esc(state.tapd.id)}</span>
-        <button class="btn-sm" id="clearTapd">✕ 解除</button>
+        <button class="btn-sm" id="clearTapd">${icon("x", 12)} 解除</button>
       </div>`;
       $("clearTapd").onclick = () => {
         state.tapd = null;
@@ -8537,12 +8559,12 @@ async function openImport() {
 // ---------- 设置 / 体检 ----------
 /** 把一次体检结论渲染进结果框（level: ok | warn | fail） */
 function renderCheck(box, r) {
-  const icon = r.level === "ok" ? "✓" : r.level === "warn" ? "!" : "✕";
+  const chkIco = r.level === "ok" ? icon("circle-check", 14) : r.level === "warn" ? icon("triangle-alert", 14) : icon("circle-x", 14);
   const word = r.level === "ok" ? "通过" : r.level === "warn" ? "需留意" : "未通过";
   box.hidden = false;
   box.className = `chk-box ${r.level}`;
   box.innerHTML = `
-    <div class="chk-head"><span class="chk-badge">${icon}</span><b>${word}</b><span class="chk-sum">${esc(r.summary || "")}</span></div>
+    <div class="chk-head"><span class="chk-badge">${chkIco}</span><b>${word}</b><span class="chk-sum">${esc(r.summary || "")}</span></div>
     ${r.detail ? `<div class="chk-detail">${esc(r.detail)}</div>` : ""}
     ${r.hint ? `<div class="chk-hint">→ ${esc(r.hint)}</div>` : ""}`;
 }
@@ -8598,7 +8620,7 @@ async function renderSetupBanner() {
   box.hidden = false;
   box.className = "setup-banner";
   box.innerHTML = `
-    <div class="setup-banner-icon">⚙</div>
+    <div class="setup-banner-icon">${icon("settings", 18)}</div>
     <div class="setup-banner-text">
       <b>先装 Claude CLI，Forge 才能干活</b>
       <span>对话、原型解析、UI 复刻、缺陷修复都靠它。一键安装会自动配置好路径。</span>
@@ -8687,7 +8709,7 @@ function openSettings() {
     <div class="modal" style="width:540px">
       <div class="modal-head">
         <h2>设置</h2>
-        <button class="icon-btn" id="closeSettings">✕</button>
+        <button class="icon-btn" id="closeSettings">${icon("x", 16)}</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -8695,7 +8717,7 @@ function openSettings() {
           <div class="theme-seg">
             ${THEME_MODES.map(
               (m) => `<button class="seg-btn ${themeMode === m ? "on" : ""}" data-theme-mode="${m}">
-                <span class="seg-ico">${m === "system" ? "◐" : m === "light" ? "☀" : "☾"}</span>${THEME_LABEL[m]}
+                <span class="seg-ico">${m === "system" ? icon("sun-moon", 14) : m === "light" ? icon("sun", 14) : icon("moon", 14)}</span>${THEME_LABEL[m]}
               </button>`
             ).join("")}
           </div>
