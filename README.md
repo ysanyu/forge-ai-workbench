@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.13.0** 的直接下载（[旧版 v2.12.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.12.0)）：
+当前版本 **v2.14.0** 的直接下载（[旧版 v2.13.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.13.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.13.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.13.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.13.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.13.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.14.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.14.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.14.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.14.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -215,7 +215,7 @@ xattr -cr /Applications/Forge.app
 
    - **选型硬门禁**：项目类型、游戏引擎与横竖屏方向以界面选择为准且不可更改；即使一句话描述里写了别的形态（例如选了 PC 却写「小程序」、选了小程序却写「小游戏」），骨架、原型、对话与 UI 生成都严格按所选类型实现。小游戏引擎的 Cocos Creator / Unity 选项置灰标注「待开发」，点击只提示、不切换选择，后端也不会用待开发引擎生成。
    - **小游戏专属流程（只作用于小游戏项目）**：选中/新建小游戏后顶部页签变为「对话 / 玩法 / 玩法原型 / 界面/HUD / 代码 / 缺陷 / 日志」——「玩法」页编辑玩法设计卡（核心循环、操作、胜负条件、界面清单、资源占位规则、验收清单），左侧 Markdown 编辑、右侧实时高亮渲染并同步滚动，新建时自动生成默认卡并写入 `.forge/game-design.md`，对话、玩法原型生成 / 修改 / 复刻都会读取并遵守它；没填描述新建时先落到「玩法」页补设计卡。「玩法原型」的一句话描述、新建弹窗占位按核心循环示例引导；「界面/HUD」只做开始 / 暂停 / 结算界面与 HUD，不套通用 App 模板。其它类型项目的页签（对话 / 原型 / UI 设计 / 代码 / 缺陷 / 日志）和提示词不受影响。
-   - **通用需求 / 验收卡（非小游戏）**：新建非小游戏项目会自动生成 `.forge/product-spec.md`（产品目标、用户角色与场景、核心流程与页面、业务规则与字段、接口 / 数据 / 状态、可勾选验收清单，带入项目名、描述与规划页面）；顶栏「需求/验收卡」按钮打开轻量弹窗即可编辑，不新增页签；对话、原型、UI 设计与验收提示词都会读取它，并要求按验收清单对齐。小游戏项目继续使用玩法设计卡。
+   - **通用需求 / 验收卡（非小游戏）**：新建非小游戏项目会自动生成 `.forge/product-spec.md`（产品目标、用户角色与场景、核心流程与页面、业务规则与字段、接口 / 数据 / 状态、可勾选验收清单，带入项目名、描述与规划页面）；顶部页签变为「对话 / 需求/验收 / 原型 / UI 设计 / 代码 / 缺陷 / 日志」，「需求/验收」页与玩法页一样左侧 Markdown 编辑、右侧实时高亮预览并同步滚动，保存后回显状态；对话、原型、UI 设计与验收提示词都会读取它，并要求按验收清单对齐。小游戏项目继续使用玩法设计卡（无「需求/验收」页签）。
    - **分类型质量清单注入提示词**：PC、移动端 H5、微信小程序、uni-app 以及 Node / FastAPI / Spring Boot / PHP 后端各有一份质量清单（响应式 / 视口 / 安全区 / 小程序 API 与 WXML 标签限制 / uni-app 平台差异 / 鉴权与错误处理等），自动注入对话、原型、UI 设计与验收自动修复提示词，小游戏不注入。
    - **项目验收与自动修复**：代码页工具栏「验收」做确定性检查——PC / 移动端校验工程结构与 `index.html`（移动端锁视口）、自动安装依赖并执行 `npm run build` 确认产物；小程序校验 `project.config.json` / `app.json` / 页面清单 / `tabBar` / JSON 语法 / JS 语法与浏览器 API、HTML 标签禁用项；uni-app 校验 `pages.json` / 页面 `.vue` / `manifest.json` / `main.js` / `App.vue`；后端按 Node / FastAPI / Spring Boot / PHP 校验入口、依赖与语法；同时检查 `.gitignore` 忽略 `.forge/`。验收只检查不改文件，结果写入 `.forge/verify/latest.json`；未通过时可点「自动修复（Claude）」按问题清单修（最多 2 轮、每轮重验、可停止），修完自动刷新代码页。小游戏项目按玩法设计卡验收，不走这套构建检查。
    - 后端：Node(Express) / Python(FastAPI) / **Java(Spring Boot)** / **PHP(原生，无需框架)** / 无。**只要后端不是「无」，数据库默认就是 MySQL**，连接串与驱动会一起写进后端配置；选「无」则不生成数据库。
@@ -252,6 +252,8 @@ xattr -cr /Applications/Forge.app
 
 **项目列表**
 
+- **项目列表分组与手风琴**：侧栏顶部「新建项目 / 导入项目」同排（宽度 3:2 新建占 3 份）；项目按类型归档为 **PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏** 五类，组头显示项目数与置顶 / 拖拽把手，点击组头展开收起；每个分类可单独置顶（置顶区排在最前）并拖拽调整顺序，偏好保存在本机 `localStorage`；组内仍按项目置顶 / 时间排序，置顶状态写进 `.forge/project.json`
+- 侧栏页脚：版本号上方是「工具库」（后续收纳提效小工具），下方显示应用版本号、GitHub 仓库地址与作者 `ysanyu`
 - **左滑**露出「🗑 移除」，**右滑**露出「★ 置顶」；手势阈值 45%，滑动时超出边界带阻尼，一次只展开一行
 - **右键菜单**：置顶 / 取消置顶、重命名、在访达中打开目录、切换到该项目、从列表移除
 - **置顶项目显示 ★ 并排在最前**（同为止顶时后置顶的更前），置顶状态写进 `.forge/project.json`（`pinned` / `pinnedAt`），换机器、重新导入都还在
@@ -468,7 +470,8 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 ## 已验证
 
 - `cargo build` 通过；`cargo test --lib` **310 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词、项目验收与分类型质量清单、需求 / 验收卡等）。
-- 项目验收 / 需求验收卡在真实浏览器里验证（桩掉 Tauri IPC）：代码页「验收」弹窗自动运行并显示通过项，切换到问题报告后显示未通过、待修复问题与「自动修复（Claude）」按钮，点击后流式展示修复进度并刷新为通过；顶栏「需求/验收卡」可加载预填内容、编辑保存并回显「已保存」。Rust 单测覆盖小游戏拒绝构建验收、小程序 / uni-app / 移动端视口检查、验收修复提示词约束与质量清单按类型注入、需求卡生成 / 读写 / 长度与空内容拦截。
+- 项目验收 / 需求验收卡在真实浏览器里验证（桩掉 Tauri IPC）：代码页「验收」弹窗自动运行并显示通过项，切换到问题报告后显示未通过、待修复问题与「自动修复（Claude）」按钮，点击后流式展示修复进度并刷新为通过；非小游戏项目顶部有「需求/验收」页签，可加载预填内容、左右分屏编辑与实时预览（验收清单复选框可渲染）、按钮等高、编辑保存并回显「已保存」。Rust 单测覆盖小游戏拒绝构建验收、小程序 / uni-app / 移动端视口检查、验收修复提示词约束与质量清单按类型注入、需求卡生成 / 读写 / 长度与空内容拦截。
+- 侧栏职责与项目分类在真实浏览器里验证（桩掉 Tauri IPC）：新建 / 导入按钮同行且宽度比 3:2；页脚工具库在版本号上方，版本号 / 作者 / GitHub 地址正确显示并可打开；多类型项目按 PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏分组，收起 / 展开、分类独立置顶（置顶区在前）、置顶区与非置顶区拖拽排序均可生效，刷新后 localStorage 偏好保留。
 - 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
 - Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项；上传超时按文件大小给预算（4 KB/s 下限）、4 路并发与旧版本清单保护已写入脚本（GitHub Actions 到 Gitee 实测约 17 KB/s，240 秒超时必然失败）。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 9 个（6 可用 + Cocos / Unity / Talos Engine 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交

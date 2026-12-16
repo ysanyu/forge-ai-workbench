@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.13.0** ([旧版 v2.12.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.12.0)):
+Direct download for the current release **v2.14.0** ([旧版 v2.13.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.13.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.13.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.13.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.13.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.13.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.14.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.14.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.14.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.14.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.14.0/Forge_2.14.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -202,7 +202,8 @@ token is not configured the job is skipped and GitHub Releases keep working.
   unchanged.
 - **Product spec card, quality checklists and project verification (non-minigame)** — new
   non-minigame projects get `.forge/product-spec.md` (goal, roles, flows, rules, acceptance
-  checklist), editable from the top-bar **需求/验收卡** modal without adding a tab and injected
+  checklist), editable from the dedicated **需求/验收** tab (same split editor / live preview layout
+  as the minigame Game design tab; non-minigame projects only) and injected
   into chat, prototype, UI and verification prompts. Type-specific quality checklists (desktop,
   mobile H5, WeChat mini program, uni-app, Node / FastAPI / Spring Boot / PHP back end) are
   injected into prompts, while minigames keep using the game design card. The **验收** button in
@@ -269,6 +270,10 @@ token is not configured the job is skipped and GitHub Releases keep working.
 - **Environment check-up** — detects a missing Claude CLI and can install it; tests whether
   a TAPD token or Lanhu / CoDesign cookie still works **without saving anything**.
 - **Desktop polish** — native Chinese menu bar, light / dark / follow-system themes,
+  collapsible sidebar project groups by project type (PC Web / mobile / WeChat mini program /
+  uni-app / minigame) with per-category pinning and drag sorting persisted in localStorage,
+  New / Import project buttons on one row at a 3:2 width ratio, and a sidebar footer with a
+  Tools library slot above the app version, GitHub repository link and author,
   per-project parse-duration badges, a real quit confirmation (it names the running tasks and
   kills the child processes), AI-generated app icon.
 

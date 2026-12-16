@@ -165,7 +165,13 @@ export default function StatusBar() {
           path: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
           note: "已打开微信开发者工具（项目：miniprogram/）",
         };
-      case "list_projects": return [PROJECT, PROJECT2];
+      case "list_projects": {
+        try {
+          const raw = localStorage.getItem("__mockProjects");
+          if (raw) return JSON.parse(raw);
+        } catch (e) {}
+        return [PROJECT, PROJECT2];
+      }
       case "plan_architecture":
         window.__lastPlanArgs = args;
         return { summary: "小游戏规划", pages: [{ name: "首页", blocks: ["开始按钮"] }], source: "claude", note: "" };
@@ -2113,19 +2119,31 @@ def main():
         shot(page, "25l-代码页-验收自动修复通过")
         page.click("#verifyCloseBtn")
         page.wait_for_timeout(120)
-        # 需求 / 验收卡：顶栏入口打开编辑并保存
+        # 需求 / 验收卡：改成和玩法页一样的独立页签（左右分屏编辑 + 实时预览），不再走顶栏弹窗
         page.evaluate("window.__productSpecContent = null; window.__productSpecSaved = null")
-        page.click("#openProductSpecBtn")
+        assert page.query_selector(".topbar #openProductSpecBtn") is None, "需求验收卡应改为页签，不再保留顶栏按钮"
+        page.click('.tab[data-tab="spec"]')
         page.wait_for_selector("#psContent", timeout=4000)
+        assert page.evaluate("document.querySelector('.tab.active')?.dataset.tab") == "spec"
         assert "验收清单" in page.eval_on_selector("#psContent", "el => el.value")
         assert page.evaluate("window.__productSpecProject") == "/Users/demo/Projects/shop"
+        assert page.query_selector(".gd-split .gd-pane-edit #psContent") is not None, "左侧应为需求卡 Markdown 编辑区"
+        assert page.query_selector(".gd-split .gd-pane-preview #psPreview") is not None, "右侧应为实时预览区"
+        assert "验收清单" in page.inner_text("#psPreview"), "初始预览应渲染需求卡内容"
         page.fill("#psContent", "# 示例商城 · 需求 / 验收卡\n## 验收清单\n- [ ] 下单流程可完整走通")
+        page.wait_for_function("() => document.querySelector('#psPreview')?.textContent.includes('下单流程')", timeout=3000)
+        assert page.query_selector("#psPreview li.md-task") is not None, "实时预览应渲染验收清单复选框"
+        ps_btn_proto = page.eval_on_selector("#psGoProto", "el => el.getBoundingClientRect().height")
+        ps_btn_save = page.eval_on_selector("#psSave", "el => el.getBoundingClientRect().height")
+        assert abs(ps_btn_proto - ps_btn_save) <= 1, f"需求卡底部按钮高度不一致: {ps_btn_proto} vs {ps_btn_save}"
         page.click("#psSave")
         page.wait_for_function("() => (window.__productSpecSaved || '').includes('下单流程')", timeout=3000)
         page.wait_for_function("() => (document.getElementById('psStatus')?.textContent || '').includes('已保存')", timeout=3000)
-        shot(page, "25m-需求验收卡弹窗")
-        page.click("#psClose")
-        page.wait_for_timeout(120)
+        shot(page, "25m-需求验收卡页签")
+        # 回到代码页，继续后面的启动 / 终端测试
+        page.click('.tab[data-tab="code"]')
+        page.wait_for_function("() => document.querySelector('.tab.active')?.dataset.tab === 'code'", timeout=3000)
+        page.wait_for_timeout(150)
 
         # 代码页：一键启动 → 自动拉起终端、显示启动命令与输出；状态栏终端图标可切换
         page.click("#codeRunBtn")
@@ -2546,6 +2564,129 @@ def main():
         uni_page.wait_for_function("() => document.body.textContent.includes('目标平台：微信小程序')", timeout=2000)
         uni_page.close()
         print("  · 代码页: 小程序唤醒微信开发者工具、uni-app 选平台后唤醒 HBuilderX 正常")
+
+        # 侧栏操作行：新建项目 / 导入项目同一行，宽度比 3:2；页脚工具库、版本号、GitHub 地址与作者
+        page.wait_for_function("() => document.getElementById('sideVersion')?.textContent === 'v1.0.3'", timeout=4000)
+        side = page.evaluate("""() => {
+          const n = document.getElementById('newProjectBtn').getBoundingClientRect();
+          const i = document.getElementById('importProjectBtn').getBoundingClientRect();
+          const foot = document.querySelector('.sidebar-foot');
+          const tool = document.getElementById('toolLibBtn');
+          const ver = document.getElementById('sideVersion');
+          const repo = document.getElementById('sideRepo');
+          return {
+            sameRow: Math.abs(n.top - i.top) <= 1 && Math.abs(n.height - i.height) <= 1,
+            newLeft: n.left, newRight: n.right, impLeft: i.left, impRight: i.right,
+            ratio: n.width / i.width,
+            toolTop: tool.getBoundingClientRect().top,
+            verTop: ver.getBoundingClientRect().top,
+            footText: foot.textContent,
+            repoText: repo.textContent,
+          };
+        }""")
+        assert side["sameRow"], f"新建 / 导入按钮应在同一行且等高: {side}"
+        assert side["impLeft"] >= side["newRight"] - 1, f"导入按钮应在新建按钮右侧: {side}"
+        assert abs(side["ratio"] - 1.5) <= 0.06, f"新建 / 导入宽度比应为 3:2: {side['ratio']}"
+        assert side["toolTop"] < side["verTop"], "工具库应位于版本号上方"
+        assert "工具库" in side["footText"], side["footText"]
+        assert "v1.0.3" in side["footText"] and "作者 ysanyu" in side["footText"], side["footText"]
+        assert "github.com/ysanyu/forge-ai-workbench" in side["repoText"], side["repoText"]
+        page.click("#toolLibBtn")
+        page.wait_for_function("() => document.body.textContent.includes('工具库：后续会加入一些提效小工具')", timeout=2000)
+        page.click("#sideRepo")
+        page.wait_for_function("() => (window.__forge.opened || []).includes('https://github.com/ysanyu/forge-ai-workbench')", timeout=2000)
+        shot(page, "27-侧栏-操作行工具库与版本页脚")
+
+        # 项目列表分类归档：按项目类型分组、手风琴展开收起、分类独立置顶与拖拽排序（偏好持久化）
+        ctx = browser.new_context(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
+        gp = ctx.new_page()
+        gp.on("pageerror", lambda e: errors.append(str(e)))
+        gp.add_init_script(STUB)
+        gp.add_init_script("""(() => {
+          try {
+            const mk = (name, kind, i) => ({
+              name, kind, frontend: kind === "minigame" ? "phaser" : "react",
+              ui: kind === "minigame" ? "none" : "antd", backend: "none", database: "",
+              description: "", session_id: "", created_at: `2026-12-0${i}T10:00:00Z`,
+              path: `/Users/demo/Projects/${name}`, tapd_workspace_id: "", tapd_workspace_name: "", pinned: false,
+            });
+            localStorage.setItem("__mockProjects", JSON.stringify([
+              mk("商城PC", "pc", 1), mk("商城App", "mobile", 2), mk("小程序A", "miniprogram", 3),
+              mk("UApp", "uniapp", 4), mk("小游戏A", "minigame", 5), mk("工具PC", "pc", 6),
+            ]));
+          } catch (e) {}
+        })();""")
+        gp.goto(url)
+        gp.wait_for_selector(".project-group", timeout=5000)
+        group_kinds = lambda: gp.eval_on_selector_all(".project-group", "els => els.map(e => e.dataset.kind)")
+        assert group_kinds() == ["pc", "mobile", "miniprogram", "uniapp", "minigame"], f"分类分组顺序不对: {group_kinds()}"
+        assert gp.eval_on_selector_all('.project-group[data-kind="pc"] .project-row', "els => els.length") == 2, "PC 分类应包含两个项目"
+        assert "2" in gp.inner_text('.project-group[data-kind="pc"] .pgroup-count')
+        assert gp.query_selector('#toolLibBtn') is not None
+        shot(gp, "28-项目分类-手风琴分组")
+
+        # 手风琴展开 / 收起：点击分类标题收起后项目隐藏，再点恢复；状态写入 localStorage
+        gp.click('.project-group[data-kind="mobile"] .project-group-head')
+        gp.wait_for_function("""() => {
+          const g = document.querySelector('.project-group[data-kind="mobile"]');
+          return g && g.classList.contains('collapsed') && g.querySelector('.project-group-body').hidden;
+        }""", timeout=2000)
+        prefs = gp.evaluate("JSON.parse(localStorage.getItem('forge.projectGroups.v1') || '{}')")
+        assert "mobile" in prefs.get("collapsed", []), prefs
+        assert gp.eval_on_selector('.project-group[data-kind="mobile"] .pgroup-count', "el => el.textContent.trim()") == "1"
+        shot(gp, "28b-项目分类-收起状态")
+        gp.click('.project-group[data-kind="mobile"] .project-group-head')
+        gp.wait_for_function("() => !document.querySelector('.project-group[data-kind=\"mobile\"]').classList.contains('collapsed')", timeout=2000)
+        assert not gp.eval_on_selector('.project-group[data-kind="mobile"] .project-group-body', "el => el.hidden")
+
+        # 分类置顶：置顶 uniapp、再置顶 pc，最近置顶的排在置顶区最前
+        gp.click('.project-group[data-kind="uniapp"] .pgroup-pin')
+        gp.wait_for_function("() => document.querySelector('.project-group')?.dataset.kind === 'uniapp'", timeout=2000)
+        gp.click('.project-group[data-kind="pc"] .pgroup-pin')
+        gp.wait_for_function("() => document.querySelector('.project-group')?.dataset.kind === 'pc'", timeout=2000)
+        assert group_kinds() == ["pc", "uniapp", "mobile", "miniprogram", "minigame"], f"置顶分类应排在前面: {group_kinds()}"
+        assert gp.evaluate("""() => {
+          const g = document.querySelector('.project-group[data-kind="pc"]');
+          return g.classList.contains('pinned') && g.querySelector('.pgroup-pin').classList.contains('on');
+        }""")
+        assert "置顶" in gp.get_attribute('.project-group[data-kind="pc"] .pgroup-pin', "title")
+        shot(gp, "28c-项目分类-独立置顶")
+
+        def drag_group_handle(src_kind, dst_kind, pinned=False):
+            src = gp.eval_on_selector(
+                f'.project-group[data-kind="{src_kind}"] .pgroup-drag',
+                "el => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }",
+            )
+            dst = gp.eval_on_selector(
+                f'.project-group[data-kind="{dst_kind}"] .project-group-head',
+                "el => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }",
+            )
+            gp.mouse.move(src["x"], src["y"])
+            gp.mouse.down()
+            gp.mouse.move(src["x"], dst["y"] - 5, steps=10)
+            gp.mouse.up()
+            gp.wait_for_timeout(120)
+
+        # 置顶区内部拖拽：uniapp 拖到 pc 前
+        drag_group_handle("uniapp", "pc")
+        assert group_kinds() == ["uniapp", "pc", "mobile", "miniprogram", "minigame"], f"置顶区拖拽排序不对: {group_kinds()}"
+        # 取消置顶 uniapp 后仍在非置顶区最前；再把 minigame 拖到 mobile 前（非置顶区内部拖拽）
+        gp.click('.project-group[data-kind="uniapp"] .pgroup-pin')
+        gp.wait_for_function("() => document.querySelector('.project-group')?.dataset.kind === 'pc'", timeout=2000)
+        assert group_kinds() == ["pc", "uniapp", "mobile", "miniprogram", "minigame"], f"取消置顶后顺序不对: {group_kinds()}"
+        drag_group_handle("minigame", "mobile")
+        assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"分类拖拽排序不对: {group_kinds()}"
+        prefs = gp.evaluate("JSON.parse(localStorage.getItem('forge.projectGroups.v1') || '{}')")
+        assert prefs.get("pinned") == ["pc"], prefs
+        assert prefs.get("order", [])[:5] == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], prefs
+        shot(gp, "28d-项目分类-拖拽排序")
+
+        # 刷新后分类顺序 / 置顶仍保留
+        gp.reload()
+        gp.wait_for_selector(".project-group", timeout=5000)
+        assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
+        ctx.close()
+        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
 
         browser.close()
 

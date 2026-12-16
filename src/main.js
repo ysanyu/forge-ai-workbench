@@ -231,9 +231,13 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "design", "proto", "ui", "code", "bugs", "logs"].includes(name)) return;
+  if (!["chat", "spec", "design", "proto", "ui", "code", "bugs", "logs"].includes(name)) return;
   if (name === "design" && S.active?.kind !== "minigame") {
     toast("玩法设计卡只用于小游戏项目", "info");
+    return;
+  }
+  if (name === "spec" && S.active?.kind === "minigame") {
+    toast("小游戏请使用「玩法」页的玩法设计卡", "info");
     return;
   }
   S.tab = name;
@@ -1163,10 +1167,11 @@ async function toggleProjectRecording() {
 function renderApp() {
   const active = S.active;
   const isGame = active?.kind === "minigame";
-  // 切页 / 切项目时收起项目级弹窗（验收 / 需求卡）；正在跑的任务状态仍保留在内存里
-  document.querySelectorAll(".overlay.verify-overlay, .overlay.ps-overlay").forEach((el) => el.remove());
-  // 「玩法」页签只属于小游戏项目；切到其它类型项目时自动回到对话页
+  // 切页 / 切项目时收起验收弹窗；正在跑的任务状态仍保留在内存里
+  document.querySelectorAll(".overlay.verify-overlay").forEach((el) => el.remove());
+  // 「玩法」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
+  if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
   const recOn = !!activeRecording()?.st.active;
   app.innerHTML = `
     <div class="app">
@@ -1179,12 +1184,28 @@ function renderApp() {
             <button class="icon-btn" id="settingsBtn" title="设置">${icon("settings", 18)}</button>
           </div>
         </div>
-        <button class="new-project-btn" id="newProjectBtn">${icon("plus", 16)}<span>新建项目</span></button>
+        <div class="sidebar-actions">
+          <button class="new-project-btn" id="newProjectBtn" title="新建项目">${icon("plus", 16)}<span>新建项目</span></button>
+          <button class="side-action" id="importProjectBtn" title="导入已有项目，自动识别架构">${icon("upload", 15)}<span>导入项目</span></button>
+        </div>
         <div class="project-label">项目列表</div>
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
-          <button class="side-action" id="importProjectBtn" title="导入已有项目，自动识别架构">${icon("upload", 15)}<span>导入已有项目</span></button>
-          <div class="side-hint">项目可以放在任意目录，导入时会自动识别类型</div>
+          <div class="tool-lib">
+            <button class="tool-lib-head" id="toolLibBtn" type="button" title="工具库：后续会加入一些提效小工具">
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">即将加入</span>
+            </button>
+            <div class="tool-lib-hint">提效小工具会收纳在这里</div>
+          </div>
+          <div class="side-foot-info">
+            <div class="side-foot-meta">
+              <span class="side-version" id="sideVersion">v—</span>
+              <span class="side-author">作者 ysanyu</span>
+            </div>
+            <button class="side-repo" id="sideRepo" type="button" title="GitHub：github.com/ysanyu/forge-ai-workbench">
+              ${icon("external-link", 12)}<span>github.com/ysanyu/forge-ai-workbench</span>
+            </button>
+          </div>
         </div>
       </aside>
       <main class="main">
@@ -1195,10 +1216,10 @@ function renderApp() {
             ${active ? `<div class="t-spec" id="specBadge" title="对话与一键修复时会自动加载这些规范，并要求 Claude 严格遵守"></div>` : ""}
           </div>
           <div class="t-spacer"></div>
-          ${active && !isGame ? `<button class="btn-sm topbar-link" id="openProductSpecBtn" title="编辑需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span class="btn-label">需求/验收卡</span></button>` : ""}
           ${active ? `<button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
           <div class="tabs">
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
+            ${active && !isGame ? `<button class="tab ${S.tab === "spec" ? "active" : ""}" data-tab="spec" title="需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span>需求/验收</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
@@ -1247,12 +1268,40 @@ function renderApp() {
   document.querySelectorAll(".tab").forEach((t) => {
     t.onclick = () => switchTab(t.dataset.tab);
   });
-  document.getElementById("openProductSpecBtn")?.addEventListener("click", () => openProductSpecModal());
   document.getElementById("openProtoBtn")?.addEventListener("click", () => {
     invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
   });
   document.getElementById("openDirBtn")?.addEventListener("click", () => {
     invoke("open_path", { path: S.active.path }).catch((e) => toast(String(e), "error"));
+  });
+  bindSidebarFooter();
+}
+
+// ---------- 侧边栏页脚：工具库占位 + 版本号 / GitHub / 作者 ----------
+let sideInfoPromise = null;
+function bindSidebarFooter() {
+  const toolBtn = document.getElementById("toolLibBtn");
+  if (toolBtn) {
+    toolBtn.onclick = () => toast("工具库：后续会加入一些提效小工具，敬请期待", "info");
+  }
+  const repoBtn = document.getElementById("sideRepo");
+  if (repoBtn) {
+    repoBtn.onclick = () => {
+      const url = repoBtn.dataset.url || "https://github.com/ysanyu/forge-ai-workbench";
+      invoke("open_external", { url }).catch((e) => toast(`打开 GitHub 失败：${e}`, "error"));
+    };
+  }
+  if (!sideInfoPromise) sideInfoPromise = invoke("app_version").catch(() => null);
+  sideInfoPromise.then((info) => {
+    if (!info) return;
+    const ver = document.getElementById("sideVersion");
+    if (ver && info.version) ver.textContent = `v${info.version}`;
+    if (repoBtn && info.repo) {
+      repoBtn.dataset.url = `https://github.com/${info.repo}`;
+      repoBtn.title = `GitHub：github.com/${info.repo}`;
+      const label = repoBtn.querySelector("span");
+      if (label) label.textContent = `github.com/${info.repo}`;
+    }
   });
 }
 
@@ -1266,23 +1315,78 @@ function orderProjects(list) {
   });
 }
 
+// ---------- 项目列表：按项目类型分类归档（可折叠手风琴 + 分类置顶 / 拖拽排序） ----------
+const PROJECT_GROUPS_KEY = "forge.projectGroups.v1";
+const PROJECT_GROUP_KINDS = ["pc", "mobile", "miniprogram", "uniapp", "minigame"];
+const PROJECT_GROUP_LABEL = {
+  pc: "PC Web",
+  mobile: "移动端 App",
+  miniprogram: "微信小程序",
+  uniapp: "uni-app",
+  minigame: "小游戏",
+};
+const DRAG_GRIP_SVG = '<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>';
+
+function loadProjectGroupPrefs() {
+  let raw = null;
+  try {
+    raw = JSON.parse(localStorage.getItem(PROJECT_GROUPS_KEY) || "null");
+  } catch {
+    raw = null;
+  }
+  const known = (v) => PROJECT_GROUP_KINDS.includes(v);
+  const order = [];
+  for (const k of Array.isArray(raw?.order) ? raw.order : []) {
+    if (known(k) && !order.includes(k)) order.push(k);
+  }
+  for (const k of PROJECT_GROUP_KINDS) if (!order.includes(k)) order.push(k);
+  const pinned = [];
+  for (const k of Array.isArray(raw?.pinned) ? raw.pinned : []) {
+    if (known(k) && !pinned.includes(k)) pinned.push(k);
+  }
+  const collapsed = [];
+  for (const k of Array.isArray(raw?.collapsed) ? raw.collapsed : []) {
+    if (known(k) && !collapsed.includes(k)) collapsed.push(k);
+  }
+  return { order, pinned, collapsed };
+}
+const projectGroupPrefs = loadProjectGroupPrefs();
+function saveProjectGroupPrefs() {
+  try {
+    localStorage.setItem(PROJECT_GROUPS_KEY, JSON.stringify(projectGroupPrefs));
+  } catch {
+    /* localStorage 不可用时只在本次运行内生效 */
+  }
+}
+function projectKindKey(kind) {
+  return PROJECT_GROUP_KINDS.includes(kind) ? kind : "pc";
+}
+function toggleCollapseProjectGroup(kind) {
+  const list = projectGroupPrefs.collapsed;
+  projectGroupPrefs.collapsed = list.includes(kind) ? list.filter((k) => k !== kind) : [...list, kind];
+  saveProjectGroupPrefs();
+  renderProjectList();
+}
+function togglePinProjectGroup(kind) {
+  const pinned = projectGroupPrefs.pinned;
+  if (pinned.includes(kind)) {
+    projectGroupPrefs.pinned = pinned.filter((k) => k !== kind);
+    toast(`已取消置顶「${PROJECT_GROUP_LABEL[kind] || kind}」分类`, "success");
+  } else {
+    projectGroupPrefs.pinned = [kind, ...pinned.filter((k) => k !== kind)];
+    projectGroupPrefs.order = [kind, ...projectGroupPrefs.order.filter((k) => k !== kind)];
+    toast(`已置顶「${PROJECT_GROUP_LABEL[kind] || kind}」分类`, "success");
+  }
+  saveProjectGroupPrefs();
+  renderProjectList();
+}
+
 // 左右滑动露出的操作按钮宽度；当前打开的那一行记在 swipeState 里
 const SWIPE_W = 78;
 const swipeState = { path: null, offset: 0 };
 
-function renderProjectList() {
-  const list = document.getElementById("projectList");
-  if (!list) return;
-  if (S.projects.length === 0) {
-    list.innerHTML = `<div class="empty-projects">${icon("folder-plus", 26)}<b>还没有项目</b><span>新建一个，或导入已有目录</span></div>`;
-    return;
-  }
-  // 列表重建了，之前滑开的那一行也就不存在了
-  swipeState.path = null;
-  swipeState.offset = 0;
-  list.innerHTML = orderProjects(S.projects)
-    .map(
-      (p) => `
+function projectRowHtml(p) {
+  return `
       <div class="project-row" data-path="${esc(p.path)}">
         <button class="swipe-btn pin" data-act="pin" title="${p.pinned ? "取消置顶" : "置顶"}">${icon("pin", 16)}<span>${p.pinned ? "取消置顶" : "置顶"}</span></button>
         <button class="swipe-btn del" data-act="remove" title="从列表移除">${icon("trash-2", 16)}<span>移除</span></button>
@@ -1299,11 +1403,148 @@ function renderProjectList() {
           </div>
           <div class="p-tail">${p.pinned ? `<span class="p-star" title="已置顶">${icon("pin", 13)}</span>` : ""}<span class="p-dot"></span></div>
         </div>
-      </div>`
+      </div>`;
+}
+
+function renderProjectList() {
+  const list = document.getElementById("projectList");
+  if (!list) return;
+  if (S.projects.length === 0) {
+    list.innerHTML = `<div class="empty-projects">${icon("folder-plus", 26)}<b>还没有项目</b><span>新建一个，或导入已有目录</span></div>`;
+    return;
+  }
+  // 列表重建了，之前滑开的那一行也就不存在了
+  swipeState.path = null;
+  swipeState.offset = 0;
+
+  const byKind = new Map(PROJECT_GROUP_KINDS.map((k) => [k, []]));
+  for (const p of S.projects) {
+    byKind.get(projectKindKey(p.kind))?.push(p);
+  }
+  const groups = [];
+  for (const kind of projectGroupPrefs.order) {
+    const items = byKind.get(kind) || [];
+    if (!items.length) continue;
+    groups.push({
+      kind,
+      items: orderProjects(items),
+      pinned: projectGroupPrefs.pinned.includes(kind),
+      collapsed: projectGroupPrefs.collapsed.includes(kind),
+    });
+  }
+  // 置顶分类排在前面（保持手动拖拽后的相对顺序），其余按手动顺序
+  groups.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+
+  list.innerHTML = groups
+    .map(
+      (g) => `
+      <section class="project-group ${g.pinned ? "pinned" : ""} ${g.collapsed ? "collapsed" : ""}" data-kind="${esc(g.kind)}" data-pinned="${g.pinned ? "1" : "0"}">
+        <div class="project-group-head" role="button" tabindex="0" aria-expanded="${g.collapsed ? "false" : "true"}" title="${g.collapsed ? "展开" : "收起"}「${esc(PROJECT_GROUP_LABEL[g.kind] || g.kind)}」分类">
+          <span class="pgroup-chev">${icon("chevron-down", 14)}</span>
+          <span class="pgroup-name">${esc(PROJECT_GROUP_LABEL[g.kind] || g.kind)}</span>
+          <span class="pgroup-count">${g.items.length}</span>
+          <button class="pgroup-btn pgroup-pin ${g.pinned ? "on" : ""}" type="button" data-act="pin" title="${g.pinned ? "取消置顶该分类" : "置顶该分类"}" aria-label="${g.pinned ? "取消置顶该分类" : "置顶该分类"}">${icon("pin", 13)}</button>
+          <button class="pgroup-btn pgroup-drag" type="button" title="拖拽调整分类顺序" aria-label="拖拽调整分类顺序">${DRAG_GRIP_SVG}</button>
+        </div>
+        <div class="project-group-body"${g.collapsed ? " hidden" : ""}>
+          ${g.items.map(projectRowHtml).join("")}
+        </div>
+      </section>`
     )
     .join("");
 
   list.querySelectorAll(".project-row").forEach((row) => bindProjectRow(row, list));
+  list.querySelectorAll(".project-group").forEach((group) => {
+    const kind = group.dataset.kind;
+    const head = group.querySelector(".project-group-head");
+    const pinBtn = group.querySelector(".pgroup-pin");
+    const dragBtn = group.querySelector(".pgroup-drag");
+    pinBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePinProjectGroup(kind);
+    });
+    head?.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      toggleCollapseProjectGroup(kind);
+    });
+    head?.addEventListener("keydown", (e) => {
+      if (e.target !== head) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleCollapseProjectGroup(kind);
+      }
+    });
+    bindProjectGroupDrag(group, list, dragBtn);
+  });
+}
+
+/** 拖动分类标题右侧的把手调整顺序：只能在「置顶区 / 非置顶区」内部拖，跨区请用置顶按钮 */
+function bindProjectGroupDrag(group, list, handle) {
+  if (!handle) return;
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button === 2 || e.button === 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pointerId = e.pointerId;
+    const startY = e.clientY;
+    let moved = false;
+    group.classList.add("dragging");
+    document.body.classList.add("pg-dragging");
+    try {
+      handle.setPointerCapture?.(pointerId);
+    } catch {
+      /* 合成事件可能没有有效 pointerId */
+    }
+    const siblings = () =>
+      [...list.querySelectorAll(".project-group")].filter(
+        (g) => g !== group && g.dataset.pinned === group.dataset.pinned
+      );
+    const onMove = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!moved && Math.abs(ev.clientY - startY) < 4) return;
+      moved = true;
+      const others = siblings();
+      if (!others.length) return;
+      let before = null;
+      for (const g of others) {
+        const r = g.getBoundingClientRect();
+        if (ev.clientY < r.top + r.height / 2) {
+          before = g;
+          break;
+        }
+      }
+      if (before) {
+        if (group.nextElementSibling !== before) list.insertBefore(group, before);
+      } else {
+        const last = others[others.length - 1];
+        const afterLast = last.nextElementSibling;
+        if (afterLast !== group) list.insertBefore(group, afterLast);
+      }
+    };
+    const finish = (ev) => {
+      if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+      document.removeEventListener("pointermove", onMove, true);
+      document.removeEventListener("pointerup", finish, true);
+      document.removeEventListener("pointercancel", finish, true);
+      group.classList.remove("dragging");
+      document.body.classList.remove("pg-dragging");
+      try {
+        handle.releasePointerCapture?.(pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (!moved) return;
+      const domKinds = [...list.querySelectorAll(".project-group")].map((g) => g.dataset.kind);
+      const rest = projectGroupPrefs.order.filter((k) => !domKinds.includes(k));
+      projectGroupPrefs.order = [...domKinds, ...rest];
+      saveProjectGroupPrefs();
+      swipeState.path = null;
+      swipeState.offset = 0;
+    };
+    document.addEventListener("pointermove", onMove, true);
+    document.addEventListener("pointerup", finish, true);
+    document.addEventListener("pointercancel", finish, true);
+  });
 }
 
 /** 重读项目列表：解析完成后要立刻显示最新耗时与排序 */
@@ -1689,6 +1930,8 @@ function renderView() {
     renderLogs(c);
   } else if (S.tab === "design" && S.active?.kind === "minigame") {
     renderDesign(c);
+  } else if (S.tab === "spec" && S.active && S.active.kind !== "minigame") {
+    renderProductSpec(c);
   } else if (S.tab === "proto") {
     renderProto(c);
   } else if (S.tab === "ui") {
@@ -1850,6 +2093,162 @@ async function renderDesign(container) {
       gd.saving = false;
       saveBtn.disabled = false;
       saveBtn.innerHTML = `${icon("save", 14)} 保存设计卡`;
+    }
+  };
+}
+
+// ---------- 通用需求 / 验收卡（非小游戏）：与玩法页同样的左右分屏编辑 ----------
+
+const productSpecByPath = new Map();
+function productSpecState(path) {
+  if (!productSpecByPath.has(path)) {
+    productSpecByPath.set(path, {
+      content: "",
+      fromTemplate: false,
+      loaded: false,
+      loading: false,
+      saving: false,
+      dirty: false,
+      error: "",
+    });
+  }
+  return productSpecByPath.get(path);
+}
+
+const SPEC_SAVED_TEXT = "已保存到 .forge/product-spec.md";
+
+async function renderProductSpec(container) {
+  container = ensureViewContainer(container);
+  const active = S.active;
+  if (!active || active.kind === "minigame") {
+    renderChat(container);
+    return;
+  }
+  const path = active.path;
+  const ps = productSpecState(path);
+  if (!ps.loaded && !ps.loading) {
+    ps.loading = true;
+    try {
+      const st = await invoke("product_spec_read", { project: path });
+      if (S.active?.path === path) {
+        ps.content = st?.content || "";
+        ps.fromTemplate = !!st?.fromTemplate;
+        ps.dirty = false;
+        ps.error = "";
+      }
+    } catch (e) {
+      ps.error = String(e);
+    }
+    ps.loaded = true;
+    ps.loading = false;
+    if (S.active?.path === path && S.tab === "spec") renderProductSpec(container);
+    return;
+  }
+  if (ps.loading) {
+    container.innerHTML = `<div class="gd-view"><div class="gd-loading"><span class="spinner"></span> 正在读取需求 / 验收卡…</div></div>`;
+    return;
+  }
+  if (ps.error) {
+    container.innerHTML = `
+      <div class="gd-view">
+        <div class="pi-head">
+          <div class="pi-icon">${icon("file-text", 22)}</div>
+          <h2>需求 / 验收卡</h2>
+        </div>
+        <div class="pi-card gd-error">
+          <p>读取失败：${esc(ps.error)}</p>
+          <button class="btn-sm" id="psRetry">重试</button>
+        </div>
+      </div>`;
+    document.getElementById("psRetry").onclick = () => {
+      ps.loaded = false;
+      ps.error = "";
+      renderProductSpec(container);
+    };
+    return;
+  }
+  container.innerHTML = `
+    <div class="gd-view spec-view">
+      <div class="pi-head">
+        <div class="pi-icon">${icon("file-text", 22)}</div>
+        <h2>需求 / 验收卡</h2>
+        <p>先把产品目标、核心流程、业务规则和验收清单写清楚；之后「原型」「UI 设计」、对话改代码与项目验收都会读取并遵守这张卡。</p>
+      </div>
+      <div class="gd-meta">
+        <span class="gd-chip">${esc(kindLabel(active.kind))}</span>
+        <span class="gd-chip" id="psStatus">${ps.fromTemplate ? "默认模板 · 尚未保存" : SPEC_SAVED_TEXT}</span>
+      </div>
+      <div class="pi-card gd-card">
+        <div class="gd-split">
+          <div class="gd-pane gd-pane-edit">
+            <div class="gd-pane-head"><span>Markdown 编辑</span><span class="gd-pane-hint">保存后对话、原型与验收会按它对齐</span></div>
+            <textarea class="gd-editor" id="psContent" spellcheck="false" placeholder="在这里写需求 / 验收卡（Markdown）…">${esc(ps.content)}</textarea>
+          </div>
+          <div class="gd-pane gd-pane-preview">
+            <div class="gd-pane-head"><span>实时预览</span><span class="gd-pane-hint">左侧编辑，右侧同步高亮渲染</span></div>
+            <div class="gd-preview" id="psPreview"></div>
+          </div>
+        </div>
+        <div class="gd-foot">
+          <span class="field-hint">保存在 .forge/product-spec.md；保存后立即生效：对话、原型、UI 与验收修复都会带上它。</span>
+          <div class="gd-actions">
+            <button class="btn-sm" id="psGoProto">${icon("layout-template", 14)} 去原型</button>
+            <button class="btn btn-sm btn-primary" id="psSave">${icon("save", 14)} 保存需求卡</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const editor = document.getElementById("psContent");
+  const preview = document.getElementById("psPreview");
+  const status = document.getElementById("psStatus");
+  const saveBtn = document.getElementById("psSave");
+  const renderPreview = () => {
+    if (!preview) return;
+    const html = renderClueMarkdown(ps.content);
+    preview.innerHTML = html || '<p class="gd-preview-empty">还没有内容——在左侧写 Markdown，这里会实时渲染。</p>';
+  };
+  renderPreview();
+  editor.oninput = () => {
+    ps.content = editor.value;
+    ps.dirty = true;
+    if (status) status.textContent = "有未保存修改";
+    renderPreview();
+  };
+  editor.onscroll = () => {
+    if (!preview) return;
+    const max = editor.scrollHeight - editor.clientHeight;
+    const ratio = max > 0 ? editor.scrollTop / max : 0;
+    preview.scrollTop = ratio * (preview.scrollHeight - preview.clientHeight);
+  };
+  document.getElementById("psGoProto").onclick = () => switchTab("proto");
+  saveBtn.onclick = async () => {
+    if (ps.saving) return;
+    if (!ps.content.trim()) {
+      toast("需求 / 验收卡不能为空：请至少写清产品目标与验收清单", "error");
+      return;
+    }
+    ps.saving = true;
+    saveBtn.disabled = true;
+    saveBtn.innerHTML = '<span class="spinner"></span> 保存中…';
+    try {
+      const st = await invoke("product_spec_save", { project: path, content: ps.content });
+      ps.content = st?.content ?? ps.content;
+      ps.fromTemplate = false;
+      ps.dirty = false;
+      if (status) status.textContent = SPEC_SAVED_TEXT;
+      if (editor && editor.value !== ps.content) editor.value = ps.content;
+      if (preview) {
+        const html = renderClueMarkdown(ps.content);
+        preview.innerHTML = html || '<p class="gd-preview-empty">还没有内容——在左侧写 Markdown，这里会实时渲染。</p>';
+      }
+      toast("需求 / 验收卡已保存，对话与验收会按它执行", "success");
+    } catch (e) {
+      if (status) status.textContent = "保存失败，请重试";
+      toast(`保存需求 / 验收卡失败：${e}`, "error");
+    } finally {
+      ps.saving = false;
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = `${icon("save", 14)} 保存需求卡`;
     }
   };
 }
@@ -10446,87 +10845,6 @@ async function runProjectVerifyFix() {
     syncTabBusy();
     renderVerifyModal();
   }
-}
-
-function openProductSpecModal() {
-  const active = S.active;
-  if (!active) return;
-  if (active.kind === "minigame") {
-    toast("小游戏请编辑「玩法」页的玩法设计卡", "info");
-    return;
-  }
-  document.querySelector(".overlay.ps-overlay")?.remove();
-  const overlay = document.createElement("div");
-  overlay.className = "overlay ps-overlay";
-  overlay.innerHTML = `
-    <div class="modal product-spec-modal">
-      <div class="modal-head">
-        <div>
-          <h2>需求 / 验收卡</h2>
-          <div class="ps-sub">保存在 \`.forge/product-spec.md\`，对话、原型、UI 与验收都会读取</div>
-        </div>
-        <button class="icon-btn" id="psClose" type="button" title="关闭">${icon("x", 16)}</button>
-      </div>
-      <div class="modal-body ps-body" id="psBody">
-        <div class="gd-loading"><span class="spinner"></span> 正在读取需求 / 验收卡…</div>
-      </div>
-      <div class="modal-foot">
-        <span class="ps-status" id="psStatus"></span>
-        <button class="btn btn-ghost" id="psCancel" type="button">关闭</button>
-        <button class="btn btn-primary" id="psSave" type="button" disabled>保存</button>
-      </div>
-    </div>`;
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  overlay.querySelector("#psClose").onclick = close;
-  overlay.querySelector("#psCancel").onclick = close;
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close();
-  });
-  const body = overlay.querySelector("#psBody");
-  const statusEl = overlay.querySelector("#psStatus");
-  const saveBtn = overlay.querySelector("#psSave");
-  const path = active.path;
-  (async () => {
-    try {
-      const st = await invoke("product_spec_read", { project: path });
-      if (!overlay.isConnected) return;
-      body.innerHTML = `
-        <div class="gd-meta">
-          <span class="gd-chip">${esc(kindLabel(active.kind))}</span>
-          <span class="gd-chip" id="psSource">${st?.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/product-spec.md"}</span>
-        </div>
-        <textarea class="gd-editor ps-editor" id="psContent" spellcheck="false">${esc(st?.content || "")}</textarea>`;
-      saveBtn.disabled = false;
-      saveBtn.onclick = async () => {
-        const content = body.querySelector("#psContent")?.value || "";
-        if (!content.trim()) {
-          toast("需求 / 验收卡不能为空", "error");
-          return;
-        }
-        saveBtn.disabled = true;
-        statusEl.textContent = "正在保存…";
-        try {
-          await invoke("product_spec_save", { project: path, content });
-          const src = body.querySelector("#psSource");
-          if (src) src.textContent = "已保存到 .forge/product-spec.md";
-          statusEl.textContent = "已保存";
-          toast("需求 / 验收卡已保存，对话与验收会按它执行", "success");
-        } catch (e) {
-          statusEl.textContent = "";
-          toast(`保存失败：${e}`, "error");
-        } finally {
-          if (overlay.isConnected) saveBtn.disabled = false;
-        }
-      };
-      body.querySelector("#psContent")?.addEventListener("input", () => {
-        statusEl.textContent = "有未保存修改";
-      });
-    } catch (e) {
-      if (!overlay.isConnected) return;
-      body.innerHTML = `<div class="gd-error"><span>读取需求 / 验收卡失败：${esc(String(e))}</span></div>`;
-    }
-  })();
 }
 
 async function openCodeReviewHistoryModal(path) {
