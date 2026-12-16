@@ -203,3 +203,51 @@ jobs:
             --endpoint-url "$R2_ENDPOINT" \
             --content-type "application/json" --cache-control "no-cache"
           echo "✓ 已同步到 $R2_BUCKET/$RELEASE_TAG"
+
+  # 把安装包与镜像版 latest.json 同步到 Gitee（可选，配了 GITEE_TOKEN 才跑）。
+  # 应用会优先从 Gitee raw 读取 latest.json，并在更新弹窗里提供「Gitee 镜像」线路。
+  # 安装包仍由 updater 用 minisign 验签，镜像只负责传输加速。
+  gitee_mirror:
+    name: 同步到 Gitee
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: 检查 Gitee 配置
+        id: gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -n "$GITEE_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 GITEE_TOKEN，跳过 Gitee 镜像"
+          fi
+
+      - name: 下载本版产物
+        if: steps.gitee.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-assets mirror
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D release-assets
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-assets/release.json
+
+      - name: 上传到 Gitee 并生成镜像清单
+        if: steps.gitee.outputs.enabled == 'true'
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || 'ysanyu/forge-ai-workbench' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node scripts/gitee_mirror.mjs release-assets "$RELEASE_TAG" mirror

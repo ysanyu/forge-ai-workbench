@@ -465,12 +465,14 @@ pub async fn prepare_update(app: tauri::AppHandle) -> Result<serde_json::Value, 
 #[tauri::command]
 pub async fn install_update(
     app: tauri::AppHandle,
-    manifest: serde_json::Value,
+    mut manifest: serde_json::Value,
     channel: Option<String>,
 ) -> Result<(), String> {
     use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
 
+    // 选 Gitee 线路时把清单平台地址换成镜像地址；没同步镜像就明确报错
+    crate::update::apply_channel_to_manifest(&mut manifest, channel.as_deref())?;
     let logger = app.state::<crate::logger::Logger>();
     let updater = app
         .updater_builder()

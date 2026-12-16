@@ -15,6 +15,11 @@ pub const UPDATE_REPO: &str = "ysanyu/forge-ai-workbench";
 /// 自动回落到 `api.github.com`。空串表示没配，行为和以前一致。
 pub const UPDATE_MIRROR_MANIFEST: &str = "";
 
+/// Gitee 镜像仓库（`owner/repo`）。发版 CI 会把安装包与改写后的 `latest.json`
+/// 同步到这个仓库；应用优先从 Gitee 读清单，国内网络更稳。仓库未创建 / 未同步时
+/// 请求快速失败并自动回落到 GitHub，不影响更新检查。
+pub const UPDATE_GITEE_REPO: &str = "ysanyu/forge-ai-workbench";
+
 /// 解析语义化版本。允许前缀 `v`，预发布后缀（`-beta.1`）与构建元数据（`+sha`）忽略。
 ///
 /// 返回 `(major, minor, patch)`；不是版本号就返回 `None`（用来拒绝脏 tag）。
@@ -272,6 +277,98 @@ fn fetch_mirror_manifest(current: &str) -> Option<serde_json::Value> {
     Some(v)
 }
 
+/// Gitee 镜像的静态清单地址（仓库默认分支可能是 master 或 main，两个都试）。
+pub fn gitee_manifest_urls() -> Vec<String> {
+    if UPDATE_GITEE_REPO.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        format!("https://gitee.com/{}/raw/master/latest.json", UPDATE_GITEE_REPO),
+        format!("https://gitee.com/{}/raw/main/latest.json", UPDATE_GITEE_REPO),
+    ]
+}
+
+/// 从 Gitee 镜像仓库读取 `latest.json`；未配置 / 仓库还没同步 / 网络不通时返回 None。
+///
+/// 加时间戳查询参数绕开 Gitee raw 的 CDN 缓存，避免发新版后还读到旧清单。
+fn fetch_gitee_manifest(current: &str) -> Option<serde_json::Value> {
+    let urls = gitee_manifest_urls();
+    if urls.is_empty() {
+        return None;
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let bust = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    for base in urls {
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let url = format!("{}{}t={}", base, sep, bust);
+        let Ok(resp) = client
+            .get(&url)
+            .header("User-Agent", format!("Forge/{}", current))
+            .send()
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(v) = resp.json::<serde_json::Value>() else {
+            continue;
+        };
+        // 格式不对（比如仓库不存在返回 HTML 错误页）就当没有镜像
+        if v.get("version").and_then(|x| x.as_str()).is_some() {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// 按用户选择的更新线路改写清单里的平台下载地址。
+///
+/// Gitee 镜像清单的 `platforms[target].url` 保留 GitHub 标准地址（给 GitHub /
+/// ghfast / gh-proxy 用），并额外带 `forge_gitee[target]` 映射；选 Gitee 线路时
+/// 把平台地址换成 Gitee 镜像地址。其它线路不改清单。
+pub fn apply_channel_to_manifest(
+    manifest: &mut serde_json::Value,
+    channel: Option<&str>,
+) -> Result<(), String> {
+    if normalize_channel(channel) != "gitee" {
+        return Ok(());
+    }
+    let gitee: std::collections::HashMap<String, String> = manifest
+        .get("forge_gitee")
+        .and_then(|m| m.as_object())
+        .ok_or_else(|| "这个版本还没有同步 Gitee 镜像，请换 GitHub 官方或加速线路".to_string())?
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| (k.clone(), s.to_string()))
+        })
+        .collect();
+    let supported = manifest_target_keys()
+        .iter()
+        .any(|k| gitee.contains_key(*k));
+    if !supported {
+        return Err("Gitee 镜像里没有当前平台的安装包，请换其它下载线路".to_string());
+    }
+    let Some(platforms) = manifest.get_mut("platforms").and_then(|p| p.as_object_mut()) else {
+        return Err("更新清单里没有可用的平台安装包".to_string());
+    };
+    for (key, entry) in platforms.iter_mut() {
+        if let Some(url) = gitee.get(key) {
+            entry["url"] = serde_json::Value::String(url.clone());
+        }
+    }
+    Ok(())
+}
+
 /// 由 `latest.json` 直接组装检查结果（镜像路径用，不再请求 GitHub API）。
 fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo, String> {
     let raw = v
@@ -292,15 +389,24 @@ fn info_from_manifest(current: &str, v: &serde_json::Value) -> Result<UpdateInfo
         .as_deref()
         .and_then(|u| u.rsplit('/').next())
         .map(|s| s.to_string());
+    let use_gitee_page = v.get("forge_gitee").is_some() && !UPDATE_GITEE_REPO.is_empty();
     Ok(UpdateInfo {
         current: current.to_string(),
         has_update: is_newer(&latest_str, current),
         latest: latest_str.clone(),
-        // 清单里没有 Release 页面地址；按版本号拼出对应 tag 的发布页
-        url: format!(
-            "https://github.com/{}/releases/tag/v{}",
-            UPDATE_REPO, latest_str
-        ),
+        // 清单里没有 Release 页面地址；按版本号拼出对应 tag 的发布页。
+        // 来自 Gitee 镜像的清单优先给 Gitee 发布页，国内打开更快。
+        url: if use_gitee_page {
+            format!(
+                "https://gitee.com/{}/releases/tag/v{}",
+                UPDATE_GITEE_REPO, latest_str
+            )
+        } else {
+            format!(
+                "https://github.com/{}/releases/tag/v{}",
+                UPDATE_REPO, latest_str
+            )
+        },
         asset_url,
         asset_name,
         notes: truncate_chars(v.get("notes").and_then(|x| x.as_str()).unwrap_or(""), 1200),
@@ -458,6 +564,7 @@ fn fetch_release_asset_links(version: &str, current: &str) -> Result<Vec<String>
 /// 反代只当传输通道用；`Update::install` 会校验 minisign 签名，改过的包装不上。
 pub const UPDATE_CHANNELS: &[(&str, &str)] = &[
     ("github", "GitHub 官方"),
+    ("gitee", "Gitee 镜像"),
     ("ghfast", "ghfast 加速"),
     ("ghproxy", "gh-proxy 加速"),
 ];
@@ -494,6 +601,9 @@ pub fn download_candidates(primary: &str, channel: Option<&str>) -> Vec<String> 
 /// 返回原始 JSON，安装时交给 `Updater::restore_update`，不用再联网。
 pub fn fetch_manifest(current: &str) -> Result<serde_json::Value, String> {
     if let Some(v) = fetch_mirror_manifest(current) {
+        return Ok(v);
+    }
+    if let Some(v) = fetch_gitee_manifest(current) {
         return Ok(v);
     }
     // 静态 latest.json 不占 API 配额，优先走；连不上 github.com 再回落 API。
@@ -534,6 +644,12 @@ pub fn fetch_latest(current: &str) -> Result<UpdateInfo, String> {
     // 配了 CDN 镜像就先走镜像，拿不到再问 GitHub
     if let Some(v) = fetch_mirror_manifest(current) {
         return info_from_manifest(current, &v);
+    }
+    // Gitee 镜像清单同样带版本、说明与下载地址，国内优先走它
+    if let Some(v) = fetch_gitee_manifest(current) {
+        if let Ok(info) = info_from_manifest(current, &v) {
+            return Ok(info);
+        }
     }
     // 优先读 Release 上的静态 latest.json：不消耗 api.github.com 的匿名配额，
     // 避免共享出口 IP 把 60 次/小时用完导致「接口限流」。
@@ -742,6 +858,63 @@ mod tests {
         // 自有 CDN（R2 等）没有代理选项，原样使用
         let cdn = "https://pub-x.r2.dev/v1/F.tar.gz";
         assert_eq!(download_candidates(cdn, Some("ghfast")), vec![cdn.to_string()]);
+        // Gitee 线路使用清单里替换后的 Gitee 地址，不再套其它反代
+        let gitee = "https://gitee.com/o/r/releases/download/v1/F.tar.gz";
+        assert_eq!(download_candidates(gitee, Some("gitee")), vec![gitee.to_string()]);
+        assert!(UPDATE_CHANNELS.iter().any(|(id, _)| *id == "gitee"));
+    }
+
+    #[test]
+    fn gitee_channel_switches_platform_urls_and_reports_missing_mirror() {
+        let mut manifest = serde_json::json!({
+            "version": "2.8.0",
+            "platforms": {
+                "darwin-aarch64": {
+                    "signature": "sig",
+                    "url": "https://github.com/o/r/releases/download/v2.8.0/F_aarch64.app.tar.gz"
+                },
+                "windows-x86_64-nsis": {
+                    "signature": "sig2",
+                    "url": "https://github.com/o/r/releases/download/v2.8.0/F_x64-setup.exe"
+                }
+            },
+            "forge_gitee": {
+                "darwin-aarch64": "https://gitee.com/o/r/releases/download/v2.8.0/F_aarch64.app.tar.gz",
+                "windows-x86_64-nsis": "https://gitee.com/o/r/releases/download/v2.8.0/F_x64-setup.exe"
+            }
+        });
+        // 其它线路不改动清单
+        apply_channel_to_manifest(&mut manifest, Some("github")).unwrap();
+        assert!(manifest["platforms"]["darwin-aarch64"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://github.com/"));
+        // Gitee 线路换成镜像地址
+        apply_channel_to_manifest(&mut manifest, Some("gitee")).unwrap();
+        assert_eq!(
+            manifest["platforms"][manifest_target_keys()[0]]["url"]
+                .as_str()
+                .unwrap()
+                .contains("gitee.com"),
+            true
+        );
+        assert_eq!(
+            manifest["platforms"]["windows-x86_64-nsis"]["url"],
+            "https://gitee.com/o/r/releases/download/v2.8.0/F_x64-setup.exe"
+        );
+        // 老版本清单没有 forge_gitee：明确报错而不是悄悄走 GitHub
+        let mut old = serde_json::json!({
+            "version": "2.7.0",
+            "platforms": {
+                manifest_target_keys()[0]: { "signature": "sig", "url": "https://github.com/o/r/F" }
+            }
+        });
+        let err = apply_channel_to_manifest(&mut old, Some("gitee")).unwrap_err();
+        assert!(err.contains("Gitee"), "{err}");
+        // Gitee 清单地址包含 master / main 两个候选分支
+        let urls = gitee_manifest_urls();
+        assert!(urls.iter().any(|u| u.contains("/raw/master/latest.json")), "{urls:?}");
+        assert!(urls.iter().any(|u| u.contains("/raw/main/latest.json")), "{urls:?}");
     }
 
     #[test]

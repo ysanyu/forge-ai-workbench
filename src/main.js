@@ -587,13 +587,14 @@ function showUpdateDialog(info, manual = false) {
                  <label for="updChannel">下载线路</label>
                  <select id="updChannel">
                    <option value="github" selected>GitHub 官方（默认）</option>
+                   <option value="gitee">Gitee 镜像（国内推荐）</option>
                    <option value="ghfast">ghfast 加速</option>
                    <option value="ghproxy">gh-proxy 加速</option>
                  </select>
                </div>`
             : ""
         }
-        <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。下载慢或连不上时，可在上面换一条线路重试。若该版本还没生成自动更新包，会退回发布页。</div>
+        <div class="upd-hint">点「立即更新」会在应用内下载、校验并安装，完成后自动重启；项目目录与配置不受影响。下载慢或连不上时，可在上面换一条线路重试（国内推荐 Gitee 镜像）。若该版本还没生成自动更新包，会退回发布页。</div>
         <div class="upd-progress" id="updProg" hidden>
           <div class="upd-progress-head">
             <span id="updProgText">准备下载…</span>

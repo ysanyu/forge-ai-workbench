@@ -871,7 +871,9 @@ def main():
             page.wait_for_timeout(300)
             has_inapp = page.eval_on_selector("#updDl", "el => !!el")
             channel_default = page.eval_on_selector("#updChannel", "el => el.value")
-            print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}，默认线路={channel_default}")
+            channel_values = page.eval_on_selector_all("#updChannel option", "els => els.map((e) => e.value)")
+            assert "gitee" in channel_values, f"更新弹窗应提供 Gitee 镜像线路: {channel_values}"
+            print(f"  · 更新弹窗: 无 asset_url 时仍有「立即更新」={has_inapp}，默认线路={channel_default}，线路={channel_values}")
             assert has_inapp, "应用内更新按钮不应依赖 Release 是否已附安装包"
             assert channel_default == "github", f"默认应为 GitHub: {channel_default}"
             shot(page, "03-自动更新弹窗")

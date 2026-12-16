@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.7.0** ([旧版 v2.6.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.6.0)):
+Direct download for the current release **v2.8.0** ([旧版 v2.7.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.7.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.7.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.7.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.7.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.7.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.8.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.8.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.8.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.8.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -155,6 +155,24 @@ Release flow: `npm run ver <target>` → fill in CHANGELOG → `node scripts/rea
 → commit → `git tag v<version> && git push origin v<version>`. CI builds dmg / msi / exe /
 `.app.tar.gz` / `.sig` / `latest.json` and attaches them to the Release; `latest.json` is what
 the in-app updater reads.
+
+### Gitee mirror for faster downloads (optional, recommended in China)
+
+Forge reads `latest.json` from a Gitee mirror repository first and offers a **Gitee mirror**
+download channel in the update dialog. Packages are still verified by the updater signature.
+
+One-time setup:
+
+1. Create a public repository on Gitee (default branch `master` or `main`), named
+   `ysanyu/forge-ai-workbench` by default. If you use another name, update `UPDATE_GITEE_REPO`
+   in `src-tauri/src/update.rs`.
+2. Create a Gitee personal access token with the `projects` scope.
+3. Add to GitHub `Settings → Secrets and variables → Actions`: secret `GITEE_TOKEN`, and optionally
+   variable `GITEE_REPO` (`owner/repo`, defaults to `ysanyu/forge-ai-workbench`).
+
+On each tag, the `gitee_mirror` CI job creates/updates the Gitee release, uploads installers, and
+writes a mirror `latest.json` with a `forge_gitee` URL map via `scripts/gitee_mirror.mjs`. If the
+token is not configured the job is skipped and GitHub Releases keep working.
 
 > Only builds from **1.0.5** onward ship the updater; 1.0.4 and earlier need one manual install.
 

@@ -5,6 +5,15 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.8.0] - 2026-12-16
+
+### 新增
+- **Gitee 镜像更新线路**：应用优先从 Gitee 镜像仓库读取 `latest.json`，更新弹窗新增「Gitee 镜像（国内推荐）」下载线路；安装包仍由 updater 本地验签，镜像只做传输加速。Gitee 未同步 / 不可用时快速回落 GitHub，原有 GitHub / ghfast / gh-proxy 线路不受影响。
+- **发版自动同步 Gitee 镜像**：GitHub Actions 新增 `gitee_mirror` job，配置 `GITEE_TOKEN` 后每次发版会把各平台安装包上传到 Gitee 发行版，并生成带 `forge_gitee` 映射的 `latest.json` 写到 Gitee 仓库根目录（`scripts/gitee_mirror.mjs`）；未配置时自动跳过。
+
+### 修复
+- 修正 README 中「官方线路卡住会自动切换反代」的旧描述，改为与界面一致：下载线路由用户自主选择，失败不偷偷切换。
+
 ## [2.7.0] - 2026-12-16
 
 ### 新增

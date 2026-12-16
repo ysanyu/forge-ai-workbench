@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.7.0** 的直接下载（[旧版 v2.6.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.6.0)）：
+当前版本 **v2.8.0** 的直接下载（[旧版 v2.7.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.7.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.7.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.7.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.7.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.7.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.8.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.8.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.8.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.8.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -85,7 +85,7 @@ npm run ver:check           # 只校验，不一致退出码 1（发版前 / CI 
 
 两套并存，优先走前者：
 
-1. **应用内更新（热更新）**：启动时静默检查 GitHub Releases，有新版弹窗列出「当前 → 最新」、发布日期与更新说明。点「立即更新」后应用自己从 `api.github.com` 取更新清单（不经过 `github.com`，弱网 / 国内网络也能用），下载、校验签名、替换并重启都在应用内完成，弹窗里显示已下载大小与进度条；获取清单超时、限流或该版本还没生成更新包时会说清原因并保留「发布页」，不会无限转圈。点「忽略此版本」后同一版本不再自动提示。
+1. **应用内更新（热更新）**：启动时静默检查最新版本（优先 Gitee 镜像清单，其次 GitHub Releases），有新版弹窗列出「当前 → 最新」、发布日期与更新说明。点「立即更新」后可选择下载线路（GitHub 官方 / Gitee 镜像 / ghfast / gh-proxy），下载、校验签名、替换并重启都在应用内完成，弹窗里显示已下载大小与进度条；获取清单超时、限流或该版本还没生成更新包时会说清原因并保留「发布页」，不会无限转圈。点「忽略此版本」后同一版本不再自动提示。
 2. **手动下载**：到 [Releases](https://github.com/ysanyu/forge-ai-workbench/releases/latest) 按平台挑安装包覆盖安装。
 
 检查更新的三个入口共用同一套逻辑：启动自动检查、设置页脚的「检查更新」、菜单栏「Forge → 检查更新…」。
@@ -120,6 +120,29 @@ TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
 
 > 只有装了 **1.0.5 及以后**版本的用户才有内置 updater；1.0.4 及更早只能手动装一次。
 
+### 下载加速（Gitee 镜像，国内推荐）
+
+应用会优先读取 Gitee 镜像仓库里的 `latest.json`；更新弹窗的下载线路里也提供「Gitee 镜像」选项，
+国内下载比 GitHub 直连稳定。镜像只负责传安装包，签名仍由 updater 本地校验，换包也装不上。
+未配置 / 仓库还没同步时自动回落到 GitHub，不影响更新检查。
+
+一次性配置：
+
+1. 在 Gitee 创建一个**公开仓库**（默认分支 `master` 或 `main` 均可），名称默认用
+   `ysanyu/forge-ai-workbench`；如果换成其它仓库名，需要同步修改
+   `src-tauri/src/update.rs` 里的 `UPDATE_GITEE_REPO`。
+2. Gitee →「设置 → 安全设置 → 私人令牌」新建令牌，勾选 `projects` 权限。
+3. GitHub 仓库 `Settings → Secrets and variables → Actions` 里加：
+
+   | 类型 | 名称 | 值 |
+   | --- | --- | --- |
+   | Secret | `GITEE_TOKEN` | Gitee 私人令牌 |
+   | Variable（可选） | `GITEE_REPO` | `owner/repo`，默认 `ysanyu/forge-ai-workbench` |
+
+4. 之后每次发 tag，`gitee_mirror` job 会在 Gitee 创建 / 更新对应发行版，上传各平台安装包，
+   并把带 `forge_gitee` 映射的 `latest.json` 写到 Gitee 仓库根目录（`scripts/gitee_mirror.mjs`）。
+   没配 `GITEE_TOKEN` 时该 job 自动跳过，GitHub Release 照常发布。
+
 ### 下载加速（Cloudflare R2，可选）
 
 GitHub Release 在国内部分网络下载慢、甚至连不上。CI 可以把安装包和改写过的 `latest.json`
@@ -146,8 +169,8 @@ GitHub Release 在国内部分网络下载慢、甚至连不上。CI 可以把�
 根目录的 `latest.json` 是应用读取的清单，里面的下载地址会被改写成 CDN（`scripts/r2_manifest.mjs`）。
 安装包签名校验不变，CDN 即使被换包也装不上。
 
-没有自己的托管时：应用内更新自带兜底——官方地址卡住或前 12 秒下不到 512 KB 时，会自动切到
-`ghfast.top` / `gh-proxy.com` 加速通道，安装包仍要过 minisign 验签，不需要任何账号。
+没有自己的托管时：更新弹窗的下载线路可选 GitHub 官方、Gitee 镜像、`ghfast.top` 或 `gh-proxy.com` 加速，
+由用户自己选择、下载失败不会偷偷换线路；安装包仍要过 minisign 验签，不需要任何账号。
 如果要用国内对象存储自有托管，腾讯云 COS / 阿里云 OSS 都有新用户免费试用额度（COS 约 6 个月、
 OSS 约 3 个月，具体以官网为准），之后外网流量约 ¥0.5/GB；按每次更新 8 MB 算，量小的话一个月几毛钱。
 把安装包与改写后的 `latest.json` 放上去，再把 `UPDATE_MIRROR_MANIFEST` 指过去即可。
@@ -428,8 +451,9 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 通过；`cargo test --lib` **296 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
+- `cargo build` 通过；`cargo test --lib` **297 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
 - 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
+- Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 8 个（6 可用 + Cocos / Unity 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
 - Godot / LayaAir 脚手架有单测覆盖（文件清单、视口 / 分辨率 / 场景尺寸、横竖屏切换、待开发引擎拒绝、硬门禁文案）；LayaAir 3 工程用官方 `layaair build web` 实际构建成功，并在浏览器中运行验证无报错、方向分辨率生效、键盘可操控
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
