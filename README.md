@@ -142,6 +142,10 @@ TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
 4. 之后每次发 tag，`gitee_mirror` job 会在 Gitee 创建 / 更新对应发行版，上传各平台安装包，
    并把带 `forge_gitee` 映射的 `latest.json` 写到 Gitee 仓库根目录（`scripts/gitee_mirror.mjs`）。
    没配 `GITEE_TOKEN` 时该 job 自动跳过，GitHub Release 照常发布。
+   GitHub 托管 runner 到 Gitee 的上传实测只有约 17 KB/s，同步 50 MB 产物需要十几到几十分钟，
+   所以该 job 按文件大小给足超时预算并并发上传；如果 CI 仍失败，可在 Actions 页手动运行
+   **补同步 Release 到 Gitee**（`gh workflow run gitee-mirror.yml -f tag=v2.10.2`），
+   或在本机国内网络执行 `GITEE_TOKEN=xxx npm run gitee:sync -- v2.10.2`。
 
 ### 下载加速（Cloudflare R2，可选）
 
@@ -454,7 +458,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 - `cargo build` 通过；`cargo test --lib` **297 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
 - 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
-- Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项。
+- Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项；上传超时按文件大小给预算（4 KB/s 下限）、4 路并发与旧版本清单保护已写入脚本（GitHub Actions 到 Gitee 实测约 17 KB/s，240 秒超时必然失败）。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 9 个（6 可用 + Cocos / Unity / Talos Engine 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
 - Godot / LayaAir 脚手架有单测覆盖（文件清单、视口 / 分辨率 / 场景尺寸、横竖屏切换、待开发引擎拒绝、硬门禁文案）；LayaAir 3 工程用官方 `layaair build web` 实际构建成功，并在浏览器中运行验证无报错、方向分辨率生效、键盘可操控
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面

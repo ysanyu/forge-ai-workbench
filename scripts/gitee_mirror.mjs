@@ -16,7 +16,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 
 const API_BASE = "https://gitee.com/api/v5";
 
@@ -187,17 +187,22 @@ async function uploadAttachment(releaseId, filePath, name, existing) {
       console.warn(`  ! 删除旧附件失败（继续上传）: ${e.message}`);
     }
   }
-  console.log(`  ↑ 上传 ${name} (${(size / 1024 / 1024).toFixed(1)} MB)`);
-  // GitHub Actions 的 Node fetch 传 multipart 到 Gitee 容易卡到 5 分钟无响应（fetch failed）；
-  // 优先用 curl 上传（自动带 Expect: 100-continue，兼容性好），没有 curl 再退回 fetch。
-  // 单文件失败重试 3 次，避免偶发连接重置导致整次发版失败。
+  const budgetSec = uploadBudgetSeconds(size);
+  console.log(
+    `  ↑ 上传 ${name} (${(size / 1024 / 1024).toFixed(1)} MB，超时预算 ${Math.round(budgetSec / 60)} 分钟)`
+  );
+  // GitHub Actions 到 Gitee 的上传实测只有 ~17 KB/s：5 MB 也要 8 分钟以上，
+  // 之前 240 秒超时会把本来能成功的上传掐死（服务器先回 HTTP 100 Continue，
+  // 收完请求体后才回 201）。所以超时按文件大小给足，curl 并行传，不再用小超时重试。
+  // 优先用 curl（异步 spawn，能并发），环境没有 curl 再退回 Node fetch。
+  const startedAt = Date.now();
   let lastErr = null;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const fromCurl = uploadViaCurl(filePath, name, releaseId);
+      const fromCurl = await uploadViaCurl(filePath, name, releaseId, budgetSec);
       const uploaded =
         fromCurl === undefined
-          ? await uploadViaFetch(filePath, name, releaseId)
+          ? await uploadViaFetch(filePath, name, releaseId, budgetSec)
           : fromCurl;
       if (uploaded && uploaded.browser_download_url) return uploaded.browser_download_url;
       // 有些 Gitee 版本上传接口不回下载地址，统一在上传后重新列表取
@@ -205,18 +210,34 @@ async function uploadAttachment(releaseId, filePath, name, existing) {
     } catch (e) {
       lastErr = e;
       console.warn(`  ! 第 ${attempt} 次上传 ${name} 失败: ${e.message}`);
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 3000 * attempt));
+      // 只在很快失败（连接被重置 / 5xx）时重试；已经耗掉大半预算的超时不再重试
+      const spent = (Date.now() - startedAt) / 1000;
+      if (attempt < 2 && spent < budgetSec * 0.5) {
+        await new Promise((r) => setTimeout(r, 5000));
+      } else if (attempt < 2) {
+        break;
+      }
     }
   }
   throw lastErr;
 }
 
-function uploadViaCurl(filePath, name, releaseId) {
+/** 单文件上传超时预算（秒）：按并发时每路 ~4 KB/s 估算，最低 180 秒，最高 3600 秒。 */
+function uploadBudgetSeconds(size) {
+  const override = Number(process.env.GITEE_UPLOAD_TIMEOUT_SEC || 0);
+  if (override > 0) return override;
+  const minBytesPerSec = 4 * 1024;
+  return Math.min(3600, Math.max(180, Math.ceil(size / minBytesPerSec)));
+}
+
+function uploadViaCurl(filePath, name, releaseId, budgetSec) {
   const url = `${API_BASE}/repos/${owner}/${repo}/releases/${releaseId}/attach_files?access_token=${encodeURIComponent(token)}`;
   const args = [
     "-sS",
+    "--connect-timeout",
+    "60",
     "--max-time",
-    "240",
+    String(budgetSec),
     "-w",
     "\n%{http_code}",
     "-F",
@@ -225,35 +246,52 @@ function uploadViaCurl(filePath, name, releaseId) {
     `file=@${filePath};filename=${name}`,
     url,
   ];
-  const r = spawnSync("curl", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-  if (r.error) {
-    if (r.error.code === "ENOENT") return undefined; // 没有 curl，退回 fetch
-    throw new Error(`curl 上传失败: ${r.error.message}`);
-  }
-  const out = String(r.stdout || "");
-  const idx = out.lastIndexOf("\n");
-  const code = Number(out.slice(idx + 1).trim());
-  const bodyText = out.slice(0, idx);
-  if (!code || code < 200 || code >= 300) {
-    const err = String(r.stderr || "").trim().slice(0, 160);
-    throw new Error(
-      `HTTP ${code || "?"}: ${bodyText.slice(0, 240)}${err ? ` | ${err}` : ""}`
-    );
-  }
-  try {
-    return JSON.parse(bodyText);
-  } catch {
-    return null;
-  }
+  return new Promise((resolve, reject) => {
+    const child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let spawnError = null;
+    child.stdout.on("data", (d) => {
+      if (stdout.length < 8 * 1024 * 1024) stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      if (stderr.length < 64 * 1024) stderr += d.toString();
+    });
+    child.on("error", (e) => {
+      spawnError = e;
+      if (e.code === "ENOENT") resolve(undefined); // 没有 curl，退回 fetch
+      else reject(new Error(`curl 上传失败: ${e.message}`));
+    });
+    child.on("close", () => {
+      if (spawnError) return;
+      const idx = stdout.lastIndexOf("\n");
+      const code = Number(stdout.slice(idx + 1).trim());
+      const bodyText = stdout.slice(0, idx);
+      if (!code || code < 200 || code >= 300) {
+        const err = stderr.trim().slice(0, 240);
+        reject(
+          new Error(
+            `HTTP ${code || "?"}: ${bodyText.slice(0, 240)}${err ? ` | ${err}` : ""}`
+          )
+        );
+        return;
+      }
+      try {
+        resolve(JSON.parse(bodyText));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
 }
 
-async function uploadViaFetch(filePath, name, releaseId) {
+async function uploadViaFetch(filePath, name, releaseId, budgetSec) {
   const fd = new FormData();
   fd.append("file", new Blob([readFileSync(filePath)]), name);
   return await giteeApi(
     "POST",
     `/repos/${owner}/${repo}/releases/${releaseId}/attach_files`,
-    { form: fd, timeoutMs: 240_000 }
+    { form: fd, timeoutMs: budgetSec * 1000 }
   );
 }
 
@@ -305,6 +343,34 @@ async function writeRepoContent(branch, filePath, contentText) {
     await giteeApi("POST", apiPath, {
       form: formOf({ content, message, branch }),
     });
+  }
+}
+
+function parseVersion(v) {
+  const m = String(v || "").trim().replace(/^v/i, "").match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)];
+}
+
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0);
+  }
+  return 0;
+}
+
+async function readRepoContent(branch, filePath) {
+  try {
+    const data = await giteeApi(
+      "GET",
+      `/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`
+    );
+    const content = typeof data?.content === "string" ? data.content : "";
+    if (!content) return "";
+    return Buffer.from(content.replace(/\s+/g, ""), "base64").toString("utf8");
+  } catch (e) {
+    if (e.status === 404) return "";
+    throw e;
   }
 }
 
@@ -380,16 +446,34 @@ async function main() {
     if (!releaseId) throw new Error("Gitee Release 创建成功但没有返回 id");
     let attachments = await listAttachments(releaseId);
     const byName = new Map(attachments.map((a) => [a.name, a]));
-    for (const name of allNames) {
-      const required = requiredNames.includes(name);
-      try {
-        const url = await uploadAttachment(releaseId, join(assetsDir, name), name, byName.get(name));
-        if (url) giteeUrls.set(name, url);
-      } catch (e) {
-        if (required) throw e;
-        console.warn(`  ! 可选安装包 ${name} 上传失败（不影响自动更新）: ${e.message}`);
+    // 并发上传（默认 4 路）：跨国务实速率按连接限，串行传完 50 MB 要 50 分钟。
+    // 必传的 updater 包优先传完，再传 dmg / msi 等可选安装包
+    const orderedNames = [
+      ...requiredNames,
+      ...allNames.filter((n) => !requiredNames.includes(n)),
+    ];
+    const concurrency = Math.max(1, Number(process.env.GITEE_UPLOAD_CONCURRENCY || 4));
+    const uploadErrors = [];
+    let uploadCursor = 0;
+    async function uploadWorker() {
+      while (true) {
+        const idx = uploadCursor++;
+        if (idx >= orderedNames.length) return;
+        const name = orderedNames[idx];
+        const required = requiredNames.includes(name);
+        try {
+          const url = await uploadAttachment(releaseId, join(assetsDir, name), name, byName.get(name));
+          if (url) giteeUrls.set(name, url);
+        } catch (e) {
+          if (required) uploadErrors.push(e);
+          else console.warn(`  ! 可选安装包 ${name} 上传失败（不影响自动更新）: ${e.message}`);
+        }
       }
     }
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, orderedNames.length) }, () => uploadWorker())
+    );
+    if (uploadErrors.length) throw uploadErrors[0];
     attachments = await listAttachments(releaseId);
     for (const a of attachments) {
       if (a.name && a.browser_download_url) giteeUrls.set(a.name, a.browser_download_url);
@@ -404,8 +488,22 @@ async function main() {
     const body = JSON.stringify(manifestOut, null, 2) + "\n";
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "latest.json"), body);
-    await writeRepoContent(branch, "latest.json", body);
-    console.log(`✓ 已同步到 Gitee ${repoFull}@${tag}（清单分支 ${branch}）`);
+    // 并发/补跑旧 tag 时，不能用旧版本的清单盖掉 Gitee 上已经更新的版本
+    const existingRaw = await readRepoContent(branch, "latest.json");
+    let existingVer = "";
+    try {
+      existingVer = String(JSON.parse(existingRaw || "{}")?.version || "");
+    } catch {}
+    const tagVer = parseVersion(tag);
+    const existingParsed = parseVersion(existingVer);
+    if (tagVer && existingParsed && compareVersions(tagVer, existingParsed) < 0) {
+      console.log(
+        `  = Gitee 上 latest.json 已是更新的 ${existingVer}，保留不覆盖（本次 ${tag}）`
+      );
+    } else {
+      await writeRepoContent(branch, "latest.json", body);
+      console.log(`✓ 已同步到 Gitee ${repoFull}@${tag}（清单分支 ${branch}）`);
+    }
     return;
   }
 

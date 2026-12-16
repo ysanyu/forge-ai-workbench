@@ -211,6 +211,9 @@ jobs:
     name: 同步到 Gitee
     needs: build
     runs-on: ubuntu-latest
+    # GitHub 托管 runner 到 Gitee 的上传实测只有 ~17 KB/s，50 MB 产物要传 15~30 分钟；
+    # 默认 6 小时够用，但给一个明确上限，避免真正卡死时白占额度
+    timeout-minutes: 120
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:

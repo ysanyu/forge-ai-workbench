@@ -1,0 +1,62 @@
+name: 补同步 Release 到 Gitee
+
+# 单独把某个已发布的 Release 重新同步到 Gitee（不重新构建）。
+# 用法：Actions 页点 Run workflow 填 tag，或
+#   gh workflow run gitee-mirror.yml -f tag=v2.10.2
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要同步的 GitHub Release tag（如 v2.10.2）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  gitee_mirror:
+    name: 同步到 Gitee
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: 检查 Gitee 配置
+        id: gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -n "$GITEE_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::error::未配置 GITEE_TOKEN，无法同步 Gitee 镜像"
+            exit 1
+          fi
+
+      - name: 下载产物
+        if: steps.gitee.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p release-assets mirror
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D release-assets
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-assets/release.json
+
+      - name: 上传到 Gitee 并生成镜像清单
+        if: steps.gitee.outputs.enabled == 'true'
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || 'ysanyu/forge-ai-workbench' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          node scripts/gitee_mirror.mjs release-assets "$RELEASE_TAG" mirror

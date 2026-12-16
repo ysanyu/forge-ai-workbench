@@ -5,6 +5,13 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.10.3] - 2026-12-16
+
+### 修复
+- **Gitee 镜像上传超时导致同步失败**：实测 GitHub Actions 到 Gitee 的附件上传只有约 17 KB/s，5 MB 安装包也要 8 分钟以上，之前的 240 秒 `curl --max-time` / 300 秒 fetch 超时会把本来能成功的上传掐死（表现为拿到 `HTTP 100` 后一直等到超时、0 字节返回）。现在按文件大小给足超时预算（4 KB/s 下限，最长 60 分钟），4 路并发上传且必传的更新包优先，只在快速失败时重试；`gitee_mirror` job 超时上限提到 120 分钟。
+- **旧版本清单不再覆盖 Gitee 上的新版本**：同步旧 tag 或并发补跑时比较版本号，若 Gitee 根目录 `latest.json` 已经是更新版本则保留不覆盖。
+- **新增补同步入口**：新增独立工作流 `.github/workflows/gitee-mirror.yml`（Actions 页或 `gh workflow run gitee-mirror.yml -f tag=v2.10.2`），不用重新构建即可把某个已发布 Release 同步到 Gitee；本机国内网络可用 `GITEE_TOKEN=xxx npm run gitee:sync -- v2.10.2` 直接同步或排查。
+
 ## [2.10.2] - 2026-12-16
 
 ### 修复
