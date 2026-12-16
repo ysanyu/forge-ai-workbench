@@ -16,6 +16,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 
 const API_BASE = "https://gitee.com/api/v5";
 
@@ -58,7 +59,15 @@ async function giteeApi(method, apiPath, options = {}) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.json);
   }
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(options.timeoutMs ?? 60_000) });
+  } catch (e) {
+    const cause = e?.cause ? e.cause.code || e.cause.message || String(e.cause) : "";
+    throw new Error(
+      `Gitee API ${method} ${apiPath} 请求失败: ${e.message}${cause ? ` (${cause})` : ""}`
+    );
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -179,16 +188,73 @@ async function uploadAttachment(releaseId, filePath, name, existing) {
     }
   }
   console.log(`  ↑ 上传 ${name} (${(size / 1024 / 1024).toFixed(1)} MB)`);
+  // GitHub Actions 的 Node fetch 传 multipart 到 Gitee 容易卡到 5 分钟无响应（fetch failed）；
+  // 优先用 curl 上传（自动带 Expect: 100-continue，兼容性好），没有 curl 再退回 fetch。
+  // 单文件失败重试 3 次，避免偶发连接重置导致整次发版失败。
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const fromCurl = uploadViaCurl(filePath, name, releaseId);
+      const uploaded =
+        fromCurl === undefined
+          ? await uploadViaFetch(filePath, name, releaseId)
+          : fromCurl;
+      if (uploaded && uploaded.browser_download_url) return uploaded.browser_download_url;
+      // 有些 Gitee 版本上传接口不回下载地址，统一在上传后重新列表取
+      return "";
+    } catch (e) {
+      lastErr = e;
+      console.warn(`  ! 第 ${attempt} 次上传 ${name} 失败: ${e.message}`);
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 3000 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
+function uploadViaCurl(filePath, name, releaseId) {
+  const url = `${API_BASE}/repos/${owner}/${repo}/releases/${releaseId}/attach_files?access_token=${encodeURIComponent(token)}`;
+  const args = [
+    "-sS",
+    "--max-time",
+    "240",
+    "-w",
+    "\n%{http_code}",
+    "-F",
+    `access_token=${token}`,
+    "-F",
+    `file=@${filePath};filename=${name}`,
+    url,
+  ];
+  const r = spawnSync("curl", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  if (r.error) {
+    if (r.error.code === "ENOENT") return undefined; // 没有 curl，退回 fetch
+    throw new Error(`curl 上传失败: ${r.error.message}`);
+  }
+  const out = String(r.stdout || "");
+  const idx = out.lastIndexOf("\n");
+  const code = Number(out.slice(idx + 1).trim());
+  const bodyText = out.slice(0, idx);
+  if (!code || code < 200 || code >= 300) {
+    const err = String(r.stderr || "").trim().slice(0, 160);
+    throw new Error(
+      `HTTP ${code || "?"}: ${bodyText.slice(0, 240)}${err ? ` | ${err}` : ""}`
+    );
+  }
+  try {
+    return JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+}
+
+async function uploadViaFetch(filePath, name, releaseId) {
   const fd = new FormData();
   fd.append("file", new Blob([readFileSync(filePath)]), name);
-  const uploaded = await giteeApi(
+  return await giteeApi(
     "POST",
     `/repos/${owner}/${repo}/releases/${releaseId}/attach_files`,
-    { form: fd }
+    { form: fd, timeoutMs: 240_000 }
   );
-  if (uploaded && uploaded.browser_download_url) return uploaded.browser_download_url;
-  // 有些 Gitee 版本上传接口不回下载地址，统一在上传后重新列表取
-  return "";
 }
 
 async function ensureRepoBranch(repoInfo) {

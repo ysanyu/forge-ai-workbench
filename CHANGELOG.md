@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.10.1] - 2026-12-16
+
+### 修复
+- **Gitee 附件上传卡满 5 分钟后失败（fetch failed）**：GitHub Actions 的 Node `fetch` 上传 multipart 时 Gitee 长时间不响应，触发 undici 默认 5 分钟超时，导致安装包与 `latest.json` 都没同步过去。改为优先用 `curl -F` 上传（自动带 `Content-Length` / `Expect: 100-continue`），单文件失败重试 3 次；同时给 Gitee API 请求加上超时与底层错误原因（如 `UND_ERR_HEADERS_TIMEOUT`），不再只显示笼统的 `fetch failed`。
+
 ## [2.10.0] - 2026-12-16
 
 ### 新增
