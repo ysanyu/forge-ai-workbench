@@ -23,6 +23,28 @@ pub const MAX_BLOCKS: usize = 8;
 /// 一个原型最多这么多页
 pub const MAX_PAGES: usize = 8;
 
+/// 页面里的一个关键交互：用户做什么、跳到哪、带什么参数、触发什么效果。
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanInteraction {
+    /// 触发动作与控件文案，例如「点击『去拼团』」
+    #[serde(default)]
+    pub trigger: String,
+    /// 跳转目标页名；页内交互留空
+    #[serde(default)]
+    pub target: String,
+    /// 携带参数，例如「团购 id / groupBuyId」
+    #[serde(default)]
+    pub params: String,
+    /// 触发后的行为、接口调用或状态变化
+    #[serde(default)]
+    pub effect: String,
+}
+
+/// 导航页（tab 常驻） / 详情页（从别的页面点击进入，不放进 tab）
+pub const ROLE_TAB: &str = "tab";
+pub const ROLE_DETAIL: &str = "detail";
+
 /// 规划出来的一页
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +60,84 @@ pub struct PlanPage {
     /// 页面里从上到下的主要区块
     #[serde(default)]
     pub blocks: Vec<String>,
+    /// tab = 常驻导航主页面；detail = 详情 / 确认 / 编辑等由点击进入的页面
+    #[serde(default)]
+    pub role: String,
+    /// 关键交互（跳转目标、参数、状态 / 接口效果）
+    #[serde(default)]
+    pub interactions: Vec<PlanInteraction>,
+    /// 页面逻辑说明（状态出现条件、校验、接口时机等）
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// 名称启发式：详情 / 确认 / 结果等流程页面不应该出现在主导航里。
+fn infer_role(name: &str) -> &'static str {
+    let n = name.trim();
+    const DETAIL_WORDS: [&str; 12] = [
+        "详情", "确认", "结算", "编辑", "新增", "创建", "结果", "成功", "失败", "预览", "支付", "提交",
+    ];
+    if DETAIL_WORDS.iter().any(|w| n.contains(w)) {
+        ROLE_DETAIL
+    } else {
+        ROLE_TAB
+    }
+}
+
+fn role_from_text(raw: &str) -> Option<&'static str> {
+    let t = raw.trim().to_lowercase();
+    if t == ROLE_DETAIL
+        || t.contains("detail")
+        || t.contains("secondary")
+        || t.contains("flow")
+        || t.contains("sub")
+        || t.contains("详情")
+        || t.contains("子页")
+        || t.contains("流程")
+    {
+        return Some(ROLE_DETAIL);
+    }
+    if t == ROLE_TAB
+        || t.contains("tab")
+        || t.contains("primary")
+        || t.contains("nav")
+        || t.contains("主导航")
+        || t.contains("主页面")
+    {
+        return Some(ROLE_TAB);
+    }
+    None
+}
+
+fn normalize_role(raw: &str, name: &str) -> String {
+    role_from_text(raw)
+        .unwrap_or_else(|| infer_role(name))
+        .to_string()
+}
+
+impl PlanPage {
+    /// 是否是详情 / 流程页（不进入 tab 导航）。
+    pub fn is_detail(&self) -> bool {
+        let r = self.role.trim().to_lowercase();
+        if r == ROLE_DETAIL
+            || matches!(r.as_str(), "secondary" | "flow" | "sub" | "modal")
+            || r.contains("详情")
+        {
+            return true;
+        }
+        if r == ROLE_TAB
+            || matches!(r.as_str(), "primary" | "nav" | "navigation")
+            || r.contains("主导航")
+        {
+            return false;
+        }
+        infer_role(&self.name) == ROLE_DETAIL
+    }
+
+    /// 是否应该出现在顶部 / 底部导航栏里。
+    pub fn shows_in_nav(&self) -> bool {
+        !self.is_detail()
+    }
 }
 
 /// 一套原型的页面架构
@@ -86,6 +186,7 @@ pub fn from_pages(pages: &[String]) -> ArchPlan {
             .iter()
             .map(|n| PlanPage {
                 name: n.clone(),
+                role: infer_role(n).to_string(),
                 ..Default::default()
             })
             .collect(),
@@ -324,6 +425,7 @@ fn reconcile_plan_pages(names: &[String], existing: &[PlanPage]) -> Vec<PlanPage
             }
             None => out.push(PlanPage {
                 name: name.clone(),
+                role: infer_role(name).to_string(),
                 ..Default::default()
             }),
         }
@@ -381,15 +483,26 @@ UI 基调：{ui}
 
 请据此设计原型的信息架构。只输出一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块：
 
-{{"summary":"一句话概括这套原型的结构","pages":[{{"name":"页面名（4~6 个汉字）","route":"英文小写路由，如 product-list","purpose":"这页解决什么问题（20 字内）","blocks":["页面里的主要区域1","区域2","区域3"]}}]}}
+{{"summary":"一句话概括这套原型的结构","pages":[{{
+  "name":"页面名（4~6 个汉字）",
+  "route":"英文小写路由，如 product-list",
+  "purpose":"这页解决什么问题（20 字内）",
+  "role":"tab 或 detail",
+  "blocks":["页面里的主要区域1","区域2","区域3"],
+  "interactions":[{{"trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应团购数据"}}],
+  "notes":["这条页面逻辑的条件 / 时机 / 状态说明，例如：上传进度只在点击「选择」选完文件并调用上传接口后才出现"]
+}}]}}
 
 规则：
 1. 第一页必须是「首页」（概览 / 总入口），其余按用户真实使用顺序排列。
-2. blocks 是这一页从上到下的主要区域（例如「筛选栏」「数据表格」「分页」），每页 3~5 个，不写交互细节、不写颜色。
-3. 页面名要具体到业务对象，禁止「页面1」「模块A」这类占位名。
-4. 如果一句话明确说「单页」或「只有一个页面」，就只输出 1 页；说「无 tab / 不要底部导航」时也不要为了凑 tab 而多加页面，页面清单按用户真实需要的功能来。
-5. 如果一句话明确列了 tab 或页面清单（例如「三个tab：首页、订单、我的」），必须**严格只输出这些页面**，数量和名字完全一致；不得补充「商品详情」「兑换确认」「个人中心」等用户没列出的页面。
-6. 只输出 JSON。"#,
+2. **区分导航页与详情页（硬性）**：只有用户会长期停留在顶部 / 底部导航里的主页面才设 `role":"tab"`；详情、确认、下单、编辑、结果、预览等「从某个页面点击进入」的页面必须设 `role":"detail"`，它们不能放进 tab / 导航栏，只能由其他页面的按钮点击跳转进入。不要为了凑导航把详情页也写成 tab。
+3. blocks 是这一页从上到下的主要区域（例如「筛选栏」「数据表格」「分页」），每页 3~5 个，不写颜色。
+4. **interactions 写清交互逻辑（硬性）**：列出这一页最重要的 1~4 个交互。`trigger` 要写具体控件（如「点击『去拼团』」）；会切页时 `target` 必须是页面清单里真实存在的页面名，`params` 写清携带的参数（如「团购 id / groupBuyId」，没有就留空），`effect` 写清点击后的行为 / 接口 / 状态变化；页内交互 `target` 留空。示例：「点击『去拼团』」→ 跳转「拼团详情」，携带「团购 id」。
+5. **notes 写清状态与条件逻辑（硬性）**：例如「上传进度」区域只在点击「上传新图片」选择文件并调用上传接口后才出现（初始态不显示），以及校验、成功 / 失败态、数据加载时机等无法只靠静态布局表达的逻辑。每页 0~3 条。
+6. 页面名要具体到业务对象，禁止「页面1」「模块A」这类占位名。
+7. 如果一句话明确说「单页」或「只有一个页面」，就只输出 1 页；说「无 tab / 不要底部导航」时也不要为了凑 tab 而多加页面，页面清单按用户真实需要的功能来。
+8. 如果一句话明确列了 tab 或页面清单（例如「三个tab：首页、订单、我的」），必须**严格只输出这些页面**，数量和名字完全一致；不得补充「商品详情」「兑换确认」「个人中心」等用户没列出的页面。
+9. 只输出 JSON。"#,
         name = name,
         layout = layout_hint(kind, orientation),
         ui = ui,
@@ -464,6 +577,95 @@ fn pick_list(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) ->
     Vec::new()
 }
 
+fn pick_interactions(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<PlanInteraction> {
+    for key in ["interactions", "actions", "events", "links", "jumps", "flows"] {
+        let Some(arr) = obj.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut out: Vec<PlanInteraction> = Vec::new();
+        for item in arr {
+            match item {
+                serde_json::Value::String(s) => {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.push(PlanInteraction {
+                            effect: t.to_string(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                serde_json::Value::Object(o) => {
+                    let trigger = pick_str(o, &["trigger", "action", "element", "control", "event", "name", "label"])
+                        .unwrap_or_default();
+                    let target = pick_str(o, &["target", "to", "page", "targetPage", "next"]).unwrap_or_default();
+                    let params = pick_str(o, &["params", "param", "payload", "query", "carry", "with", "id"])
+                        .unwrap_or_default();
+                    let effect = pick_str(o, &["effect", "behavior", "logic", "result", "note", "description", "desc", "rule"])
+                        .unwrap_or_default();
+                    if trigger.is_empty() && target.is_empty() && effect.is_empty() {
+                        continue;
+                    }
+                    out.push(PlanInteraction {
+                        trigger,
+                        target,
+                        params,
+                        effect,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn pick_notes(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    for key in ["notes", "logic", "rules", "requirements", "states"] {
+        let Some(arr) = obj.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut out = Vec::new();
+        for item in arr {
+            match item {
+                serde_json::Value::String(s) => {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                }
+                serde_json::Value::Object(o) => {
+                    if let Some(t) = pick_str(o, &["text", "note", "logic", "description", "desc", "value"]) {
+                        out.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn pick_role(obj: &serde_json::Map<String, serde_json::Value>) -> String {
+    if let Some(r) = pick_str(obj, &["role", "pageRole", "pageType", "type", "navRole"]) {
+        if let Some(role) = role_from_text(&r) {
+            return role.to_string();
+        }
+    }
+    if let Some(b) = obj.get("nav").or_else(|| obj.get("inNav")).and_then(|v| v.as_bool()) {
+        return if b { ROLE_TAB } else { ROLE_DETAIL }.to_string();
+    }
+    if let Some(b) = obj.get("isDetail").or_else(|| obj.get("detail")).and_then(|v| v.as_bool()) {
+        return if b { ROLE_DETAIL } else { ROLE_TAB }.to_string();
+    }
+    String::new()
+}
+
 /// 统一修剪：去空页、去重、截断长度与数量。字段别名很多，模型每次给的键名不一定一样。
 fn normalize(plan: &mut ArchPlan) {
     let mut seen: Vec<String> = Vec::new();
@@ -479,6 +681,7 @@ fn normalize(plan: &mut ArchPlan) {
         p.name = name;
         p.route = p.route.trim().to_string();
         p.purpose = clip(&p.purpose, 30);
+        p.role = normalize_role(&p.role, &p.name);
 
         let mut blocks: Vec<String> = Vec::new();
         for b in p.blocks.iter() {
@@ -492,6 +695,45 @@ fn normalize(plan: &mut ArchPlan) {
             }
         }
         p.blocks = blocks;
+
+        let mut interactions: Vec<PlanInteraction> = Vec::new();
+        for it in p.interactions.iter() {
+            let entry = PlanInteraction {
+                trigger: clip(&it.trigger, 80),
+                target: clip(&it.target, 30),
+                params: clip(&it.params, 80),
+                effect: clip(&it.effect, 160),
+            };
+            if entry.trigger.is_empty() && entry.target.is_empty() && entry.effect.is_empty() {
+                continue;
+            }
+            if interactions.iter().any(|old| {
+                old.trigger == entry.trigger
+                    && old.target == entry.target
+                    && old.params == entry.params
+                    && old.effect == entry.effect
+            }) {
+                continue;
+            }
+            interactions.push(entry);
+            if interactions.len() >= 8 {
+                break;
+            }
+        }
+        p.interactions = interactions;
+
+        let mut notes: Vec<String> = Vec::new();
+        for n in p.notes.iter() {
+            let n = clip(n, 200);
+            if n.is_empty() || notes.iter().any(|x| x == &n) {
+                continue;
+            }
+            notes.push(n);
+            if notes.len() >= 6 {
+                break;
+            }
+        }
+        p.notes = notes;
         true
     });
     plan.pages.truncate(MAX_PAGES);
@@ -509,6 +751,7 @@ pub fn parse_plan(raw: &str) -> Option<ArchPlan> {
         match item {
             serde_json::Value::String(s) => pages.push(PlanPage {
                 name: s.clone(),
+                role: infer_role(s).to_string(),
                 ..Default::default()
             }),
             serde_json::Value::Object(o) => {
@@ -524,6 +767,9 @@ pub fn parse_plan(raw: &str) -> Option<ArchPlan> {
                         o,
                         &["blocks", "sections", "areas", "features", "modules", "parts"],
                     ),
+                    role: pick_role(o),
+                    interactions: pick_interactions(o),
+                    notes: pick_notes(o),
                 });
             }
             _ => continue,
@@ -621,6 +867,7 @@ pub fn heuristic_plan(brief: &str, note: &str) -> ArchPlan {
             .iter()
             .map(|n| PlanPage {
                 name: n.clone(),
+                role: infer_role(n).to_string(),
                 purpose: if is_home(n) { "总览与入口".into() } else { String::new() },
                 ..Default::default()
             })
@@ -954,5 +1201,36 @@ mod tests {
         } else {
             eprintln!("claude 未参与规划，降级原因: {}", p.note);
         }
+    }
+
+    #[test]
+    fn parses_page_role_interactions_and_notes() {
+        let raw = r#"{"summary":"拼团流程","pages":[
+          {"name":"拼团首页","route":"group-home","purpose":"看团","role":"tab",
+           "blocks":["商品列表","去拼团"],
+           "interactions":[{"trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情"}],
+           "notes":["上传进度只在选择文件并调用上传接口后出现"]},
+          {"name":"拼团详情","route":"group-detail","purpose":"参团","role":"detail","blocks":["团信息"]}
+        ]}"#;
+        let plan = parse_plan(raw).unwrap();
+        assert_eq!(plan.pages.len(), 2);
+        assert_eq!(plan.pages[0].role, ROLE_TAB);
+        assert!(plan.pages[0].shows_in_nav());
+        assert_eq!(plan.pages[1].role, ROLE_DETAIL);
+        assert!(!plan.pages[1].shows_in_nav(), "详情页不能进导航");
+        assert_eq!(plan.pages[0].interactions.len(), 1);
+        assert_eq!(plan.pages[0].interactions[0].target, "拼团详情");
+        assert_eq!(plan.pages[0].interactions[0].params, "团购 id");
+        assert!(plan.pages[0].notes[0].contains("上传进度"));
+
+        // 模型没写 role 时按页面名推断详情页
+        let inferred = parse_plan(r#"{"pages":[{"name":"下单确认"},{"name":"首页"}]}"#).unwrap();
+        assert!(inferred.pages[0].is_detail(), "下单确认应推断为详情页");
+        assert!(inferred.pages[1].shows_in_nav());
+
+        let prompt = prompt_oriented("拼团", "mobile", "none", "拼团首页和拼团详情", "");
+        assert!(prompt.contains("\"role\""), "{prompt}");
+        assert!(prompt.contains("interactions") && prompt.contains("notes"), "{prompt}");
+        assert!(prompt.contains("不能放进 tab"), "提示词要明确详情页不能进 tab: {prompt}");
     }
 }

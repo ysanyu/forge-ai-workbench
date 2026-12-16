@@ -565,12 +565,18 @@ pub fn default_canvas_for_plan_oriented(
     } else {
         plan.pages.clone()
     };
-    // 单页 / 明确无 tab 时不画底部导航；多页时导航项就是规划出的页面
+    // 单页 / 明确无 tab 时不画底部导航；多页时导航项只收 tab 主页面，
+    // 详情 / 确认 / 编辑等页面由点击进入，不能出现在导航栏里。
     let show_nav = pages.len() > 1
         && !crate::architect::wants_single_page(brief)
         && !crate::architect::wants_no_tab(brief);
     let nav: Vec<String> = if show_nav {
-        pages.iter().take(5).map(|p| p.name.clone()).collect()
+        pages
+            .iter()
+            .filter(|p| p.shows_in_nav())
+            .take(5)
+            .map(|p| p.name.clone())
+            .collect()
     } else {
         Vec::new()
     };
@@ -584,15 +590,19 @@ pub fn default_canvas_for_plan_oriented(
             .map(|(i, p)| {
                 if game {
                     wireframe_plan_game(p, i, game_w, game_h)
-                } else if mobile {
-                    let mut page = wireframe_plan_mobile(p, i, project, &nav);
-                    if mini {
-                        scale_page(&mut page, MINI_W, MINI_H);
-                        add_mini_capsule(&mut page);
-                    }
-                    page
                 } else {
-                    wireframe_plan_page(p, i, project, &nav)
+                    // 详情页不挂主导航，避免原型和后续 UI 把详情页当 tab 抄进去
+                    let page_nav: &[String] = if p.shows_in_nav() { &nav } else { &[] };
+                    if mobile {
+                        let mut page = wireframe_plan_mobile(p, i, project, page_nav);
+                        if mini {
+                            scale_page(&mut page, MINI_W, MINI_H);
+                            add_mini_capsule(&mut page);
+                        }
+                        page
+                    } else {
+                        wireframe_plan_page(p, i, project, page_nav)
+                    }
                 }
             })
             .collect(),
@@ -665,6 +675,21 @@ fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str, nav: &[String]
                 n.text = clip_text(&p.purpose, 40);
             }
         }
+        if p.is_detail() {
+            page.nodes.push(Node {
+                id: "detail-back".into(),
+                kind: "text".into(),
+                x: 40.0,
+                y: 100.0,
+                w: 100.0,
+                h: 28.0,
+                text: "← 返回".into(),
+                font_size: 13.0,
+                font_weight: 500.0,
+                color: "#5b8cff".into(),
+                ..Default::default()
+            });
+        }
         return page;
     }
 
@@ -676,6 +701,10 @@ fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str, nav: &[String]
     // 标题行
     b.add("text", pad, 100.0, 520.0, 32.0, &p.name)
         .style(|n| { n.font_size = 22.0; n.font_weight = 700.0; });
+    if p.is_detail() {
+        b.add("text", pad, 68.0, 120.0, 20.0, "← 返回")
+            .style(|n| { n.font_size = 13.0; n.color = "#5b8cff".into(); });
+    }
     let sub = if p.purpose.trim().is_empty() {
         format!("第 {} 屏 · {}", index + 1, project)
     } else {
@@ -745,7 +774,23 @@ fn wireframe_plan_page(p: &PlanPage, index: usize, project: &str, nav: &[String]
 /// 手机页：状态栏 + 标题栏 + 区块卡片（单列堆叠）+ 底部导航（有页面清单时才画）
 fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str, nav: &[String]) -> Page {
     if p.blocks.is_empty() {
-        return wireframe_mobile(&p.name, index, project, nav);
+        let mut page = wireframe_mobile(&p.name, index, project, nav);
+        if p.is_detail() {
+            page.nodes.push(Node {
+                id: "detail-back".into(),
+                kind: "text".into(),
+                x: 16.0,
+                y: 55.0,
+                w: 72.0,
+                h: 22.0,
+                text: "← 返回".into(),
+                font_size: 12.0,
+                font_weight: 500.0,
+                color: "#5b8cff".into(),
+                ..Default::default()
+            });
+        }
+        return page;
     }
 
     let mut b = Builder::new();
@@ -763,6 +808,10 @@ fn wireframe_plan_mobile(p: &PlanPage, index: usize, project: &str, nav: &[Strin
     // 标题栏
     b.add("rect", 0.0, 44.0, MOBILE_W, 44.0, "")
         .style(|n| { n.fill = "#ffffff".into(); n.stroke = "#eef1f6".into(); n.radius = 0.0; });
+    if p.is_detail() {
+        b.add("text", pad, 55.0, 72.0, 22.0, "← 返回")
+            .style(|n| { n.font_size = 12.0; n.color = "#5b8cff".into(); });
+    }
     b.add("text", pad, 55.0, content_w, 22.0, &p.name)
         .style(|n| { n.font_size = 16.0; n.font_weight = 700.0; n.align = "center".into(); });
 
@@ -1518,8 +1567,8 @@ pub fn export_html(canvas: &Canvas) -> String {
     // 该页是否真的按覆盖层渲染
     let as_overlay = |i: usize, p: &Page| p.overlay.enabled && !(all_overlay && i == 0);
 
-    // 顶部页面切换：覆盖层不占页签
-    out.push_str("<div class=\"bar\">");
+    // 顶部页面切换：覆盖层不占页签；这是工作台预览外壳，不属于产品 UI
+    out.push_str("<div class=\"bar\" data-forge-chrome=\"1\" title=\"原型预览切换（仅工作台预览用，不是产品界面）\">");
     out.push_str(&format!("<b>{}</b>", esc(&canvas.project)));
     out.push_str("<button id=\"backBtn\" hidden>← 返回</button>");
     for (i, p) in canvas.pages.iter().enumerate() {
@@ -2275,5 +2324,42 @@ mod tests {
         // mode=none 的容器不做 flex 声明，子元素仍按相对坐标绝对定位
         assert!(!html.contains("display:flex;flex-direction"));
         assert!(html.contains("position:absolute;left:5px;top:6px;width:40px;height:18px"));
+    }
+
+    #[test]
+    fn detail_pages_stay_out_of_nav_and_get_back_affordance() {
+        let plan = crate::architect::parse_plan(
+            r#"{"pages":[
+              {"name":"拼团首页","role":"tab","blocks":["商品列表","去拼团"],
+               "interactions":[{"trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转详情"}]},
+              {"name":"拼团详情","role":"detail","blocks":["团信息","参团按钮"]},
+              {"name":"我的拼单","role":"tab","blocks":["订单列表"]}
+            ]}"#,
+        )
+        .unwrap();
+        let c = default_canvas_for_plan_oriented("mobile", "拼嘻嘻", "none", &plan, "", "");
+        assert_eq!(c.pages.len(), 3);
+        let bottom_labels = |page: &Page| -> Vec<String> {
+            page.nodes
+                .iter()
+                .filter(|n| n.kind == "text" && n.y > 780.0)
+                .map(|n| n.text.trim().to_string())
+                .collect()
+        };
+        let home_nav = bottom_labels(&c.pages[0]);
+        assert!(home_nav.iter().any(|t| t == "拼团首页"), "{:?}", home_nav);
+        assert!(home_nav.iter().any(|t| t == "我的拼单"), "{:?}", home_nav);
+        assert!(!home_nav.iter().any(|t| t == "拼团详情"), "详情页不能进底部 tab: {:?}", home_nav);
+        let detail_nav = bottom_labels(&c.pages[1]);
+        assert!(detail_nav.is_empty(), "详情页不应挂导航: {:?}", detail_nav);
+        assert!(
+            c.pages[1].nodes.iter().any(|n| n.kind == "text" && n.text.contains("← 返回")),
+            "详情页应有返回入口"
+        );
+        let html = export_html(&c);
+        assert!(
+            html.contains("data-forge-chrome=\"1\""),
+            "预览切换条要标记为工作台 chrome，避免被 UI 当成产品界面抄走"
+        );
     }
 }

@@ -264,9 +264,9 @@ pub struct ClueList {
     pub clues: Vec<Clue>,
 }
 
-/// 用户标注的原型功能标签：等同项目需求，落盘在 `.forge/prototype/tags.json`，
-/// 重新导入 / 清空原型 / 重启应用都不能丢。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 用户标注或 Claude 自动提炼的原型功能标签：等同项目需求，落盘在
+/// `.forge/prototype/tags.json`，重新导入 / 清空原型 / 重启应用都不能丢。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtoTag {
     #[serde(default)]
@@ -284,6 +284,12 @@ pub struct ProtoTag {
     pub y: f64,
     #[serde(default)]
     pub created_at: String,
+    /// 来源：manual（人工添加，默认）| auto（Claude 自动提炼，和人工标签等效）
+    #[serde(default)]
+    pub source: String,
+    /// 自动标签所属页面名（人工标签可为空）
+    #[serde(default)]
+    pub page: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -345,6 +351,8 @@ pub fn save_tags(dir: &Path, tags: &[ProtoTag]) -> Result<Vec<ProtoTag>, String>
             } else {
                 t.created_at.trim().to_string()
             },
+            source: if t.source.trim() == "auto" { "auto".to_string() } else { "manual".to_string() },
+            page: t.page.trim().chars().take(60).collect(),
         });
     }
     let p = tags_path(dir);
@@ -370,15 +378,347 @@ pub fn save_tags(dir: &Path, tags: &[ProtoTag]) -> Result<Vec<ProtoTag>, String>
 }
 
 /// 把功能标签拼成提示词段落：标签等同项目需求，所有理解和实现都必须覆盖。
+/// 人工标签与 Claude 自动提炼的逻辑标签同等对待，只额外标注来源与所属页面。
 pub fn tags_prompt_block(tags: &[ProtoTag]) -> String {
     if tags.is_empty() {
-        return "（用户还没有标注功能标签）".to_string();
+        return "（还没有标注功能标签或逻辑说明）".to_string();
     }
     tags.iter()
         .enumerate()
-        .map(|(i, t)| format!("{}. {}（位置：横向 {:.0}%，纵向 {:.0}%）", i + 1, t.text.trim(), t.x * 100.0, t.y * 100.0))
+        .map(|(i, t)| {
+            let src = if t.source.trim() == "auto" { "[自动提炼] " } else { "" };
+            let page = if t.page.trim().is_empty() {
+                String::new()
+            } else {
+                format!("页面：{}；", t.page.trim())
+            };
+            format!(
+                "{}. {}{}（{}位置：横向 {:.0}%，纵向 {:.0}%）",
+                i + 1,
+                src,
+                t.text.trim(),
+                page,
+                t.x * 100.0,
+                t.y * 100.0
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// 人工 + 自动标签与历史线索拼成伪代码/UI 复刻都必须完整阅读的逻辑上下文。
+pub fn logic_prompt_block(tags: &[ProtoTag], clues: &[Clue]) -> String {
+    let tag_block = tags_prompt_block(tags);
+    let clue_block = if clues.is_empty() {
+        "（还没有历史线索）".to_string()
+    } else {
+        clues
+            .iter()
+            .map(|c| {
+                format!(
+                    "- [{}]{} —— {}",
+                    if c.applied { "已应用" } else { "待应用" },
+                    if c.page.is_empty() { "全局".to_string() } else { format!("页面 {}", c.page) },
+                    c.text.trim()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "【功能标签与逻辑说明（人工标签 + Claude 自动提炼，全部等同项目需求）】\n{}\n\n【原型线索（历史对话提炼，务必延续）】\n{}",
+        tag_block, clue_block
+    )
+}
+
+fn is_auto_tag(t: &ProtoTag) -> bool {
+    t.source.trim() == "auto"
+}
+
+fn auto_tag_pos(index: usize) -> (f64, f64) {
+    let col = index % 2;
+    let row = (index / 2) % 7;
+    (
+        if col == 0 { 0.28 } else { 0.72 },
+        (0.18 + row as f64 * 0.11).min(0.88),
+    )
+}
+
+fn format_interaction_text(
+    page: &str,
+    trigger: &str,
+    target: &str,
+    params: &str,
+    effect: &str,
+) -> String {
+    let page = page.trim();
+    let prefix = if page.is_empty() { String::new() } else { format!("【{}】", page) };
+    let trigger = trigger.trim();
+    let target = target.trim();
+    let params = params.trim();
+    let effect = effect.trim();
+    let mut s = if !target.is_empty() {
+        let t = if trigger.is_empty() { "点击" } else { trigger };
+        let mut out = format!("{}{} → 跳转「{}」", prefix, t, target);
+        if !params.is_empty() {
+            out.push_str(&format!("，携带 {}", params));
+        }
+        out
+    } else {
+        let t = if trigger.is_empty() { "交互" } else { trigger };
+        let mut out = format!("{}{}", prefix, t);
+        if !params.is_empty() {
+            out.push_str(&format!("（携带 {}）", params));
+        }
+        out
+    };
+    if !effect.is_empty() {
+        if !target.is_empty() {
+            s.push_str(&format!("；{}", effect));
+        } else if s.ends_with('）') || !params.is_empty() {
+            s.push_str(&format!("：{}", effect));
+        } else {
+            s.push_str(&format!("：{}", effect));
+        }
+    }
+    s
+}
+
+/// 按架构规划生成自动逻辑标签：页面角色、关键跳转、携带参数、状态 / 接口条件。
+/// 只生成 `source = auto` 的条目，由 [`seed_tags_from_plan`] 合并时保留人工标签。
+pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag> {
+    let now = now_label();
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for page in pages {
+        let name = page.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if page.is_detail() {
+            texts.push((
+                name.to_string(),
+                format!("【{}】详情 / 流程页：由其他页面点击进入，不要放进顶部或底部 tab 导航", name),
+            ));
+        }
+        for it in &page.interactions {
+            let text = format_interaction_text(
+                name,
+                &it.trigger,
+                &it.target,
+                &it.params,
+                &it.effect,
+            );
+            if !text.trim().is_empty() {
+                texts.push((name.to_string(), text));
+            }
+        }
+        for note in &page.notes {
+            let n = note.trim();
+            if n.is_empty() {
+                continue;
+            }
+            let text = if n.starts_with('【') {
+                n.to_string()
+            } else {
+                format!("【{}】{}", name, n)
+            };
+            texts.push((name.to_string(), text));
+        }
+    }
+    let mut out: Vec<ProtoTag> = Vec::new();
+    for (i, (page, text)) in texts.into_iter().enumerate() {
+        if out.iter().any(|t| t.text == text) {
+            continue;
+        }
+        let (x, y) = auto_tag_pos(out.len());
+        out.push(ProtoTag {
+            id: format!("auto-plan-{:02}", i + 1),
+            kind: "pin".to_string(),
+            text,
+            x,
+            y,
+            created_at: now.clone(),
+            source: "auto".to_string(),
+            page,
+        });
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+/// 用 Claude 规划结果刷新自动标签：保留全部人工标签，只替换自动生成的部分。
+pub fn seed_tags_from_plan(
+    dir: &Path,
+    pages: &[crate::architect::PlanPage],
+) -> Result<(), String> {
+    let existing = read_tags(dir)?;
+    let mut manual: Vec<ProtoTag> = existing.into_iter().filter(|t| !is_auto_tag(t)).collect();
+    let auto = auto_tags_from_plan(pages);
+    manual.extend(auto);
+    if manual.is_empty() {
+        return Ok(());
+    }
+    save_tags(dir, &manual).map(|_| ())
+}
+
+/// 清掉自动标签，保留人工标签（清空 / 重新导入 / 重新生成时调用）。
+pub fn clear_auto_tags(dir: &Path) {
+    let Ok(existing) = read_tags(dir) else {
+        return; // 文件损坏时不动原文件，避免丢数据
+    };
+    if !existing.iter().any(is_auto_tag) {
+        return;
+    }
+    let manual: Vec<ProtoTag> = existing.into_iter().filter(|t| !is_auto_tag(t)).collect();
+    let _ = save_tags(dir, &manual);
+}
+
+/// 把 Claude 本轮提炼的逻辑标签合并进 tags.json。
+/// `page` 为 Some 时只替换该页的旧自动标签，保留其它页自动标签与全部人工标签。
+pub fn merge_auto_tags(
+    dir: &Path,
+    page: Option<&str>,
+    mut incoming: Vec<ProtoTag>,
+) -> Result<(), String> {
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let existing = read_tags(dir)?;
+    let filter = page.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut out: Vec<ProtoTag> = existing
+        .into_iter()
+        .filter(|t| {
+            if !is_auto_tag(t) {
+                return true;
+            }
+            match &filter {
+                Some(p) => t.page.trim() != p.as_str(),
+                None => false,
+            }
+        })
+        .collect();
+    let manual_count = out.iter().take_while(|t| !is_auto_tag(t)).count();
+    for (i, tag) in incoming.iter_mut().enumerate() {
+        tag.source = "auto".to_string();
+        if tag.id.trim().is_empty() {
+            tag.id = format!("auto-logic-{}-{:02}", manual_count + i + 1, i + 1);
+        }
+        let (x, y) = auto_tag_pos(out.len());
+        if !tag.x.is_finite() || !tag.y.is_finite() || (tag.x == 0.0 && tag.y == 0.0) {
+            tag.x = x;
+            tag.y = y;
+        }
+        let text = tag.text.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        if out.iter().any(|t| t.text == text) {
+            continue;
+        }
+        tag.text = text;
+        out.push(tag.clone());
+    }
+    save_tags(dir, &out).map(|_| ())
+}
+
+fn json_str(v: &serde_json::Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// 从 Claude 回复的 `<<<PROTO_LOGIC>>>...<<<END>>>` 块解析自动逻辑标签。
+/// 每条可以是交互（trigger/target/params/effect 或 note）或纯说明（note/text）。
+pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
+    let Some(start) = raw.find("<<<PROTO_LOGIC>>>") else {
+        return Vec::new();
+    };
+    let rest = &raw[start + "<<<PROTO_LOGIC>>>".len()..];
+    let Some(end) = rest.find("<<<END>>>") else {
+        return Vec::new();
+    };
+    let json = rest[..end].trim();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    // 兼容数组或 {"items":[...]} / {"logic":[...]} 包装
+    let arr = v
+        .as_array()
+        .or_else(|| v.get("items").and_then(|x| x.as_array()))
+        .or_else(|| v.get("logic").and_then(|x| x.as_array()))
+        .or_else(|| v.get("tags").and_then(|x| x.as_array()));
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let now = now_label();
+    let mut out: Vec<ProtoTag> = Vec::new();
+    for item in items {
+        let (page, text, kind) = match item {
+            serde_json::Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                (String::new(), t.to_string(), "pin".to_string())
+            }
+            serde_json::Value::Object(_) => {
+                let page = json_str(item, &["page", "pageName", "page_name"]);
+                let trigger = json_str(item, &["trigger", "action", "element", "control", "event"]);
+                let target = json_str(item, &["target", "to", "targetPage", "next"]);
+                let params = json_str(item, &["params", "param", "payload", "query", "carry", "id"]);
+                let effect = json_str(item, &["effect", "behavior", "logic", "result", "description", "desc"]);
+                let note = json_str(item, &["note", "text", "requirement"]);
+                let kind_raw = json_str(item, &["kind", "type"]);
+                let kind = if kind_raw == "note" || kind_raw.contains("说明") {
+                    "note".to_string()
+                } else {
+                    "pin".to_string()
+                };
+                if trigger.is_empty() && target.is_empty() && !effect.is_empty() && params.is_empty() {
+                    // 只有 effect：当作该页的逻辑说明
+                    let prefix = if page.is_empty() { String::new() } else { format!("【{}】", page) };
+                    (page, format!("{}{}", prefix, effect), kind)
+                } else if !trigger.is_empty() || !target.is_empty() || !params.is_empty() {
+                    let text = format_interaction_text(&page, &trigger, &target, &params, &effect);
+                    (page, text, kind)
+                } else if !note.is_empty() {
+                    let prefix = if page.is_empty() { String::new() } else { format!("【{}】", page) };
+                    let text = if note.starts_with('【') { note } else { format!("{}{}", prefix, note) };
+                    (page, text, kind)
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() || out.iter().any(|t| t.text == text) {
+            continue;
+        }
+        let (x, y) = auto_tag_pos(out.len());
+        out.push(ProtoTag {
+            id: format!("auto-logic-{:02}", out.len() + 1),
+            kind,
+            text,
+            x,
+            y,
+            created_at: now.clone(),
+            source: "auto".to_string(),
+            page: page.chars().take(60).collect(),
+        });
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
 }
 
 fn tag_kind_pin() -> String {
@@ -969,7 +1309,9 @@ pub fn clear(dir: &Path) -> Result<(), String> {
     }
     // 线索跟着原型走：重新导入视为新一轮，清掉旧线索
     let _ = fs::remove_file(clues_path(dir));
-    // 功能标签等同项目需求，按要求不允许丢失：重新导入 / 清空原型都保留 tags.json
+    // 功能标签等同项目需求，按要求不允许丢失：重新导入 / 清空原型都保留
+    // 人工标签；Claude 自动提炼的旧逻辑标签属于上一版原型，一并清掉避免误导。
+    clear_auto_tags(dir);
     Ok(())
 }
 
@@ -1749,8 +2091,13 @@ pub fn replica_path(dir: &Path) -> PathBuf {
 ///
 /// 与 UI 设计稿复刻的关键差异：**不要求 1:1 像素还原原型的视觉**，
 /// 而是把原型当作「页面结构与功能意图」的来源，按项目既有 UI 规范/组件库/设计令牌生成真实源码。
-pub fn build_replicate_prompt(tags: &[ProtoTag], kind: &str, orientation: &str) -> String {
-    let tag_block = tags_prompt_block(tags);
+pub fn build_replicate_prompt(
+    tags: &[ProtoTag],
+    clues: &[Clue],
+    kind: &str,
+    orientation: &str,
+) -> String {
+    let logic_block = logic_prompt_block(tags, clues);
     let gate = crate::generator::kind_gate_rule(kind);
     let unit_rule = layout_unit_rule(kind, orientation);
     format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。{gate}
@@ -1760,16 +2107,20 @@ pub fn build_replicate_prompt(tags: &[ProtoTag], kind: &str, orientation: &str) 
 
 重要前提：这不是 1:1 像素还原原型。
 - 原型的配色、字体、间距、圆角等视觉细节**不必照搬**。真正的视觉规范以**项目自身的 UI 规范**为准（组件库、设计令牌、主题变量、既有页面风格）。
-- 原型要传递的是**页面清单、信息层级、区块划分、字段与交互意图**；实现时用项目现有的组件与样式方案去表达这些意图。
+- 原型要传递的是**页面清单、信息层级、区块划分、字段、交互逻辑与状态机**；实现时用项目现有的组件与样式方案去表达这些意图。
 - 如果项目有 UI 组件库（如 Ant Design / Element Plus / `@corp/ui` / MUI 等）或设计变量，一律复用，不要自造一套偏离项目的样式。
 
-必读：
-1. 先用 Read 打开 `prototype/index.html`，理解它有哪些页面/区块、每个区块展示什么信息、有哪些可交互动作。
-2. 再看 `.forge/project.json`（若存在）了解项目类型与前端/UI/后端技术栈。
-3. 严格遵守项目规范文件（CLAUDE.md / .cursorrules / 记忆技能等），按现有目录结构与代码风格来写。
+必读（缺一不可，先读完再动手）：
+1. 先用 Read 打开 `prototype/index.html`，完整阅读页面结构、按钮 / 卡片的点击事件、路由切换、参数传递、弹层 / 表单 / 上传进度等状态变化与脚本逻辑，不要只看文案。
+2. 再用 Read 打开 `.forge/prototype/tags.json` 与 `.forge/prototype/clues.json`（若存在），逐条阅读人工标签、Claude 自动提炼的逻辑说明 / 标签和历史线索——这就是原型逻辑与需求，必须全部覆盖实现。
+3. 若存在 `.forge/arch.json`，读它确认每个页面角色：`role=detail` 的详情 / 流程页不能放进顶部或底部 tab，只能由入口按钮携带参数跳转进入，并提供返回。
+4. 再看 `.forge/project.json`（若存在）了解项目类型与前端/UI/后端技术栈。
+5. 严格遵守项目规范文件（CLAUDE.md / .cursorrules / 记忆技能等），按现有目录结构与代码风格来写。
 
 生成要求：
 - 按原型里的页面/区块拆出对应的路由、页面组件或模块，落到项目实际的前端目录。
+- **交互与状态必须实现**：原型里「A 按钮点击跳转 B 页面（可能携带 id 等参数）」「点击后才显示上传进度并调用上传接口」「初始 / 加载中 / 成功 / 失败」这类交互要落成真实路由、事件处理、参数与状态分支，不能只做静态界面。
+- 详情 / 流程页不要塞进主导航 tab；按原型逻辑从入口页点击跳转进入并从参数加载对应数据。
 - 优先复用项目已有的组件库、布局、路由、状态管理与样式方案；没有再新建。
 - 文案、字段、交互行为以原型为依据；视觉呈现遵循项目 UI 规范。
 - 布局用 Flexbox/Grid 等语义化方式，不要整页绝对定位堆坐标。
@@ -1780,8 +2131,8 @@ pub fn build_replicate_prompt(tags: &[ProtoTag], kind: &str, orientation: &str) 
 1. 把改动清单写入 `.forge/prototype/replica.md`：列出改动的文件、实现的页面/模块、如何启动预览、哪些是补全的、以及哪些视觉细节是按项目 UI 规范调整而非照搬原型。
 2. 用一两句话向用户复述做了什么。
 
-【功能标签（用户标注的项目需求，必须逐条覆盖实现，不得遗漏）】
-{tag_block}"##)
+【功能标签（人工 + 自动提炼的项目需求，必须逐条覆盖实现，不得遗漏）】
+{logic_block}"##)
 }
 
 /// 构造「在现有原型上做可视化修改」的提示词。
@@ -1830,11 +2181,17 @@ pub fn build_edit_prompt(
 - 禁止新增「首页/分类/消息/我的」四格底栏或任何用户没要求的标配页面/tab。
 - 产品名、业务对象和页面名沿用原型里已有的写法，不要替换成通用词。
 
-【功能标签（用户标注的项目需求，等同项目需求，必须满足且不得删除/丢失）】
+【功能标签与逻辑说明（人工 + Claude 自动提炼，等同项目需求，必须满足且不得删除/丢失）】
 {tag_block}
 
 【原型线索（之前历次对话提炼，务必延续）】
 {}
+
+【交互实现与逻辑标签（硬性要求）】
+- 改完后页面跳转必须真实可点：A 页面按钮 / 卡片点击跳到 B 页面要切换路由或页面容器，需要数据时携带 id 等参数并在目标页按参数加载对应内容。
+- 详情 / 流程页不要放进顶部或底部 tab；它们由入口按钮点击进入，并提供返回。
+- 点击后的状态变化（弹层 / 选择文件 / 上传进度 / 加载中 / 成功 / 失败）必须真的由触发事件控制；例如上传进度只在选择文件并调用上传接口后才出现，初始态不显示。
+- 新增或修改的逻辑必须同步体现到自动逻辑标签（见下方 PROTO_LOGIC）；人工标签不要删改。
 
 【唯一可写文件】你**只能修改 `index.html` 这一个文件**。
 - 严禁创建 / 修改 / 删除任何其它文件，包括 `..` 上方的项目源码、`package.json`、`.forge/`、配置文件、`prototype/source/` 下的原始素材等。
@@ -1861,6 +2218,12 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 [{{"source":"用户原话","text":"对原型的要求","page":"可选页面名"}}]
 <<<END>>>
 没有新线索时输出 `<<<CLUES>>>[]<<<END>>>`。
+
+【逻辑标签更新（如果本轮改变了交互或状态逻辑必做）】
+如果本轮修改改变了跳转 / 参数 / 状态条件，请输出**更新后的完整逻辑标签列表**（覆盖所有页面，而不是只写变化，已有但未变的也要保留）；没有变化就输出空数组。
+<<<PROTO_LOGIC>>>
+[{{"page":"页面名","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应数据"}},{{"page":"图床首页","note":"上传进度只在选择文件并调用上传接口后出现，初始态不显示"}}]
+<<<END>>>
 
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
         clue_block = clue_block,
@@ -1954,23 +2317,61 @@ fn brief_page_rules(brief: &str) -> (String, String) {
     let pages = brief_page_names(brief);
     let no_tab = crate::architect::wants_no_tab(brief)
         || crate::architect::wants_single_page(brief);
+    let is_detail_name = |n: &str| {
+        crate::architect::PlanPage {
+            name: n.to_string(),
+            ..Default::default()
+        }
+        .is_detail()
+    };
+    let tab_pages: Vec<String> = pages.iter().filter(|n| !is_detail_name(n)).cloned().collect();
+    let detail_pages: Vec<String> = pages.iter().filter(|n| is_detail_name(n)).cloned().collect();
     let page_lock = if pages.is_empty() {
         "按描述里明确提到的页面做；没明确列页面时，最多 5 页，宁少勿多。".to_string()
     } else {
         format!(
             "页面清单已锁定为这 {} 页（顺序不变）：{}。\n\
              只允许这些页面，**禁止增加任何额外页面或 tab**（尤其是「分类」「消息」这类通用底栏项）。\n\
+             详情 / 确认 / 编辑等流程页（{}）是独立页面，由入口按钮点击跳转进入，**不要写进顶部或底部 tab 导航**。\n\
              所有内容都按上面这几页组织；不要套用「首页/分类/消息/我的」的通用模板底栏。",
             pages.len(),
-            pages.join(" / ")
+            pages.join(" / "),
+            if detail_pages.is_empty() { "若出现则按此规则".to_string() } else { detail_pages.join(" / ") }
         )
     };
     let nav_rule = if no_tab {
-        "- 用户明确要求**单页 / 无 tab**：不要做任何底部 tab 栏或页面切换导航，所有内容直接铺在页面里。"
+        "- 用户明确要求**单页 / 无 tab**：不要做任何底部 tab 栏或页面切换导航，所有内容直接铺在页面里。".to_string()
+    } else if !detail_pages.is_empty() {
+        format!(
+            "- 顶部/侧边/底部导航只列主导航页（tab）：{}，数量与这些 tab 页一致；详情 / 流程页（{}）不要放进 tab，必须从入口页面点击跳转进入，并带返回。",
+            if tab_pages.is_empty() { "无".to_string() } else { tab_pages.join(" / ") },
+            detail_pages.join(" / ")
+        )
     } else {
-        "- 顶部/侧边/底部导航串起锁定的页面，导航项数量必须与页面清单完全一致；每个导航项都能点进去。"
+        "- 顶部/侧边/底部导航串起锁定的主页面（tab），导航项数量必须与页面清单完全一致；每个导航项都能点进去。详情 / 确认等流程页不要放进 tab。".to_string()
     };
-    (page_lock, nav_rule.to_string())
+    (page_lock, nav_rule)
+}
+
+/// 高保真原型必须真正实现交互与条件状态，而不是静态界面。
+fn interactions_rule() -> &'static str {
+    r##"【交互实现（硬性要求）】
+- 每个可点击的按钮 / 卡片 / 列表项都要有真实响应：切换页面或路由、打开弹层、切换状态、显示校验 / 提示、模拟接口加载等；不能只是静态摆设。
+- A 页面点击入口跳到 B 页面时必须真实切换（hash 路由或页面容器切换），需要数据时把 id 等参数带过去，B 页面按参数显示对应内容；B 是详情 / 流程页时不能出现在顶部或底部 tab 里，要有返回入口。
+- 有状态变化的逻辑必须按条件触发：例如「上传进度」只在点击「上传新图片」选择文件并调用上传接口后才显示，初始态不要显示进度；上传中 / 成功 / 失败要有对应界面状态。
+- 至少能完整演示主流程：首页/入口 → 详情或表单 → 操作后的状态反馈。"##
+}
+
+/// 统一要求 Claude 输出自动逻辑标签，供 UI 设计（多状态）与一键复刻读取。
+fn proto_logic_output_rule() -> &'static str {
+    r##"【原型逻辑提炼（必做，UI 生成与复刻会必读）】
+完成后在回复的最后另起一段输出（不要放进代码块）：
+<<<PROTO_LOGIC>>>
+[{"page":"页面名","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应团购数据"},{"page":"图床首页","note":"上传进度只在点击「上传新图片」选择文件并调用上传接口后出现，初始态不显示"}]
+<<<END>>>
+- 每页至少写出关键跳转、携带参数和状态 / 接口触发条件；`target` 必须是实际存在的页面名，页内交互留空。
+- `note` 写清初始 / 进行中 / 成功 / 失败等状态的出现条件；没有交互的纯展示页也要写清页面用途。
+- 没有内容时输出 `<<<PROTO_LOGIC>>>[]<<<END>>>`。"##
 }
 
 /// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
@@ -2011,17 +2412,21 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
 - 禁止出现「首页/分类/消息/我的」四格底栏、「附近的人/用户资料/聊天消息」这类交友 App 标配，除非用户原话明确要求。
 - 同一描述里的产品名、业务对象和页面名要原样使用，不要替换成通用词或英文占位。
 
+{interactions}
+
+{logic_output}
+
 【产出】
 把成品写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，所有 JS 放进 `<script>`；不引用本地相对路径资源，图片用可靠在线地址或 data URI 或纯 CSS 图形。
 {}
-- **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的入口，数量严格等于页面数。
+- **移动端产品严禁套通用底栏**：只有在用户描述的页面里明确包含「分类」「消息」「我的」时才做这些 tab；否则底部只放与描述对应的主页面入口，数量严格等于主页面（tab）数，详情 / 流程页不要放进底栏。
 - 每个页面要有真实文案与数据（表格行、表单字段、卡片标题等），首页与各核心页首屏做完整，其余用统一的「列表 + 筛选 + 分页」或「表单」骨架，不要空壳。
 - {}
 - **严禁占位符**（`/* __ROUTES__ */`、`TODO`、`待补充`、空函数、只有导航没内容的空壳）。
 - 分批写入：先写骨架 + 首页，再用 Edit 逐批追加其余页面，每次改动后文件都保持可运行。
 - 成品控制在 2500 行以内。
-- 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
+- 写完后用 Read 自检：导航项与主页面清单一一对应、详情页不在 tab 里、点击跳转与条件状态真的可用、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
         brief = brief,
@@ -2029,6 +2434,8 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
         nav_rule = nav_rule,
         unit_rule = unit_rule,
         gate = gate,
+        interactions = interactions_rule(),
+        logic_output = proto_logic_output_rule(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2057,16 +2464,20 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
 - 禁止出现「首页/分类/消息/我的」四格底栏这类通用标配，除非用户原话明确要求。
 - 产品名、业务对象、页面名用用户原话，不要换成通用词或英文占位。
 
+{interactions}
+
+{logic_output}
+
 【产出（求快）】
 把首版骨架写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
 - 所有 CSS 放进 `<style>`，JS 放进 `<script>`；图片用 data URI、在线地址或纯 CSS 图形。
 {}
 - 这是骨架不是高保真：每页画出清晰的区块层级、关键字段和少量真实文案即可，不做精致配色与复杂动效。
 - {}
-- 允许页面内滚动，但导航项之间必须能点切换；导航数量严格等于页面清单。
+- 允许页面内滚动；主导航页之间必须能点切换，详情 / 流程页点入口能进入且有返回；导航只列主页面（tab），不要放详情页。
 - **严禁占位符**（TODO、待补充、空函数、只有导航没有内容的空壳）。
 - **一次写完整份文件**，不要分批；总行数控制在 800 行以内。
-- 写完后只用 Read 自检一次：页面数量、导航项、标签闭合；有问题直接改，不要反复重写。
+- 写完后只用 Read 自检一次：页面数量、主导航项、详情页跳转、标签闭合；有问题直接改，不要反复重写。
 
 完成后用两三句话说明你理解的产品和页面结构。"##,
         brief = brief,
@@ -2074,6 +2485,8 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
         nav_rule = nav_rule,
         unit_rule = unit_rule,
         gate = gate,
+        interactions = interactions_rule(),
+        logic_output = proto_logic_output_rule(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2091,6 +2504,7 @@ pub fn build_page_task_prompt(
     total: usize,
     kind: &str,
     orientation: &str,
+    plan_page: Option<&crate::architect::PlanPage>,
 ) -> String {
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
@@ -2098,6 +2512,51 @@ pub fn build_page_task_prompt(
         "按用户描述推导这一页从上到下的主要区块。".to_string()
     } else {
         format!("这一页从上到下的区块：{}。", blocks.join(" → "))
+    };
+    let role_line = match plan_page {
+        Some(p) if p.is_detail() => {
+            "- **页面角色：详情 / 流程页**。不要把它写进顶部或底部 tab 导航；它应该由入口页面的按钮点击跳转进入（如果目标容器目前没有入口，就在入口页保留/补一个可点击入口，或在本页提供「← 返回」返回入口页）。".to_string()
+        }
+        Some(_) => "- 页面角色：主导航（tab）页，保持它与其它 tab 页面之间的可点击切换。".to_string(),
+        None => String::new(),
+    };
+    let logic_lines = match plan_page {
+        Some(p) => {
+            let mut lines: Vec<String> = Vec::new();
+            for it in &p.interactions {
+                let mut line = format!("  - {}：", if it.trigger.trim().is_empty() { "交互" } else { it.trigger.trim() });
+                if !it.target.trim().is_empty() {
+                    line.push_str(&format!("跳转到「{}」", it.target.trim()));
+                    if !it.params.trim().is_empty() {
+                        line.push_str(&format!("，携带 {}", it.params.trim()));
+                    }
+                    if !it.effect.trim().is_empty() {
+                        line.push_str(&format!("；{}", it.effect.trim()));
+                    }
+                } else {
+                    if !it.params.trim().is_empty() {
+                        line.push_str(&format!("携带 {} ", it.params.trim()));
+                    }
+                    if !it.effect.trim().is_empty() {
+                        line.push_str(it.effect.trim());
+                    } else {
+                        line.push_str("点击后要有真实反馈 / 状态变化");
+                    }
+                }
+                lines.push(line);
+            }
+            for n in &p.notes {
+                if !n.trim().is_empty() {
+                    lines.push(format!("  - 状态 / 逻辑要求：{}", n.trim()));
+                }
+            }
+            if lines.is_empty() {
+                String::new()
+            } else {
+                format!("【本页必须实现的交互与逻辑】\n{}\n", lines.join("\n"))
+            }
+        }
+        None => String::new(),
     };
     let stage = if index == 0 {
         "这是第一项任务：把这一页做成完整界面，同时**确立整套原型的视觉语言**（配色、字体层级、圆角、间距、卡片与按钮样式）。后续页面会沿用这套风格。"
@@ -2115,18 +2574,29 @@ pub fn build_page_task_prompt(
 【本轮任务】
 - {stage}
 - {block_line}
-- 页面要有真实文案和少量可信数据，区块层级清楚，主要按钮/输入可点击。
+{logic_lines}- 页面要有真实文案和少量可信数据，区块层级清楚；按钮 / 输入 / 卡片的点击、跳转、弹层、校验、加载 / 上传进度等状态变化必须用 JS 真正实现，不能只是静态摆设。
+- 条件状态要正确：没有触发条件时不要显示（例如上传进度未选择文件前不出现），触发后再切换为加载中 / 成功 / 失败。
 - **只改这一页**：找到 `data-page="{page}"` 的 `.frame` 容器，只替换它内部的结构与样式；
-  不要整体重写文件，不要改动其它页面的内容，不要改坏导航与切页脚本。
+  不要整体重写文件，不要改动其它页面的内容，不要改坏导航与切页脚本；交互脚本可以内联在 frame 内或接入现有切页逻辑。
+{role_line}
 - {unit_rule}
 - 单文件自包含，CSS/JS 内联，不引用本地相对路径资源。
 - **严禁占位符**（TODO、待补充、空壳、只有标题没有内容）。
-- 写完后用 Read 自检一次：本页区块齐全、导航仍能切页、标签闭合。
+- 写完后用 Read 自检一次：本页区块齐全、点击跳转与状态变化可用、导航仍能切页、标签闭合。
+
+【本页逻辑标签（必做）】
+完成后在回复最后另起一段输出（只写本页即可，不要放进代码块）：
+<<<PROTO_LOGIC>>>
+[{{"page":"{page}","trigger":"点击「按钮文案」","target":"目标页面名（页内交互留空）","params":"携带参数（没有留空）","effect":"触发后的行为 / 接口 / 状态变化"}},{{"page":"{page}","note":"状态出现的条件，例如：上传进度只在选择文件并调用上传接口后出现"}}]
+<<<END>>>
+没有交互时也要写出页面用途说明；没有内容输出 `<<<PROTO_LOGIC>>>[]<<<END>>>`。
 
 完成后用一两句话说明这一页做了什么。"##,
         cur = index + 1,
         unit_rule = unit_rule,
         gate = gate,
+        logic_lines = logic_lines,
+        role_line = role_line,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2309,7 +2779,7 @@ mod tests {
 
     #[test]
     fn replicate_prompt_is_not_1to1() {
-        let p = build_replicate_prompt(&[], "", "");
+        let p = build_replicate_prompt(&[], &[], "", "");
         assert!(p.contains("不是 1:1 像素还原原型"), "应明确不要照搬原型视觉");
         assert!(p.contains("项目自身的 UI 规范"), "应以项目 UI 规范为准");
         assert!(p.contains("prototype/index.html"), "应要求读取原型成品");
@@ -2473,8 +2943,8 @@ mod tests {
         let saved = save_tags(
             &dir,
             &[
-                ProtoTag { id: String::new(), kind: "pin".into(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new() },
-                ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into() },
+                ProtoTag { id: String::new(), kind: "pin".into(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new(), source: String::new(), page: String::new() },
+                ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into(), source: String::new(), page: String::new() },
             ],
         )
         .unwrap();
@@ -2504,7 +2974,7 @@ mod tests {
     fn tags_reject_empty_text_and_corrupt_file_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("forge-proto-tags-err-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join(".forge/prototype")).unwrap();
-        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), kind: "pin".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new() }]).unwrap_err();
+        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), kind: "pin".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }]).unwrap_err();
         assert!(err.contains("不能为空"), "{}", err);
 
         // 文件损坏：读取出错而不是返回空，避免前端拿空列表把原文件覆盖掉
@@ -2516,7 +2986,7 @@ mod tests {
         );
 
         // 保存失败（空文本）也不覆盖原文件
-        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), kind: "pin".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new() }, ProtoTag { id: "t10".into(), kind: "pin".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new() }]).is_err();
+        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), kind: "pin".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }, ProtoTag { id: "t10".into(), kind: "pin".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }]).is_err();
         assert!(fs::read_to_string(tags_path(&dir)).unwrap().contains("not json"), "失败保存不能覆盖原文件");
 
         fs::remove_dir_all(dir).unwrap();
@@ -2539,8 +3009,8 @@ mod tests {
         let saved = save_tags(
             &dir,
             &[
-                ProtoTag { id: "n1".into(), kind: "note".into(), text: "1、显示头像\n2、点击查看数据".into(), x: 0.3, y: 0.4, created_at: String::new() },
-                ProtoTag { id: "p1".into(), kind: "".into(), text: "提交后校验".into(), x: 0.6, y: 0.5, created_at: String::new() },
+                ProtoTag { id: "n1".into(), kind: "note".into(), text: "1、显示头像\n2、点击查看数据".into(), x: 0.3, y: 0.4, created_at: String::new(), source: String::new(), page: String::new() },
+                ProtoTag { id: "p1".into(), kind: "".into(), text: "提交后校验".into(), x: 0.6, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() },
             ],
         )
         .unwrap();
@@ -2555,8 +3025,8 @@ mod tests {
     #[test]
     fn tags_prompt_block_lists_requirements() {
         let tags = vec![
-            ProtoTag { id: "t1".into(), kind: "pin".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new() },
-            ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new() },
+            ProtoTag { id: "t1".into(), kind: "pin".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new(), source: String::new(), page: String::new() },
+            ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new(), source: String::new(), page: String::new() },
         ];
         let block = tags_prompt_block(&tags);
         assert!(block.contains("提交后跳转订单详情"));
@@ -2566,7 +3036,7 @@ mod tests {
         let p = build_edit_prompt("改成三列", &[], &tags, "", "");
         assert!(p.contains("必须满足且不得删除/丢失"), "修改提示词要带上标签约束");
         assert!(p.contains("提交后跳转订单详情"));
-        let rp = build_replicate_prompt(&tags, "", "");
+        let rp = build_replicate_prompt(&tags, &[], "", "");
         assert!(rp.contains("必须逐条覆盖实现"), "生成代码提示词要带上标签约束");
         assert!(rp.contains("列表支持分页"));
     }
@@ -2869,7 +3339,7 @@ return _();})());"#;
         assert!(brief.contains("抖音"), "要留出其他小程序平台的兼容说明: {brief}");
         let skeleton = build_skeleton_prompt("积分商城小程序", "uniapp", "");
         assert!(skeleton.contains("750rpx 标准视图") && skeleton.contains("胶囊按钮"), "{skeleton}");
-        let task = build_page_task_prompt("积分商城", "首页", &[], 0, 1, "miniprogram", "");
+        let task = build_page_task_prompt("积分商城", "首页", &[], 0, 1, "miniprogram", "", None);
         assert!(task.contains("状态栏") && task.contains("胶囊"), "{task}");
     }
 
@@ -2881,7 +3351,7 @@ return _();})());"#;
         assert!(brief.contains("禁止切换横竖屏"), "{brief}");
         let skeleton = build_skeleton_prompt("做一个横版跑酷", "minigame", "landscape");
         assert!(skeleton.contains("横屏 16:9") && skeleton.contains("960×540"), "{skeleton}");
-        let task = build_page_task_prompt("小游戏", "开始界面", &[], 0, 1, "minigame", "portrait");
+        let task = build_page_task_prompt("小游戏", "开始界面", &[], 0, 1, "minigame", "portrait", None);
         assert!(task.contains("竖屏 9:16") && task.contains("项目类型硬门禁"), "{task}");
         let edit = build_edit_prompt("改成小程序样式", &[], &[], "minigame", "landscape");
         assert!(edit.contains("横屏 16:9"), "{edit}");
@@ -2890,7 +3360,7 @@ return _();})());"#;
         let pc = build_skeleton_prompt("做成微信小程序", "pc", "");
         assert!(pc.contains("项目类型硬门禁") && pc.contains("「PC」"), "{pc}");
         assert!(!pc.contains("750rpx"), "PC 提示词不能出现小程序 750rpx 规范: {pc}");
-        let mini = build_replicate_prompt(&[], "miniprogram", "");
+        let mini = build_replicate_prompt(&[], &[], "miniprogram", "");
         assert!(mini.contains("750rpx") && mini.contains("胶囊按钮"), "{mini}");
     }
 
@@ -2914,6 +3384,7 @@ return _();})());"#;
             3,
             "",
             "",
+            None,
         );
         assert!(prompt.contains("第 2/3 项"), "要标出当前是第几项任务");
         assert!(prompt.contains("**约战大厅**"), "要明确本轮只做哪一页");
@@ -3045,6 +3516,76 @@ return _();})());"#;
             skeleton_from_logs(&dir).is_none(),
             "没有骨架日志时不能凭空判成已完成"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proto_logic_parses_interactions_and_state_notes() {
+        let raw = "说明\n<<<PROTO_LOGIC>>>\n[\
+          {\"page\":\"拼团首页\",\"trigger\":\"点击「去拼团」\",\"target\":\"拼团详情\",\"params\":\"团购 id\",\"effect\":\"跳转到拼团详情并加载对应团购\"},\
+          {\"page\":\"图床首页\",\"note\":\"上传进度只在选择文件并调用上传接口后出现，初始态不显示\"}\
+        ]\n<<<END>>>\n后续";
+        let tags = parse_proto_logic(raw);
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].source, "auto");
+        assert_eq!(tags[0].page, "拼团首页");
+        assert!(tags[0].text.contains("点击「去拼团」"), "{}", tags[0].text);
+        assert!(tags[0].text.contains("拼团详情") && tags[0].text.contains("团购 id"), "{}", tags[0].text);
+        assert!(tags[1].text.contains("上传进度") && tags[1].text.contains("初始态不显示"), "{}", tags[1].text);
+    }
+
+    #[test]
+    fn plan_auto_tags_preserve_manual_tags_and_merge_per_page() {
+        let dir = std::env::temp_dir().join(format!("forge-auto-tags-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manual = vec![ProtoTag {
+            id: "manual-1".into(),
+            kind: "pin".into(),
+            text: "人工标签不能被自动标签覆盖".into(),
+            x: 0.5,
+            y: 0.5,
+            created_at: String::new(),
+            source: "manual".into(),
+            page: String::new(),
+        }];
+        save_tags(&dir, &manual).unwrap();
+        let plan = crate::architect::parse_plan(
+            r#"{"pages":[
+              {"name":"拼团首页","role":"tab","interactions":[{"trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"加载团购详情"}]},
+              {"name":"拼团详情","role":"detail","notes":["参团成功后刷新拼单状态"]}
+            ]}"#,
+        )
+        .unwrap();
+        seed_tags_from_plan(&dir, &plan.pages).unwrap();
+        let tags = read_tags(&dir).unwrap();
+        assert!(tags.iter().any(|t| t.text == "人工标签不能被自动标签覆盖" && t.source == "manual"));
+        assert!(tags.iter().any(|t| t.source == "auto" && t.text.contains("去拼团") && t.text.contains("团购 id")));
+        assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("参团成功")));
+        assert!(
+            tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("不要放进")),
+            "详情页角色也应变成逻辑标签"
+        );
+
+        // 按页替换自动标签：只替换该页，人工标签与其它页自动标签保留
+        let mut incoming = parse_proto_logic(
+            "<<<PROTO_LOGIC>>>[{\"page\":\"拼团首页\",\"note\":\"上传进度只在调用上传接口后出现\"}]<<<END>>>",
+        );
+        incoming[0].page = "拼团首页".into();
+        merge_auto_tags(&dir, Some("拼团首页"), incoming).unwrap();
+        let tags = read_tags(&dir).unwrap();
+        assert!(tags.iter().any(|t| t.source == "manual" && t.text.contains("人工标签")));
+        assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团首页" && t.text.contains("上传进度")));
+        assert!(!tags.iter().any(|t| t.source == "auto" && t.page == "拼团首页" && t.text.contains("去拼团")));
+        assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情"), "其它页自动标签应保留");
+
+        // 清空原型自动标签时人工标签保留
+        clear_auto_tags(&dir);
+        let tags = read_tags(&dir).unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].source, "manual");
+        assert!(tags_prompt_block(&tags).contains("人工标签"));
+        let block = logic_prompt_block(&tags, &[]);
+        assert!(block.contains("功能标签与逻辑说明") && block.contains("原型线索"), "{block}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

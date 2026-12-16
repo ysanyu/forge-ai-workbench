@@ -1732,12 +1732,18 @@ fn ui_page_task_blocking(
     } else {
         (instruction.to_string(), ScopedAttachGuard(None))
     };
-    let base = crate::ui_design::build_page_prompt(
-        &page,
-        &page.image,
-        mode,
-        &staged_instruction,
-    );
+    let base = {
+        let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+        let clues = crate::prototype::read_clues(&dir).clues;
+        let logic = crate::prototype::logic_prompt_block(&tags, &clues);
+        crate::ui_design::build_page_prompt(
+            &page,
+            &page.image,
+            mode,
+            &staged_instruction,
+            &logic,
+        )
+    };
     let (work_dir, prompt) = if mode == "modify" {
         (
             ui_dir,
@@ -1924,8 +1930,11 @@ fn prototype_to_ui_blocking(
 
     let started = std::time::Instant::now();
     let spec = crate::spec::discover(&dir);
-    // 功能标签不进 UI 生成：标签的作用是补充需求、供后端理解，UI 设计稿只按原型与规范重绘
-    let base = crate::ui_design::build_prototype_ui_prompt();
+    // 原型逻辑、人工标签与自动标签都进 UI 分析：UI 要据此生成多状态设计稿
+    let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+    let clues = crate::prototype::read_clues(&dir).clues;
+    let logic = crate::prototype::logic_prompt_block(&tags, &clues);
+    let base = crate::ui_design::build_prototype_ui_prompt(&logic);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2054,7 +2063,10 @@ fn generate_designs_blocking(
     let meta_hint = project_meta_hint(&meta);
 
     let spec = crate::spec::discover(dir);
-    let base = crate::ui_design::build_design_prompt(pages);
+    let tags = crate::prototype::read_tags(dir).unwrap_or_default();
+    let clues = crate::prototype::read_clues(dir).clues;
+    let logic = crate::prototype::logic_prompt_block(&tags, &clues);
+    let base = crate::ui_design::build_design_prompt(pages, &logic);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2239,8 +2251,11 @@ fn ui_replicate_blocking(
     });
 
     let spec = crate::spec::discover(&dir);
-    // 功能标签不进 UI 复刻：标签的作用是补充需求、供后端理解，UI 复刻以设计稿为准
-    let base = crate::ui_design::build_replicate_prompt(selected);
+    // 原型逻辑、人工标签与自动标签都进一键复刻：跳转 / 参数 / 多状态必须落实
+    let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+    let clues = crate::prototype::read_clues(&dir).clues;
+    let logic = crate::prototype::logic_prompt_block(&tags, &clues);
+    let base = crate::ui_design::build_replicate_prompt(selected, &logic);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2353,7 +2368,8 @@ fn prototype_replicate_blocking(
 
     let spec = crate::spec::discover(&dir);
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
-    let base = crate::prototype::build_replicate_prompt(&tags, &meta.kind, &meta.orientation);
+    let clues = crate::prototype::read_clues(&dir).clues;
+    let base = crate::prototype::build_replicate_prompt(&tags, &clues, &meta.kind, &meta.orientation);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2440,6 +2456,12 @@ fn prototype_edit_blocking(
         channel,
     )?;
 
+    // 模型如果输出了更新后的完整逻辑标签列表，就整体替换自动标签（人工标签保留）
+    let logic_tags = crate::prototype::parse_proto_logic(&collected);
+    if !logic_tags.is_empty() {
+        let _ = crate::prototype::merge_auto_tags(&dir, None, logic_tags);
+    }
+
     // 从本轮回复里提炼线索，追加落盘；模型没给线索时用用户要求兜底一条，
     // 保证成功的修改归档后仍有一条线索可追溯。
     let mut fresh = crate::prototype::parse_clues(&collected);
@@ -2491,6 +2513,18 @@ pub async fn prototype_page_task(
     .map_err(|e| format!("首版骨架任务异常: {}", e))?
 }
 
+/// 从 `.forge/arch.json` 里取当前页面在架构规划中的角色 / 交互 / 说明。
+/// 文件缺失或页面不在规划里时返回 None，提示词退回按页面名推断。
+fn plan_page_from_arch(dir: &std::path::Path, page: &str) -> Option<crate::architect::PlanPage> {
+    let raw = std::fs::read_to_string(dir.join(".forge/arch.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let pages = v.get("pages")?.as_array()?;
+    pages
+        .iter()
+        .filter_map(|x| serde_json::from_value::<crate::architect::PlanPage>(x.clone()).ok())
+        .find(|p| p.name.trim() == page.trim())
+}
+
 fn prototype_page_task_blocking(
     app: &tauri::AppHandle,
     project: &str,
@@ -2515,6 +2549,7 @@ fn prototype_page_task_blocking(
     let proto_dir = dir.join("prototype");
     let before = std::fs::read_to_string(crate::prototype::preview_path(&dir)).ok();
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
+    let plan_page = plan_page_from_arch(&dir, page);
     let prompt = crate::prototype::build_page_task_prompt(
         brief.trim(),
         page,
@@ -2523,6 +2558,7 @@ fn prototype_page_task_blocking(
         total,
         &meta.kind,
         &meta.orientation,
+        plan_page.as_ref(),
     );
     logger.log_for(
         &dir,
@@ -2539,7 +2575,7 @@ fn prototype_page_task_blocking(
     let _ = channel.send(StreamEvent::Notice {
         message: format!("Claude 正在完善第 {}/{} 页：{}…", index + 1, total, page),
     });
-    let (_session, _collected) = claude_runner::run_chat_collect(
+    let (_session, collected) = claude_runner::run_chat_collect(
         &bin,
         &proto_dir.to_string_lossy(),
         &prompt,
@@ -2547,6 +2583,17 @@ fn prototype_page_task_blocking(
         Some(("prototype", &dir.to_string_lossy())),
         channel,
     )?;
+
+    // 本轮刚产出的交互 / 状态说明先落成该页的自动标签，下一轮改原型和生成 UI 都能读到
+    let mut logic_tags = crate::prototype::parse_proto_logic(&collected);
+    for tag in logic_tags.iter_mut() {
+        if tag.page.trim().is_empty() {
+            tag.page = page.to_string();
+        }
+    }
+    if !logic_tags.is_empty() {
+        let _ = crate::prototype::merge_auto_tags(&dir, Some(page), logic_tags);
+    }
 
     let after = std::fs::read_to_string(crate::prototype::preview_path(&dir))
         .map_err(|e| format!("读取原型文件失败: {}", e))?;
@@ -2617,6 +2664,7 @@ fn prototype_create_brief_blocking(
         // 快速骨架是「覆盖首版模板」：不先清空原型目录，
         // 万一 Claude 失败，用户至少还留着项目生成时的可预览模板。
         let _ = std::fs::remove_file(dir.join("prototype/canvas.json"));
+        crate::prototype::clear_auto_tags(&dir);
     } else {
         crate::prototype::clear(&dir)?;
     }
@@ -2694,6 +2742,12 @@ fn prototype_create_brief_blocking(
     }
     let duration_ms = started.elapsed().as_millis() as u64;
     let state = crate::prototype::finish(&dir, &source, duration_ms, 0)?;
+    // 把本轮 Claude 提炼的交互 / 状态逻辑落成自动标签；没有输出时用规划兜底
+    let parsed_logic = crate::prototype::parse_proto_logic(&collected);
+    let has_logic = !parsed_logic.is_empty();
+    if has_logic {
+        let _ = crate::prototype::merge_auto_tags(&dir, None, parsed_logic);
+    }
     // 把这句话归档成线索，后续修改原型时继续延续（clear 已先清空旧线索）。
     // 快速骨架由新建项目流程按 Claude 的架构规划预先写好页面线索，这里只补全局描述；
     // 手动「一句话创建」没有外部规划，用启发式规划把每页区块也拆成线索。
@@ -2703,6 +2757,9 @@ fn prototype_create_brief_blocking(
         let mut plan = crate::architect::heuristic_plan(trimmed, "");
         crate::architect::apply_brief_constraints(trimmed, &mut plan);
         let _ = crate::prototype::seed_clues_from_plan(&dir, trimmed, &plan.pages);
+        if !has_logic {
+            let _ = crate::prototype::seed_tags_from_plan(&dir, &plan.pages);
+        }
     }
     logger.log_for(&dir, "INFO", "prototype", &format!("一句话原型创建完成: {}", project));
     Ok(state)

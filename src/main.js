@@ -3084,20 +3084,24 @@ function renderProtoTags(p = P) {
   }
   for (const t of p.tags || []) {
     const kind = protoTagKind(t);
+    const auto = t.source === "auto";
+    const srcAttr = auto ? ` data-source="auto"` : "";
+    const autoClass = auto ? " is-auto" : "";
+    const srcTip = auto ? "自动提炼 · " : "";
     const style = `left:${(Number(t.x) * 100).toFixed(2)}%;top:${(Number(t.y) * 100).toFixed(2)}%`;
     if (kind === "note") {
       const editing = p.noteDraft && !p.noteDraft.isNew && p.noteDraft.id === t.id;
       if (editing) {
-        parts.push(`<div class="proto-note is-editing" data-id="${esc(t.id)}" style="${style}">
+        parts.push(`<div class="proto-note is-editing${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}">
           <textarea class="proto-note-input" placeholder="${esc(PROTO_NOTE_PLACEHOLDER)}">${esc(p.noteDraft.text || "")}</textarea>
           <div class="proto-note-hint">Enter 保存 · Shift+Enter 换行 · Esc 取消</div>
         </div>`);
       } else {
-        parts.push(`<div class="proto-note" data-id="${esc(t.id)}" style="${style}" title="右键可修改或删除，拖动可移动">${esc(t.text)}</div>`);
+        parts.push(`<div class="proto-note${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}右键可修改或删除，拖动可移动">${esc(t.text)}</div>`);
       }
     } else {
       pinNo += 1;
-      parts.push(`<div class="proto-pin" data-id="${esc(t.id)}" style="${style}" title="标签 ${pinNo}（点击查看 / 编辑，拖动可移动，右键可修改 / 删除）">
+      parts.push(`<div class="proto-pin${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}标签 ${pinNo}（点击查看 / 编辑，拖动可移动，右键可修改 / 删除）">
         <span class="proto-pin-dot">${pinNo}</span>
         <span class="proto-pin-tip">${esc(t.text)}</span>
       </div>`);
@@ -3486,7 +3490,7 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
         <div class="field">
           <label>功能描述</label>
           <textarea id="protoTagText" rows="4" placeholder="例如：点击提交后校验手机号，成功后跳转到订单详情页；列表支持下拉刷新…">${editing ? esc(tag.text) : ""}</textarea>
-          <div class="field-hint">标签与说明本质一致，都是<b>补充需求</b>的表现形式：一起落盘到项目 <code>.forge/prototype/tags.json</code>，清空 / 重新导入原型都不会丢；之后修改原型、按 UI 规范生成代码时都会带上，便于后端理解功能（生成 UI 设计稿不使用）。</div>
+          <div class="field-hint">标签与说明本质一致，都是<b>补充需求</b>的表现形式：一起落盘到项目 <code>.forge/prototype/tags.json</code>。Claude 也会按原型理解自动生成逻辑标签（标注「自动提炼」，与人工标签等效，可随时修改 / 删除）；之后修改原型、生成多状态 UI 设计稿、UI 一键复刻、原型生成代码都会带上这些逻辑与线索。</div>
         </div>
         <div class="field-hint" style="margin-top:10px">标注位置：横向 ${(pos.x * 100).toFixed(0)}% · 纵向 ${(pos.y * 100).toFixed(0)}%；保存后可在预览区直接拖动调整。</div>
       </div>
@@ -4435,6 +4439,7 @@ function uiGalleryHtml() {
                 }</span>
               <span class="ui-gmeta">
                 <b>${esc(p.name)}</b>
+                ${p.state ? `<span class="ui-state-tag">${esc(p.state)}</span>` : ""}
                 <span class="ui-gstatus ${esc(p.status || "")}">${uiStatusLabel(p.status)}</span>
               </span>
             </button>`;
@@ -4478,6 +4483,7 @@ function uiStageHtml(page, img, protoSource) {
     <div class="ui-stage">
       <div class="ui-stage-head">
         <b>${esc(page.name)}</b>
+        ${page.state ? `<span class="ui-state-tag">${esc(page.state)}</span>` : ""}
         ${page.design ? `<span class="ui-src-tag design">UI 设计稿</span>` : protoSource ? `<span class="ui-src-tag proto">原型预览</span>` : ""}
         <span class="ui-stage-note">${esc(page.note || "")}</span>
         ${canFrame ? `<button class="btn-sm ui-leader-toggle ${U.leaderLines ? "active" : ""}" id="uiLeaderToggle" type="button"

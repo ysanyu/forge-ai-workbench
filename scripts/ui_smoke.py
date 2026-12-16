@@ -39,7 +39,7 @@ STUB = r"""
   // UI 页面画廊的桩数据：第一页有图，第二页故意没有图（验证兜底占位）
   let uiPages = [
     { name: "首页", id: "sec-home", note: "375x812，顶部通栏 + 任务列表", image: "pages/01-home.png", width: 375, height: 812, status: "done", updatedAt: "12/10 16:03", report: "page-首页.md" },
-    { name: "分类", id: "sec-cate", note: "375x812，二级导航 + 商品栅格", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
+    { name: "分类", id: "sec-cate", note: "375x812，二级导航 + 商品栅格", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "", state: "初始状态", basePage: "分类" },
     { name: "详情页", id: "sec-detail", note: "375x812，图文详情 + 底部操作栏", image: "pages/03-detail.png", width: 375, height: 812, status: "modified", updatedAt: "12/10 16:20", report: "page-详情页.md" },
     { name: "我的", id: "sec-mine", note: "375x812，资料卡 + 设置项", image: "", width: 375, height: 812, status: "todo", updatedAt: "", report: "" },
   ];
@@ -918,7 +918,7 @@ def main():
         # 标签 + 说明：两种补充需求的表现形式（编号钉 / 粉色虚线说明框）
         page.evaluate("""window.__protoTags = [
           { id: 't1', text: '点击提交后校验手机号并跳转到订单详情页', x: 0.42, y: 0.35, createdAt: '2026-12-15 09:00' },
-          { id: 'n1', kind: 'note', text: '1、显示用户头像和昵称\\n2、点击可查看条形数据', x: 0.68, y: 0.62, createdAt: '2026-12-15 09:05' },
+          { id: 'n1', kind: 'note', text: '1、显示用户头像和昵称\\n2、点击可查看条形数据', x: 0.68, y: 0.62, createdAt: '2026-12-15 09:05', source: 'auto', page: '首页' },
         ]""")
         page.click('.tab[data-tab="chat"]')
         page.wait_for_timeout(400)
@@ -932,6 +932,7 @@ def main():
         page.wait_for_selector(".proto-note", timeout=5000)
         assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 1
         assert page.eval_on_selector_all(".proto-note", "els => els.length") == 1
+        assert page.eval_on_selector(".proto-note", "el => el.classList.contains('is-auto') && el.dataset.source === 'auto'"), "自动提炼的标签要有来源标记"
         old_tag_kind = page.evaluate("window.__protoTags[0].kind || ''")
         pin_left = page.eval_on_selector(".proto-pin", "el => parseFloat(el.style.left)")
         assert abs(pin_left - 42.0) < 0.01, f"钉子应按归一化坐标定位，实际 {pin_left}%"
@@ -1455,6 +1456,7 @@ def main():
         # 页面画廊：4 页卡片、第一页有预览图（data URL）、点第二页进入无图兜底
         page.wait_for_selector(".ui-gcard", timeout=5000)
         assert page.eval_on_selector_all(".ui-gcard", "els => els.length") == 4, "应画出 4 张页面卡片"
+        assert page.eval_on_selector('.ui-gcard[data-index="1"] .ui-state-tag', "el => el.textContent") == "初始状态", "多状态页面应在卡片显示状态"
         page.wait_for_selector('.ui-gcard[data-index="0"] .ui-gthumb img', timeout=5000)
         page.evaluate("document.querySelector('.ui-gallery').dataset.pageSwitchMark = 'keep'")
         page.click('.ui-gcard[data-index="1"]')
@@ -1468,6 +1470,7 @@ def main():
         assert tabs == ["首页", "分类", "详情页", "我的"], tabs
         assert page.eval_on_selector(".ui-page-tab.active", "el => el.textContent.trim()") == "分类"
         assert page.eval_on_selector(".ui-stage-head b", "el => el.textContent") == "分类"
+        assert page.eval_on_selector(".ui-stage-head .ui-state-tag", "el => el.textContent") == "初始状态", "标题栏应显示当前页面状态"
         page.click('[data-page-tab="0"]')
         page.wait_for_timeout(200)
         assert page.eval_on_selector(".ui-gallery", "el => el.dataset.pageSwitchMark") == "keep", "切页不应重建整个 UI 页"

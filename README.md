@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.6.0** 的直接下载（[旧版 v2.5.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.5.0)）：
+当前版本 **v2.7.0** 的直接下载（[旧版 v2.6.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.6.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.6.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.6.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.6.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.6.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.7.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.7.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.7.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.7.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.7.0/Forge_2.7.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -428,7 +428,8 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 通过；`cargo test --lib` **291 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
+- `cargo build` 通过；`cargo test --lib` **296 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
+- 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 8 个（6 可用 + Cocos / Unity 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
 - Godot / LayaAir 脚手架有单测覆盖（文件清单、视口 / 分辨率 / 场景尺寸、横竖屏切换、待开发引擎拒绝、硬门禁文案）；LayaAir 3 工程用官方 `layaair build web` 实际构建成功，并在浏览器中运行验证无报错、方向分辨率生效、键盘可操控
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面

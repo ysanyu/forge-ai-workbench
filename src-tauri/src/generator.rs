@@ -469,6 +469,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         // 把新建项目时这句话归档成全局线索，并按页面规划拆出每页的区块线索，
         // 后续修改原型时能具体看到「哪一页有哪些区块」，而不是只有一句笼统描述。
         let _ = crate::prototype::seed_clues_from_plan(&project_dir, &opts.brief, &plan.pages);
+        // 把 Claude 规划里的页面角色 / 跳转 / 状态逻辑落成自动标签，UI 生成与复刻共用
+        let _ = crate::prototype::seed_tags_from_plan(&project_dir, &plan.pages);
     }
 
     let meta = ProjectMeta {
@@ -2738,12 +2740,14 @@ mod tests {
                     route: "home".into(),
                     purpose: "看核心指标".into(),
                     blocks: vec!["指标卡".into(), "待办".into(), "趋势图".into()],
+                    ..Default::default()
                 },
                 PlanPage {
                     name: "商品管理".into(),
                     route: "products".into(),
                     purpose: "维护商品".into(),
                     blocks: vec!["筛选栏".into(), "商品表格".into(), "分页".into()],
+                    ..Default::default()
                 },
             ],
             ..Default::default()

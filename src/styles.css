@@ -2228,6 +2228,11 @@ input, textarea, select { font-family: inherit; }
   flex-shrink: 0; font-size: 9.5px; padding: 1px 5px; border-radius: 8px;
   color: var(--muted-2); background: var(--panel-2);
 }
+.ui-state-tag {
+  flex-shrink: 0; font-size: 9.5px; padding: 1px 6px; border-radius: 8px;
+  color: #d7ba7d; background: rgba(215,186,125,.13); border: 1px solid rgba(215,186,125,.3);
+  white-space: nowrap;
+}
 .ui-gstatus.done { color: var(--accent-text); background: rgba(91,140,255,.14); }
 .ui-gstatus.modified { color: #d7ba7d; background: rgba(215,186,125,.13); }
 
@@ -3410,6 +3415,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .proto-pin:hover .proto-pin-dot,
 .proto-pin.dragging .proto-pin-dot { background: var(--accent-hover); transform: scale(1.12); }
 .proto-pin.dragging { cursor: grabbing; z-index: 10; }
+/* 自动提炼的逻辑标签：与人工标签同等，但用紫色区分来源 */
+.proto-pin.is-auto .proto-pin-dot { background: #8b5cf6; }
+.proto-pin.is-auto::after { border-top-color: #8b5cf6; }
+.proto-pin.is-auto:hover .proto-pin-dot,
+.proto-pin.is-auto.dragging .proto-pin-dot { background: #7c3aed; }
 .proto-pin-tip {
   position: absolute; bottom: calc(100% + 9px); left: 50%; transform: translateX(-50%);
   max-width: 300px; width: max-content;
@@ -3462,6 +3472,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   pointer-events: auto; cursor: grab; user-select: none; touch-action: none;
 }
 .proto-note.dragging { cursor: grabbing; z-index: 5; box-shadow: 0 8px 24px rgba(244, 114, 182, .32); }
+.proto-note.is-auto {
+  border-color: #a78bfa; color: #5b21b6; background: rgba(247, 245, 255, .95);
+  box-shadow: 0 4px 16px rgba(139, 92, 246, .2);
+}
+.proto-note.is-auto::before {
+  content: "自动提炼"; display: inline-block; margin-right: 6px; padding: 0 5px;
+  border-radius: 6px; font-size: 10px; line-height: 1.6; vertical-align: 1px;
+  color: #6d28d9; background: rgba(139, 92, 246, .14);
+}
 .proto-note.is-editing {
   cursor: default; user-select: auto; z-index: 4;
   width: 380px; max-width: min(560px, 86%);

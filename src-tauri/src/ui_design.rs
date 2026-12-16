@@ -292,6 +292,8 @@ pub fn pages_with_status(dir: &Path) -> Vec<UiPageInfo> {
                 height: p.height,
                 route: p.route.trim().to_string(),
                 target: p.target.trim().to_string(),
+                state: p.state.trim().to_string(),
+                base_page: p.base_page.trim().to_string(),
                 design,
                 status: if st.status.is_empty() {
                     "todo".to_string()
@@ -954,6 +956,12 @@ pub struct UiPage {
     /// Forge 会在 iframe 里注入一小段安全的点击脚本，只执行 `querySelector` + `click()`。
     #[serde(default)]
     pub target: String,
+    /// 状态名（例如「初始状态」「上传中」「上传成功 / 失败」）；空 = 默认 / 唯一状态
+    #[serde(default)]
+    pub state: String,
+    /// 所属原型页面名（多状态条目共用同一个 basePage）
+    #[serde(default, rename = "basePage", alias = "base_page")]
+    pub base_page: String,
 }
 
 /// 给前端的页面视图：原始页面信息 + Forge 维护的状态与预览图。
@@ -970,6 +978,10 @@ pub struct UiPageInfo {
     pub route: String,
     /// 原型页面切换选择器（没有则为空）
     pub target: String,
+    /// 状态名（初始状态 / 上传中 / 上传成功或失败…）；空 = 默认状态
+    pub state: String,
+    /// 所属原型页面名（多状态派生时用于分组）
+    pub base_page: String,
     /// 按 UI 规范重绘的设计稿（相对 `.forge/ui/`），没有则为空
     pub design: String,
     /// todo | done | modified
@@ -1048,48 +1060,77 @@ pub fn design_quality_guide() -> String {
         .to_string()
 }
 
-/// 构造「原型 → UI 设计页」提示词：把项目内已有原型整理成页面清单，
+/// 构造「原型 → UI 设计页」提示词：把项目内已有原型整理成页面清单（含多状态），
 /// 供 UI 页画廊逐页复刻/修改。不需要 MCP，也不生成静态预览图——
 /// 前端直接用 `prototype/index.html` + `route` 做 iframe 预览。
-pub fn build_prototype_ui_prompt() -> String {
-    r##"当前项目里已经有一份可预览的原型（`prototype/index.html`，素材可能在 `prototype/source/`）。
-请把它整理成「UI 设计页」清单，供用户之后按页复刻或修改。
+pub fn build_prototype_ui_prompt(logic_block: &str) -> String {
+    let logic = if logic_block.trim().is_empty() {
+        "（当前没有人工 / 自动标签与线索，请完全按原型代码和界面识别）".to_string()
+    } else {
+        logic_block.trim().to_string()
+    };
+    format!(
+        r##"当前项目里已经有一份可预览的原型（`prototype/index.html`，素材可能在 `prototype/source/`）。
+请把它整理成「UI 设计页」清单（同一页面有多个业务状态时要拆成多条），供用户之后按页 / 按状态复刻或修改。
 
 请严格按以下步骤执行：
-1. 先用 Read 打开 `prototype/index.html`，必要时看 `prototype/source/` 里的页面/样式。
-2. 识别原型里的所有页面与切换方式：
-   - hash 路由（如 `#/home`、`#/category`）、单文件里的 `data-page` 切换、或多个 HTML 文件。
-   - 每个页面记录：名称、对应路由/标识、主要区块、目标端（桌面 / 移动 / 小程序）。
-3. 把分析结果写入 `.forge/ui/analysis.md`（覆盖旧文件），用 Markdown 组织，至少包含：
+1. 先用 Read 打开 `prototype/index.html`，**完整阅读**页面结构、按钮点击事件、路由切换、参数传递、弹层 / 表单 / 上传进度等状态变化与脚本逻辑；必要时看 `prototype/source/` 里的页面/样式。
+2. 再用 Read 打开 `.forge/prototype/tags.json` 与 `.forge/prototype/clues.json`（若存在），以及 `.forge/arch.json`（若存在），把人工标签、Claude 自动提炼的逻辑说明 / 标签、历史线索和页面角色都作为需求依据：
+   - 明确标注的跳转（点击什么 → 跳到哪个页面、携带什么 id / 参数）、接口调用时机、状态出现条件必须在分析文档和 UI 状态中体现。
+   - `role=detail` 的详情 / 流程页不能放进顶部或底部 tab；它们由入口页面点击进入，UI 也要保持这个导航结构。
+   - 注意：原型文档顶部的 `.bar`（带 `data-forge-chrome="1"` 的页面切换条）是工作台原型预览外壳，**不属于产品界面**，不要把它抄成产品顶部 tab 导航，也不要因此把详情页写进产品 tab。
+
+【必须遵守的功能标签与逻辑说明】
+{logic}
+
+3. 识别原型里的所有页面、切换方式与业务状态：
+   - hash 路由（如 `#/home`、`#/category`）、单文件里的 `data-page` 切换、或多个 HTML 文件；页面角色（tab / detail）。
+   - **多状态拆分（硬性）**：根据原型脚本、交互和上面的标签 / 线索，找出每个页面中会随交互变化的状态，并为每个有意义的状态生成一条独立 UI 页条目。
+     * 例如图床 / 上传页：初始状态（还没有上传进度）、上传中（出现进度条 / 百分比）、上传成功、上传失败，各拆一条。
+     * 状态必须有依据（标签、线索、原型 JS 条件或说明），不要凭空编造无关状态；纯展示、没有状态变化的页面保留一条「默认状态」。
+     * 每条状态的名字必须唯一且能看出状态，如 `图床首页（初始状态）`、`图床首页（上传中）`、`图床首页（上传成功）`、`图床首页（上传失败）`；不要用同一个 name 重复。
+   - 每个页面记录：名称、对应路由 / 标识、主要区块、状态列表、目标端（桌面 / 移动 / 小程序）、关键交互与跳转。
+4. 把分析结果写入 `.forge/ui/analysis.md`（覆盖旧文件），用 Markdown 组织，至少包含：
    - 一句话概览（这是什么产品/模块，目标端）
-   - 页面清单（名称、路由、尺寸、层级关系）
+   - 页面清单（名称、角色 tab / detail、路由、尺寸、层级关系）
+   - 交互与跳转逻辑（来源包括 prototype JS 与 tags.json / clues.json：点击什么 → 跳哪里、携带什么参数、触发什么接口 / 状态）
+   - 状态清单（每个页面有哪些状态、每个状态在什么条件下出现）
    - 每页的关键布局与组件拆解（5~10 个子模块，说明对齐/间距）
    - 原型里可复用的设计令牌（主色/中性色/字号/圆角/阴影，尽量给出具体数值）
-   - 一键复刻要点：按本项目现有技术栈，给出要新建/修改的文件清单与实现顺序
-4. 再写一份 `.forge/ui/pages.json`（覆盖旧文件），只有一个 JSON 数组：
-   [{"name": "首页", "id": "home", "route": "#/home", "target": "", "note": "375x812，含顶部导航", "width": 375, "height": 812}]
-   - `name` 必须和分析文档里的页面名一致（前端用它显示页面卡片、勾选复刻范围）
+   - 一键复刻要点：按本项目现有技术栈，给出要新建/修改的文件清单与实现顺序，说明如何实现多状态切换与路由参数
+5. 再写一份 `.forge/ui/pages.json`（覆盖旧文件），只有一个 JSON 数组：
+   [{{"name": "图床首页（初始状态）", "id": "home", "basePage": "图床首页", "state": "初始状态", "route": "#/home", "target": "", "note": "390x844，初始态不显示上传进度", "width": 390, "height": 844}},
+    {{"name": "图床首页（上传中）", "id": "home", "basePage": "图床首页", "state": "上传中", "route": "#/home", "target": "", "note": "选择文件并调用上传接口后，显示上传中 68%", "width": 390, "height": 844}}]
+   - `name` 必须唯一，和分析文档里的页面名一致（前端用它显示页面卡片、勾选复刻范围、生成设计稿文件名）
+   - `basePage` 填所属原型页面名（多状态条目共用同一个 basePage；没有状态拆分时填页面名即可）
+   - `state` 填状态名，如 `初始状态` / `上传中` / `上传成功` / `上传失败` / `默认状态`
    - `id` 填原型里的页面标识（hash 名 / data-page 值 / 文件名），拿不到就留空字符串
-   - `route` 填能在 `prototype/index.html` 里打开该页的 hash 路由，如 `#/home`；没有路由就留空
-   - `target`：原型没有 hash 路由、靠点击页签/按钮切页时，填**点击后能切到这一页的 CSS 选择器**（如 `.bar [data-p="2"]`、`[data-page="category"]`、`#nav-mine`）。必须是在 `prototype/index.html` 里真实存在的元素；不要写 JS 代码，拿不到就留空
+   - `route` 填能在 `prototype/index.html` 里打开该页的 hash 路由，如 `#/home`；没有路由就留空（多状态的 route 都填同一页面的路由）
+   - `target`：原型没有 hash 路由、靠点击页签/按钮切页时，填**点击后能切到这一页的 CSS 选择器**（如 `.bar [data-p="2"]`、`[data-page="category"]`、`#nav-mine`）。它只用于工作台 iframe 预览切页，产品 UI 设计里不要照抄 `.bar` 预览外壳。必须是在 `prototype/index.html` 里真实存在的元素；不要写 JS 代码，拿不到就留空
    - `width` / `height` 填原型页面尺寸，拿不到就填 0
    - 不要写 `imageUrl`；UI 页会直接用原型 iframe 预览
    - 只要页面清单，不要写成对象包数组
-5. 分析必须基于原型真实内容，不要臆造不存在的页面；拿不到的信息标注"原型未提供"。
-6. 写完 `ANALYSIS.md` 后，用一两句话向用户说明你整理出了哪些页面。
+6. 分析必须基于原型真实内容，不要臆造不存在的页面或状态；拿不到的信息标注"原型未提供"。
+7. 写完 `ANALYSIS.md` 后，用一两句话向用户说明整理出了哪些页面和状态。
 
 {guide}
 
-注意：只做分析，不要修改 `prototype/` 与项目源码里的任何文件。"##
-        .replace("{guide}", &design_quality_guide())
-        .to_string()
+注意：只做分析，不要修改 `prototype/` 与项目源码里的任何文件。"##,
+        logic = logic,
+        guide = design_quality_guide(),
+    )
 }
 
 /// 构造「原型 → UI 设计稿」提示词：按项目 UI 规范把原型重绘成静态设计稿。
 ///
 /// 这一步的产物是 `.forge/ui/designs/<page>.html`，不是项目源码，也不是原型 iframe。
 /// 关键要求是「重绘」：只保留信息架构与功能，视觉必须按设计系统重建。
-pub fn build_design_prompt(pages: &[UiPageInfo]) -> String {
+pub fn build_design_prompt(pages: &[UiPageInfo], logic_block: &str) -> String {
+    let logic = if logic_block.trim().is_empty() {
+        "（当前没有人工 / 自动标签与线索；按 prototype 与 analysis.md 还原）".to_string()
+    } else {
+        logic_block.trim().to_string()
+    };
     let list = pages
         .iter()
         .map(|p| {
@@ -1098,22 +1139,34 @@ pub fn build_design_prompt(pages: &[UiPageInfo]) -> String {
             } else {
                 "按目标端常用尺寸".to_string()
             };
+            let state = if p.state.trim().is_empty() {
+                "默认状态".to_string()
+            } else {
+                p.state.trim().to_string()
+            };
+            let base = if p.base_page.trim().is_empty() {
+                p.name.trim().to_string()
+            } else {
+                p.base_page.trim().to_string()
+            };
             format!(
-                "- {}（{}）→ `.forge/ui/{}`",
+                "- {}（所属页面：{}；状态：{}；{}）→ `.forge/ui/{}`",
                 p.name.trim(),
+                base,
+                state,
                 size,
                 design_rel(&p.name)
             )
         })
         .collect::<Vec<_>>()
-        .join("
-");
+        .join("\n");
     format!(
         r##"你现在要把项目里的页面（原型，或蓝湖 / CoDesign / Figma 分析结果）**重绘成一套 UI 设计稿**，不是把原素材复制一份。
+每个清单条目代表一个页面的一种业务状态；同一页面的多个状态必须分别画成独立的、视觉状态明显不同的设计稿。
 
-原始素材只用于理解信息架构、页面流程和功能；最终页面必须按设计系统重新组织视觉。
+原始素材只用于理解信息架构、页面流程、交互与功能；最终页面必须按设计系统重新组织视觉。
 
-## 输出文件（每个页面一个独立 HTML，全部写好）
+## 输出文件（每个页面 / 状态一个独立 HTML，全部写好）
 
 {list}
 
@@ -1122,9 +1175,25 @@ pub fn build_design_prompt(pages: &[UiPageInfo]) -> String {
 - 页面尺寸用清单里的宽高；外围留一点画布背景，把页面居中展示。
 - 必须覆盖原型的全部主要内容和功能入口，不能删页面、少模块。
 
+## 必读：原型逻辑、说明与标签
+
+- 先读 `.forge/ui/analysis.md`，再看 `.forge/ui/pages/` 里的页面预览图（存在时）；项目里存在 `prototype/index.html` 时再读它，并阅读 `.forge/prototype/tags.json`、`.forge/prototype/clues.json`（若存在）。
+- 人工标签与 Claude 自动提炼的逻辑标签都是需求：跳转目标、携带参数、接口调用时机、状态出现条件必须体现在对应状态的设计稿里。
+- 原型顶部 `.bar[data-forge-chrome]` 只是工作台预览外壳，不属于产品 UI，不要照抄；详情 / 流程页不要放进底部或顶部 tab。
+
+【功能标签与逻辑说明（必须遵守）】
+{logic}
+
+## 多状态设计（硬性）
+
+- 清单里 state 为「初始状态 / 默认状态」的设计稿：只画未触发交互时的初始界面；例如上传页初始态不显示上传进度。
+- 清单里 state 为「上传中 / 加载中 / 提交中」等：画出触发后的进度、禁用态、加载提示；state 为「成功 / 失败 / 空状态」等：画出对应的结果反馈、Toast / 弹层 / 重试入口。
+- 同一 basePage 的不同状态要保持同一套布局骨架与设计语言，只改变与状态相关的区域，让人一眼看出它们属于同一页面的不同状态。
+- 不要把所有状态画成同一张图；也不要把未触发时才出现的内容（如上传进度）画进初始态。
+
 ## 设计系统（硬性）
 
-- 先读 `.forge/ui/analysis.md`，再看 `.forge/ui/pages/` 里的页面预览图（存在时）；项目里存在 `prototype/index.html` 时再读它。弄清信息结构与功能后，**丢掉原型的 class、内联样式、配色和卡片实现**，从零用语义化结构重画。
+- 弄清信息结构与功能后，**丢掉原型的 class、内联样式、配色和卡片实现**，从零用语义化结构重画。
 - 按项目登记的技术栈选择规范：桌面端优先 Ant Design / Element Plus；移动端优先 Vant / Ant Design Mobile / NutUI；没有组件库时用 Material Design 3 / Apple Human Interface Guidelines。项目是 uni-app / 原生 UI 时，按移动端规范做一套干净的原生感设计。
 - 用 4/8pt 间距体系；页面边距、卡片间距、圆角、阴影、字号全部成体系，用 CSS 变量定义 token。
 - 字号层级清楚：页面标题 / 区块标题 / 正文 / 辅助文字；主色只用于强调，背景用中性色分层。
@@ -1144,13 +1213,14 @@ pub fn build_design_prompt(pages: &[UiPageInfo]) -> String {
 ## 完成标准
 
 - 每个清单里的文件都必须存在、非空、以 `</html>` 收尾。
-- 自查：与原型相比，布局、间距、字号、颜色、组件形态是否已经按设计系统重建？如果只是把原型样式抄了一遍，重做。
-- 最后用一两句话说明你重绘了几页、用了什么设计系统与图标方案。
+- 自查：与原型相比，布局、间距、字号、颜色、组件形态是否已经按设计系统重建？对应 state 的界面状态是否正确？如果只是把原型样式抄了一遍，重做。
+- 最后用一两句话说明你重绘了几页 / 几个状态、用了什么设计系统与图标方案。
 
 ## 通用视觉规范（同样必须遵守）
 
 {guide}"##,
         list = list,
+        logic = logic,
         guide = design_quality_guide(),
     )
 }
@@ -1377,9 +1447,14 @@ pub fn mark_designs_updated(dir: &Path, names: &[String]) {
 ///
 /// `selected` 是用户在界面上勾选的页面名。空 = 全部复刻（老版本分析结果没有
 /// pages.json，也只能走这条路）。
-pub fn build_replicate_prompt(selected: &[String]) -> String {
+pub fn build_replicate_prompt(selected: &[String], logic_block: &str) -> String {
+    let logic = if logic_block.trim().is_empty() {
+        "（当前没有人工 / 自动标签与线索；仍须阅读原型与 analysis.md 中的交互逻辑）".to_string()
+    } else {
+        logic_block.trim().to_string()
+    };
     let scope = if selected.is_empty() {
-        "复刻范围：analysis.md 里列出的全部页面/画板。".to_string()
+        "复刻范围：analysis.md 里列出的全部页面/画板（含同一页面的多个状态）。".to_string()
     } else {
         let list = selected
             .iter()
@@ -1387,7 +1462,7 @@ pub fn build_replicate_prompt(selected: &[String]) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "复刻范围：**只做下面这些页面/画板**。没列到的页面一律不要动，\
+            "复刻范围：**只做下面这些页面/画板**（条目可能包含同一页面的不同状态）。没列到的页面一律不要动，\
              已有代码也不要顺手重构：\n{}",
             list
         )
@@ -1397,14 +1472,19 @@ pub fn build_replicate_prompt(selected: &[String]) -> String {
 
 {scope}
 
-必读：
+必读（缺一不可，先读完再动手）：
 1. 先用 Read 工具打开 `.forge/ui/analysis.md`，它是设计的结构化还原依据。
-2. 每页的 UI 设计稿在 `.forge/ui/designs/`（按页面名生成）。如果存在对应设计稿，**以设计稿为视觉依据**；原型 `prototype/index.html` 只作功能与内容参考，不要把原型的样式原样搬进代码。
-3. 再看 `.forge/project.json`（若存在）了解项目类型与已有前端/UI/后端技术栈。
-4. 严格遵守项目里的规范文件（CLAUDE.md / .cursorrules / 记忆技能等），按现有目录与组件风格来写。
+2. 每页 / 每个状态的状态 UI 设计稿在 `.forge/ui/designs/`（按页面名生成）。如果存在对应设计稿，**以设计稿为视觉依据**；原型 `prototype/index.html` 只作功能与交互参考，不要把原型的样式原样搬进代码。
+3. **必读原型逻辑与说明及标签**：若存在 `prototype/index.html`，用 Read 完整阅读它的交互脚本；再读 `.forge/prototype/tags.json`、`.forge/prototype/clues.json`（人工标签 + Claude 自动提炼的跳转 / 参数 / 状态条件）以及 `.forge/arch.json`（页面角色：tab / detail）。这些是必须落实的需求，不得遗漏。
+4. 再看 `.forge/project.json`（若存在）了解项目类型与已有前端/UI/后端技术栈。
+5. 严格遵守项目里的规范文件（CLAUDE.md / .cursorrules / 记忆技能等），按现有目录与组件风格来写。
+
+【功能标签与逻辑说明（必须逐条落实）】
+{logic}
 
 复刻要求：
 - 按 analysis.md 里"一键复刻要点"的文件清单动手，新建或修改对应源码文件。
+- **交互、跳转与多状态必须真实实现**：原型 / 标签里的「点击 A 带 id 跳 B」「详情页不进 tab 导航」「选择文件并调用上传接口后才显示上传进度」「初始 / 上传中 / 成功 / 失败」要落成真实路由、参数、事件和状态分支；UI 设计稿里的多个状态要合并成同一套组件的状态机，而不是只做其中一张静态图。
 - 优先复用项目已有的组件库、路由、样式方案与设计变量；没有再新建。
 - 设计稿里的图标来自 Lucide / Heroicons / Material Symbols 等免费图标集；落代码时换成项目已有的图标组件或本地资源，不要引用设计稿里的 CDN 脚本。
 - 布局用 Flexbox/Grid 等语义化方式，不要整页绝对定位堆坐标。
@@ -1417,6 +1497,8 @@ pub fn build_replicate_prompt(selected: &[String]) -> String {
 完成后：
 1. 把复刻结果写入 `REPLICA.md`（项目根目录）：列出改动的文件、实现的页面/模块、如何启动预览、哪些地方是补全的。
 2. 用一两句话向用户复述做了什么。"##,
+        scope = scope,
+        logic = logic,
         guide = design_quality_guide(),
     )
 }
@@ -1426,9 +1508,30 @@ pub fn build_replicate_prompt(selected: &[String]) -> String {
 /// 图片路径存在时让 Claude 用 Read 看一下（视觉对照），不存在就只按分析文档做。
 /// `mode`：`replicate`（按设计把这一页落进项目源码）或 `modify`（只改 UI 设计稿，
 /// 不碰项目源码；工作目录是 `.forge/ui/`，路径都按相对 `.forge/ui/` 写）。
-pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruction: &str) -> String {
+pub fn build_page_prompt(
+    page: &UiPageInfo,
+    image_rel: &str,
+    mode: &str,
+    instruction: &str,
+    logic_block: &str,
+) -> String {
     let report = page_report_rel(&page.name);
     let is_modify = mode == "modify";
+    let logic = if logic_block.trim().is_empty() {
+        "（当前没有人工 / 自动标签与线索；仍须阅读原型 / 分析文档中的交互逻辑）".to_string()
+    } else {
+        logic_block.trim().to_string()
+    };
+    let state = if page.state.trim().is_empty() {
+        "默认状态".to_string()
+    } else {
+        page.state.trim().to_string()
+    };
+    let base_page = if page.base_page.trim().is_empty() {
+        page.name.trim().to_string()
+    } else {
+        page.base_page.trim().to_string()
+    };
     let design_rel_path = if page.design.trim().is_empty() {
         design_rel(&page.name)
     } else {
@@ -1492,7 +1595,9 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
             design_rel_path
         )
     } else {
-        "请按分析文档里这一页的结构、尺寸、组件和设计令牌，把这一页复刻进当前项目源码；如果之前已经实现过，就在原实现上调整到与设计一致。".to_string()
+        format!(
+            "请按分析文档里这一页的结构、尺寸、组件、设计令牌、交互逻辑与状态，把这一页复刻进当前项目源码；如果之前已经实现过，就在原实现上调整到与设计一致。同一页面有多个状态设计稿时，要落成真实的状态切换逻辑（初始 / 加载 / 成功 / 失败等），不要只做静态单态。"
+        )
     };
     if is_modify {
         return format!(
@@ -1500,12 +1605,19 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
 现在只修改 UI 设计稿里的**一页/一个画板**；这是 UI 页的设计稿修改任务，不涉及项目源码。
 
 页面：{name}
+所属页面：{base_page}
+状态：{state}
 画板标识：{id}
 备注：{note}
 原型路由：{route}
 原型切页选择器：{target}
 {design_line}
 {image_line}
+
+【必读原型逻辑、说明与标签】
+{logic}
+- 当前工作目录是 `.forge/ui/`；项目原型逻辑在 `../prototype/index.html`、`../prototype/tags.json`、`../prototype/clues.json`（存在时用 Read 阅读），页面角色在 `.forge/arch.json`。
+- 只改当前 state（{state}）的设计稿，保持与同页其它状态同一套设计语言；不要把详情页放进 tab。
 
 任务：
 {task}
@@ -1525,10 +1637,13 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
 1. 把本次改动写入 `{report}`（当前目录，即 `.forge/ui/{report}`）：列出改动内容、补全/未实现的部分。
 2. 用一两句话向用户说明设计稿改了什么。"##,
             name = page.name.trim(),
+            base_page = base_page,
+            state = state,
             id = if page.id.trim().is_empty() { "（未提供）" } else { page.id.trim() },
             note = if page.note.trim().is_empty() { "（无）" } else { page.note.trim() },
             route = if page.route.trim().is_empty() { "（无，按单页处理）" } else { page.route.trim() },
             target = if page.target.trim().is_empty() { "（无）" } else { page.target.trim() },
+            logic = logic,
             design_line = design_line,
             image_line = image_line,
             task = task,
@@ -1542,12 +1657,18 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
         r##"现在只处理 UI 设计稿里的**一页/一个画板**，不要动其他页面，也不要顺手重构无关代码。
 
 页面：{name}
+所属页面：{base_page}
+状态：{state}
 画板标识：{id}
 备注：{note}
 原型路由：{route}
 原型切页选择器：{target}
 {design_line}
 {image_line}
+
+【必读原型逻辑、说明与标签（缺一不可）】
+{logic}
+- 先用 Read 打开 `prototype/index.html`（存在时）完整看交互与状态逻辑；再读 `.forge/prototype/tags.json`、`.forge/prototype/clues.json`、`.forge/arch.json`（存在时）——人工与自动标签都是需求，跳转参数、接口时机、状态条件都要落实。
 
 任务：
 {task}
@@ -1567,10 +1688,13 @@ pub fn build_page_prompt(page: &UiPageInfo, image_rel: &str, mode: &str, instruc
 1. 把本次改动写入 `.forge/ui/{report}`：列出改动的文件、实现了什么、补全/未实现的部分。
 2. 用一两句话向用户说明改了什么。"##,
         name = page.name.trim(),
+        base_page = base_page,
+        state = state,
         id = if page.id.trim().is_empty() { "（未提供）" } else { page.id.trim() },
         note = if page.note.trim().is_empty() { "（无）" } else { page.note.trim() },
         route = if page.route.trim().is_empty() { "（无，按单页处理）" } else { page.route.trim() },
         target = if page.target.trim().is_empty() { "（无）" } else { page.target.trim() },
+        logic = logic,
         design_line = design_line,
         image_line = image_line,
         task = task,
@@ -1692,7 +1816,7 @@ mod tests {
 
     #[test]
     fn prototype_prompt_asks_for_routes_and_quality() {
-        let p = build_prototype_ui_prompt();
+        let p = build_prototype_ui_prompt("");
         assert!(p.contains("prototype/index.html"));
         assert!(p.contains("pages.json"));
         assert!(p.contains("route"));
@@ -1740,7 +1864,7 @@ mod tests {
             assert!(p.contains("ANALYSIS.md"));
             assert!(p.contains("https://x.test/d"));
         }
-        let rp = with_project_meta(build_replicate_prompt(&[]), "kind: pc, frontend: Vue3");
+        let rp = with_project_meta(build_replicate_prompt(&[], ""), "kind: pc, frontend: Vue3");
         assert!(rp.contains("analysis.md"));
         assert!(rp.contains("REPLICA.md"));
         assert!(rp.contains("Vue3"));
@@ -1749,11 +1873,11 @@ mod tests {
     #[test]
     fn replicate_prompt_limits_scope_to_selected_pages() {
         // 不选 = 全量，提示词里不能出现「只做」
-        let all = build_replicate_prompt(&[]);
+        let all = build_replicate_prompt(&[], "");
         assert!(all.contains("全部页面"));
         assert!(!all.contains("只做下面这些页面"));
 
-        let some = build_replicate_prompt(&["首页".into(), " 详情页 ".into()]);
+        let some = build_replicate_prompt(&["首页".into(), " 详情页 ".into()], "");
         assert!(some.contains("只做下面这些页面"));
         assert!(some.contains("- 首页"));
         assert!(some.contains("- 详情页")); // 前后空格要去掉
@@ -1882,19 +2006,21 @@ mod tests {
             height: 812,
             route: String::new(),
             target: String::new(),
+            state: String::new(),
+            base_page: String::new(),
             design: String::new(),
             status: "todo".into(),
             updated_at: String::new(),
             report: String::new(),
         };
-        let p = build_page_prompt(&page, &page.image, "replicate", "");
+        let p = build_page_prompt(&page, &page.image, "replicate", "", "");
         assert!(p.contains("订单页"));
         assert!(p.contains("pages/02-order.png"));
         assert!(p.contains("只处理"));
         assert!(p.contains("page-订单页.md"));
         assert!(!p.contains("用户要修改这一页"));
 
-        let m = build_page_prompt(&page, "", "modify", "把主按钮改成橙色");
+        let m = build_page_prompt(&page, "", "modify", "把主按钮改成橙色", "");
         assert!(m.contains("把主按钮改成橙色"));
         assert!(m.contains("这一页没有预览图"));
         // UI 页对话只改设计稿，不碰项目源码；源码由「复刻此页 / 一键复刻」执行
@@ -1905,7 +2031,7 @@ mod tests {
 
         let mut with_design = page.clone();
         with_design.design = "designs/订单页.html".into();
-        let md = build_page_prompt(&with_design, "", "modify", "用更丰富的配色");
+        let md = build_page_prompt(&with_design, "", "modify", "用更丰富的配色", "");
         assert!(md.contains("designs/订单页.html"), "{}", md);
         assert!(md.contains("只改 UI，不改项目源码"), "{}", md);
         assert!(!md.contains("把这一页复刻进当前项目源码"), "{}", md);
@@ -1961,12 +2087,14 @@ mod tests {
             height: 844,
             route: String::new(),
             target: String::new(),
+            state: String::new(),
+            base_page: String::new(),
             design: String::new(),
             status: "todo".into(),
             updated_at: String::new(),
             report: String::new(),
         }];
-        let p = build_design_prompt(&pages);
+        let p = build_design_prompt(&pages, "");
         assert!(p.contains("不是把原素材复制"));
         assert!(p.contains("designs/首页.html"));
         assert!(p.contains("Iconify"));
@@ -2025,12 +2153,14 @@ mod tests {
             height: 812,
             route: "#/category".into(),
             target: String::new(),
+            state: String::new(),
+            base_page: String::new(),
             design: String::new(),
             status: "todo".into(),
             updated_at: String::new(),
             report: String::new(),
         };
-        let p = build_page_prompt(&page, "", "replicate", "");
+        let p = build_page_prompt(&page, "", "replicate", "", "");
         assert!(p.contains("原型路由：#/category"));
         assert!(p.contains("原型切页选择器：（无）"));
         assert!(p.contains("路由 `#/category`"));
@@ -2038,7 +2168,7 @@ mod tests {
         let mut target_page = page.clone();
         target_page.route = String::new();
         target_page.target = ".bar [data-p=\"2\"]".into();
-        let p2 = build_page_prompt(&target_page, "", "replicate", "");
+        let p2 = build_page_prompt(&target_page, "", "replicate", "", "");
         assert!(p2.contains("切页选择器 `.bar [data-p=\"2\"]`"));
         assert!(p.contains("prototype/index.html"));
         assert!(p.contains("iconfont"));
@@ -2108,6 +2238,54 @@ mod tests {
         );
         assert!(iconify_url("../../etc:passwd").is_none());
         assert!(iconify_url("lucide:home/../../x").is_none());
+    }
+
+    #[test]
+    fn pages_parse_states_and_prompts_require_multi_state_and_proto_logic() {
+        let dir = std::env::temp_dir().join(format!("forge-ui-state-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(PAGES_REL).parent().unwrap()).unwrap();
+        seed_pages(
+            &dir,
+            r##"[
+              {"name":"图床首页（初始状态）","id":"home","basePage":"图床首页","state":"初始状态","route":"#/home",
+               "note":"初始态不显示上传进度"},
+              {"name":"图床首页（上传中）","id":"home","basePage":"图床首页","state":"上传中","route":"#/home",
+               "note":"选择文件后显示上传中 68%"}
+            ]"##,
+        );
+        let list = pages_with_status(&dir);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].state, "初始状态");
+        assert_eq!(list[0].base_page, "图床首页");
+        assert_eq!(list[1].state, "上传中");
+        assert_eq!(list[1].base_page, "图床首页");
+
+        let logic = "【功能标签与逻辑说明】\n1. [自动提炼] 【图床首页】上传进度只在调用上传接口后出现";
+        let proto_prompt = build_prototype_ui_prompt(logic);
+        assert!(proto_prompt.contains("<<<") || proto_prompt.contains("多状态"), "{proto_prompt}");
+        assert!(proto_prompt.contains("tags.json") && proto_prompt.contains("clues.json"), "{}", proto_prompt);
+        assert!(proto_prompt.contains("data-forge-chrome"), "要忽略预览切换条");
+        assert!(proto_prompt.contains("basePage") && proto_prompt.contains("\"state\""), "{}", proto_prompt);
+        assert!(proto_prompt.contains("上传进度只在调用上传接口后出现"), "逻辑标签要进分析提示词");
+
+        let design = build_design_prompt(&list, logic);
+        assert!(design.contains("所属页面：图床首页") && design.contains("状态：上传中"), "{design}");
+        assert!(design.contains("上传进度只在调用上传接口后出现"), "{design}");
+        assert!(design.contains("初始态不显示上传进度"), "{design}");
+
+        let replicate = build_replicate_prompt(&["图床首页（上传中）".into()], logic);
+        assert!(replicate.contains("原型逻辑") || replicate.contains("功能标签"), "{replicate}");
+        assert!(replicate.contains("tags.json") && replicate.contains("clues.json"), "{replicate}");
+        assert!(replicate.contains("多状态"), "{replicate}");
+
+        let page = &list[1];
+        let modify = build_page_prompt(page, "", "modify", "上传进度更醒目", logic);
+        assert!(modify.contains("所属页面：图床首页") && modify.contains("状态：上传中"), "{modify}");
+        assert!(modify.contains("上传进度只在调用上传接口后出现"), "{modify}");
+        let rep = build_page_prompt(page, "", "replicate", "", logic);
+        assert!(rep.contains("多状态") || rep.contains("状态：上传中"), "{rep}");
+        assert!(rep.contains("tags.json") && rep.contains("clues.json"), "{rep}");
+        fs::remove_dir_all(dir).unwrap();
     }
 
 }
