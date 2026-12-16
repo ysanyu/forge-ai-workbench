@@ -186,12 +186,12 @@ token is not configured the job is skipped and GitHub Releases keep working.
   planned into pages by the model before generating. The selected type (and for minigames the
   engine + landscape 16:9 / portrait 9:16 orientation) is a hard gate enforced in every prompt,
   so a conflicting description (e.g. desktop selected, "mini program" written) cannot change it.
-- **Minigame engines** — Phaser 3, PixiJS, Three.js, native Canvas, Godot 4, LayaAir 3 and Talos Engine are
-  code-first / CLI-first and fully AI-editable; Cocos Creator and Unity are shown greyed out
-  as "coming soon" and rejected by the backend. Minigames persist their chosen orientation
-  (960×540 landscape or 540×960 portrait), detect it on import for Godot / LayaAir / Talos Engine
-  projects, and have one-click run plans (`godot --path frontend`, `layaair run -p .`,
-  `argus run frontend`; Talos Engine is Windows 10/11 only and invite-only via Talos Hub).
+- **Minigame engines** — Phaser 3, PixiJS, Three.js, native Canvas, Godot 4 and LayaAir 3 are
+  code-first / CLI-first and fully AI-editable; Cocos Creator, Unity and Talos Engine (currently
+  Windows 10/11 only and invite-only) are shown greyed out as "coming soon" and rejected by the
+  backend. Minigames persist their chosen orientation (960×540 landscape or 540×960 portrait),
+  detect it on import for Godot / LayaAir project, and have one-click run plans
+  (`godot --path frontend`, `layaair run -p .`).
 - **Import an existing project** — shallow full scan detects type, framework, UI library,
   back end and database, each conclusion with evidence; optional model-based deep scan can
   overturn the heuristics. Imports never touch your code.

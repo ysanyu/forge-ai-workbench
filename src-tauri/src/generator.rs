@@ -8,8 +8,8 @@
 //! - `mobile`     移动端 H5（React / Vue + 移动 UI 库，视口锁定、默认手机尺寸画布）
 //! - `miniprogram` 微信原生小程序（WXML/WXSS，无构建依赖）
 //! - `uniapp`     uni-app 工程（HBuilderX 可直接打开）
-//! - `minigame`   小游戏（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine，全流程 AI 可改；
-//!                 Cocos Creator / Unity 预留为置灰待开发）
+//! - `minigame`   小游戏（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir，全流程 AI 可改；
+//!                 Cocos Creator / Unity / Talos Engine 预留为置灰待开发）
 //!
 //! 后端不等同于「可选装饰」：一旦选择后端，数据库默认就是 MySQL（`database` 字段留空即默认）。
 
@@ -24,9 +24,9 @@ pub const KIND_UNIAPP: &str = "uniapp";
 pub const KIND_MINIGAME: &str = "minigame";
 
 /// 小游戏已支持引擎：纯代码 / 命令行可运行，不依赖可视化编辑器。
-pub const GAME_ENGINES: [&str; 7] = ["phaser", "pixi", "three", "canvas", "godot", "laya", "talos"];
+pub const GAME_ENGINES: [&str; 6] = ["phaser", "pixi", "three", "canvas", "godot", "laya"];
 /// 已列入选项但尚未开发的引擎：前端置灰，选中提示「待开发」，后端拒绝生成。
-pub const PENDING_GAME_ENGINES: [&str; 2] = ["cocos", "unity"];
+pub const PENDING_GAME_ENGINES: [&str; 3] = ["cocos", "unity", "talos"];
 /// 小游戏可选方向：横屏 16:9 / 竖屏 9:16
 
 pub const DB_MYSQL: &str = "mysql";
@@ -166,7 +166,7 @@ pub fn game_engine_label(engine: &str) -> &'static str {
         "canvas" => "原生 Canvas（零运行时依赖）",
         "godot" => "Godot 4（GDScript + 纯文本场景）",
         "laya" => "LayaAir 3（TypeScript + CLI）",
-        "talos" => "Talos Engine（TypeScript + 场景 JSON + AI MCP）",
+        "talos" => "Talos Engine（待开发）",
         "cocos" => "Cocos Creator（待开发）",
         "unity" => "Unity（待开发）",
         _ => "Phaser 3（2D 完整游戏框架）",
@@ -361,7 +361,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     // 待开发引擎在落盘前就拒绝，避免留下空项目目录
     if normalize_kind(&opts.kind) == KIND_MINIGAME && is_pending_game_engine(&opts.frontend) {
         return Err(format!(
-            "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine）",
+            "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
             game_engine_label(&opts.frontend).replace("（待开发）", "")
         ));
     }
@@ -395,7 +395,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         // 小游戏只接受已支持引擎；Cocos / Unity 是占位项，后端硬拒绝
         if is_pending_game_engine(&frontend) {
             return Err(format!(
-                "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine）",
+                "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
                 game_engine_label(&frontend).replace("（待开发）", "")
             ));
         }

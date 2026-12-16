@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.10.2] - 2026-12-16
+
+### 修复
+- **Talos Engine 改为置灰待开发**：Talos Engine 目前仅支持 Windows 10/11 且为邀请制内测，macOS 上无法安装运行，放在可用引擎中没有意义；现与 Cocos Creator / Unity 一样置灰标注「待开发」，点击只提示、不改变选择，后端也拒绝用其生成项目。脚手架、导入识别与一键启动代码保留，待引擎支持 macOS / 开放使用后再启用。
+
 ## [2.10.1] - 2026-12-16
 
 ### 修复

@@ -2263,13 +2263,13 @@ def main():
         page2.fill("#gDevtoolsPath", "/custom/HBuilderX.app")
         page2.eval_on_selector("#gDevtoolsPath", "el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.blur(); }")
         page2.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => c.hbuilderxPath === '/custom/HBuilderX.app')", timeout=2000)
-        # 小游戏类型：9 个引擎选项（7 个可用 + Cocos / Unity 置灰待开发），必须选择横屏 / 竖屏比例
+        # 小游戏类型：9 个引擎选项（6 个可用 + Cocos / Unity / Talos Engine 置灰待开发），必须选择横屏 / 竖屏比例
         page2.click('#segKind button[data-v="minigame"]')
         page2.wait_for_selector("#segFrontend", timeout=2000)
         game_engines = page2.eval_on_selector_all("#segFrontend button", "els => els.map(e => e.dataset.v)")
         assert game_engines == ["phaser", "pixi", "three", "canvas", "godot", "laya", "talos", "cocos", "unity"], f"小游戏引擎选项不对: {game_engines}"
         assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "phaser"
-        for pending_engine in ["cocos", "unity"]:
+        for pending_engine in ["cocos", "unity", "talos"]:
             btn = page2.query_selector(f'#segFrontend button[data-v="{pending_engine}"]')
             assert "pending" in (btn.get_attribute("class") or ""), f"{pending_engine} 应当置灰待开发"
             assert btn.get_attribute("aria-disabled") == "true"
@@ -2296,12 +2296,12 @@ def main():
         page2.click('#segFrontend button[data-v="laya"]')
         page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('LayaAir 3')", timeout=2000)
         assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "laya"
-        page2.click('#segFrontend button[data-v="talos"]')
-        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('Talos Engine')", timeout=2000)
-        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "talos"
-        assert "Windows" in page2.eval_on_selector("#gameEngineHint", "el => el.textContent")
-        page2.click('#segFrontend button[data-v="laya"]')
-        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('LayaAir 3')", timeout=2000)
+        # Talos Engine 仅 Windows + 邀请制，置灰待开发：点击只提示且不改变选择
+        page2.click('#segFrontend button[data-v="talos"]', force=True)
+        page2.wait_for_function("() => document.body.textContent.includes('Talos Engine 引擎待开发，敬请期待')", timeout=2000)
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "laya", "点击待开发的 Talos 不应改变选择"
+        hint_text = page2.eval_on_selector("#gameEngineHint", "el => el.textContent")
+        assert "Talos Engine 引擎待开发" in hint_text and "当前仍使用 LayaAir 3" in hint_text, hint_text
         # 横屏 / 竖屏必须可选，并标注比例
         page2.wait_for_selector("#segOrientation", timeout=2000)
         orientation_opts = page2.eval_on_selector_all("#segOrientation button", "els => els.map(e => [e.dataset.v, e.textContent])")
@@ -2323,7 +2323,7 @@ def main():
         assert gen_args["opts"]["kind"] == "minigame", gen_args
         assert gen_args["opts"]["frontend"] == "laya", gen_args
         assert gen_args["opts"]["orientation"] == "portrait", gen_args
-        print("  · 新建项目: 小游戏支持 Godot / LayaAir / Talos Engine，Cocos / Unity 置灰待开发，横竖屏比例与选型参数正确提交")
+        print("  · 新建项目: 小游戏支持 Godot / LayaAir，Cocos / Unity / Talos Engine 置灰待开发，横竖屏比例与选型参数正确提交")
         page2.close()
         print("  · 新建项目: 小程序 / uni-app 开发者工具路径可录入、自动检测并持久保存")
 

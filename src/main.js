@@ -10055,7 +10055,7 @@ const KIND_HINT = {
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
   miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
   uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
-  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir、Talos Engine；Cocos / Unity 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
+  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir；Cocos / Unity / Talos Engine 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
 };
 const FE_LABEL = {
   react: "React",
@@ -10073,7 +10073,7 @@ const FE_LABEL = {
   unity: "Unity",
 };
 /** 置灰待开发的游戏引擎：点击只提示，不改变当前选择 */
-const GAME_ENGINE_PENDING = ["cocos", "unity"];
+const GAME_ENGINE_PENDING = ["cocos", "unity", "talos"];
 const GAME_ENGINE_HINT = {
   phaser: "Phaser 3：2D 完整游戏框架（场景 / 物理 / 输入 / 动画），推荐，AI 可全程生成",
   pixi: "PixiJS：2D 高性能渲染（精灵 / 粒子 / 滤镜），适合画面密集的 2D 玩法",
@@ -10081,11 +10081,11 @@ const GAME_ENGINE_HINT = {
   canvas: "原生 Canvas 2D + TypeScript：零运行时依赖，最轻量、最稳",
   godot: "Godot 4：GDScript + 纯文本场景（.tscn/.gd），支持无头 CLI；社区 MCP / 技能生态最成熟，需本机安装 Godot 4",
   laya: "LayaAir 3：TypeScript + 官方 layaair CLI / 官方 Skills / 官方 MCP，2D/3D 与多端发布；需安装 LayaAir CLI",
-  talos: "Talos Engine：为 AI Agent 而生的引擎（Rust + TypeScript behaviours + 场景 JSON + 内置 MCP / argus CLI），用 argus-agent 驱动；目前仅支持 Windows 10/11，需邀请制安装 Talos Hub",
+  talos: "Talos Engine：AI 原生引擎（TypeScript behaviours + 场景 JSON + 内置 MCP），但引擎目前仅支持 Windows 10/11 且邀请制内测，暂不开放，待支持 macOS / 开放使用后启用",
   cocos: "Cocos Creator：微信小游戏生态强，但引擎待开发",
   unity: "Unity：编辑器 / 资产管线较重，引擎待开发",
 };
-const GAME_ENGINE_NOTE = "已支持引擎均为纯代码 / 命令行方案：不需要打开可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」可运行（Godot / LayaAir 需先安装对应引擎，Talos Engine 需 Windows 10/11 + Talos Hub）。";
+const GAME_ENGINE_NOTE = "已支持引擎均为纯代码 / 命令行方案：不需要打开可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」可运行（Godot / LayaAir 需先安装对应引擎）。";
 const ORIENTATION_HINT = {
   landscape: "横屏 16:9（逻辑画布 960×540）· 适合横版动作 / 平台 / 竞速",
   portrait: "竖屏 9:16（逻辑画布 540×960）· 手机竖握，适合休闲 / 跑酷 / 消除",
