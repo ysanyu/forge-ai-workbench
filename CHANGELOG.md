@@ -8,7 +8,7 @@
 ## [Unreleased]
 
 ### 变更
-- **Gitee 镜像同步默认改成本机快传**：CI 到 Gitee 只有 ~17 KB/s，每次要等几十分钟，不再适合放在发版流程里。`release.yml` 移除自动 `gitee_mirror` job；改为发版后本机执行 `npm run gitee:sync`（`scripts/local_update.sh` 会自动调用，首次交互输入 Gitee 令牌并保存到 `~/.config/forge/gitee-token`，权限 0600，之后零配置直接同步）。GitHub Actions 手动补同步工作流 `gitee-mirror.yml` 保留作备用。
+- **Gitee 镜像同步默认改成本机快传**：CI 到 Gitee 只有 ~17 KB/s，每次要等几十分钟，不再适合放在发版流程里。`release.yml` 移除自动 `gitee_mirror` job；改为发版后本机执行 `npm run gitee:sync`（`scripts/local_update.sh` 会自动调用，首次交互输入 Gitee 令牌并保存到 `~/.config/forge/gitee-token`，权限 0600，之后零配置直接同步）。下载 GitHub 产物时优先走 gh-proxy 加速（ghfast / 直连兜底），避免国内直连 `fetch failed`。GitHub Actions 手动补同步工作流 `gitee-mirror.yml` 保留作备用。
 
 ## [2.10.3] - 2026-12-16
 

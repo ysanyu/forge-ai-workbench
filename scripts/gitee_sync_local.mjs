@@ -133,14 +133,40 @@ async function fetchRelease() {
   return await res.json();
 }
 
-async function download(url, dest) {
+async function downloadOnce(url, dest, timeoutMs) {
   const res = await fetch(url, {
     headers: { "User-Agent": "forge-gitee-sync" },
     redirect: "follow",
-    signal: AbortSignal.timeout(600_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new Error(`下载 ${url} 失败 HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+}
+
+async function download(url, dest, name) {
+  // 国内直连 GitHub Release 经常 TLS 断连（fetch failed），沿用应用内更新同样的
+  // ghfast / gh-proxy 加速线路逐个兜底；直连给短一点的超时，避免白等。
+  // gh-proxy 优先（本机实测可用，ghfast 可能 DNS 解析失败），直连放最后并给短超时
+  const candidates = [
+    { label: "gh-proxy 加速", url: `https://gh-proxy.com/${url}`, timeoutMs: 180_000, attempts: 2 },
+    { label: "ghfast 加速", url: `https://ghfast.top/${url}`, timeoutMs: 60_000, attempts: 1 },
+    { label: "GitHub 直连", url, timeoutMs: 30_000, attempts: 1 },
+  ];
+  let lastErr = null;
+  for (const c of candidates) {
+    for (let attempt = 1; attempt <= c.attempts; attempt++) {
+      try {
+        console.log(`  ↓ ${name}（${c.label}）`);
+        await downloadOnce(c.url, dest, c.timeoutMs);
+        return;
+      } catch (e) {
+        lastErr = e;
+        const cause = e?.cause ? ` (${e.cause.code || e.cause.message || e.cause})` : "";
+        console.warn(`  ! ${name} ${c.label} 第 ${attempt} 次失败: ${e.message}${cause}`);
+      }
+    }
+  }
+  throw new Error(`下载 ${name} 失败: ${lastErr?.message || "未知错误"}`);
 }
 
 async function main() {
@@ -151,8 +177,7 @@ async function main() {
     writeFileSync(join(assetsDir, "release.json"), JSON.stringify(release, null, 2));
     for (const asset of release.assets || []) {
       if (!asset.name || !asset.browser_download_url) continue;
-      console.log(`  ↓ ${asset.name}`);
-      await download(asset.browser_download_url, join(assetsDir, asset.name));
+      await download(asset.browser_download_url, join(assetsDir, asset.name), asset.name);
     }
     if (!existsSync(join(assetsDir, "latest.json"))) {
       throw new Error("Release 里没有 latest.json，请确认构建已上传 updater 清单");
