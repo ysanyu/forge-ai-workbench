@@ -626,6 +626,11 @@ pub fn game_design_template(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let asset_dir_hint = match normalize_game_engine(engine) {
+        "godot" => "frontend/assets/（Godot 代码里用 `res://assets/...` 引用）",
+        "laya" => "frontend/assets/（LayaAir 代码里用 `assets/...` 引用）",
+        _ => "frontend/public/assets/（代码里用 `assets/...` 引用）",
+    };
     format!(
         r#"# {name} · 玩法设计卡
 
@@ -649,24 +654,34 @@ pub fn game_design_template(
 {page_lines}
 - 每个界面都要有明确状态切换；核心玩法界面必须有 HUD（分数 / 血量 / 计时等至少一项）
 
-## 4. 关卡与难度节奏
+## 4. 角色与动作（动画 / 素材；动作类项目填写，纯休闲可写「无」）
+- 角色 / 单位：（主角、敌人、道具等：名称与用途）
+- 动作状态：（如 idle 待机 / run 移动 / jump 跳跃 / attack 攻击 / hurt 受击 / death 死亡，按项目增删）
+- 表现方式：（代码绘制占位 / 精灵图逐帧 / 2D 骨骼 Spine・DragonBones / 3D 模型 GLB，可多选）
+- 精灵图规格：（图片文件、帧宽 × 帧高、各动作帧范围、fps、锚点 / 碰撞盒；例：`hero.png`，帧 48×48，idle 0-3，run 4-7，12fps）
+- 骨骼 / 模型规格：（图集 .atlas + 图片 / 骨骼 .json・.skel，或 .glb 模型；列出动画裁剪名）
+- 素材缺失兜底：（加载失败或尚未导入时用代码图形占位，并保持动作状态机可切换）
+
+## 5. 关卡与难度节奏
 - （首版至少 1 个可玩关卡 / 波次；难度如何递增？）
 
-## 5. 资源与占位规则
+## 6. 资源与占位规则
 - 首版全部用代码绘制的图形 / 渐变 / 内置几何体占位，不引用联网素材。
-- 正式素材放进 `frontend/` 的资源目录（或 `public/assets/`），并在本节列出文件名与用途。
-- 音效 / 音乐缺失时用静音或代码合成短音，禁止让资源 404 导致白屏。
+- 正式素材用顶栏「素材/动画」导入，复制到 `{asset_dir}`，并在 `.forge/game-assets.json` 登记角色 / 动作 / 帧规格（`.forge/` 不进仓库）；本卡「角色与动作」写清规格约定。
+- 素材加载失败或缺失时必须回退代码占位，禁止 404 / 白屏 / 控制台报错打断玩法；音效 / 音乐缺失时用静音或代码合成短音。
 
-## 6. 验收清单（每次改完整条确认）
+## 7. 验收清单（每次改完整条确认）
 - [ ] 启动后先看到开始界面，点击或按空格能进入核心玩法
 - [ ] 核心玩法有明确目标，分数 / 血量 / 计时会随操作变化
 - [ ] 达成胜利或失败条件后进入结算界面，显示结果与得分
 - [ ] 结算后可重新开始，分数 / 血量 / 位置 / 计时全部重置
+- [ ] 角色与动作按设计卡实现：动作状态可切换；素材缺失或加载失败时回退代码占位、不白屏
 - [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
 "#,
         name = name,
         engine = game_engine_label(engine),
         orientation = orientation_label(orientation),
+        asset_dir = asset_dir_hint,
         w = w,
         h = h,
         brief = brief_line,
@@ -741,10 +756,13 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     } else {
         ""
     };
-    format!(
+    let mut out = format!(
         "\n\n---\n【小游戏玩法设计卡（.forge/game-design.md，玩法 / 原型 / 代码必须对齐）】{}\n{}\n",
         template_hint, clipped
-    )
+    );
+    // 素材清单与各引擎加载 / 占位回退规则跟随设计卡一起注入
+    out.push_str(&crate::game_assets::game_assets_prompt_block(project_dir));
+    out
 }
 
 // ---------------- 通用：需求 / 验收卡（非小游戏） ----------------

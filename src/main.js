@@ -1167,8 +1167,8 @@ async function toggleProjectRecording() {
 function renderApp() {
   const active = S.active;
   const isGame = active?.kind === "minigame";
-  // 切页 / 切项目时收起验收弹窗；正在跑的任务状态仍保留在内存里
-  document.querySelectorAll(".overlay.verify-overlay").forEach((el) => el.remove());
+  // 切页 / 切项目时收起项目级弹窗（验收 / 素材动画）；正在跑的任务状态仍保留在内存里
+  document.querySelectorAll(".overlay.verify-overlay, .overlay.ga-overlay").forEach((el) => el.remove());
   // 「玩法」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
@@ -1216,6 +1216,7 @@ function renderApp() {
             ${active ? `<div class="t-spec" id="specBadge" title="对话与一键修复时会自动加载这些规范，并要求 Claude 严格遵守"></div>` : ""}
           </div>
           <div class="t-spacer"></div>
+          ${isGame ? `<button class="btn-sm topbar-link" id="openGameAssetsBtn" title="导入小游戏素材、登记角色动作 / 精灵图帧规格，并检查加载问题">${icon("image", 15)}<span class="btn-label">素材/动画</span></button>` : ""}
           ${active ? `<button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
           <div class="tabs">
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
@@ -1274,6 +1275,7 @@ function renderApp() {
   document.getElementById("openDirBtn")?.addEventListener("click", () => {
     invoke("open_path", { path: S.active.path }).catch((e) => toast(String(e), "error"));
   });
+  document.getElementById("openGameAssetsBtn")?.addEventListener("click", openGameAssetsModal);
   bindSidebarFooter();
 }
 
@@ -2251,6 +2253,329 @@ async function renderProductSpec(container) {
       saveBtn.innerHTML = `${icon("save", 14)} 保存需求卡`;
     }
   };
+}
+
+// ---------- 小游戏素材 / 动画：导入、帧规格登记与校验问题 ----------
+
+const ASSET_KIND_OPTIONS = [
+  ["", "自动识别"],
+  ["spritesheet", "精灵图"],
+  ["skeleton", "骨骼 / 图集"],
+  ["image", "图片"],
+  ["model", "3D 模型"],
+  ["audio", "音频"],
+  ["font", "字体"],
+  ["json", "JSON"],
+  ["other", "其他"],
+];
+const ASSET_KIND_LABEL_MAP = Object.fromEntries(ASSET_KIND_OPTIONS.filter(([v]) => v));
+
+function openGameAssetsModal() {
+  const active = S.active;
+  if (!active) return;
+  if (active.kind !== "minigame") {
+    toast("素材 / 动画管理仅用于小游戏项目", "info");
+    return;
+  }
+  document.querySelector(".overlay.ga-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay ga-overlay";
+  overlay.innerHTML = `
+    <div class="modal ga-modal">
+      <div class="modal-head">
+        <div>
+          <h2>素材 / 动画</h2>
+          <div class="ga-sub" id="gaSub">正在读取素材目录…</div>
+        </div>
+        <button class="icon-btn" id="gaClose" type="button" title="关闭">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body ga-body" id="gaBody">
+        <div class="gd-loading"><span class="spinner"></span> 正在扫描素材目录…</div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const path = active.path;
+  let state = null;
+  let loading = false;
+  let importing = false;
+  let loadError = "";
+  let notes = [];
+
+  const body = () => overlay.querySelector("#gaBody");
+  const sub = () => overlay.querySelector("#gaSub");
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#gaClose").onclick = close;
+
+  const updateSub = () => {
+    const el = sub();
+    if (!el) return;
+    if (!state) {
+      el.textContent = loading ? "正在读取素材目录…" : "小游戏素材与动作规格";
+      return;
+    }
+    el.textContent = `引擎：${state.engineLabel || state.engine || "—"} · 素材目录：${state.assetDir} · 运行时前缀：${state.runtimePrefix}`;
+  };
+
+  const assetFileHtml = (f) => {
+    const kindValue = f.kind !== f.autoKind && ASSET_KIND_LABEL_MAP[f.kind] ? f.kind : "";
+    const options = ASSET_KIND_OPTIONS.map(
+      ([v, label]) =>
+        `<option value="${v}"${kindValue === v ? " selected" : ""}>${v === "" ? `自动识别（${esc(f.kindLabel || "其他")}）` : esc(label)}</option>`
+    ).join("");
+    const spec = [];
+    if (f.width && f.height) spec.push(`${f.width}×${f.height}`);
+    if (f.frameWidth && f.frameHeight) spec.push(`帧 ${f.frameWidth}×${f.frameHeight}`);
+    if (f.fps) spec.push(`${f.fps}fps`);
+    spec.push(fmtBytes(f.size || 0));
+    return `
+      <div class="ga-file" data-file="${esc(f.file)}">
+        <div class="ga-file-head">
+          <div class="ga-file-title">
+            <span class="ga-file-name" title="${esc(f.file)}">${esc(f.file)}</span>
+            <span class="gd-chip">${esc(f.kindLabel || "其他")}</span>
+            <span class="ga-file-meta">${esc(spec.join(" · "))}</span>
+          </div>
+          <button class="btn btn-sm btn-primary ga-save" type="button" title="保存这个素材的规格">${icon("save", 13)} 保存</button>
+        </div>
+        <div class="ga-grid">
+          <label class="ga-field">
+            <span>类型</span>
+            <select class="ga-select ga-kind">${options}</select>
+          </label>
+          <label class="ga-field">
+            <span>角色 / 用途</span>
+            <input class="ga-input ga-role" type="text" value="${esc(f.role || "")}" placeholder="player / enemy / coin" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="ga-field ga-span2">
+            <span>动作 / 裁剪名</span>
+            <input class="ga-input ga-anim" type="text" value="${esc(f.animation || "")}" placeholder="idle:0-3; run:4-7 或 GLB clip 名" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="ga-field">
+            <span>帧宽</span>
+            <input class="ga-input ga-fw" type="number" min="1" max="8192" step="1" value="${f.frameWidth ?? ""}" placeholder="48" />
+          </label>
+          <label class="ga-field">
+            <span>帧高</span>
+            <input class="ga-input ga-fh" type="number" min="1" max="8192" step="1" value="${f.frameHeight ?? ""}" placeholder="48" />
+          </label>
+          <label class="ga-field">
+            <span>帧率 fps</span>
+            <input class="ga-input ga-fps" type="number" min="0.1" max="240" step="0.1" value="${f.fps ?? ""}" placeholder="12" />
+          </label>
+          <div class="ga-field"></div>
+          <label class="ga-field ga-span-full">
+            <span>说明</span>
+            <input class="ga-input ga-note" type="text" value="${esc(f.note || "")}" placeholder="给后续对话 / 原型生成看的备注" autocomplete="off" />
+          </label>
+        </div>
+      </div>`;
+  };
+
+  const render = () => {
+    if (!overlay.isConnected) return;
+    updateSub();
+    const b = body();
+    if (!state) {
+      if (loadError) {
+        b.innerHTML = `<div class="gd-error"><span>读取素材失败：${esc(loadError)}</span><button class="btn-sm" id="gaRetryBtn" type="button">重试</button></div>`;
+        b.querySelector("#gaRetryBtn").onclick = () => load();
+      } else {
+        b.innerHTML = `<div class="gd-loading"><span class="spinner"></span> 正在扫描素材目录…</div>`;
+      }
+      return;
+    }
+    const files = state.files || [];
+    const issues = state.issues || [];
+    const warnings = state.warnings || [];
+    b.innerHTML = `
+      <div class="ga-toolbar">
+        <div class="ga-stats">
+          <span class="gd-chip">${icon("image", 12)} ${files.length} 个素材</span>
+          <span class="gd-chip">${esc(fmtBytes(state.totalBytes || 0))}</span>
+          <span class="gd-chip" title="运行时引用前缀：${esc(state.runtimePrefix || "")}">${esc(state.assetDir || "")}</span>
+        </div>
+        <div class="ga-toolbar-actions">
+          <button class="btn-sm" id="gaRefreshBtn" type="button" ${loading ? "disabled" : ""} title="重新扫描素材目录并校验">${icon("refresh-cw", 13)} 刷新</button>
+          <button class="btn btn-sm btn-primary" id="gaImportBtn" type="button" ${importing || loading ? "disabled" : ""}>${
+            importing ? '<span class="spinner"></span> 导入中…' : `${icon("upload", 13)} 导入素材`
+          }</button>
+        </div>
+      </div>
+      <div class="ga-hint">导入只把选中的本机文件复制到项目素材目录；同名但内容不同的文件不会覆盖，会另存为带编号的新文件，也不会删除任何文件。登记好的角色 / 动作 / 帧规格会随玩法设计卡一起进入对话、原型与验收提示词。</div>
+      ${
+        notes.length
+          ? `<div class="ga-banner info">${notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>`
+          : ""
+      }
+      ${
+        issues.length
+          ? `<div class="ga-banner error"><div class="ga-banner-title">${icon("triangle-alert", 14)} 校验发现 ${issues.length} 个问题</div><ul>${issues
+              .map((i) => `<li>${esc(i)}</li>`)
+              .join("")}</ul></div>`
+          : ""
+      }
+      ${
+        warnings.length
+          ? `<div class="ga-banner warn"><div class="ga-banner-title">${icon("triangle-alert", 14)} 提醒 ${warnings.length} 条</div><ul>${warnings
+              .map((i) => `<li>${esc(i)}</li>`)
+              .join("")}</ul></div>`
+          : ""
+      }
+      ${
+        files.length
+          ? `<div class="ga-list">${files.map(assetFileHtml).join("")}</div>`
+          : `<div class="ga-empty">${icon("image", 26)}<b>还没有素材文件</b><span>点击「导入素材」选择本机图片 / 精灵图 / 图集 / 骨骼 / GLB / 音频 / 字体；<br/>未导入前代码会按玩法设计卡使用代码绘制占位。</span><button class="btn btn-sm btn-primary" id="gaEmptyImportBtn" type="button">${icon("upload", 13)} 导入素材</button></div>`
+      }`;
+    const refreshBtn = b.querySelector("#gaRefreshBtn");
+    if (refreshBtn) refreshBtn.onclick = () => load();
+    const importBtn = b.querySelector("#gaImportBtn");
+    if (importBtn) importBtn.onclick = importFiles;
+    const emptyImport = b.querySelector("#gaEmptyImportBtn");
+    if (emptyImport) emptyImport.onclick = importFiles;
+    b.querySelectorAll(".ga-save").forEach((btn) => {
+      btn.onclick = () => saveFileMeta(btn);
+    });
+  };
+
+  const load = async () => {
+    if (loading) return;
+    loading = true;
+    loadError = "";
+    if (state) render();
+    try {
+      const st = await invoke("game_assets_state", { project: path });
+      if (!overlay.isConnected) return;
+      state = st;
+    } catch (e) {
+      if (!overlay.isConnected) return;
+      loadError = String(e);
+    } finally {
+      loading = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const importFiles = async () => {
+    if (importing || loading) return;
+    let picked;
+    try {
+      picked = await open({
+        multiple: true,
+        title: "选择要导入的素材文件",
+        filters: [
+          {
+            name: "素材文件",
+            extensions: [
+              "png", "jpg", "jpeg", "webp", "gif", "svg", "json", "atlas", "skel", "glb", "gltf", "bin",
+              "mp3", "ogg", "wav", "m4a", "flac", "aac", "fnt", "ttf", "otf", "woff", "woff2", "csv", "txt",
+            ],
+          },
+        ],
+      });
+    } catch (e) {
+      toast(`打开文件选择失败：${e}`, "error");
+      return;
+    }
+    const paths = (Array.isArray(picked) ? picked : picked ? [picked] : []).map(String).filter(Boolean);
+    if (!paths.length) return;
+    importing = true;
+    notes = [];
+    render();
+    try {
+      const res = await invoke("game_assets_import", { project: path, paths });
+      if (!overlay.isConnected) return;
+      state = res?.state || state;
+      notes = Array.isArray(res?.notes) ? res.notes : [];
+      const imported = Array.isArray(res?.imported) ? res.imported : [];
+      if (imported.length) {
+        toast(`已导入 ${imported.length} 个素材，记得登记角色 / 动作 / 帧规格`, "success");
+      } else if (notes.length) {
+        toast(notes[0], "info");
+      }
+    } catch (e) {
+      toast(`导入素材失败：${e}`, "error");
+    } finally {
+      importing = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const saveFileMeta = async (btn) => {
+    const card = btn.closest(".ga-file");
+    const file = card?.dataset.file;
+    if (!file || btn.disabled) return;
+    const val = (sel) => card.querySelector(sel)?.value ?? "";
+    const parseOptInt = (raw) => {
+      const t = String(raw).trim();
+      if (!t) return null;
+      const n = Number(t);
+      if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) return NaN;
+      return n;
+    };
+    const parseOptFps = (raw) => {
+      const t = String(raw).trim();
+      if (!t) return null;
+      const n = Number(t);
+      return Number.isFinite(n) ? n : NaN;
+    };
+    const frameWidth = parseOptInt(val(".ga-fw"));
+    const frameHeight = parseOptInt(val(".ga-fh"));
+    const fps = parseOptFps(val(".ga-fps"));
+    if (Number.isNaN(frameWidth) || Number.isNaN(frameHeight)) {
+      toast("帧宽 / 帧高请填写正整数，或都留空", "error");
+      return;
+    }
+    if ((frameWidth === null) !== (frameHeight === null)) {
+      toast("帧宽和帧高要同时填写，或都留空", "error");
+      return;
+    }
+    if (Number.isNaN(fps)) {
+      toast("帧率请填写数字（0.1 ~ 240），或留空", "error");
+      return;
+    }
+    const meta = {
+      kind: val(".ga-kind"),
+      role: val(".ga-role"),
+      animation: val(".ga-anim"),
+      frameWidth,
+      frameHeight,
+      fps,
+      note: val(".ga-note"),
+    };
+    btn.disabled = true;
+    const old = btn.innerHTML;
+    btn.innerHTML = '<span class="spinner"></span> 保存中…';
+    try {
+      const st = await invoke("game_assets_save_meta", { project: path, file, meta });
+      if (!overlay.isConnected) return;
+      state = st || state;
+      notes = [];
+      toast(`已保存 ${file} 的素材信息`, "success");
+      render();
+    } catch (e) {
+      toast(`保存素材信息失败：${e}`, "error");
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = old;
+      }
+    }
+  };
+
+  render();
+  void load();
 }
 
 // ---------- 原型：导入 / 预览 ----------

@@ -10,6 +10,7 @@ mod config;
 mod devtools;
 mod doctor;
 mod generator;
+mod game_assets;
 mod import;
 mod installer;
 mod logger;
@@ -103,6 +104,9 @@ pub fn run() {
             commands::prototype_create_brief,
             commands::game_design_read,
             commands::game_design_save,
+            commands::game_assets_state,
+            commands::game_assets_import,
+            commands::game_assets_save_meta,
             commands::product_spec_read,
             commands::product_spec_save,
             commands::verify_project,

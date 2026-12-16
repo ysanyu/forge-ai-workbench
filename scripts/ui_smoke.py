@@ -184,6 +184,7 @@ export default function StatusBar() {
         };
       case "plugin:dialog|open":
         window.__openDialogArgs = args;
+        if (Array.isArray(window.__openDialogPaths)) return window.__openDialogPaths;
         return window.__openDialogPath || "/Users/demo/Projects/game-import";
       case "detect_project":
         window.__detectProjectPath = args.path;
@@ -214,6 +215,59 @@ export default function StatusBar() {
         window.__gameDesignSaved = args.content;
         window.__gameDesignContent = args.content;
         return { content: args.content, fromTemplate: false };
+
+      // ---- 小游戏素材 / 动画 ----
+      case "game_assets_state": {
+        window.__gameAssetsProject = args.project;
+        if (!window.__gameAssetsState) {
+          window.__gameAssetsState = {
+            engine: "phaser", engineLabel: "Phaser", assetDir: "frontend/public/assets", runtimePrefix: "assets/",
+            files: [
+              { file: "hero.png", name: "hero.png", kind: "image", kindLabel: "图片", autoKind: "image", size: 2048, width: 64, height: 64, role: "", animation: "", frameWidth: null, frameHeight: null, fps: null, note: "" },
+              { file: "hero_walk.png", name: "hero_walk.png", kind: "spritesheet", kindLabel: "精灵图", autoKind: "spritesheet", size: 8192, width: 192, height: 48, role: "hero", animation: "idle:0-3", frameWidth: 48, frameHeight: 48, fps: 8, note: "占位" },
+            ],
+            totalBytes: 10240,
+            issues: ["hero_walk.png：精灵图 frameWidth × frameHeight 无法整除 192×48"],
+            warnings: ["hero_walk.png：文件体积较大（8.0 KB）"],
+          };
+        }
+        return JSON.parse(JSON.stringify(window.__gameAssetsState));
+      }
+      case "game_assets_import": {
+        window.__gameAssetsImportArgs = args;
+        if (!window.__gameAssetsState) return { state: { engine: "phaser", engineLabel: "Phaser", assetDir: "frontend/public/assets", runtimePrefix: "assets/", files: [], totalBytes: 0, issues: [], warnings: [] }, imported: [], notes: [] };
+        const st = window.__gameAssetsState;
+        const imported = [];
+        for (const src of args.paths || []) {
+          const name = String(src).split(/[\\/]/).pop() || "asset";
+          if (st.files.some((f) => f.file === name)) continue;
+          st.files.push({ file: name, name, kind: "json", kindLabel: "JSON", autoKind: "json", size: 128, width: null, height: null, role: "", animation: "", frameWidth: null, frameHeight: null, fps: null, note: "" });
+          st.totalBytes += 128;
+          imported.push({ source: src, dest: name, kind: "json" });
+        }
+        return { state: JSON.parse(JSON.stringify(st)), imported, notes: imported.length ? ["同名但内容不同的文件已另存为新文件，不会覆盖"] : ["选中的文件已存在或内容相同，没有新增"] };
+      }
+      case "game_assets_save_meta": {
+        window.__gameAssetsSavedMeta = { project: args.project, file: args.file, meta: args.meta };
+        const st = window.__gameAssetsState;
+        if (st) {
+          const f = st.files.find((x) => x.file === args.file);
+          if (f) {
+            const m = args.meta || {};
+            const labels = { spritesheet: "精灵图", skeleton: "骨骼 / 图集", image: "图片", model: "3D 模型", audio: "音频", font: "字体", json: "JSON", other: "其他" };
+            f.kind = m.kind || f.autoKind;
+            f.kindLabel = labels[f.kind] || "其他";
+            f.role = m.role ?? "";
+            f.animation = m.animation ?? "";
+            f.frameWidth = m.frameWidth ?? null;
+            f.frameHeight = m.frameHeight ?? null;
+            f.fps = m.fps ?? null;
+            f.note = m.note ?? "";
+            st.issues = st.issues.filter((i) => !i.startsWith(args.file + "："));
+          }
+        }
+        return JSON.parse(JSON.stringify(st));
+      }
 
       // ---- 通用需求 / 验收卡 ----
       case "product_spec_read":
@@ -2535,12 +2589,67 @@ def main():
         game_page.click("#gdSave")
         game_page.wait_for_function("() => (window.__gameDesignSaved || '').includes('吃金币')", timeout=3000)
         game_page.wait_for_function("() => (document.getElementById('gdStatus')?.textContent || '').includes('已保存')", timeout=3000)
+        # 素材 / 动画：仅小游戏顶栏有入口，可导入本机文件、看到校验问题与提醒、登记角色动作帧规格并保存
+        assert game_page.query_selector("#openGameAssetsBtn") is not None, "小游戏顶栏应有「素材/动画」入口"
+        game_page.click("#openGameAssetsBtn")
+        game_page.wait_for_selector(".ga-overlay .ga-file", timeout=4000)
+        assert game_page.evaluate("window.__gameAssetsProject") == "/Users/demo/Projects/shop"
+        ga_sub = game_page.inner_text("#gaSub")
+        assert "Phaser" in ga_sub and "frontend/public/assets" in ga_sub and "assets/" in ga_sub, ga_sub
+        assert game_page.eval_on_selector_all(".ga-file", "els => els.length") == 2
+        assert game_page.query_selector(".ga-banner.error") is not None, "应显示校验错误横幅"
+        assert "无法整除" in game_page.inner_text(".ga-banner.error")
+        assert game_page.query_selector(".ga-banner.warn") is not None, "应显示体积提醒横幅"
+        assert game_page.query_selector(".ga-file[data-file=\"hero_walk.png\"] .ga-kind") is not None
+        assert game_page.eval_on_selector('.ga-file[data-file="hero_walk.png"] .ga-anim', "el => el.value") == "idle:0-3"
+        shot(game_page, "29-小游戏-素材动画面板")
+
+        # 导入本机文件：只传选中路径，新文件写入清单并提示另存说明
+        game_page.evaluate("window.__openDialogPaths = ['/tmp/picked/run.json']")
+        game_page.click("#gaImportBtn")
+        game_page.wait_for_selector('.ga-file[data-file="run.json"]', timeout=4000)
+        ga_imp = game_page.evaluate("window.__gameAssetsImportArgs")
+        assert ga_imp["project"] == "/Users/demo/Projects/shop" and ga_imp["paths"] == ["/tmp/picked/run.json"], ga_imp
+        assert game_page.query_selector(".ga-banner.info") is not None and "另存" in game_page.inner_text(".ga-banner.info")
+        assert game_page.eval_on_selector_all(".ga-file", "els => els.length") == 3
+        # 帧宽帧高只填一个时前端拦截，不提交
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-fh', "")
+        game_page.click('.ga-file[data-file="hero_walk.png"] .ga-save')
+        game_page.wait_for_function("() => document.body.textContent.includes('帧宽和帧高要同时填写')", timeout=3000)
+        assert game_page.evaluate("window.__gameAssetsSavedMeta") is None, "校验不通过不应调用保存"
+        # 填写角色 / 动作 / 帧规格 / fps 并保存，校验问题被清掉
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-fh', "32")
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-fw', "32")
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-fps', "12")
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-role', "hero")
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-anim', "idle:0-3; run:4-7")
+        game_page.fill('.ga-file[data-file="hero_walk.png"] .ga-note', "跑动循环")
+        game_page.click('.ga-file[data-file="hero_walk.png"] .ga-save')
+        game_page.wait_for_function("() => window.__gameAssetsSavedMeta && window.__gameAssetsSavedMeta.file === 'hero_walk.png'", timeout=4000)
+        ga_meta = game_page.evaluate("window.__gameAssetsSavedMeta")
+        assert ga_meta["project"] == "/Users/demo/Projects/shop", ga_meta
+        assert ga_meta["meta"] == {
+            "kind": "", "role": "hero", "animation": "idle:0-3; run:4-7",
+            "frameWidth": 32, "frameHeight": 32, "fps": 12, "note": "跑动循环",
+        }, ga_meta
+        game_page.wait_for_function("() => !document.querySelector('.ga-overlay .ga-banner.error')", timeout=4000)
+        assert game_page.query_selector(".ga-overlay .ga-banner.warn") is not None, "保存后提醒横幅仍应保留"
+        assert game_page.eval_on_selector('.ga-file[data-file="hero_walk.png"] .ga-fw', "el => el.value") == "32"
+        shot(game_page, "29b-小游戏-素材导入与保存")
+
+        # 刷新与 Esc 关闭
+        game_page.click("#gaRefreshBtn")
+        game_page.wait_for_timeout(200)
+        game_page.keyboard.press("Escape")
+        game_page.wait_for_function("() => !document.querySelector('.ga-overlay')", timeout=3000)
+
         # 玩法原型页的一句话提示改成玩法循环描述
         game_page.click('.tab[data-tab="proto"]')
         game_page.wait_for_timeout(500)
         game_page.close()
-        # 非小游戏项目不出现「玩法」页签
+        # 非小游戏项目不出现「玩法」页签，也没有素材 / 动画入口
         assert page.query_selector('.tab[data-tab="design"]') is None, "非小游戏项目不应有玩法设计页签"
+        assert page.query_selector("#openGameAssetsBtn") is None, "非小游戏项目不应有素材 / 动画入口"
         print("  · 小游戏专属流程: 「玩法」设计卡页签 / 玩法原型 / 界面HUD 改名，保存设计卡正常；其它类型不受影响")
 
         # uni-app 代码页一键启动：先选运行平台，再唤醒 HBuilderX

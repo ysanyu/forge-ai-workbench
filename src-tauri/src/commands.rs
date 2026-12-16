@@ -3691,6 +3691,72 @@ pub async fn game_design_save(
     .map_err(|e| format!("保存玩法设计卡异常: {}", e))?
 }
 
+/// 读取小游戏素材 / 动画资产状态：扫描项目素材目录 + 清单 + 校验问题。
+#[tauri::command]
+pub async fn game_assets_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_assets::GameAssetsState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_assets::game_assets_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取素材状态异常: {}", e))?
+}
+
+/// 导入本机素材文件到项目素材目录（只复制，不覆盖同名不同内容文件，不删除原文件）。
+#[tauri::command]
+pub async fn game_assets_import(
+    app: tauri::AppHandle,
+    project: String,
+    paths: Vec<String>,
+) -> Result<crate::game_assets::GameAssetsImportResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let result = crate::game_assets::game_assets_import(&dir, &paths)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "game",
+            &format!(
+                "导入小游戏素材 {} 个：{}",
+                result.imported.len(),
+                result.imported.join(", ")
+            ),
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("导入素材异常: {}", e))?
+}
+
+/// 保存单个素材的角色 / 动作 / 帧规格等元数据到 `.forge/game-assets.json`。
+#[tauri::command]
+pub async fn game_assets_save_meta(
+    app: tauri::AppHandle,
+    project: String,
+    file: String,
+    meta: crate::game_assets::AssetMetaEntry,
+) -> Result<crate::game_assets::GameAssetsState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_assets::save_asset_meta(&dir, &file, meta)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "game",
+            &format!("保存素材元数据: {}", file),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存素材信息异常: {}", e))?
+}
+
 // ---------- 通用需求 / 验收卡（非小游戏） ----------
 
 /// 读取需求 / 验收卡（不存在时返回默认模板，不落盘）。

@@ -3903,3 +3903,100 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 }
 .side-repo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-repo:hover { color: var(--accent-text); }
+
+/* ============ 小游戏：素材 / 动画面板 ============ */
+.ga-modal {
+  width: min(920px, 94vw); max-height: 90vh;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.ga-modal .modal-head { flex-shrink: 0; }
+.ga-sub { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.5; word-break: break-all; }
+.ga-body {
+  display: flex; flex-direction: column; gap: 12px;
+  background: var(--bg);
+}
+.ga-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.ga-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ga-stats .gd-chip { gap: 4px; }
+.ga-toolbar-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.ga-toolbar-actions .btn,
+.ga-toolbar-actions .btn-sm {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 12px; box-sizing: border-box; line-height: 1;
+  font-size: 12px; white-space: nowrap;
+}
+.ga-hint { color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+.ga-banner {
+  padding: 9px 12px; border-radius: 8px; font-size: 12px; line-height: 1.6;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+}
+.ga-banner ul { margin: 5px 0 0; padding-left: 18px; }
+.ga-banner li { margin: 2px 0; word-break: break-word; }
+.ga-banner-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.ga-banner.error {
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+  background: color-mix(in srgb, var(--red) 10%, var(--panel));
+  color: var(--danger-text);
+}
+.ga-banner.warn {
+  border-color: color-mix(in srgb, var(--yellow) 40%, var(--border));
+  background: color-mix(in srgb, var(--yellow) 9%, var(--panel));
+  color: var(--warn-text);
+}
+.ga-banner.info {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ga-list { display: flex; flex-direction: column; gap: 10px; }
+.ga-file {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel);
+}
+.ga-file-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.ga-file-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ga-file-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+  word-break: break-all;
+}
+.ga-file-meta { color: var(--muted-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ga-save {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  flex-shrink: 0; height: 28px; padding: 0 10px; white-space: nowrap;
+}
+.ga-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px;
+}
+.ga-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ga-field > span { color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.ga-field.ga-span2 { grid-column: span 2; }
+.ga-field.ga-span-full { grid-column: 1 / -1; }
+.ga-input, .ga-select {
+  width: 100%; height: 30px; box-sizing: border-box; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--sunken); color: var(--text);
+  font-family: inherit; font-size: 12px; outline: none;
+}
+.ga-input:focus, .ga-select:focus { border-color: var(--accent); }
+.ga-input::placeholder { color: var(--muted-2); }
+.ga-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 38px 20px; border: 1px dashed var(--border); border-radius: 10px;
+  background: var(--panel); color: var(--muted); font-size: 12px; text-align: center; line-height: 1.65;
+}
+.ga-empty b { color: var(--text); font-size: 13px; }
+.ga-empty .btn-sm {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
+  height: 32px; padding: 0 12px;
+}
+@media (max-width: 720px) {
+  .ga-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ga-field.ga-span2 { grid-column: span 2; }
+  .ga-file-head { align-items: flex-start; flex-wrap: wrap; }
+}
