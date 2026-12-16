@@ -285,11 +285,12 @@ function tabBusyState() {
   const p = path ? protoState(path) : null;
   const u = path ? uiState(path) : null;
   const c = path ? codeState(path) : null;
+  const v = path ? verifyState(path) : null;
   return {
     chat: !!S.chatting || !!S.generating,
     proto: !!(p && (p.importing || p.editing || p.replicating || protoTaskActive(p))),
     ui: !!(u && (u.analyzing || u.replicating || u.pageWorking || u.designing)),
-    code: !!(c && (c.reviewing || c.fixing)),
+    code: !!(c && (c.reviewing || c.fixing)) || !!(v && v.busy),
   };
 }
 
@@ -1162,6 +1163,8 @@ async function toggleProjectRecording() {
 function renderApp() {
   const active = S.active;
   const isGame = active?.kind === "minigame";
+  // 切页 / 切项目时收起项目级弹窗（验收 / 需求卡）；正在跑的任务状态仍保留在内存里
+  document.querySelectorAll(".overlay.verify-overlay, .overlay.ps-overlay").forEach((el) => el.remove());
   // 「玩法」页签只属于小游戏项目；切到其它类型项目时自动回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
   const recOn = !!activeRecording()?.st.active;
@@ -1192,6 +1195,7 @@ function renderApp() {
             ${active ? `<div class="t-spec" id="specBadge" title="对话与一键修复时会自动加载这些规范，并要求 Claude 严格遵守"></div>` : ""}
           </div>
           <div class="t-spacer"></div>
+          ${active && !isGame ? `<button class="btn-sm topbar-link" id="openProductSpecBtn" title="编辑需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span class="btn-label">需求/验收卡</span></button>` : ""}
           ${active ? `<button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
           <div class="tabs">
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
@@ -1243,6 +1247,7 @@ function renderApp() {
   document.querySelectorAll(".tab").forEach((t) => {
     t.onclick = () => switchTab(t.dataset.tab);
   });
+  document.getElementById("openProductSpecBtn")?.addEventListener("click", () => openProductSpecModal());
   document.getElementById("openProtoBtn")?.addEventListener("click", () => {
     invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
   });
@@ -8305,6 +8310,28 @@ function codeState(path) {
   if (!codeByPath.has(path)) codeByPath.set(path, newCodeTabState());
   return codeByPath.get(path);
 }
+
+// 项目验收（非小游戏）状态：按项目保留最近一次报告与自动修复进度
+const verifyByPath = new Map();
+function newVerifyState() {
+  return {
+    report: null,
+    busy: false,
+    fixing: false,
+    error: "",
+    summary: "",
+    rounds: 0,
+    notices: [],
+    fixText: "",
+    fixTools: [],
+    _timer: 0,
+  };
+}
+function verifyState(path) {
+  if (!path) return newVerifyState();
+  if (!verifyByPath.has(path)) verifyByPath.set(path, newVerifyState());
+  return verifyByPath.get(path);
+}
 let C = newCodeTabState(); // 当前展示项目的代码状态指针（renderCode 重新绑定）
 
 function codeFileState(st, rel) {
@@ -9172,6 +9199,7 @@ function renderCode(container) {
       </div>
       <div class="ctb-actions">
         <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? (active.frontend === "godot" ? "一键启动：用本机 Godot 4 运行小游戏（需已安装 Godot）" : active.frontend === "laya" ? "一键启动：用 LayaAir CLI 启动小游戏预览（需已安装 layaair CLI）" : active.frontend === "talos" ? "一键启动：用本机 Talos CLI（argus）运行小游戏（仅 Windows 10/11，需安装 Talos Hub）" : `一键启动：在浏览器运行小游戏（${GAME_ENGINE_SHORT[active.frontend] || "Vite"}，自动安装依赖并启动开发服务）`) : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
+        ${active.kind !== "minigame" ? `<button class="btn-sm code-action-btn verify" id="codeVerifyBtn" type="button" title="确定性验收：静态检查 + 构建 / 语法检查，未通过可用 Claude 自动修复（最多 2 轮）">${icon("circle-check", 14)} 验收</button>` : ""}
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -9264,6 +9292,8 @@ function renderCode(container) {
   if (pushBtn) pushBtn.onclick = () => void doCodeGitPushFlow(container);
   const runBtn = container.querySelector("#codeRunBtn");
   if (runBtn) runBtn.onclick = () => void startProjectFromCode(container, path);
+  const verifyBtn = container.querySelector("#codeVerifyBtn");
+  if (verifyBtn) verifyBtn.onclick = () => openVerifyModal(path);
   const termToggle = container.querySelector("#codeTerminalToggle");
   if (termToggle)
     termToggle.onclick = () => {
@@ -10157,6 +10187,309 @@ async function reloadCodeAfterFix(path, st) {
     renderCodeEditor();
   }
   void refreshCodeGitInfo(path);
+}
+
+// ---------- 项目验收（非小游戏）+ 需求 / 验收卡 ----------
+
+function fmtVerifyTime(report) {
+  const ms = Number(report?.durationMs || 0);
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${ms} 毫秒`;
+}
+
+function openVerifyModal(path) {
+  const active = S.active;
+  if (!active || active.path !== path) return;
+  if (active.kind === "minigame") {
+    toast("小游戏请在「玩法」页按玩法设计卡验收", "info");
+    return;
+  }
+  const v = verifyState(path);
+  document.querySelector(".overlay.verify-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay verify-overlay";
+  overlay.innerHTML = `<div class="modal verify-modal" id="verifyModalBox"></div>`;
+  document.body.appendChild(overlay);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay && !verifyState(path).busy) closeVerifyModal();
+  });
+  renderVerifyModal();
+  if (!v.report && !v.busy) void runProjectVerify();
+}
+
+function closeVerifyModal() {
+  const path = S.active?.path;
+  const v = path ? verifyState(path) : null;
+  if (v?.busy) {
+    toast("验收任务进行中，请等待完成或先点击停止", "info");
+    return;
+  }
+  document.querySelector(".overlay.verify-overlay")?.remove();
+}
+
+function scheduleVerifyRender(v) {
+  if (v._timer) return;
+  v._timer = setTimeout(() => {
+    v._timer = 0;
+    renderVerifyModal();
+  }, 120);
+}
+
+function renderVerifyModal() {
+  const overlay = document.querySelector(".overlay.verify-overlay");
+  if (!overlay) return;
+  const active = S.active;
+  if (!active) {
+    overlay.remove();
+    return;
+  }
+  const path = active.path;
+  const v = verifyState(path);
+  const box = overlay.querySelector("#verifyModalBox");
+  if (!box) return;
+  const r = v.report;
+  const busy = !!v.busy;
+  const statusLine = busy
+    ? (v.fixing ? "Claude 正在按验收问题自动修复（最多 2 轮）…" : "正在执行静态检查与构建…")
+    : r
+      ? (r.ok ? "验收通过" : "验收未通过")
+      : "等待验收";
+  let body = "";
+  if (busy && !v.fixing && !r) {
+    body = `<div class="verify-empty"><span class="spinner"></span> 正在检查项目结构与构建，首次运行会自动安装前端依赖，请稍候…</div>`;
+  }
+  if (r) {
+    body += `<div class="verify-verdict ${r.ok ? "pass" : "fail"}">${icon(r.ok ? "circle-check" : "circle-x", 16)} ${r.ok ? "全部检查通过，可以交付" : `发现 ${(r.issues || []).length} 项问题需要修复`}</div>`;
+    body += `<div class="verify-meta">${esc(r.kindLabel || r.kind || "")} · 检查 ${(r.checks || []).length} 项 · 用时 ${esc(fmtVerifyTime(r))}${r.buildCommand ? ` · 构建 ${esc(r.buildCommand)}` : ""}${r.verifiedAt ? ` · ${esc(r.verifiedAt)}` : ""}</div>`;
+    body += `<div class="verify-checks">${(r.checks || []).map((c) => `
+      <div class="verify-check ${c.ok ? "ok" : "bad"}">
+        <span class="vico">${icon(c.ok ? "circle-check" : "circle-x", 15)}</span>
+        <div class="vbody">
+          <div class="vlabel">${esc(c.label || c.id || "检查项")}</div>
+          <div class="vdetail">${esc(c.detail || "")}</div>
+        </div>
+      </div>`).join("")}</div>`;
+    if (Array.isArray(r.warnings) && r.warnings.length) {
+      body += `<div class="verify-section-title">提醒（不阻断验收）</div><ul class="verify-list warn">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>`;
+    }
+    if (!r.ok && Array.isArray(r.issues) && r.issues.length) {
+      body += `<div class="verify-section-title">待修复问题</div><ul class="verify-list">${r.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+    }
+  }
+  if (busy && v.fixing) {
+    const notices = (v.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("");
+    const tools = (v.fixTools || []).slice(-8).map((t) => `<span class="verify-tool">${icon("wrench", 12)} ${esc(t)}</span>`).join("");
+    body += `<div class="verify-progress">
+      ${notices ? `<div class="vp-notices">${notices}</div>` : ""}
+      ${tools ? `<div class="vp-tools">${tools}</div>` : ""}
+      <div class="vp-text">${esc(v.fixText || "等待 Claude 输出修复过程…")}</div>
+    </div>`;
+  } else if (!busy && v.summary) {
+    body += `<div class="verify-section-title">修复结果</div><div class="verify-summary">${esc(v.summary)}</div>`;
+  }
+  if (v.error) body += `<div class="verify-error">${esc(v.error)}</div>`;
+  if (!r && !busy && !v.error) {
+    body = `<div class="verify-empty">点击「开始验收」执行静态检查与构建；未通过时可用 Claude 自动修复（最多 2 轮）。</div>`;
+  }
+  const showFix = !!(r && !r.ok && !busy);
+  const footNote = busy
+    ? "验收任务运行中，关闭前请等待完成或点击停止"
+    : "验收只做检查，不会修改文件；自动修复会调用 Claude（最多 2 轮）";
+  box.innerHTML = `
+    <div class="modal-head">
+      <div class="verify-head">
+        <h2>项目验收</h2>
+        <div class="verify-sub">${esc(active.name)} · ${esc(statusLine)}</div>
+      </div>
+      <button class="icon-btn" id="verifyClose" type="button" ${busy ? "disabled" : ""} title="关闭">${icon("x", 16)}</button>
+    </div>
+    <div class="modal-body verify-body" id="verifyBody">${body}</div>
+    <div class="modal-foot verify-foot">
+      <span class="verify-foot-note">${esc(footNote)}</span>
+      ${busy && v.fixing ? `<button class="btn btn-danger verify-stop" id="verifyStopBtn" type="button" data-stop-task="code">${icon("square", 11)} 停止</button>` : ""}
+      <button class="btn btn-ghost" id="verifyCloseBtn" type="button" ${busy ? "disabled" : ""}>关闭</button>
+      <button class="btn" id="verifyRunBtn" type="button" ${busy ? "disabled" : ""}>${r ? "重新验收" : "开始验收"}</button>
+      ${showFix ? `<button class="btn btn-primary" id="verifyFixBtn" type="button">${icon("wrench", 14)} 自动修复（Claude）</button>` : ""}
+    </div>`;
+  box.querySelector("#verifyClose")?.addEventListener("click", closeVerifyModal);
+  box.querySelector("#verifyCloseBtn")?.addEventListener("click", closeVerifyModal);
+  box.querySelector("#verifyRunBtn")?.addEventListener("click", () => void runProjectVerify());
+  box.querySelector("#verifyFixBtn")?.addEventListener("click", () => void runProjectVerifyFix());
+  const bodyEl = box.querySelector("#verifyBody");
+  if (bodyEl && busy && v.fixing) bodyEl.scrollTop = bodyEl.scrollHeight;
+}
+
+async function runProjectVerify() {
+  const active = S.active;
+  if (!active) return;
+  const path = active.path;
+  const v = verifyState(path);
+  if (v.busy) return;
+  v.busy = true;
+  v.fixing = false;
+  v.error = "";
+  v.summary = "";
+  v.rounds = 0;
+  v.notices = [];
+  v.fixText = "";
+  v.fixTools = [];
+  syncTabBusy();
+  renderVerifyModal();
+  try {
+    const report = await invoke("verify_project", { project: path });
+    v.report = report;
+    if (report?.ok) toast("项目验收通过", "success");
+    else toast(`项目验收未通过：${(report?.issues || []).length} 项问题`, "error");
+  } catch (e) {
+    const msg = String(e);
+    v.error = msg;
+    toast(`项目验收失败：${msg}`, "error");
+  } finally {
+    v.busy = false;
+    v.fixing = false;
+    syncTabBusy();
+    renderVerifyModal();
+  }
+}
+
+async function runProjectVerifyFix() {
+  const active = S.active;
+  if (!active) return;
+  const path = active.path;
+  const v = verifyState(path);
+  if (v.busy) return;
+  if (!v.report || v.report.ok) {
+    toast("当前验收已通过，无需自动修复", "info");
+    return;
+  }
+  v.busy = true;
+  v.fixing = true;
+  v.error = "";
+  v.summary = "";
+  v.rounds = 0;
+  v.notices = [];
+  v.fixText = "";
+  v.fixTools = [];
+  syncTabBusy();
+  renderVerifyModal();
+
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (e.type === "notice") v.notices.push(String(e.message || ""));
+    else if (e.type === "text") v.fixText += String(e.text || "");
+    else if (e.type === "tool") v.fixTools.push(String(e.name || "tool"));
+    else if (e.type === "error") v.notices.push(`⚠️ ${e.message || ""}`);
+    else if (e.type === "result") {
+      if (!v.fixText && e.text) v.fixText = String(e.text);
+    }
+    scheduleVerifyRender(v);
+  };
+  try {
+    const res = await invoke("verify_project_fix", { project: path, channel });
+    if (res?.report) v.report = res.report;
+    v.summary = res?.summary || "";
+    v.rounds = Number(res?.rounds || 0);
+    if (v.report?.ok) toast(`自动修复完成，验收通过（${v.rounds} 轮）`, "success");
+    else toast(`自动修复完成，但仍有 ${(v.report?.issues || []).length} 项问题`, "error");
+    if (path === S.active?.path) {
+      const st = codeState(path);
+      await reloadCodeAfterFix(path, st).catch(() => {});
+    }
+  } catch (e) {
+    const msg = String(e);
+    if (/停止|已取消|aborted|cancel/i.test(msg)) {
+      v.notices.push("已停止自动修复");
+      toast("已停止自动修复", "info");
+    } else {
+      v.error = msg;
+      toast(`自动修复失败：${msg}`, "error");
+    }
+  } finally {
+    v.busy = false;
+    v.fixing = false;
+    syncTabBusy();
+    renderVerifyModal();
+  }
+}
+
+function openProductSpecModal() {
+  const active = S.active;
+  if (!active) return;
+  if (active.kind === "minigame") {
+    toast("小游戏请编辑「玩法」页的玩法设计卡", "info");
+    return;
+  }
+  document.querySelector(".overlay.ps-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay ps-overlay";
+  overlay.innerHTML = `
+    <div class="modal product-spec-modal">
+      <div class="modal-head">
+        <div>
+          <h2>需求 / 验收卡</h2>
+          <div class="ps-sub">保存在 \`.forge/product-spec.md\`，对话、原型、UI 与验收都会读取</div>
+        </div>
+        <button class="icon-btn" id="psClose" type="button" title="关闭">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body ps-body" id="psBody">
+        <div class="gd-loading"><span class="spinner"></span> 正在读取需求 / 验收卡…</div>
+      </div>
+      <div class="modal-foot">
+        <span class="ps-status" id="psStatus"></span>
+        <button class="btn btn-ghost" id="psCancel" type="button">关闭</button>
+        <button class="btn btn-primary" id="psSave" type="button" disabled>保存</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelector("#psClose").onclick = close;
+  overlay.querySelector("#psCancel").onclick = close;
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  const body = overlay.querySelector("#psBody");
+  const statusEl = overlay.querySelector("#psStatus");
+  const saveBtn = overlay.querySelector("#psSave");
+  const path = active.path;
+  (async () => {
+    try {
+      const st = await invoke("product_spec_read", { project: path });
+      if (!overlay.isConnected) return;
+      body.innerHTML = `
+        <div class="gd-meta">
+          <span class="gd-chip">${esc(kindLabel(active.kind))}</span>
+          <span class="gd-chip" id="psSource">${st?.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/product-spec.md"}</span>
+        </div>
+        <textarea class="gd-editor ps-editor" id="psContent" spellcheck="false">${esc(st?.content || "")}</textarea>`;
+      saveBtn.disabled = false;
+      saveBtn.onclick = async () => {
+        const content = body.querySelector("#psContent")?.value || "";
+        if (!content.trim()) {
+          toast("需求 / 验收卡不能为空", "error");
+          return;
+        }
+        saveBtn.disabled = true;
+        statusEl.textContent = "正在保存…";
+        try {
+          await invoke("product_spec_save", { project: path, content });
+          const src = body.querySelector("#psSource");
+          if (src) src.textContent = "已保存到 .forge/product-spec.md";
+          statusEl.textContent = "已保存";
+          toast("需求 / 验收卡已保存，对话与验收会按它执行", "success");
+        } catch (e) {
+          statusEl.textContent = "";
+          toast(`保存失败：${e}`, "error");
+        } finally {
+          if (overlay.isConnected) saveBtn.disabled = false;
+        }
+      };
+      body.querySelector("#psContent")?.addEventListener("input", () => {
+        statusEl.textContent = "有未保存修改";
+      });
+    } catch (e) {
+      if (!overlay.isConnected) return;
+      body.innerHTML = `<div class="gd-error"><span>读取需求 / 验收卡失败：${esc(String(e))}</span></div>`;
+    }
+  })();
 }
 
 async function openCodeReviewHistoryModal(path) {

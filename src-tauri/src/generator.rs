@@ -251,6 +251,51 @@ pub fn kind_gate_rule_full(kind: &str, frontend: &str, orientation: &str) -> Str
     out
 }
 
+/// 按项目类型给出的质量自检清单（注入对话 / 原型 / 验收修复提示词）。
+/// 小游戏走玩法设计卡，不重复注入。
+pub fn quality_checklist(kind: &str, _frontend: &str, backend: &str) -> String {
+    let k = normalize_kind(kind);
+    if k == KIND_MINIGAME {
+        return String::new();
+    }
+    let mut out = String::from("\n\n---\n【项目类型质量清单｜每次产出后逐条自检】\n");
+    match k {
+        KIND_PC => out.push_str(
+            "PC 端质量清单：\n- 布局：优先宽屏（1280px+）组织导航 / 侧栏 / 主内容区，窄窗口不横向溢出；\n- 状态完整：列表、表格、表单、详情都要有加载中 / 空状态 / 错误状态与重试入口；\n- 表单与数据：字段校验、提交中禁用、失败提示明确；长文本截断或换行，危险操作二次确认；\n- 交互反馈：按钮 hover / active / disabled 可辨，表格与卡片有清晰选中态；\n- 工程卫生：不整页绝对定位堆坐标，复用项目已选 UI 组件库，不写占位符与假数据接口。\n",
+        ),
+        KIND_MOBILE => out.push_str(
+            "移动端 H5 质量清单：\n- 画幅：保持 375~430px 手机画幅并居中展示；`index.html` 的 viewport 必须包含 `width=device-width, initial-scale=1`；\n- 触控：可点击目标不小于 44px；关键操作不依赖 hover；底部固定栏加 `env(safe-area-inset-bottom)` 安全区；\n- 布局：页面不出现横向滚动；弹层可关闭且背景锁定滚动；长列表 / 键盘弹起不遮挡提交按钮；\n- 表单：输入类型（`type` / `inputmode`）正确，必填与错误提示就近显示；\n- 状态完整：主流程有加载中 / 空状态 / 错误状态与重试、提交中禁用反馈。\n",
+        ),
+        KIND_MINIPROGRAM => out.push_str(
+            "微信小程序质量清单：\n- 页面登记：所有页面必须在 `miniprogram/app.json` 的 `pages` 中，且 `pages/<路径>.js` / `.wxml` / `.json` / `.wxss` 文件齐全；`tabBar.list` 的 pagePath 必须在 pages 中；\n- 组件与 API：WXML 只能用 `view` / `text` / `image` / `button` / `scroll-view` 等小程序组件，禁止 `div` / `span` / `img` 等 HTML 标签；JS 禁止 `document` / `window` / `localStorage`，存储用 `wx.setStorageSync`，请求用 `wx.request` 且使用 https 合法域名；\n- 尺寸与安全区：统一使用 rpx（750rpx 标准视图）；顶部预留状态栏 + 导航栏并避开右上角胶囊；底部固定栏留安全区；\n- 数据与状态：`setData` 仅传可序列化数据；页面有加载中 / 空状态 / 错误提示；不引用不存在的 npm 包或本地绝对路径；\n- 安全：不把 appid / 密钥 / 令牌写进前端代码，接口域名集中配置。\n",
+        ),
+        KIND_UNIAPP => out.push_str(
+            "uni-app 质量清单：\n- 页面登记：新增页面必须同步登记到 `uniapp/pages.json`，页面文件 `pages/<路径>.vue` 存在；`tabBar.list` 的 pagePath 必须在 pages 中；\n- 跨端 API：优先使用 `uni.*`（`uni.request` / `uni.navigateTo` / `uni.setStorageSync` / `uni.showToast`），避免直接在跨端页面使用 `window` / `document`（必须时用 `#ifdef H5` 条件编译）；\n- 尺寸与安全区：统一使用 rpx（750rpx 标准视图）；顶部预留状态栏 + 胶囊安全区，底部固定栏留安全区；\n- 工程结构：不破坏 `manifest.json` / `App.vue` / `main.js`；静态资源放 `static/` 并用绝对路径引用；\n- 状态与安全：页面有加载中 / 空 / 错误状态；接口地址集中配置，不写死密钥或令牌。\n",
+        ),
+        _ => {}
+    }
+    match backend.trim() {
+        "node-express" | "node" => out.push_str(
+            "后端（Node / Express）质量清单：\n- 路由参数校验、try/catch 或错误中间件兜底，异步错误不能吞掉；\n- 数据库查询使用参数占位（`?` / `$1`），禁止字符串拼接 SQL；\n- 配置从环境变量读取，`.env` 不进仓库；保留 `/api/health` 健康检查；生产环境收敛 CORS 来源。\n",
+        ),
+        "python-fastapi" => out.push_str(
+            "后端（FastAPI）质量清单：\n- 请求体 / 查询参数用 Pydantic 模型校验，异常返回统一 JSON 且不泄露堆栈；\n- 数据库访问使用 SQLAlchemy 参数化查询；新增依赖写入 `requirements.txt`；\n- 配置从环境变量读取，不在代码里写死数据库密码或令牌；保留 `/api/health`。\n",
+        ),
+        "java-spring" => out.push_str(
+            "后端（Spring Boot）质量清单：\n- Controller 只做参数校验与编排，业务逻辑放 Service，数据访问放 Repository；\n- 请求参数使用 `@Valid` / DTO 校验，统一异常处理返回 JSON 错误体；\n- 配置走 `application.yml` + 环境变量，不把密码写进仓库；保留 `/api/health`。\n",
+        ),
+        "php" => out.push_str(
+            "后端（PHP）质量清单：\n- 所有 SQL 使用 PDO 预处理语句，禁止拼接 SQL；\n- 输入字段校验、错误返回统一 JSON 与正确 HTTP 状态码；\n- 配置从环境变量读取，不写死令牌 / 密码；保留 `/api/health`。\n",
+        ),
+        _ if !backend.trim().is_empty() && backend.trim() != "none" => out.push_str(
+            "后端质量清单：接口有参数校验与统一错误处理，数据库访问参数化，敏感配置走环境变量，保留健康检查接口。\n",
+        ),
+        _ => {}
+    }
+    out.push_str("交付前自检：不要留占位符 / 空函数 / 只有标题的空壳；改动完成后说明改了哪些文件以及如何验证。\n");
+    out
+}
+
 fn normalize_game_engine_label(engine: &str) -> &'static str {
     match normalize_game_engine(engine) {
         "pixi" => "PixiJS",
@@ -502,18 +547,23 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
 
     // 写元数据到 .forge/project.json
     write_meta(&project_dir, &meta)?;
+    ensure_forge_ignored(&project_dir);
+    let pages: Vec<String> = plan.pages.iter().map(|p| p.name.clone()).collect();
+    let desc = if opts.description.trim().is_empty() { &opts.brief } else { &opts.description };
     if kind == KIND_MINIGAME {
         // 新项目先落一份默认玩法设计卡，用户可在「玩法」页直接编辑
-        let pages: Vec<String> = plan.pages.iter().map(|p| p.name.clone()).collect();
         let template = game_design_template(
             &opts.name,
-            if opts.description.trim().is_empty() { &opts.brief } else { &opts.description },
+            desc,
             &meta.frontend,
             &meta.orientation,
             &pages,
         );
-        ensure_forge_ignored(&project_dir);
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
+    } else {
+        // 非小游戏项目先落一份默认需求 / 验收卡，用户可在顶栏「需求/验收卡」里编辑
+        let template = product_spec_template(&opts.name, desc, kind, &pages);
+        let _ = write(&project_dir.join(PRODUCT_SPEC_REL), &template);
     }
     Ok(meta)
 }
@@ -694,6 +744,148 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     format!(
         "\n\n---\n【小游戏玩法设计卡（.forge/game-design.md，玩法 / 原型 / 代码必须对齐）】{}\n{}\n",
         template_hint, clipped
+    )
+}
+
+// ---------------- 通用：需求 / 验收卡（非小游戏） ----------------
+
+/// 非小游戏项目的需求 / 验收卡落盘位置（随 `.forge/` 被 git 忽略）。
+pub const PRODUCT_SPEC_REL: &str = ".forge/product-spec.md";
+
+#[derive(serde::Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductSpecState {
+    pub content: String,
+    pub from_template: bool,
+}
+
+/// 生成默认需求 / 验收卡模板。新建非小游戏项目时写入 `.forge/product-spec.md`，
+/// 老项目缺失时弹窗也用它兜底，用户直接改就能用。
+pub fn product_spec_template(
+    name: &str,
+    description: &str,
+    kind: &str,
+    pages: &[String],
+) -> String {
+    let desc_line = if description.trim().is_empty() {
+        "（待补充：用一两句话说明产品解决什么问题、给谁用）".to_string()
+    } else {
+        description.trim().to_string()
+    };
+    let page_lines = if pages.is_empty() {
+        "- 入口页 / 主页面：\n- 核心流程页：\n- 详情 / 设置等支撑页：".to_string()
+    } else {
+        pages
+            .iter()
+            .map(|p| format!("- {}", p))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        r#"# {name} · 需求 / 验收卡
+
+> 项目类型：{kind}
+> 产品目标：{desc}
+> 这张卡是「原型 → 代码 → 验收」的共同依据；需求或验收清单变化时先改这里，再同步原型和代码。
+
+## 1. 产品目标
+{desc}
+
+## 2. 用户角色与核心场景
+- 角色：
+- 核心场景：
+
+## 3. 核心流程与页面
+{page_lines}
+
+## 4. 业务规则与关键字段
+- 
+
+## 5. 接口 / 数据 / 状态
+- 接口：
+- 数据与状态（加载中 / 空 / 错误）：
+
+## 6. 验收清单（每次交付逐条确认）
+- [ ] 主流程能从入口完整走通，关键按钮 / 跳转真实可用
+- [ ] 页面与原型 / 需求中的页面清单一致，详情页不塞进主导航
+- [ ] 加载中 / 空状态 / 错误状态都有明确反馈
+- [ ] 表单与关键操作有校验、提交中禁用与失败提示
+- [ ] 项目能通过「验收」（静态检查 + 构建 / 语法检查）
+- [ ] 无占位符、无写死的令牌 / 密码，`.forge/` 与 `.env` 不进仓库
+"#,
+        name = name,
+        kind = kind_label(kind),
+        desc = desc_line,
+        page_lines = page_lines
+    )
+}
+
+/// 读取需求 / 验收卡；不存在时返回默认模板（不落盘），并标记 `from_template`。
+pub fn product_spec_state(project_dir: &Path) -> Result<ProductSpecState, String> {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    let kind = normalize_kind(&meta.kind);
+    if kind == KIND_MINIGAME {
+        return Err("小游戏项目请使用玩法设计卡（.forge/game-design.md），不走通用需求 / 验收卡".to_string());
+    }
+    let file = project_dir.join(PRODUCT_SPEC_REL);
+    if let Ok(content) = fs::read_to_string(&file) {
+        if !content.trim().is_empty() {
+            return Ok(ProductSpecState {
+                content,
+                from_template: false,
+            });
+        }
+    }
+    let pages = design_page_names(project_dir);
+    Ok(ProductSpecState {
+        content: product_spec_template(&meta.name, &meta.description, kind, &pages),
+        from_template: true,
+    })
+}
+
+/// 保存需求 / 验收卡（仅允许非小游戏项目；固定写 `.forge/product-spec.md`）。
+pub fn save_product_spec(project_dir: &Path, content: &str) -> Result<ProductSpecState, String> {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    let kind = normalize_kind(&meta.kind);
+    if kind == KIND_MINIGAME {
+        return Err("小游戏项目请使用玩法设计卡（.forge/game-design.md），不走通用需求 / 验收卡".to_string());
+    }
+    let text = content.trim();
+    if text.is_empty() {
+        return Err("需求 / 验收卡不能为空：请至少写清产品目标与验收清单".to_string());
+    }
+    if text.chars().count() > 20_000 {
+        return Err("需求 / 验收卡太长了（最多 20000 字），请精简后再保存".to_string());
+    }
+    ensure_forge_ignored(project_dir);
+    fs::create_dir_all(project_dir.join(".forge"))
+        .map_err(|e| format!("创建 .forge 目录失败: {}", e))?;
+    fs::write(project_dir.join(PRODUCT_SPEC_REL), format!("{}\n", text))
+        .map_err(|e| format!("保存需求 / 验收卡失败: {}", e))?;
+    Ok(ProductSpecState {
+        content: format!("{}\n", text),
+        from_template: false,
+    })
+}
+
+/// 给聊天 / 原型 / 验收修复提示词注入需求 / 验收卡（非小游戏且文件存在时生效）。
+pub fn product_spec_prompt_block(project_dir: &Path) -> String {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    if normalize_kind(&meta.kind) == KIND_MINIGAME {
+        return String::new();
+    }
+    let file = project_dir.join(PRODUCT_SPEC_REL);
+    let Ok(raw) = fs::read_to_string(&file) else {
+        return String::new();
+    };
+    let content = raw.trim();
+    if content.is_empty() {
+        return String::new();
+    }
+    let clipped: String = content.chars().take(3000).collect();
+    format!(
+        "\n\n---\n【需求 / 验收卡（.forge/product-spec.md，产品目标与验收清单必须对齐）】\n先阅读并在完成前逐条核对验收清单；若需求或验收发生变化，请同步更新 `.forge/product-spec.md`。\n{}\n",
+        clipped
     )
 }
 
@@ -3063,6 +3255,11 @@ fn generate_docs(
     } else {
         ""
     };
+    let product_spec_doc = if meta.kind == KIND_MINIGAME {
+        ""
+    } else {
+        "- `.forge/product-spec.md` — 需求 / 验收卡（产品目标 / 核心流程 / 验收清单，原型、对话与验收都会读取）\n"
+    };
     let unit_doc = match meta.kind.as_str() {
         KIND_MINIPROGRAM | KIND_UNIAPP => {
             "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n".to_string()
@@ -3134,7 +3331,7 @@ fn generate_docs(
 
 {gate}## 目录结构
 {structure}
-{proto_doc}{game_design_doc}- `.forge/project.json` — 项目元数据
+{proto_doc}{game_design_doc}{product_spec_doc}- `.forge/project.json` — 项目元数据
 - `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
 
 {arch}{unit_doc}
@@ -3153,6 +3350,7 @@ fn generate_docs(
         structure = structure,
         proto_doc = proto_doc,
         game_design_doc = game_design_doc,
+        product_spec_doc = product_spec_doc,
         arch = arch,
         unit_doc = unit_doc
     );
@@ -4012,6 +4210,54 @@ mod tests {
         assert_eq!(meta.ui, "none");
         assert!(root.join("fallback-game/frontend/src/main.ts").is_file());
         assert!(!root.join("fallback-game/frontend/src/App.jsx").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quality_checklist_is_type_specific_and_skips_minigame() {
+        let pc = quality_checklist(KIND_PC, "react", "none");
+        assert!(pc.contains("PC 端质量清单") && pc.contains("加载中"), "{}", pc);
+        assert!(!pc.contains("rpx") && !pc.contains("后端"), "{}", pc);
+        let mobile = quality_checklist(KIND_MOBILE, "react", "node-express");
+        assert!(mobile.contains("移动端 H5 质量清单") && mobile.contains("safe-area-inset-bottom"), "{}", mobile);
+        assert!(mobile.contains("Node / Express"), "{}", mobile);
+        let mini = quality_checklist(KIND_MINIPROGRAM, "wechat-native", "none");
+        assert!(mini.contains("微信小程序质量清单") && mini.contains("document") && mini.contains("rpx"), "{}", mini);
+        let uni = quality_checklist(KIND_UNIAPP, "uni-app", "python-fastapi");
+        assert!(uni.contains("uni-app 质量清单") && uni.contains("#ifdef H5") && uni.contains("FastAPI"), "{}", uni);
+        assert!(quality_checklist(KIND_MINIGAME, "phaser", "none").is_empty());
+    }
+
+    #[test]
+    fn product_spec_generated_roundtrips_and_guards_kind() {
+        let root = tmp_root();
+        let o = opts(&root, KIND_PC, "react", "none", "tailwind");
+        let meta = generate(&o, "").unwrap();
+        let dir = std::path::PathBuf::from(&meta.path);
+        let file = dir.join(PRODUCT_SPEC_REL);
+        assert!(file.is_file(), "非小游戏项目应默认生成需求 / 验收卡");
+        let initial = product_spec_state(&dir).unwrap();
+        assert!(!initial.from_template);
+        assert!(initial.content.contains("验收清单") && initial.content.contains("测试项目"), "{}", initial.content);
+        assert!(initial.content.contains("首页") && initial.content.contains("订单"));
+
+        let saved = save_product_spec(&dir, "# 新需求卡\n- [ ] 新验收项").unwrap();
+        assert!(!saved.from_template && saved.content.contains("新验收项"));
+        let block = product_spec_prompt_block(&dir);
+        assert!(block.contains("新验收项") && block.contains(".forge/product-spec.md"), "{}", block);
+        assert!(save_product_spec(&dir, "   ").unwrap_err().contains("不能为空"));
+
+        // 小游戏走玩法设计卡，不生成通用需求 / 验收卡
+        let mut go = opts(&root, KIND_MINIGAME, "phaser", "none", "none");
+        go.name = "小游戏项目".into();
+        go.pages.clear();
+        let gm = generate(&go, "").unwrap();
+        let gdir = std::path::PathBuf::from(&gm.path);
+        assert!(!gdir.join(PRODUCT_SPEC_REL).exists());
+        assert!(product_spec_state(&gdir).unwrap_err().contains("玩法设计卡"));
+        assert!(save_product_spec(&gdir, "内容").unwrap_err().contains("玩法设计卡"));
+        assert!(product_spec_prompt_block(&gdir).is_empty());
+
         fs::remove_dir_all(root).unwrap();
     }
 

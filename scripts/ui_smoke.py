@@ -209,6 +209,18 @@ export default function StatusBar() {
         window.__gameDesignContent = args.content;
         return { content: args.content, fromTemplate: false };
 
+      // ---- 通用需求 / 验收卡 ----
+      case "product_spec_read":
+        window.__productSpecProject = args.project;
+        return {
+          content: window.__productSpecContent || "# 示例商城 · 需求 / 验收卡\n\n## 6. 验收清单（每次交付逐条确认）\n- [ ] 主流程能从入口完整走通\n",
+          fromTemplate: !window.__productSpecContent,
+        };
+      case "product_spec_save":
+        window.__productSpecSaved = args.content;
+        window.__productSpecContent = args.content;
+        return { content: args.content, fromTemplate: false };
+
       // ---- 原型页 ----
       case "prototype_state":
         return {
@@ -460,6 +472,46 @@ export default function StatusBar() {
           changes: 2,
           files: ["frontend/src/App.vue", "backend/src/main.py"],
         };
+      // ---- 非小游戏项目验收 ----
+      case "verify_project": {
+        window.__verifyCount = (window.__verifyCount || 0) + 1;
+        window.__lastVerify = { project: args.project };
+        return window.__verifyReport || {
+          ok: true, kind: "pc", kindLabel: "PC Web",
+          checks: [
+            { id: "gitignore", label: "Git 忽略规则", ok: true, detail: ".gitignore 存在且已忽略 .forge/" },
+            { id: "build", label: "前端构建", ok: true, detail: "npm run build 通过，产物 frontend/dist/index.html（12.3 KB）" },
+          ],
+          issues: [], warnings: [], buildAttempted: true, buildCommand: "npm run build",
+          verifiedAt: "2026-12-16 10:00:00", durationMs: 1500,
+        };
+      }
+      case "verify_project_fix": {
+        window.__verifyFixCount = (window.__verifyFixCount || 0) + 1;
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        setTimeout(() => send(0, { type: "notice", message: "第 1/2 轮：Claude 正在按验收问题修复项目（1 项问题）…" }), 30);
+        setTimeout(() => send(1, { type: "tool", name: "Edit" }), 70);
+        setTimeout(() => send(2, { type: "text", text: "已修复前端构建问题。" }), 110);
+        const report = window.__verifyFixReport || (window.__verifyReport = {
+          ok: true, kind: "pc", kindLabel: "PC Web",
+          checks: [
+            { id: "gitignore", label: "Git 忽略规则", ok: true, detail: ".gitignore 存在且已忽略 .forge/" },
+            { id: "build", label: "前端构建", ok: true, detail: "npm run build 通过，产物 frontend/dist/index.html（12.3 KB）" },
+          ],
+          issues: [], warnings: [], buildAttempted: true, buildCommand: "npm run build",
+          verifiedAt: "2026-12-16 10:01:00", durationMs: 1400,
+        });
+        return new Promise((resolve) => setTimeout(() => resolve({
+          report, summary: "已修复前端构建问题，验收通过。", rounds: 1,
+        }), 180));
+      }
       case "code_preflight":
         return window.__preflight || {
           ok: true, gitignoreExists: true, sensitiveFiles: [], issues: [], checkedFiles: 5,
@@ -2020,6 +2072,59 @@ def main():
         page.wait_for_selector(".code-review-history-modal .crh-item", timeout=4000)
         page.wait_for_function("() => (document.querySelector('.crh-preview .crh-report')?.textContent || '').includes('审查结论')", timeout=4000)
         page.click("#crhClose")
+        page.wait_for_timeout(120)
+
+        # 项目验收：静态检查 + 构建结果展示；未通过可一键自动修复并重新验收
+        page.evaluate("window.__verifyCount = 0; window.__verifyFixCount = 0; window.__verifyReport = null; window.__verifyFixReport = null")
+        page.click("#codeVerifyBtn")
+        page.wait_for_selector(".overlay.verify-overlay .verify-verdict.pass", timeout=6000)
+        assert page.evaluate("window.__verifyCount") == 1
+        assert page.evaluate("window.__lastVerify.project") == "/Users/demo/Projects/shop"
+        vtext = page.eval_on_selector(".verify-body", "el => el.textContent")
+        assert "全部检查通过" in vtext and "前端构建" in vtext, vtext
+        shot(page, "25j-代码页-项目验收通过")
+        page.click("#verifyCloseBtn")
+        page.wait_for_function("() => !document.querySelector('.overlay.verify-overlay')", timeout=2000)
+        # 验收失败 → 自动修复（Claude）→ 通过
+        page.evaluate("""() => {
+          window.__verifyReport = {
+            ok: false, kind: "pc", kindLabel: "PC Web",
+            checks: [
+              { id: "gitignore", label: "Git 忽略规则", ok: true, detail: ".gitignore 存在且已忽略 .forge/" },
+              { id: "build", label: "前端构建", ok: false, detail: "npm run build 失败：Unexpected token '<'" },
+            ],
+            issues: ["【前端构建】npm run build 失败：Unexpected token '<'"],
+            warnings: [".gitignore 建议补充忽略 .env"], buildAttempted: true, buildCommand: "npm run build",
+            verifiedAt: "2026-12-16 10:00:00", durationMs: 1300,
+          };
+          window.__verifyFixReport = null;
+        }""")
+        page.click("#codeVerifyBtn")
+        page.wait_for_selector(".overlay.verify-overlay", timeout=3000)
+        page.click("#verifyRunBtn")
+        page.wait_for_selector(".overlay.verify-overlay .verify-verdict.fail", timeout=6000)
+        page.wait_for_selector("#verifyFixBtn", timeout=3000)
+        assert "发现 1 项问题" in page.eval_on_selector(".verify-verdict.fail", "el => el.textContent")
+        shot(page, "25k-代码页-项目验收未通过")
+        page.click("#verifyFixBtn")
+        page.wait_for_function("() => window.__verifyFixCount === 1", timeout=5000)
+        page.wait_for_selector(".overlay.verify-overlay .verify-verdict.pass", timeout=5000)
+        assert "已修复前端构建问题" in page.eval_on_selector(".verify-body", "el => el.textContent")
+        shot(page, "25l-代码页-验收自动修复通过")
+        page.click("#verifyCloseBtn")
+        page.wait_for_timeout(120)
+        # 需求 / 验收卡：顶栏入口打开编辑并保存
+        page.evaluate("window.__productSpecContent = null; window.__productSpecSaved = null")
+        page.click("#openProductSpecBtn")
+        page.wait_for_selector("#psContent", timeout=4000)
+        assert "验收清单" in page.eval_on_selector("#psContent", "el => el.value")
+        assert page.evaluate("window.__productSpecProject") == "/Users/demo/Projects/shop"
+        page.fill("#psContent", "# 示例商城 · 需求 / 验收卡\n## 验收清单\n- [ ] 下单流程可完整走通")
+        page.click("#psSave")
+        page.wait_for_function("() => (window.__productSpecSaved || '').includes('下单流程')", timeout=3000)
+        page.wait_for_function("() => (document.getElementById('psStatus')?.textContent || '').includes('已保存')", timeout=3000)
+        shot(page, "25m-需求验收卡弹窗")
+        page.click("#psClose")
         page.wait_for_timeout(120)
 
         # 代码页：一键启动 → 自动拉起终端、显示启动命令与输出；状态栏终端图标可切换

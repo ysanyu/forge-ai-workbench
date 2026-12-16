@@ -3651,3 +3651,94 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   color: var(--muted); font-size: 13px;
 }
 .gd-inline-link { margin-top: 10px; }
+
+/* ============ 代码页：项目验收（非小游戏） ============ */
+.code-top .code-action-btn.verify {
+  background: #2d2d30; border-color: #3c3c3c; color: #d4d4d4;
+}
+.code-top .code-action-btn.verify:hover:not(:disabled) {
+  border-color: #3e9f7a; color: #6ee0ab;
+}
+.verify-modal { width: 760px; max-width: 94vw; max-height: 88vh; }
+.verify-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.verify-sub { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.verify-body { padding: 18px 22px; }
+.verify-verdict {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-radius: 9px;
+  font-size: 13px; font-weight: 600; margin-bottom: 10px;
+}
+.verify-verdict.pass {
+  background: rgba(63, 185, 80, .12); border: 1px solid rgba(63, 185, 80, .35);
+  color: var(--success-text);
+}
+.verify-verdict.fail {
+  background: rgba(248, 81, 73, .12); border: 1px solid rgba(248, 81, 73, .35);
+  color: var(--danger-text);
+}
+.verify-meta { font-size: 11.5px; color: var(--muted); margin-bottom: 10px; line-height: 1.6; word-break: break-word; }
+.verify-checks { display: flex; flex-direction: column; gap: 6px; }
+.verify-check {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-2); font-size: 12.5px; line-height: 1.6;
+}
+.verify-check .vico { flex-shrink: 0; margin-top: 1px; display: inline-flex; color: var(--success-text); }
+.verify-check.bad .vico { color: var(--danger-text); }
+.verify-check .vbody { min-width: 0; }
+.verify-check .vlabel { font-weight: 600; color: var(--text); }
+.verify-check .vdetail {
+  color: var(--muted); white-space: pre-wrap; word-break: break-word;
+  margin-top: 2px; font-size: 11.5px; max-height: 180px; overflow-y: auto;
+}
+.verify-check.bad .vdetail { color: var(--danger-text); }
+.verify-section-title {
+  font-size: 11.5px; font-weight: 700; color: var(--muted);
+  margin: 14px 0 6px; letter-spacing: .04em;
+}
+.verify-list {
+  margin: 0; padding-left: 18px; color: var(--danger-text);
+  font-size: 12.5px; line-height: 1.75; word-break: break-word;
+}
+.verify-list.warn { color: var(--warn-text); }
+.verify-summary {
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-2); color: var(--text); font-size: 12.5px;
+  line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+}
+.verify-progress {
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--sunken); color: var(--muted);
+  font-size: 12px; line-height: 1.7; max-height: 200px; overflow-y: auto;
+}
+.verify-progress .vp-notices { margin-bottom: 6px; }
+.verify-progress .vp-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.verify-tool {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--muted); font-size: 11px;
+}
+.verify-progress .vp-text { color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.verify-error {
+  margin-top: 10px; padding: 9px 11px; border-radius: 8px;
+  border: 1px solid rgba(248, 81, 73, .35); background: rgba(248, 81, 73, .1);
+  color: var(--danger-text); font-size: 12.5px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-word;
+}
+.verify-empty {
+  padding: 20px 8px; text-align: center; color: var(--muted);
+  font-size: 12.5px; line-height: 1.7;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.verify-foot { align-items: center; }
+.verify-foot .btn { display: inline-flex; align-items: center; gap: 6px; }
+.verify-foot-note { margin-right: auto; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.verify-stop { background: rgba(255, 92, 92, .12); border-color: rgba(255, 92, 92, .4); color: var(--danger-text); }
+
+/* ============ 需求 / 验收卡弹窗（非小游戏） ============ */
+.product-spec-modal { width: 780px; max-width: 94vw; max-height: 90vh; }
+.ps-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.ps-body { display: flex; flex-direction: column; gap: 10px; padding: 16px 22px; }
+.product-spec-modal .gd-meta { justify-content: flex-start; max-width: none; margin-bottom: 0; }
+.ps-editor { min-height: 0; height: 56vh; flex: 1; resize: none; }
+.ps-status { margin-right: auto; font-size: 11.5px; color: var(--muted); }

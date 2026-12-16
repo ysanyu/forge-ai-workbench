@@ -2162,10 +2162,12 @@ pub fn build_replicate_prompt(
     let logic_block = logic_prompt_block(tags, clues);
     let gate = crate::generator::kind_gate_rule(kind);
     let unit_rule = layout_unit_rule(kind, orientation);
+    let quality = crate::generator::quality_checklist(kind, "", "");
     format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。{gate}
 
 【本项目形态约束（硬性）】
 - {unit_rule}
+{quality}
 
 重要前提：这不是 1:1 像素还原原型。
 - 原型的配色、字体、间距、圆角等视觉细节**不必照搬**。真正的视觉规范以**项目自身的 UI 规范**为准（组件库、设计令牌、主题变量、既有页面风格）。
@@ -2194,7 +2196,7 @@ pub fn build_replicate_prompt(
 2. 用一两句话向用户复述做了什么。
 
 【功能标签（人工 + 自动提炼的项目需求，必须逐条覆盖实现，不得遗漏）】
-{logic_block}"##)
+{logic_block}"##, quality = quality)
 }
 
 /// 构造「在现有原型上做可视化修改」的提示词。
@@ -2210,6 +2212,7 @@ pub fn build_edit_prompt(
     let tag_block = tags_prompt_block(tags);
     let gate = crate::generator::kind_gate_rule(kind);
     let unit_rule = layout_unit_rule(kind, orientation);
+    let quality = crate::generator::quality_checklist(kind, "", "");
     let clue_block = if clues.is_empty() {
         "（还没有历史线索，这是第一次修改）".to_string()
     } else {
@@ -2228,6 +2231,7 @@ pub fn build_edit_prompt(
 【项目形态约束（硬性）】
 - {unit_rule}
 - 如果用户的修改要求试图改变项目类型 / 引擎 / 方向（例如把小程序原型改成小游戏），不要照做；仍按所选项目类型与方向修改。
+{quality}
 
 【先分析需求，再拆子任务（硬性要求）】
 - 不要按用户的句子断句拆任务，也不要照抄原话。先理解用户到底要改什么（结合线索与截图），
@@ -2295,6 +2299,7 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
         tag_block = tag_block,
         gate = gate,
         unit_rule = unit_rule,
+        quality = quality,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2463,6 +2468,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
     let (page_lock, nav_rule) = brief_page_rules(brief);
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
+    let quality = crate::generator::quality_checklist(kind, "", "");
     format!(
         r##"{marker}{gate}
 用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
@@ -2481,6 +2487,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
 {interactions}
 
 {logic_output}
+{quality}
 
 【产出】
 把成品写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
@@ -2502,6 +2509,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
         gate = gate,
         interactions = interactions_rule(),
         logic_output = proto_logic_output_rule(),
+        quality = quality,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2514,6 +2522,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
     let (page_lock, nav_rule) = brief_page_rules(brief);
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
+    let quality = crate::generator::quality_checklist(kind, "", "");
     format!(
         r##"{marker}{gate}
 用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
@@ -2533,6 +2542,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
 {interactions}
 
 {logic_output}
+{quality}
 
 【产出（求快）】
 把首版骨架写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
@@ -2553,6 +2563,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
         gate = gate,
         interactions = interactions_rule(),
         logic_output = proto_logic_output_rule(),
+        quality = quality,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2574,6 +2585,7 @@ pub fn build_page_task_prompt(
 ) -> String {
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
+    let quality = crate::generator::quality_checklist(kind, "", "");
     let block_line = if blocks.is_empty() {
         "按用户描述推导这一页从上到下的主要区块。".to_string()
     } else {
@@ -2646,6 +2658,7 @@ pub fn build_page_task_prompt(
   不要整体重写文件，不要改动其它页面的内容，不要改坏导航与切页脚本；交互脚本可以内联在 frame 内或接入现有切页逻辑。
 {role_line}
 - {unit_rule}
+{quality}
 - 单文件自包含，CSS/JS 内联，不引用本地相对路径资源。
 - **严禁占位符**（TODO、待补充、空壳、只有标题没有内容）。
 - 写完后用 Read 自检一次：本页区块齐全、点击跳转与状态变化可用、导航仍能切页、标签闭合。
@@ -2665,6 +2678,7 @@ pub fn build_page_task_prompt(
         gate = gate,
         logic_lines = logic_lines,
         role_line = role_line,
+        quality = quality,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -3721,4 +3735,22 @@ return _();})());"#;
         assert!(block.contains("功能标签与逻辑说明") && block.contains("原型线索"), "{block}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn quality_checklists_injected_into_prototype_prompts_by_kind() {
+        let brief = build_brief_prompt("电商后台", "pc", "");
+        assert!(brief.contains("PC 端质量清单") && brief.contains("加载中"), "{}", brief);
+        let skeleton = build_skeleton_prompt("待办 App", "mobile", "");
+        assert!(skeleton.contains("移动端 H5 质量清单") && skeleton.contains("safe-area-inset-bottom"), "{}", skeleton);
+        let mini = build_brief_prompt("积分商城小程序", "miniprogram", "");
+        assert!(mini.contains("微信小程序质量清单") && mini.contains("wx.request"), "{}", mini);
+        let edit = build_edit_prompt("改一下", &[], &[], "pc", "");
+        assert!(edit.contains("PC 端质量清单"), "{}", edit);
+        let task = build_page_task_prompt("电商后台", "首页", &[], 0, 1, "uniapp", "", None);
+        assert!(task.contains("uni-app 质量清单"), "{}", task);
+        let rp = build_replicate_prompt(&[], &[], "pc", "");
+        assert!(rp.contains("PC 端质量清单"), "{}", rp);
+        let game = build_brief_prompt("做一个跑酷小游戏", "minigame", "portrait");
+        assert!(!game.contains("项目类型质量清单"), "小游戏不应重复注入通用质量清单: {}", game);
+    }
+
 }

@@ -1738,13 +1738,15 @@ fn ui_page_task_blocking(
         let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
         let clues = crate::prototype::read_clues(&dir).clues;
         let logic = crate::prototype::logic_prompt_block(&tags, &clues);
-        crate::ui_design::build_page_prompt(
+        let mut base = crate::ui_design::build_page_prompt(
             &page,
             &page.image,
             mode,
             &staged_instruction,
             &logic,
-        )
+        );
+        base.push_str(&crate::generator::product_spec_prompt_block(&dir));
+        base
     };
     let (work_dir, prompt) = if mode == "modify" {
         (
@@ -2068,7 +2070,8 @@ fn generate_designs_blocking(
     let tags = crate::prototype::read_tags(dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
-    let base = crate::ui_design::build_design_prompt(pages, &logic);
+    let mut base = crate::ui_design::build_design_prompt(pages, &logic);
+    base.push_str(&crate::generator::product_spec_prompt_block(dir));
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2257,7 +2260,8 @@ fn ui_replicate_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(&dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
-    let base = crate::ui_design::build_replicate_prompt(selected, &logic);
+    let mut base = crate::ui_design::build_replicate_prompt(selected, &logic);
+    base.push_str(&crate::generator::product_spec_prompt_block(&dir));
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2372,7 +2376,12 @@ fn prototype_replicate_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(&dir).clues;
     let base = crate::prototype::build_replicate_prompt(&tags, &clues, &meta.kind, &meta.orientation);
-    let base = format!("{}{}", base, crate::generator::game_design_prompt_block(&dir));
+    let base = format!(
+        "{}{}{}",
+        base,
+        crate::generator::game_design_prompt_block(&dir),
+        crate::generator::product_spec_prompt_block(&dir)
+    );
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2434,7 +2443,7 @@ fn prototype_edit_blocking(
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let (staged_instruction, _attach_guard) = stage_paste_attachments(&dir, &proto_dir, trimmed);
     let prompt = format!(
-        "{}{}",
+        "{}{}{}",
         crate::prototype::build_edit_prompt(
             &staged_instruction,
             &clues.clues,
@@ -2443,6 +2452,7 @@ fn prototype_edit_blocking(
             &meta.orientation,
         ),
         crate::generator::game_design_prompt_block(&dir),
+        crate::generator::product_spec_prompt_block(&dir),
     );
     logger.log_for(
         &dir,
@@ -2558,7 +2568,7 @@ fn prototype_page_task_blocking(
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let plan_page = plan_page_from_arch(&dir, page);
     let prompt = format!(
-        "{}{}",
+        "{}{}{}",
         crate::prototype::build_page_task_prompt(
             brief.trim(),
             page,
@@ -2570,6 +2580,7 @@ fn prototype_page_task_blocking(
             plan_page.as_ref(),
         ),
         crate::generator::game_design_prompt_block(&dir),
+        crate::generator::product_spec_prompt_block(&dir),
     );
     logger.log_for(
         &dir,
@@ -2688,7 +2699,12 @@ fn prototype_create_brief_blocking(
     } else {
         crate::prototype::build_brief_prompt(trimmed, &meta.kind, &meta.orientation)
     };
-    let prompt = format!("{}{}", prompt, crate::generator::game_design_prompt_block(&dir));
+    let prompt = format!(
+        "{}{}{}",
+        prompt,
+        crate::generator::game_design_prompt_block(&dir),
+        crate::generator::product_spec_prompt_block(&dir)
+    );
     logger.log_for(
         &dir,
         "INFO",
@@ -2965,7 +2981,12 @@ fn chat_blocking(
     };
     let gate = crate::generator::kind_gate_rule_full(&meta.kind, &meta.frontend, &meta.orientation);
     let game_design = crate::generator::game_design_prompt_block(&project_path);
-    let prompt_with_unit = format!("{}{}{}{}", prompt, gate, unit_rule, game_design);
+    let quality = crate::generator::quality_checklist(&meta.kind, &meta.frontend, &meta.backend);
+    let product_spec = crate::generator::product_spec_prompt_block(&project_path);
+    let prompt_with_unit = format!(
+        "{}{}{}{}{}{}",
+        prompt, gate, unit_rule, game_design, quality, product_spec
+    );
     let full_prompt = crate::spec::wrap(&spec, &prompt_with_unit, sid.is_empty());
 
     let model = c.model.clone();
@@ -3668,6 +3689,210 @@ pub async fn game_design_save(
     })
     .await
     .map_err(|e| format!("保存玩法设计卡异常: {}", e))?
+}
+
+// ---------- 通用需求 / 验收卡（非小游戏） ----------
+
+/// 读取需求 / 验收卡（不存在时返回默认模板，不落盘）。
+#[tauri::command]
+pub async fn product_spec_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<generator::ProductSpecState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        generator::product_spec_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取需求 / 验收卡异常: {}", e))?
+}
+
+/// 保存需求 / 验收卡到 `.forge/product-spec.md`（仅非小游戏项目），并提示 Claude 对齐。
+#[tauri::command]
+pub async fn product_spec_save(
+    app: tauri::AppHandle,
+    project: String,
+    content: String,
+) -> Result<generator::ProductSpecState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = generator::save_product_spec(&dir, &content)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "verify", "保存需求 / 验收卡");
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存需求 / 验收卡异常: {}", e))?
+}
+
+// ---------- 非小游戏项目验收：静态检查 + 构建 + 自动修复 ----------
+
+/// 确定性验收：静态检查 + 构建 / 语法检查（小游戏不走这里）。
+#[tauri::command]
+pub async fn verify_project(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::verify::VerifyReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let report = crate::verify::run(&dir)?;
+        let _ = crate::verify::save_last_report(&dir, &report);
+        let logger = app2.state::<crate::logger::Logger>();
+        if report.ok {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "verify",
+                &format!("项目验收通过（{} 项检查）", report.checks.len()),
+            );
+        } else {
+            logger.log_for(
+                &dir,
+                "WARN",
+                "verify",
+                &format!(
+                    "项目验收未通过：{} 项问题 / {} 项提示",
+                    report.issues.len(),
+                    report.warnings.len()
+                ),
+            );
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("项目验收异常: {}", e))?
+}
+
+/// 验收未通过时让 Claude 按问题自动修复并重跑验收，最多 2 轮。
+#[tauri::command]
+pub async fn verify_project_fix(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::verify::VerifyFixResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        verify_project_fix_blocking(&app2, &project, &channel)
+    })
+    .await
+    .map_err(|e| format!("项目验收自动修复异常: {}", e))?
+}
+
+fn verify_project_fix_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::verify::VerifyFixResult, String> {
+    let dir = project_dir(app, project)?;
+    let meta = crate::generator::read_meta(&dir)
+        .ok_or_else(|| "不是 Forge 项目（缺 .forge/project.json），无法验收与修复".to_string())?;
+    if crate::generator::normalize_kind(&meta.kind) == crate::generator::KIND_MINIGAME {
+        return Err("小游戏项目请在「玩法」页按玩法设计卡验收；项目构建验收只用于 PC / 移动端 / 小程序 / uni-app 项目。".to_string());
+    }
+    let initial = crate::verify::run(&dir)?;
+    if initial.ok {
+        let _ = crate::verify::save_last_report(&dir, &initial);
+        return Ok(crate::verify::VerifyFixResult {
+            report: initial,
+            summary: "验收已通过，无需修复".to_string(),
+            rounds: 0,
+        });
+    }
+    let _busy = crate::busy::BusyGuard::new("code", "项目验收自动修复", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    let path_str = dir.to_string_lossy().to_string();
+    let spec = crate::spec::discover(&dir);
+    let mut report = initial;
+    let mut summary = String::new();
+    let mut rounds = 0u32;
+    for round in 1..=2u32 {
+        if report.ok {
+            break;
+        }
+        rounds = round;
+        logger.log_for(
+            &dir,
+            "INFO",
+            "verify",
+            &format!("第 {}/2 轮自动修复：{} 项验收问题", round, report.issues.len()),
+        );
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!(
+                "第 {}/2 轮：Claude 正在按验收问题修复项目（{} 项问题）…",
+                round,
+                report.issues.len()
+            ),
+        });
+        let mut base = crate::verify::fix_prompt(&meta, &report, round, 2);
+        base.push_str(&crate::generator::kind_gate_rule_full(
+            &meta.kind,
+            &meta.frontend,
+            &meta.orientation,
+        ));
+        base.push_str(&crate::generator::quality_checklist(
+            &meta.kind,
+            &meta.frontend,
+            &meta.backend,
+        ));
+        base.push_str(&crate::generator::product_spec_prompt_block(&dir));
+        let prompt = crate::spec::wrap(&spec, &base, round == 1);
+        let (_session, collected) = claude_runner::run_chat_collect(
+            &bin,
+            &path_str,
+            &prompt,
+            c.model.as_deref(),
+            Some(("code", &path_str)),
+            channel,
+        )?;
+        summary = collected.trim().to_string();
+        report = crate::verify::run(&dir)?;
+        let _ = crate::verify::save_last_report(&dir, &report);
+        if report.ok {
+            break;
+        }
+        logger.log_for(
+            &dir,
+            "WARN",
+            "verify",
+            &format!("第 {} 轮修复后仍未通过：{} 项问题", round, report.issues.len()),
+        );
+    }
+    if report.ok {
+        logger.log_for(
+            &dir,
+            "INFO",
+            "verify",
+            &format!("项目验收自动修复完成（{} 轮）：通过", rounds),
+        );
+    } else {
+        logger.log_for(
+            &dir,
+            "WARN",
+            "verify",
+            &format!(
+                "项目验收自动修复结束（{} 轮）：仍有 {} 项问题",
+                rounds,
+                report.issues.len()
+            ),
+        );
+    }
+    if summary.is_empty() {
+        summary = if report.ok {
+            "验收通过".to_string()
+        } else {
+            "自动修复完成，但仍未通过验收".to_string()
+        };
+    }
+    Ok(crate::verify::VerifyFixResult {
+        report,
+        summary,
+        rounds,
+    })
 }
 
 // ---------- 代码 tab：资源管理器 / 编辑 / 审查 / Git 推送 ----------

@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.11.0** ([旧版 v2.9.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.9.0)):
+Direct download for the current release **v2.12.0** ([旧版 v2.11.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.11.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.11.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.11.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.11.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.11.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.12.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.12.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.12.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.12.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -199,6 +199,18 @@ token is not configured the job is skipped and GitHub Releases keep working.
   Starters for all six engines are a complete playable loop (start → play → score/lives → win or
   lose → restart) instead of a lone movable dot. Other project types keep their tabs and prompts
   unchanged.
+- **Product spec card, quality checklists and project verification (non-minigame)** — new
+  non-minigame projects get `.forge/product-spec.md` (goal, roles, flows, rules, acceptance
+  checklist), editable from the top-bar **需求/验收卡** modal without adding a tab and injected
+  into chat, prototype, UI and verification prompts. Type-specific quality checklists (desktop,
+  mobile H5, WeChat mini program, uni-app, Node / FastAPI / Spring Boot / PHP back end) are
+  injected into prompts, while minigames keep using the game design card. The **验收** button in
+  the Code tab runs deterministic checks (web front end structure, viewport lock on mobile,
+  dependency install + `npm run build`, mini program `app.json` / pages / `tabBar` / JSON & JS
+  checks & forbidden browser APIs and HTML tags, uni-app pages / manifest / entry files, back
+  end entry / dependencies / syntax, `.gitignore` covering `.forge/`) and saves the report to
+  `.forge/verify/latest.json`; on failure **自动修复（Claude）** fixes the listed issues in up to
+  two rounds (re-verifying each round, stoppable), then reloads the code view.
 - **Import an existing project** — shallow full scan detects type, framework, UI library,
   back end and database, each conclusion with evidence; optional model-based deep scan can
   overturn the heuristics. Imports never touch your code.

@@ -5,6 +5,13 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.12.0] - 2026-12-16
+
+### 新增
+- **非小游戏项目验收与自动修复闭环**：代码页工具栏新增「验收」，做确定性检查——PC / 移动端校验 `frontend/`、`package.json`、`index.html`（移动端必须锁视口）、源码目录，自动判断包管理器并安装依赖、执行 `npm run build`、确认构建产物；小程序校验 `project.config.json`、`app.json` 页面清单与 `tabBar` 路径、每页 `.js` / `.wxml`、JSON 语法、`node --check` 与浏览器 API / HTML 标签禁用项；uni-app 校验 `pages.json`、页面 `.vue`、`manifest.json`、`main.js` / `App.vue` 与直接 DOM 访问；后端按 node-express / python-fastapi / java-spring / php 校验入口、依赖与语法；同时检查 `.gitignore` 是否忽略 `.forge/`。验收只检查不改文件，结果写入 `.forge/verify/latest.json`；未通过时可点「自动修复（Claude）」按问题清单自动修，最多 2 轮、每轮修完重新验收，可随时停止，修完自动刷新代码页。小游戏不走这套构建验收，仍按玩法设计卡验收。新增 `verify_project` / `verify_project_fix` 命令与 `verify.rs`。
+- **分类型质量清单注入提示词**：PC、移动端 H5、微信小程序、uni-app 以及 Node / FastAPI / Spring Boot / PHP 后端各有一份质量清单（响应式与视口、安全区、小程序 API 与 WXML 标签限制、uni-app 平台差异、鉴权与错误处理等），自动注入对话、原型生成 / 修改 / 复刻 / 单页任务、UI 设计页 / 重绘 / 复刻以及验收自动修复提示词；小游戏不注入，避免干扰玩法循环。
+- **通用需求 / 验收卡 `.forge/product-spec.md`**：非小游戏项目新建时自动生成默认卡（产品目标、角色与场景、核心流程与页面、业务规则与字段、接口 / 数据 / 状态、可勾选验收清单，带入项目名、描述与规划页面），顶栏「需求/验收卡」按钮打开轻量弹窗即可编辑（不新增页签，固定写 `.forge/`、限制 2 万字、空内容拦截）；对话、原型、UI 与验收提示词都会读取它并要求按验收清单对齐，需求变化时同步更新。新增 `product_spec_read` / `product_spec_save` 命令；小游戏继续使用玩法设计卡。
+
 ## [2.11.0] - 2026-12-16
 
 ### 新增

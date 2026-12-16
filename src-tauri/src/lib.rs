@@ -25,6 +25,7 @@ mod tapd;
 mod terminal;
 mod ui_design;
 mod update;
+mod verify;
 
 use logger::Logger;
 use tauri::Manager;
@@ -102,6 +103,10 @@ pub fn run() {
             commands::prototype_create_brief,
             commands::game_design_read,
             commands::game_design_save,
+            commands::product_spec_read,
+            commands::product_spec_save,
+            commands::verify_project,
+            commands::verify_project_fix,
             commands::rename_project,
             commands::pin_project,
             commands::remove_project,
