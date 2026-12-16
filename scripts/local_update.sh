@@ -60,3 +60,15 @@ fi
 
 open -a "$APP_DEST"
 echo "✓ 本地已更新到 Forge v${VERSION}（${APP_DEST}）"
+
+# 同步 Gitee 镜像改成默认本机快传：CI 到 Gitee 只有 ~17 KB/s，每次要等几十分钟。
+# 令牌优先取 GITEE_TOKEN，其次 ~/.config/forge/gitee-token（首次交互输入后保存本机 0600）。
+GITEE_TOKEN_FILE="${FORGE_GITEE_TOKEN_FILE:-$HOME/.config/forge/gitee-token}"
+if [[ -n "${GITEE_TOKEN:-}" || -f "$GITEE_TOKEN_FILE" || -t 0 ]]; then
+  echo "==> 同步 Forge v${VERSION} 到 Gitee 镜像（本机快传）"
+  if ! node scripts/gitee_sync_local.mjs "v${VERSION}"; then
+    echo "! Gitee 镜像同步失败（不影响本地更新），可稍后重跑: npm run gitee:sync -- v${VERSION}" >&2
+  fi
+else
+  echo "! 未配置 Gitee 令牌，跳过镜像同步；需要时运行: npm run gitee:sync -- v${VERSION}"
+fi

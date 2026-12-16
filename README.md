@@ -139,13 +139,20 @@ TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/forge-updater.key" npm run tauri build
    | Secret | `GITEE_TOKEN` | Gitee 私人令牌 |
    | Variable（可选） | `GITEE_REPO` | `owner/repo`，默认 `ysanyu/forge-ai-workbench` |
 
-4. 之后每次发 tag，`gitee_mirror` job 会在 Gitee 创建 / 更新对应发行版，上传各平台安装包，
-   并把带 `forge_gitee` 映射的 `latest.json` 写到 Gitee 仓库根目录（`scripts/gitee_mirror.mjs`）。
-   没配 `GITEE_TOKEN` 时该 job 自动跳过，GitHub Release 照常发布。
-   GitHub 托管 runner 到 Gitee 的上传实测只有约 17 KB/s，同步 50 MB 产物需要十几到几十分钟，
-   所以该 job 按文件大小给足超时预算并并发上传；如果 CI 仍失败，可在 Actions 页手动运行
-   **补同步 Release 到 Gitee**（`gh workflow run gitee-mirror.yml -f tag=v2.10.2`），
-   或在本机国内网络执行 `GITEE_TOKEN=xxx npm run gitee:sync -- v2.10.2`。
+4. **同步默认走本机快传**：GitHub 托管 runner 到 Gitee 的上传实测只有约 17 KB/s，同步一次要几十分钟，
+   所以 `release.yml` 不再自动上传 Gitee。发版后在本机国内网络执行：
+
+   ```bash
+   npm run gitee:sync              # 默认同步最新 git tag
+   npm run gitee:sync -- v2.10.3   # 或指定某个 tag
+   ```
+
+   首次运行会提示粘贴 Gitee 私人令牌（来自第 2 步），只保存到 `~/.config/forge/gitee-token`（0600），
+   之后 `bash scripts/local_update.sh` 会在本地更新结束后自动调用，无需再输入。
+   脚本会在 Gitee 创建 / 更新对应发行版，上传各平台安装包，并把带 `forge_gitee` 映射的
+   `latest.json` 写到 Gitee 仓库根目录（`scripts/gitee_mirror.mjs`）。
+   本机不方便执行时，仍可在 Actions 页手动运行 **补同步 Release 到 Gitee**
+   （`gh workflow run gitee-mirror.yml -f tag=v2.10.3`，需要 Secret `GITEE_TOKEN`）。
 
 ### 下载加速（Cloudflare R2，可选）
 

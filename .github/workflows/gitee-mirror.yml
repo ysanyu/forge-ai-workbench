@@ -1,8 +1,9 @@
 name: 补同步 Release 到 Gitee
 
-# 单独把某个已发布的 Release 重新同步到 Gitee（不重新构建）。
-# 用法：Actions 页点 Run workflow 填 tag，或
-#   gh workflow run gitee-mirror.yml -f tag=v2.10.2
+# 手动补同步某个已发布的 Release 到 Gitee（不重新构建，备用入口）。
+# 默认同步走本机快传：发版后 npm run gitee:sync（local_update.sh 会自动调用）。
+# 本机不方便执行时再在 Actions 页 Run workflow 填 tag，或
+#   gh workflow run gitee-mirror.yml -f tag=v2.10.3
 on:
   workflow_dispatch:
     inputs:

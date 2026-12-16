@@ -1,35 +1,117 @@
 #!/usr/bin/env node
 // 在本机（国内网络）把某个 GitHub Release 同步到 Gitee 镜像仓库。
 //
-// GitHub 托管 runner 到 Gitee 的上传只有 ~17 KB/s，CI 里跑完要十几分钟甚至失败；
-// 本机走国内网络几秒就能传完，适合发版后补同步或排查 Gitee 线路。
+// GitHub 托管 runner 到 Gitee 的上传只有 ~17 KB/s，CI 里跑完要几十分钟甚至失败；
+// 本机走国内网络几秒就能传完，所以默认由本机快传（发版后随 local_update.sh 自动执行）。
 //
 // 用法：
-//   GITEE_TOKEN=xxx node scripts/gitee_sync_local.mjs v2.10.2
-//   # 或
-//   GITEE_TOKEN=xxx npm run gitee:sync -- v2.10.2
+//   npm run gitee:sync                 # 默认同步当前仓库最新的 git tag
+//   npm run gitee:sync -- v2.10.3      # 指定 tag
+//
+// 令牌来源（按优先级）：
+//   1. 环境变量 GITEE_TOKEN
+//   2. 本机文件 ~/.config/forge/gitee-token（首次运行会提示输入并保存，权限 0600）
+//     可用 FORGE_GITEE_TOKEN_FILE 改路径
 //
 // 可选环境变量：GITEE_REPO（默认 ysanyu/forge-ai-workbench）、
 //   GITHUB_REPOSITORY（默认 GITEE_REPO）。
 
-import { mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  chmodSync,
+  rmSync,
+} from "node:fs";
+import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 
-const [, , tagArg] = process.argv;
-const tag = (tagArg || "").trim();
-if (!tag) {
-  console.error("用法: GITEE_TOKEN=xxx node scripts/gitee_sync_local.mjs <tag>（如 v2.10.2）");
-  process.exit(2);
-}
-const token = process.env.GITEE_TOKEN || "";
-if (!token) {
-  console.error("缺少 GITEE_TOKEN 环境变量：请到 Gitee「设置 → 私人令牌」复制后重试。");
-  process.exit(2);
-}
+const tokenFile =
+  process.env.FORGE_GITEE_TOKEN_FILE ||
+  join(homedir(), ".config", "forge", "gitee-token");
 const giteeRepo = (process.env.GITEE_REPO || "ysanyu/forge-ai-workbench").trim();
 const ghRepo = (process.env.GITHUB_REPOSITORY || giteeRepo).trim();
+
+function latestGitTag() {
+  const r = spawnSync("git", ["describe", "--tags", "--abbrev=0"], {
+    encoding: "utf8",
+  });
+  return r.status === 0 ? String(r.stdout || "").trim() : "";
+}
+
+function promptHidden(question) {
+  return new Promise((resolve) => {
+    process.stdout.write(question);
+    const stdin = process.stdin;
+    const wasRaw = stdin.isTTY && typeof stdin.setRawMode === "function";
+    if (wasRaw) stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    let input = "";
+    const finish = () => {
+      if (wasRaw) stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener("data", onData);
+      process.stdout.write("\n");
+      resolve(input.trim());
+    };
+    const onData = (chunk) => {
+      for (const c of chunk) {
+        if (c === "\r" || c === "\n") {
+          finish();
+          return;
+        }
+        if (c === "\u0003") process.exit(130);
+        if (c === "\u007f" || c === "\b") {
+          input = input.slice(0, -1);
+          continue;
+        }
+        input += c;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+async function resolveToken() {
+  if (process.env.GITEE_TOKEN) return process.env.GITEE_TOKEN.trim();
+  if (existsSync(tokenFile)) {
+    const saved = readFileSync(tokenFile, "utf8").trim();
+    if (saved) {
+      try {
+        chmodSync(tokenFile, 0o600);
+      } catch {}
+      return saved;
+    }
+  }
+  if (!process.stdin.isTTY) {
+    console.error(
+      `缺少 GITEE_TOKEN：请设置环境变量，或先执行一次交互命令把令牌保存到 ${tokenFile}。`
+    );
+    process.exit(2);
+  }
+  console.log("首次使用需要 Gitee 私人令牌（Gitee → 设置 → 安全设置 → 私人令牌，勾选 projects 权限）。");
+  const token = await promptHidden("粘贴令牌（输入不回显）: ");
+  if (!token) {
+    console.error("没有输入令牌，已取消。");
+    process.exit(2);
+  }
+  mkdirSync(dirname(tokenFile), { recursive: true });
+  writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
+  try {
+    chmodSync(tokenFile, 0o600);
+  } catch {}
+  console.log(`✓ 令牌已保存到 ${tokenFile}（仅本机可读），后续不用再输入`);
+  return token;
+}
+
+const tag = ((process.argv[2] || "").trim() || latestGitTag()).replace(/^refs\/tags\//, "");
+if (!tag) {
+  console.error("用法: npm run gitee:sync -- <tag>（如 v2.10.3）");
+  process.exit(2);
+}
 
 const workDir = join(tmpdir(), `forge-gitee-sync-${tag}-${Date.now()}`);
 const assetsDir = join(workDir, "release-assets");
@@ -62,6 +144,7 @@ async function download(url, dest) {
 }
 
 async function main() {
+  const token = await resolveToken();
   try {
     mkdirSync(assetsDir, { recursive: true });
     const release = await fetchRelease();
