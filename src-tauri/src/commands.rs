@@ -227,6 +227,7 @@ pub async fn plan_architecture(
     kind: String,
     ui: String,
     brief: String,
+    orientation: Option<String>,
 ) -> Result<ArchPlan, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -238,12 +239,13 @@ pub async fn plan_architecture(
             "plan",
             &format!("规划原型架构: {} | {}", name, truncate(&brief, 60)),
         );
-        let plan = architect::plan(
+        let plan = architect::plan_oriented(
             bin.as_deref(),
             &name,
             &kind,
             &ui,
             &brief,
+            orientation.as_deref().unwrap_or(""),
             Duration::from_secs(PLAN_TIMEOUT_SECS),
         );
         logger.log(
@@ -291,12 +293,13 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
     if opts.arch.is_none() && opts.pages.is_empty() && !opts.brief.trim().is_empty() {
         let c = cfg(app);
         let bin = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
-        let plan = architect::plan(
+        let plan = architect::plan_oriented(
             bin.as_deref(),
             &opts.name,
             &opts.kind,
             &opts.ui,
             &opts.brief,
+            &opts.orientation,
             Duration::from_secs(PLAN_TIMEOUT_SECS),
         );
         logger.log(
@@ -715,6 +718,7 @@ pub async fn import_project(
     app: tauri::AppHandle,
     path: String,
     kind: Option<String>,
+    orientation: Option<String>,
     ai: Option<crate::import::AiAnalysis>,
     workspace_id: Option<String>,
     workspace_name: Option<String>,
@@ -722,7 +726,7 @@ pub async fn import_project(
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = std::path::Path::new(&path);
-        let mut meta = crate::import::import(dir, kind.as_deref(), ai.as_ref())?;
+        let mut meta = crate::import::import(dir, kind.as_deref(), orientation.as_deref(), ai.as_ref())?;
         // 新建/导入弹窗里的选填绑定：选了就写进项目元数据，跟着项目走
         let ws_id = workspace_id.as_deref().map(str::trim).unwrap_or("").to_string();
         if !ws_id.is_empty() {
@@ -835,6 +839,30 @@ pub async fn analyze_project(app: tauri::AppHandle, path: String) -> Result<serd
     })
     .await
     .map_err(|e| format!("深度识别异常: {}", e))?
+}
+
+/// 给 UI / 原型 / 复刻等提示词用的项目选型说明：
+/// 技术栈 + 小游戏方向 + 不可更改的项目类型硬门禁。
+fn project_meta_hint(meta: &ProjectMeta) -> String {
+    let mut s = format!(
+        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
+        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
+    );
+    if meta.kind == crate::generator::KIND_MINIGAME {
+        let (w, h) = crate::generator::orientation_size(&meta.orientation);
+        s.push_str(&format!(
+            " / 方向: {}（{:.0}×{:.0}）",
+            crate::generator::orientation_label(&meta.orientation),
+            w,
+            h
+        ));
+    }
+    s.push_str(&crate::generator::kind_gate_rule_full(
+        &meta.kind,
+        &meta.frontend,
+        &meta.orientation,
+    ));
+    s
 }
 
 /// 注册表里按路径（或老版本的「项目名」）找到项目目录
@@ -1691,10 +1719,7 @@ fn ui_page_task_blocking(
     } else {
         ProjectMeta::default()
     };
-    let meta_hint = format!(
-        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
-        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
-    );
+    let meta_hint = project_meta_hint(&meta);
 
     // UI 页对话（modify）只能改 UI 设计稿：把工作目录限定在 `.forge/ui/`，
     // Claude CLI 的权限范围会拒绝这里的写入到达项目源码 / 原型 / 配置。
@@ -1895,10 +1920,7 @@ fn prototype_to_ui_blocking(
     } else {
         ProjectMeta::default()
     };
-    let meta_hint = format!(
-        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
-        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
-    );
+    let meta_hint = project_meta_hint(&meta);
 
     let started = std::time::Instant::now();
     let spec = crate::spec::discover(&dir);
@@ -2029,10 +2051,7 @@ fn generate_designs_blocking(
     } else {
         ProjectMeta::default()
     };
-    let meta_hint = format!(
-        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
-        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
-    );
+    let meta_hint = project_meta_hint(&meta);
 
     let spec = crate::spec::discover(dir);
     let base = crate::ui_design::build_design_prompt(pages);
@@ -2195,10 +2214,7 @@ fn ui_replicate_blocking(
     } else {
         ProjectMeta::default()
     };
-    let meta_hint = format!(
-        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
-        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
-    );
+    let meta_hint = project_meta_hint(&meta);
 
     logger.log_for(
         &dir,
@@ -2327,10 +2343,7 @@ fn prototype_replicate_blocking(
     } else {
         ProjectMeta::default()
     };
-    let meta_hint = format!(
-        "类型: {} / 前端: {} / UI: {} / 后端: {} / 数据库: {}",
-        meta.kind, meta.frontend, meta.ui, meta.backend, meta.database
-    );
+    let meta_hint = project_meta_hint(&meta);
 
     logger.log_for(&dir, "INFO", "prototype", &format!("按 UI 规范生成代码 → {}", dir.display()));
     let _ = channel.send(StreamEvent::Notice {
@@ -2340,7 +2353,7 @@ fn prototype_replicate_blocking(
 
     let spec = crate::spec::discover(&dir);
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
-    let base = crate::prototype::build_replicate_prompt(&tags);
+    let base = crate::prototype::build_replicate_prompt(&tags, &meta.kind, &meta.orientation);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2399,8 +2412,15 @@ fn prototype_edit_blocking(
     let proto_dir = dir.join("prototype");
     let clues = crate::prototype::read_clues(&dir);
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
+    let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let (staged_instruction, _attach_guard) = stage_paste_attachments(&dir, &proto_dir, trimmed);
-    let prompt = crate::prototype::build_edit_prompt(&staged_instruction, &clues.clues, &tags);
+    let prompt = crate::prototype::build_edit_prompt(
+        &staged_instruction,
+        &clues.clues,
+        &tags,
+        &meta.kind,
+        &meta.orientation,
+    );
     logger.log_for(
         &dir,
         "INFO",
@@ -2494,8 +2514,16 @@ fn prototype_page_task_blocking(
     let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
     let proto_dir = dir.join("prototype");
     let before = std::fs::read_to_string(crate::prototype::preview_path(&dir)).ok();
-    let kind = crate::generator::read_meta(&dir).map(|m| m.kind).unwrap_or_default();
-    let prompt = crate::prototype::build_page_task_prompt(brief.trim(), page, blocks, index, total, &kind);
+    let meta = crate::generator::read_meta(&dir).unwrap_or_default();
+    let prompt = crate::prototype::build_page_task_prompt(
+        brief.trim(),
+        page,
+        blocks,
+        index,
+        total,
+        &meta.kind,
+        &meta.orientation,
+    );
     logger.log_for(
         &dir,
         "INFO",
@@ -2595,11 +2623,11 @@ fn prototype_create_brief_blocking(
     let source = crate::prototype::ProtoSource::Url {
         url: "一句话描述".to_string(),
     };
-    let kind = crate::generator::read_meta(&dir).map(|m| m.kind).unwrap_or_default();
+    let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let prompt = if skeleton {
-        crate::prototype::build_skeleton_prompt(trimmed, &kind)
+        crate::prototype::build_skeleton_prompt(trimmed, &meta.kind, &meta.orientation)
     } else {
-        crate::prototype::build_brief_prompt(trimmed, &kind)
+        crate::prototype::build_brief_prompt(trimmed, &meta.kind, &meta.orientation)
     };
     logger.log_for(
         &dir,
@@ -2845,18 +2873,28 @@ fn chat_blocking(
     }
     let unit_rule = match meta.kind.as_str() {
         "miniprogram" | "uniapp" => {
-            "\n\n---\n项目约定：这是小程序 / uni-app 项目，样式尺寸默认统一使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写，不要混用 px / rem。"
+            "\n\n---\n项目约定：这是小程序 / uni-app 项目，样式尺寸默认统一使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写，不要混用 px / rem。".to_string()
         }
         "minigame" => {
-            "\n\n---\n项目约定：这是纯代码小游戏项目，全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材；每次改动保持 `npm run dev` 可直接在浏览器运行。"
+            let (w, h) = crate::generator::orientation_size(&meta.orientation);
+            let engine_rule = match meta.frontend.as_str() {
+                "godot" => "工程是 Godot 4（frontend/project.godot，GDScript + 纯文本场景），改动后保持无头导入/启动无脚本错误，可直接用 Godot 运行。",
+                "laya" => "工程是 LayaAir 3（frontend/project.laya，TypeScript），改动后保持 LayaAir CLI 可运行 / 构建，玩法入口在 frontend/src/。",
+                _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
+            };
+            format!(
+                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。",
+                crate::generator::game_engine_label(&meta.frontend),
+                crate::generator::orientation_label(&meta.orientation),
+                w,
+                h,
+                engine_rule
+            )
         }
-        _ => "",
+        _ => String::new(),
     };
-    let prompt_with_unit = if unit_rule.is_empty() {
-        prompt.to_string()
-    } else {
-        format!("{}{}", prompt, unit_rule)
-    };
+    let gate = crate::generator::kind_gate_rule_full(&meta.kind, &meta.frontend, &meta.orientation);
+    let prompt_with_unit = format!("{}{}{}", prompt, gate, unit_rule);
     let full_prompt = crate::spec::wrap(&spec, &prompt_with_unit, sid.is_empty());
 
     let model = c.model.clone();
@@ -4092,6 +4130,7 @@ mod tests {
             brief: String::new(),
             arch: None,
             pages: vec![],
+            orientation: String::new(),
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         };

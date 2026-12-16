@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.5.0** 的直接下载（[旧版 v2.4.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.4.2)）：
+当前版本 **v2.6.0** 的直接下载（[旧版 v2.5.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.5.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.5.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.5.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.5.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.5.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.6.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.6.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.6.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.6.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -177,8 +177,9 @@ xattr -cr /Applications/Forge.app
    | 移动端 | `frontend/` 锁死视口的 H5，原型画板 390×844 | Vant / NutUI（Vue）、Ant Design Mobile（React）/ 无 |
    | 小程序 | `miniprogram/` 微信原生（WXML/WXSS，开发者工具直接打开） | 原生样式 |
    | uni-app | `uniapp/` 工程（HBuilderX 直接打开） | 原生组件 |
-   | 小游戏 | `frontend/` 纯代码引擎 + Vite，浏览器直接运行；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas**，全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
+   | 小游戏 | `frontend/` 纯代码 / 命令行引擎工程；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot 4 / LayaAir 3**，**Cocos Creator / Unity** 置灰待开发；必须选择**横屏 16:9（960×540）**或**竖屏 9:16（540×960）**；全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
 
+   - **选型硬门禁**：项目类型、游戏引擎与横竖屏方向以界面选择为准且不可更改；即使一句话描述里写了别的形态（例如选了 PC 却写「小程序」、选了小程序却写「小游戏」），骨架、原型、对话与 UI 生成都严格按所选类型实现。小游戏引擎的 Cocos Creator / Unity 选项置灰标注「待开发」，点击只提示、不切换选择，后端也不会用待开发引擎生成。
    - 后端：Node(Express) / Python(FastAPI) / **Java(Spring Boot)** / **PHP(原生，无需框架)** / 无。**只要后端不是「无」，数据库默认就是 MySQL**，连接串与驱动会一起写进后端配置；选「无」则不生成数据库。
    - **选 UI 组件库会锁框架**：Element Plus / Vant / NutUI 只出 Vue，Ant Design / Ant Design Mobile 只出 React；点完 UI 那排按钮，框架自动切过去并锁住，下面有一行提示说明原因。Tailwind 与「无」不干预框架。
    - 移动端类型的 UI 只会给移动端组件库——桌面组件库（antd / element-plus）在服务端也会被换成该类型的默认 UI，不会生成一个「手机上跑桌面组件」的工程。
@@ -364,7 +365,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ```
 <存放位置>/<项目名>/
-├── frontend/            # PC / 移动端：React 或 Vue（vite）；小游戏：Phaser / PixiJS / Three.js / 原生 Canvas
+├── frontend/            # PC / 移动端：React 或 Vue（vite）；小游戏：Phaser / PixiJS / Three.js / Canvas / Godot 4 / LayaAir 3
 │   # 或 miniprogram/    # 小程序：app.json + pages/*.wxml
 │   # 或 uniapp/         # uni-app：pages.json + pages/*.vue
 ├── backend/             # Express / FastAPI / Spring Boot / PHP（可选）
@@ -391,7 +392,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 ## 技术要点
 
 - 项目寻址：项目不再由「总目录 + 项目名」定位，配置里维护一张 `projects` 注册表（绝对路径列表），`active_project` 也存绝对路径。所有命令（聊天 / 画布 / 修复）统一走 `resolve_project_dir`：传绝对路径直接用，传项目名则回注册表按目录名匹配（兼容旧调用）。老配置首次读取时会自动迁移：扫描原 `output_root` 下的项目登记进注册表、把 active 的名字换成路径、剔掉已不存在的路径。
-- 项目类型 `kind` 决定骨架而非只是标签：`pc|mobile|miniprogram|uniapp|minigame` 分别生成 Web 前端 / 锁视口的 H5 / 微信原生小程序 / uni-app 工程 / 纯代码小游戏工程，并决定默认画布尺寸（手机类型用 390×844 的手机线框，桌面继续 1280×800）。小游戏可选引擎 `phaser|pixi|three|canvas`，全部是纯代码方案（Vite + TypeScript），不需要打开任何可视化编辑器，适合全程由 AI 生成和迭代。
+- 项目类型 `kind` 决定骨架而非只是标签：`pc|mobile|miniprogram|uniapp|minigame` 分别生成 Web 前端 / 锁视口的 H5 / 微信原生小程序 / uni-app 工程 / 纯代码小游戏工程，并决定默认画布尺寸（手机类型用 390×844 的手机线框，桌面继续 1280×800）。小游戏可选引擎 `phaser|pixi|three|canvas|godot|laya`（`cocos|unity` 仅前端置灰占位、后端拒绝），前四个是 Vite + TypeScript 纯代码方案，Godot 4 生成 GDScript + 纯文本场景，LayaAir 3 生成 TypeScript + 官方 CLI 工程；全部不需要打开可视化编辑器，适合全程由 AI 生成和迭代。小游戏还需选择 `orientation = landscape|portrait`（横屏 16:9 / 960×540、竖屏 9:16 / 540×960），写入 `.forge/project.json`，并贯穿生成脚手架、架构规划、原型画布与提示词、对话及 UI 设计约束；导入识别支持 `project.godot` 与 `.laya` 工程并自动判断方向。
 - UI 候选按**类型**给，不按框架过滤：PC 是 `tailwind / antd / element-plus / none`，移动端是 `vant / antd-mobile / nutui / none`。UI 库再反过来锁框架（`align_framework`）：Element Plus / Vant / NutUI 只出 Vue，antd / antd-mobile 只出 React，Tailwind 与 none 不干预。前端一面只留「选 UI 即自动切框架」的提示，服务端 `generate()` 里先定 ui 再对齐 framework 兜底一次，防止把桌面组件库塞进移动端项目。
 - 数据库：`backend != none` 时 `database` 留空即默认 MySQL。脚手架按库名生成驱动与连接串（MySQL / PostgreSQL），其它库直接报错而不是生成一个连不上的工程。
 - 导入识别（`import.rs`）：先看结构特征（`pages.json + manifest.json` → uni-app；`project.config.json + app.json + wxml` → 微信原生），再看 `package.json` 依赖（`@tarojs/*` → Taro；`vue` / `react` 定框架；`vant` / `@nutui/*` / `antd-mobile` → UI 与移动端信号；`user-scalable=no` 视口也算移动端信号），最后看后端构建文件（pom / requirements / express）与依赖里的数据库线索。每个结论都带一条 `evidence` 给用户核对，识别不准可以手动改类型；用户改过之后，桌面 UI 会被换成该类型的默认 UI。
@@ -427,7 +428,9 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 无警告；`cargo test --lib` **214 个单元测试全过**（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
+- `cargo build` 通过；`cargo test --lib` **291 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序等）。
+- 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 8 个（6 可用 + Cocos / Unity 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
+- Godot / LayaAir 脚手架有单测覆盖（文件清单、视口 / 分辨率 / 场景尺寸、横竖屏切换、待开发引擎拒绝、硬门禁文案）；LayaAir 3 工程用官方 `layaair build web` 实际构建成功，并在浏览器中运行验证无报错、方向分辨率生效、键盘可操控
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点
 - 新建项目「一句话描述」流程在真实浏览器里验证（13 项断言全过）：原型页面改为单个描述输入框（带示例占位与提示）、空描述被拦住且弹窗不关、生成前先调 `plan_architecture`（入参含项目名/类型/UI/描述）再调 `generate_project`、arch 原样传回、description 取一句话、成功提示带页数与「Claude 规划」来源

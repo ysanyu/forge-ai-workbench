@@ -531,6 +531,7 @@ fn clip_text(s: &str, max: usize) -> String {
 ///
 /// 移动端底部导航**从页面清单推导**，不再写死「首页/分类/消息/我的」：
 /// 单页或用户明确说「无 tab」时不画底部导航，多页时只列规划出的页面。
+#[allow(dead_code)]
 pub fn default_canvas_for_plan(
     kind: &str,
     project: &str,
@@ -538,8 +539,23 @@ pub fn default_canvas_for_plan(
     plan: &crate::architect::ArchPlan,
     brief: &str,
 ) -> Canvas {
+    default_canvas_for_plan_oriented(kind, project, ui, plan, brief, "")
+}
+
+/// 与 [`default_canvas_for_plan`] 相同，但小游戏按所选横/竖屏方向设置画板尺寸
+/// （横屏 16:9 → 960×540；竖屏 9:16 → 540×960）。
+pub fn default_canvas_for_plan_oriented(
+    kind: &str,
+    project: &str,
+    ui: &str,
+    plan: &crate::architect::ArchPlan,
+    brief: &str,
+    orientation: &str,
+) -> Canvas {
     let mobile = matches!(kind, "mobile" | "miniprogram" | "uniapp");
     let mini = matches!(kind, "miniprogram" | "uniapp");
+    let game = kind == "minigame";
+    let (game_w, game_h) = crate::generator::orientation_size(orientation);
     let fallback = PlanPage {
         name: "首页".to_string(),
         ..Default::default()
@@ -566,7 +582,9 @@ pub fn default_canvas_for_plan(
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                if mobile {
+                if game {
+                    wireframe_plan_game(p, i, game_w, game_h)
+                } else if mobile {
                     let mut page = wireframe_plan_mobile(p, i, project, &nav);
                     if mini {
                         scale_page(&mut page, MINI_W, MINI_H);
@@ -578,6 +596,58 @@ pub fn default_canvas_for_plan(
                 }
             })
             .collect(),
+    }
+}
+
+/// 小游戏页：按横屏 16:9 / 竖屏 9:16 的画板生成 HUD + 可玩区域线框，
+/// 不套桌面/移动端 App 模板，方便后续在原形编辑器里继续调整。
+fn wireframe_plan_game(p: &PlanPage, index: usize, w: f64, h: f64) -> Page {
+    let mut b = Builder::new();
+    let pad = 24.0;
+    let hud_h = 64.0;
+
+    b.add("rect", 0.0, 0.0, w, hud_h, "")
+        .style(|n| { n.fill = "#111c33".into(); n.stroke = "#1e293b".into(); n.radius = 0.0; });
+    b.add("text", pad, 18.0, w - 180.0, 28.0, &clip_text(&p.name, 16))
+        .style(|n| { n.font_size = 20.0; n.font_weight = 700.0; n.color = "#f8fafc".into(); });
+    b.add("rect", w - 148.0, 16.0, 116.0, 32.0, "")
+        .style(|n| { n.fill = "#1e293b".into(); n.stroke = "#334155".into(); n.radius = 16.0; });
+    b.add("text", w - 148.0, 22.0, 116.0, 20.0, "得分 0")
+        .style(|n| {
+            n.font_size = 14.0; n.font_weight = 600.0; n.color = "#fbbf24".into();
+            n.align = "center".into();
+        });
+
+    let play_y = hud_h + 20.0;
+    let play_h = h - play_y - 64.0;
+    b.add("rect", pad, play_y, w - pad * 2.0, play_h, "")
+        .style(|n| { n.fill = "#0b1326".into(); n.stroke = "#1e293b".into(); n.radius = 20.0; });
+    b.add("text", pad + 24.0, play_y + play_h / 2.0 - 28.0, w - pad * 2.0 - 48.0, 28.0,
+          &format!("第 {} 屏 · {}", index + 1, p.name))
+        .style(|n| {
+            n.font_size = 18.0; n.font_weight = 700.0; n.color = "#e2e8f0".into();
+            n.align = "center".into();
+        });
+    let hint = if p.blocks.is_empty() {
+        "可玩区域 · 玩法与 HUD 在后续页面任务中完善".to_string()
+    } else {
+        clip_text(&p.blocks.join(" · "), 42)
+    };
+    b.add("text", pad + 24.0, play_y + play_h / 2.0 + 12.0, w - pad * 2.0 - 48.0, 22.0, &hint)
+        .style(|n| {
+            n.font_size = 13.0; n.color = "#94a3b8".into(); n.align = "center".into();
+        });
+    b.add("text", pad, h - 40.0, w - pad * 2.0, 20.0, "方向键 / WASD 移动 · 游戏方向与比例已锁定")
+        .style(|n| { n.font_size = 13.0; n.color = "#94a3b8".into(); n.align = "center".into(); });
+
+    Page {
+        id: format!("p{}", index + 1),
+        name: p.name.clone(),
+        width: w,
+        height: h,
+        background: "#0f172a".to_string(),
+        overlay: Overlay::default(),
+        nodes: b.nodes,
     }
 }
 
@@ -1593,6 +1663,35 @@ mod tests {
         let single_plan = crate::architect::from_pages(&["首页".into()]);
         let single = default_canvas_for_plan("mobile", "测试", "antd-mobile", &single_plan, "");
         assert!(nav_texts(&single.pages[0]).is_empty());
+    }
+
+    #[test]
+    fn minigame_canvas_follows_orientation_and_stays_in_bounds() {
+        let plan = crate::architect::ArchPlan {
+            pages: vec![
+                PlanPage { name: "开始界面".into(), blocks: vec!["标题".into(), "开始按钮".into()], ..Default::default() },
+                PlanPage { name: "核心玩法".into(), blocks: vec!["HUD".into(), "可玩区".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        for (orientation, w, h) in [("landscape", 960.0, 540.0), ("portrait", 540.0, 960.0)] {
+            let c = default_canvas_for_plan_oriented("minigame", "小游戏", "none", &plan, "", orientation);
+            assert_eq!(c.pages.len(), 2);
+            for p in &c.pages {
+                assert_eq!((p.width, p.height), (w, h), "{} 画板尺寸不对", orientation);
+                for n in &p.nodes {
+                    assert!(n.x >= 0.0 && n.y >= 0.0, "节点 {} 越界", n.id);
+                    assert!(n.x + n.w <= w + 0.5, "节点 {} 横向越界", n.id);
+                    assert!(n.y + n.h <= h + 0.5, "节点 {} 纵向越界", n.id);
+                }
+            }
+            let html = export_html(&c);
+            assert!(html.contains(&format!("width:{}px", w)));
+            assert!(html.contains(&format!("height:{}px", h)));
+        }
+        // 未知方向回落到默认横屏
+        let d = default_canvas_for_plan_oriented("minigame", "小游戏", "none", &plan, "", "");
+        assert_eq!((d.pages[0].width, d.pages[0].height), (960.0, 540.0));
     }
 
     #[test]

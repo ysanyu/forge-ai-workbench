@@ -354,24 +354,30 @@ pub fn apply_brief_constraints(brief: &str, plan: &mut ArchPlan) {
 
 // ---------------- 提示词 ----------------
 
-fn layout_hint(kind: &str) -> &'static str {
+fn layout_hint(kind: &str, orientation: &str) -> String {
     match kind {
-        "mobile" => "移动端 H5（手机竖屏，3~5 个页面）",
-        "miniprogram" => "微信小程序（手机竖屏，3~5 个页面）",
-        "uniapp" => "uni-app（手机竖屏，3~5 个页面）",
-        "minigame" => "网页小游戏（纯代码可运行，通常 1~3 个界面：开始/核心玩法/结算，不套通用 App 底栏）",
-        _ => "桌面 Web（1280 宽，4~6 个页面）",
+        "mobile" => "移动端 H5（手机竖屏，3~5 个页面）".to_string(),
+        "miniprogram" => "微信小程序（手机竖屏，3~5 个页面）".to_string(),
+        "uniapp" => "uni-app（手机竖屏，3~5 个页面）".to_string(),
+        "minigame" => format!(
+            "小游戏（{}（{}×{}），通常 1~3 个界面：开始/核心玩法/结算，不套通用 App 底栏）",
+            crate::generator::orientation_label(orientation),
+            crate::generator::orientation_size(orientation).0,
+            crate::generator::orientation_size(orientation).1
+        ),
+        _ => "桌面 Web（1280 宽，4~6 个页面）".to_string(),
     }
 }
 
-pub fn prompt(name: &str, kind: &str, ui: &str, brief: &str) -> String {
+fn prompt_oriented(name: &str, kind: &str, ui: &str, brief: &str, orientation: &str) -> String {
+    let gate = crate::generator::kind_gate_rule(kind);
     format!(
         r#"你是资深产品设计师，正在为一款新产品出「原型页面架构」。
 
 项目名：{name}
 产品形态：{layout}
 UI 基调：{ui}
-一句话需求：{brief}
+一句话需求：{brief}{gate}
 
 请据此设计原型的信息架构。只输出一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块：
 
@@ -385,9 +391,10 @@ UI 基调：{ui}
 5. 如果一句话明确列了 tab 或页面清单（例如「三个tab：首页、订单、我的」），必须**严格只输出这些页面**，数量和名字完全一致；不得补充「商品详情」「兑换确认」「个人中心」等用户没列出的页面。
 6. 只输出 JSON。"#,
         name = name,
-        layout = layout_hint(kind),
+        layout = layout_hint(kind, orientation),
         ui = ui,
-        brief = brief
+        brief = brief,
+        gate = gate
     )
 }
 
@@ -702,7 +709,20 @@ pub fn plan(
     brief: &str,
     timeout: Duration,
 ) -> ArchPlan {
-    let mut p = plan_unconstrained(claude_bin, name, kind, ui, brief, timeout);
+    plan_oriented(claude_bin, name, kind, ui, brief, "", timeout)
+}
+
+/// 与 [`plan`] 相同，但把用户选定的小游戏横/竖屏方向带进规划提示词。
+pub fn plan_oriented(
+    claude_bin: Option<&str>,
+    name: &str,
+    kind: &str,
+    ui: &str,
+    brief: &str,
+    orientation: &str,
+    timeout: Duration,
+) -> ArchPlan {
+    let mut p = plan_unconstrained(claude_bin, name, kind, ui, brief, orientation, timeout);
     apply_brief_constraints(brief, &mut p);
     p
 }
@@ -713,6 +733,7 @@ fn plan_unconstrained(
     kind: &str,
     ui: &str,
     brief: &str,
+    orientation: &str,
     timeout: Duration,
 ) -> ArchPlan {
     let brief = brief.trim();
@@ -725,7 +746,7 @@ fn plan_unconstrained(
         return heuristic_plan(brief, "没找到 claude CLI，已按描述里的关键词拆页面");
     };
     let cwd = std::env::temp_dir().join("forge-architect");
-    match run_claude(bin, &prompt(name, kind, ui, brief), &cwd, timeout) {
+    match run_claude(bin, &prompt_oriented(name, kind, ui, brief, orientation), &cwd, timeout) {
         Ok(raw) => match parse_plan(&raw) {
             Some(mut p) => {
                 p.source = SOURCE_CLAUDE.into();
@@ -886,6 +907,18 @@ mod tests {
         let p = plan(None, "电商后台", "pc", "tailwind", "商品管理、订单处理", Duration::from_secs(1));
         assert_eq!(p.source, SOURCE_FALLBACK);
         assert!(p.pages.iter().any(|x| x.name == "商品管理"));
+    }
+
+    #[test]
+    fn prompt_carries_kind_gate_and_game_orientation() {
+        let game = prompt_oriented("竖屏消除", "minigame", "none", "做一个横版跑酷", "portrait");
+        assert!(game.contains("项目类型硬门禁"), "{game}");
+        assert!(game.contains("小游戏"), "{game}");
+        assert!(game.contains("竖屏 9:16") && game.contains("540×960"), "{game}");
+        assert!(game.contains("以所选类型为准"), "{game}");
+        let pc = prompt_oriented("管理后台", "pc", "antd", "顺便做个小程序版本", "");
+        assert!(pc.contains("项目类型硬门禁") && pc.contains("PC"), "{pc}");
+        assert!(pc.contains("1280"), "{pc}");
     }
 
     /// 真实端到端：本机有 claude 时，让它按一句话拆架构并校验结构。

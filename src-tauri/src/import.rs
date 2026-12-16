@@ -20,6 +20,9 @@ pub struct Detection {
     pub ui: String,
     pub backend: String,
     pub database: String,
+    /// 小游戏方向：landscape | portrait（非小游戏为空）
+    #[serde(default)]
+    pub orientation: String,
     /// 每条形如「发现 pages.json + manifest.json → uni-app 工程」
     pub evidence: Vec<String>,
     /// 发现的项目规范文件（相对路径），对话时会自动加载并强制遵守
@@ -229,6 +232,64 @@ fn count_wxml(dir: &Path) -> usize {
     total
 }
 
+fn find_laya_project(dir: &Path) -> bool {
+    if has(dir, "project.laya") {
+        return true;
+    }
+    fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .any(|e| e.path().extension().map(|x| x == "laya").unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
+fn detect_godot_orientation(dir: &Path) -> String {
+    let Some(text) = read(dir, "project.godot") else {
+        return "landscape".into();
+    };
+    let mut width = 0.0;
+    let mut height = 0.0;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("window/size/viewport_width=") {
+            width = v.trim().parse().unwrap_or(0.0);
+        } else if let Some(v) = t.strip_prefix("window/size/viewport_height=") {
+            height = v.trim().parse().unwrap_or(0.0);
+        }
+    }
+    if height > width && height > 0.0 {
+        "portrait".into()
+    } else {
+        "landscape".into()
+    }
+}
+
+fn detect_laya_orientation(dir: &Path) -> String {
+    if let Some(v) = read_json(&dir.join("settings"), "PlayerSettings.json") {
+        if let Some(mode) = v
+            .get("resolution")
+            .and_then(|r| r.get("screenMode"))
+            .and_then(|s| s.as_str())
+        {
+            if mode.eq_ignore_ascii_case("vertical") || mode.eq_ignore_ascii_case("portrait") {
+                return "portrait".into();
+            }
+            if mode.eq_ignore_ascii_case("horizontal") || mode.eq_ignore_ascii_case("landscape") {
+                return "landscape".into();
+            }
+        }
+    }
+    if let Some(scene) = read_json(&dir.join("assets"), "Scene.ls") {
+        let w = scene.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let h = scene.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if h > w && h > 0.0 {
+            return "portrait".into();
+        }
+    }
+    "landscape".into()
+}
+
 /// 识别一个目录。`dir` 是项目根目录（不是某个子目录）。
 pub fn detect(dir: &Path) -> Result<Detection, String> {
     if !dir.is_dir() {
@@ -258,6 +319,42 @@ pub fn detect(dir: &Path) -> Result<Detection, String> {
                 d.evidence.push(format!(
                     "{} 下有 app.json + project.config.json / wxml 页面 → 微信原生小程序",
                     rel(dir, &c)
+                ));
+                break;
+            }
+        }
+    }
+
+    // 1.5) Godot / LayaAir 工程：纯文本 / TS 工程，不靠 package.json 里的大依赖判断
+    if kind.is_empty() {
+        for c in scan_dirs(dir) {
+            if has(&c, "project.godot") {
+                kind = "minigame".to_string();
+                d.frontend = "godot".to_string();
+                d.ui = "none".to_string();
+                d.orientation = detect_godot_orientation(&c);
+                let (w, h) = generator::orientation_size(&d.orientation);
+                d.evidence.push(format!(
+                    "{} 下有 project.godot（{}×{}）→ Godot 4 小游戏（{}）",
+                    rel(dir, &c),
+                    w,
+                    h,
+                    generator::orientation_label(&d.orientation)
+                ));
+                break;
+            }
+            if find_laya_project(&c) {
+                kind = "minigame".to_string();
+                d.frontend = "laya".to_string();
+                d.ui = "none".to_string();
+                d.orientation = detect_laya_orientation(&c);
+                let (w, h) = generator::orientation_size(&d.orientation);
+                d.evidence.push(format!(
+                    "{} 下有 .laya 工程文件（{}×{}）→ LayaAir 3 小游戏（{}）",
+                    rel(dir, &c),
+                    w,
+                    h,
+                    generator::orientation_label(&d.orientation)
                 ));
                 break;
             }
@@ -441,6 +538,9 @@ pub fn detect(dir: &Path) -> Result<Detection, String> {
     }
     if d.ui.is_empty() {
         d.ui = generator::default_ui(&d.kind, &d.frontend).to_string();
+    }
+    if d.kind == "minigame" && d.orientation.is_empty() {
+        d.orientation = "landscape".to_string();
     }
     Ok(d)
 }
@@ -634,7 +734,12 @@ pub fn merge_ai(det: &mut Detection, ai: &AiAnalysis) {    let kind = generator:
 /// 已有 `.forge/project.json` 时不覆盖用户已经确认过的字段，只补空值
 /// （例如之前识别失败留下的空 `kind`），并保留 session_id 这类运行时状态。
 /// `ai` 是导入弹窗里「深度识别」拿到的结论，有就合并进来（用户的类型选择仍然最高）。
-pub fn import(dir: &Path, kind_override: Option<&str>, ai: Option<&AiAnalysis>) -> Result<ProjectMeta, String> {
+pub fn import(
+    dir: &Path,
+    kind_override: Option<&str>,
+    orientation_override: Option<&str>,
+    ai: Option<&AiAnalysis>,
+) -> Result<ProjectMeta, String> {
     let abs = fs::canonicalize(dir).map_err(|e| format!("无法访问目录 {}: {}", dir.display(), e))?;
     if !abs.is_dir() {
         return Err(format!("不是目录: {}", abs.display()));
@@ -657,11 +762,33 @@ pub fn import(dir: &Path, kind_override: Option<&str>, ai: Option<&AiAnalysis>) 
                 normalized, det.kind
             ));
             det.kind = normalized.to_string();
+            if normalized == "minigame" {
+                det.ui = "none".to_string();
+                det.orientation = "landscape".to_string();
+            } else {
+                det.orientation.clear();
+            }
             // 改成移动端/小程序后，桌面 UI 就不适用了，换成该类型的默认 UI
             if !generator::ui_options(&det.kind, &det.frontend).contains(&det.ui.as_str()) {
                 det.ui = generator::default_ui(&det.kind, &det.frontend).to_string();
             }
         }
+    }
+    if det.kind == "minigame" {
+        let picked = orientation_override
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .unwrap_or(det.orientation.as_str());
+        det.orientation = generator::normalize_orientation(picked).to_string();
+        if let Some(o) = orientation_override.map(str::trim).filter(|o| !o.is_empty()) {
+            let label = generator::orientation_label(o);
+            let note = format!("方向按你的选择记为 {}", label);
+            if !det.evidence.iter().any(|e| e.contains(&note)) {
+                det.evidence.push(note);
+            }
+        }
+    } else {
+        det.orientation.clear();
     }
 
     let mut meta = generator::read_meta(&abs).unwrap_or_else(|| ProjectMeta {
@@ -689,6 +816,13 @@ pub fn import(dir: &Path, kind_override: Option<&str>, ai: Option<&AiAnalysis>) 
     }
     if meta.database.is_empty() {
         meta.database = det.database.clone();
+    }
+    if meta.kind == "minigame" {
+        if meta.orientation.is_empty() || orientation_override.map(str::trim).map(|o| !o.is_empty()).unwrap_or(false) {
+            meta.orientation = generator::normalize_orientation(&det.orientation).to_string();
+        }
+    } else {
+        meta.orientation.clear();
     }
     if meta.created_at.is_empty() {
         meta.created_at = chrono::Local::now().to_rfc3339();
@@ -797,6 +931,72 @@ mod tests {
     }
 
     #[test]
+    fn detects_godot_project_and_portrait_orientation() {
+        let d = tmp();
+        w(
+            &d,
+            "frontend/project.godot",
+            "config_version=5\n\n[application]\nconfig/name=\"竖屏游戏\"\n\n[display]\nwindow/size/viewport_width=540\nwindow/size/viewport_height=960\nwindow/handheld/orientation=1\n",
+        );
+        let det = detect(&d).unwrap();
+        assert_eq!(det.kind, "minigame");
+        assert_eq!(det.frontend, "godot");
+        assert_eq!(det.ui, "none");
+        assert_eq!(det.orientation, "portrait");
+        assert!(det.evidence.iter().any(|e| e.contains("project.godot") && e.contains("竖屏")), "{:?}", det.evidence);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn detects_laya_project_and_orientation() {
+        let d = tmp();
+        w(&d, "frontend/project.laya", "{\"version\":\"3.4.0\"}");
+        w(&d, "frontend/package.json", r#"{"devDependencies":{"typescript":"^5.6.0"}}"#);
+        w(
+            &d,
+            "frontend/settings/PlayerSettings.json",
+            r#"{"resolution":{"screenMode":"vertical"}}"#,
+        );
+        let det = detect(&d).unwrap();
+        assert_eq!(det.kind, "minigame");
+        assert_eq!(det.frontend, "laya");
+        assert_eq!(det.ui, "none");
+        assert_eq!(det.orientation, "portrait");
+        assert!(det.evidence.iter().any(|e| e.contains(".laya") && e.contains("LayaAir")), "{:?}", det.evidence);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn import_keeps_detected_orientation_and_allows_override() {
+        let d = tmp();
+        w(
+            &d,
+            "frontend/project.godot",
+            "config_version=5\n[display]\nwindow/size/viewport_width=960\nwindow/size/viewport_height=540\n",
+        );
+        let meta = import(&d, None, None, None).unwrap();
+        assert_eq!(meta.kind, "minigame");
+        assert_eq!(meta.frontend, "godot");
+        assert_eq!(meta.orientation, "landscape");
+
+        let meta2 = import(&d, Some("minigame"), Some("portrait"), None).unwrap();
+        assert_eq!(meta2.orientation, "portrait", "用户手选方向应覆盖识别结果");
+        let raw = fs::read_to_string(d.join(".forge/project.json")).unwrap();
+        assert!(raw.contains("\"orientation\": \"portrait\""), "{}", raw);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn non_minigame_clears_orientation() {
+        let d = tmp();
+        w(&d, "frontend/package.json", r#"{"dependencies":{"react":"^18"}}"#);
+        let meta = import(&d, None, Some("portrait"), None).unwrap();
+        assert_eq!(meta.kind, "pc");
+        assert!(meta.orientation.is_empty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn detects_uniapp() {
         let d = tmp();
         w(&d, "pages.json", r#"{"pages":[]}"#);
@@ -846,7 +1046,7 @@ mod tests {
         let d = tmp();
         w(&d, "frontend/package.json", r#"{"dependencies":{"vue":"^3","vant":"^4"}}"#);
         let name = d.file_name().unwrap().to_string_lossy().to_string();
-        let meta = import(&d, None, None).unwrap();
+        let meta = import(&d, None, None, None).unwrap();
         assert_eq!(meta.kind, "mobile");
         assert_eq!(meta.name, name);
         assert!(d.join(".forge/project.json").exists());
@@ -855,7 +1055,7 @@ mod tests {
         let mut m = generator::read_meta(&d).unwrap();
         m.name = "自定义名字".into();
         generator::write_meta(&d, &m).unwrap();
-        let again = import(&d, None, None).unwrap();
+        let again = import(&d, None, None, None).unwrap();
         assert_eq!(again.name, "自定义名字");
         fs::remove_dir_all(d).unwrap();
     }
@@ -865,7 +1065,7 @@ mod tests {
         let d = tmp();
         w(&d, "frontend/package.json", r#"{"dependencies":{"react":"^18","antd":"^5"}}"#);
         // 识别成 PC，但用户知道它其实是移动端项目 → 以用户为准，桌面 UI 换成移动端 UI
-        let meta = import(&d, Some("mobile"), None).unwrap();
+        let meta = import(&d, Some("mobile"), None, None).unwrap();
         assert_eq!(meta.kind, "mobile");
         assert_eq!(meta.ui, "antd-mobile");
         fs::remove_dir_all(d).unwrap();
@@ -886,7 +1086,7 @@ mod tests {
     fn import_installs_memory_skill_and_keeps_existing() {
         let d = tmp();
         w(&d, "index.html", "<html></html>");
-        let meta = import(&d, None, None).unwrap();
+        let meta = import(&d, None, None, None).unwrap();
         let dir = std::path::Path::new(&meta.path);
         assert!(
             crate::memory_skill::installed(dir),
@@ -903,7 +1103,7 @@ mod tests {
             "---\nname: project-memory-system\ndescription: 本地定制版\n---\n自定义内容",
         )
         .unwrap();
-        let meta2 = import(&d2, None, None).unwrap();
+        let meta2 = import(&d2, None, None, None).unwrap();
         let content = fs::read_to_string(
             std::path::Path::new(&meta2.path)
                 .join(".claude/skills/project-memory-system/SKILL.md"),
@@ -957,6 +1157,7 @@ mod tests {
             ui: "none".into(),
             backend: "none".into(),
             database: String::new(),
+            orientation: String::new(),
             evidence: vec![],
             specs: vec![],
         };
@@ -990,6 +1191,7 @@ mod tests {
             ui: "antd".into(),
             backend: "none".into(),
             database: String::new(),
+            orientation: String::new(),
             evidence: vec![],
             specs: vec![],
         };
@@ -1023,7 +1225,7 @@ mod tests {
             summary: "移动端资产盘点".into(),
             ..Default::default()
         };
-        let meta = import(&d, None, Some(&ai)).unwrap();
+        let meta = import(&d, None, None, Some(&ai)).unwrap();
         assert_eq!(meta.kind, "mobile", "Claude 的类型判断要写进 meta");
         assert_eq!(meta.frontend, "react", "Claude 留空的字段不覆盖启发式");
         assert_eq!(meta.description, "移动端资产盘点", "summary 落进 description");

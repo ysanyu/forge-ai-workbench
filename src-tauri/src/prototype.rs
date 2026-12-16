@@ -1749,9 +1749,14 @@ pub fn replica_path(dir: &Path) -> PathBuf {
 ///
 /// 与 UI 设计稿复刻的关键差异：**不要求 1:1 像素还原原型的视觉**，
 /// 而是把原型当作「页面结构与功能意图」的来源，按项目既有 UI 规范/组件库/设计令牌生成真实源码。
-pub fn build_replicate_prompt(tags: &[ProtoTag]) -> String {
+pub fn build_replicate_prompt(tags: &[ProtoTag], kind: &str, orientation: &str) -> String {
     let tag_block = tags_prompt_block(tags);
-    format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。
+    let gate = crate::generator::kind_gate_rule(kind);
+    let unit_rule = layout_unit_rule(kind, orientation);
+    format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。{gate}
+
+【本项目形态约束（硬性）】
+- {unit_rule}
 
 重要前提：这不是 1:1 像素还原原型。
 - 原型的配色、字体、间距、圆角等视觉细节**不必照搬**。真正的视觉规范以**项目自身的 UI 规范**为准（组件库、设计令牌、主题变量、既有页面风格）。
@@ -1782,8 +1787,16 @@ pub fn build_replicate_prompt(tags: &[ProtoTag]) -> String {
 /// 构造「在现有原型上做可视化修改」的提示词。
 /// 强约束：Claude 的工作目录就是 `prototype/`，只允许改 `index.html`，
 /// 不得改动项目里的任何其它文件（源码、配置、.forge 等一律不碰）。
-pub fn build_edit_prompt(instruction: &str, clues: &[Clue], tags: &[ProtoTag]) -> String {
+pub fn build_edit_prompt(
+    instruction: &str,
+    clues: &[Clue],
+    tags: &[ProtoTag],
+    kind: &str,
+    orientation: &str,
+) -> String {
     let tag_block = tags_prompt_block(tags);
+    let gate = crate::generator::kind_gate_rule(kind);
+    let unit_rule = layout_unit_rule(kind, orientation);
     let clue_block = if clues.is_empty() {
         "（还没有历史线索，这是第一次修改）".to_string()
     } else {
@@ -1797,7 +1810,11 @@ pub fn build_edit_prompt(instruction: &str, clues: &[Clue], tags: &[ProtoTag]) -
         r##"{marker}
 用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
 
-【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。
+【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。{gate}
+
+【项目形态约束（硬性）】
+- {unit_rule}
+- 如果用户的修改要求试图改变项目类型 / 引擎 / 方向（例如把小程序原型改成小游戏），不要照做；仍按所选项目类型与方向修改。
 
 【先分析需求，再拆子任务（硬性要求）】
 - 不要按用户的句子断句拆任务，也不要照抄原话。先理解用户到底要改什么（结合线索与截图），
@@ -1846,7 +1863,11 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 没有新线索时输出 `<<<CLUES>>>[]<<<END>>>`。
 
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
-        clue_block, instruction, tag_block = tag_block,
+        clue_block = clue_block,
+        instruction = instruction,
+        tag_block = tag_block,
+        gate = gate,
+        unit_rule = unit_rule,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -1953,21 +1974,30 @@ fn brief_page_rules(brief: &str) -> (String, String) {
 }
 
 /// 构造「一句话创建原型骨架」的提示词。来源不是文件/链接，而是用户的一句话描述。
-fn layout_unit_rule(kind: &str) -> &'static str {
+fn layout_unit_rule(kind: &str, orientation: &str) -> String {
     match kind {
         "miniprogram" | "uniapp" => {
-            "这是小程序 / uni-app 项目：设计视图固定为 750rpx 标准视图（宽度 750rpx，1rpx 按 1px 书写，根容器宽 750px 居中）；所有尺寸、间距、字号、圆角按 750rpx 设计稿书写，不要用 375~430px 画幅。顶部必须预留状态栏 + 导航栏（合计约 176rpx），右上角保留胶囊按钮区域（约 174×64rpx，距右约 14rpx），标题与操作不能压住胶囊；把顶部壳层抽象成独立区域，方便以后兼容抖音等其他小程序。"
+            "这是小程序 / uni-app 项目：设计视图固定为 750rpx 标准视图（宽度 750rpx，1rpx 按 1px 书写，根容器宽 750px 居中）；所有尺寸、间距、字号、圆角按 750rpx 设计稿书写，不要用 375~430px 画幅。顶部必须预留状态栏 + 导航栏（合计约 176rpx），右上角保留胶囊按钮区域（约 174×64rpx，距右约 14rpx），标题与操作不能压住胶囊；把顶部壳层抽象成独立区域，方便以后兼容抖音等其他小程序。".to_string()
         }
-        "minigame" => "这是网页小游戏项目：原型按游戏画面组织（开始界面 / 核心玩法 / 结算界面等），使用 16:9 宽屏游戏画幅，突出可玩的游戏区域与得分 / 血量等 HUD，不要套通用 App 底部 tab。",
-        _ => "移动端产品保持 375~430px 手机画幅；桌面产品保持宽屏布局。",
+        "minigame" => {
+            let (w, h) = crate::generator::orientation_size(orientation);
+            format!(
+                "这是小游戏项目：方向锁定为 {}（{:.0}×{:.0}）；原型按该方向的游戏画面组织（开始界面 / 核心玩法 / 结算界面等），突出可玩的游戏区域与得分 / 血量等 HUD，不要套通用 App 底部 tab；禁止切换横竖屏或改成其它项目类型。",
+                crate::generator::orientation_label(orientation),
+                w,
+                h
+            )
+        }
+        _ => "移动端产品保持 375~430px 手机画幅；桌面产品保持宽屏布局。".to_string(),
     }
 }
 
-pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
+pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
-    let unit_rule = layout_unit_rule(kind);
+    let unit_rule = layout_unit_rule(kind, orientation);
+    let gate = crate::generator::kind_gate_rule(kind);
     format!(
-        r##"{marker}
+        r##"{marker}{gate}
 用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
 【用户的一句话】
@@ -1994,7 +2024,11 @@ pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
 - 写完后用 Read 自检：导航项与页面清单一一对应、无占位符、标签闭合、每页有真实内容，发现问题立刻用 Edit 修好。
 
 完成后用两三句话说明做了哪些页面。"##,
-        brief, page_lock, nav_rule, unit_rule,
+        brief = brief,
+        page_lock = page_lock,
+        nav_rule = nav_rule,
+        unit_rule = unit_rule,
+        gate = gate,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2003,11 +2037,12 @@ pub fn build_brief_prompt(brief: &str, kind: &str) -> String {
 ///
 /// 与 `build_brief_prompt` 的差异：目标是**快**，一次写完一个结构骨架，
 /// 不做精细视觉与大量假数据；页面结构必须由这句话推导，严禁套通用模板。
-pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
+pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> String {
     let (page_lock, nav_rule) = brief_page_rules(brief);
-    let unit_rule = layout_unit_rule(kind);
+    let unit_rule = layout_unit_rule(kind, orientation);
+    let gate = crate::generator::kind_gate_rule(kind);
     format!(
-        r##"{marker}
+        r##"{marker}{gate}
 用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
 
 【用户的一句话】
@@ -2034,7 +2069,11 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str) -> String {
 - 写完后只用 Read 自检一次：页面数量、导航项、标签闭合；有问题直接改，不要反复重写。
 
 完成后用两三句话说明你理解的产品和页面结构。"##,
-        brief, page_lock, nav_rule, unit_rule,
+        brief = brief,
+        page_lock = page_lock,
+        nav_rule = nav_rule,
+        unit_rule = unit_rule,
+        gate = gate,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2051,8 +2090,10 @@ pub fn build_page_task_prompt(
     index: usize,
     total: usize,
     kind: &str,
+    orientation: &str,
 ) -> String {
-    let unit_rule = layout_unit_rule(kind);
+    let unit_rule = layout_unit_rule(kind, orientation);
+    let gate = crate::generator::kind_gate_rule(kind);
     let block_line = if blocks.is_empty() {
         "按用户描述推导这一页从上到下的主要区块。".to_string()
     } else {
@@ -2064,7 +2105,7 @@ pub fn build_page_task_prompt(
         "这是后续任务：**沿用原型里已经建立的视觉语言与组件风格**，不要另起一套设计。"
     };
     format!(
-        r##"{marker}
+        r##"{marker}{gate}
 用户用一句话描述了一个产品：{brief}
 
 你现在的工作目录就是 `prototype/`。当前 `index.html` 已经有全部页面、顶部/底部导航和切页逻辑，
@@ -2085,6 +2126,7 @@ pub fn build_page_task_prompt(
 完成后用一两句话说明这一页做了什么。"##,
         cur = index + 1,
         unit_rule = unit_rule,
+        gate = gate,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2267,7 +2309,7 @@ mod tests {
 
     #[test]
     fn replicate_prompt_is_not_1to1() {
-        let p = build_replicate_prompt(&[]);
+        let p = build_replicate_prompt(&[], "", "");
         assert!(p.contains("不是 1:1 像素还原原型"), "应明确不要照搬原型视觉");
         assert!(p.contains("项目自身的 UI 规范"), "应以项目 UI 规范为准");
         assert!(p.contains("prototype/index.html"), "应要求读取原型成品");
@@ -2402,11 +2444,11 @@ mod tests {
         assert!(pages.contains(&"首页".to_string()), "{:?}", pages);
         assert!(pages.contains(&"地图".to_string()), "{:?}", pages);
         assert!(pages.contains(&"我的".to_string()), "{:?}", pages);
-        let prompt = build_brief_prompt("首页/地图/我的三个页面", "");
+        let prompt = build_brief_prompt("首页/地图/我的三个页面", "", "");
         assert!(prompt.contains("首页 / 地图 / 我的"), "应把页面清单明确写进提示词");
         assert!(prompt.contains("禁止增加任何额外页面或 tab"), "应明令禁止额外 tab");
         assert!(prompt.contains("反模板"), "应明确禁止套模板");
-        let edit = build_edit_prompt("改成三列", &[], &[]);
+        let edit = build_edit_prompt("改成三列", &[], &[], "", "");
         assert!(edit.contains("<<<CLUES>>>"), "修改提示词应要求产出线索");
         assert!(edit.contains("<<<TASKS>>>"), "修改提示词应先输出需求分析后的子任务");
         assert!(edit.contains("不要按用户的句子断句拆任务"), "子任务需由模型分析得出");
@@ -2417,7 +2459,7 @@ mod tests {
     fn single_page_no_tab_brief_locks_one_page_and_rules() {
         let brief = "单页项目，无tab";
         assert_eq!(brief_page_names(brief), vec!["首页".to_string()], "约束词不能当成页面");
-        let prompt = build_brief_prompt(brief, "");
+        let prompt = build_brief_prompt(brief, "", "");
         assert!(prompt.contains("单页 / 无 tab"), "提示词要明确禁止 tab: {}", prompt);
         assert!(prompt.contains("页面清单已锁定为这 1 页"), "只锁一页: {}", prompt);
     }
@@ -2521,10 +2563,10 @@ mod tests {
         assert!(block.contains("横向 50%"));
         assert!(block.contains("纵向 90%"));
         assert!(tags_prompt_block(&[]).contains("还没有标注功能标签"));
-        let p = build_edit_prompt("改成三列", &[], &tags);
+        let p = build_edit_prompt("改成三列", &[], &tags, "", "");
         assert!(p.contains("必须满足且不得删除/丢失"), "修改提示词要带上标签约束");
         assert!(p.contains("提交后跳转订单详情"));
-        let rp = build_replicate_prompt(&tags);
+        let rp = build_replicate_prompt(&tags, "", "");
         assert!(rp.contains("必须逐条覆盖实现"), "生成代码提示词要带上标签约束");
         assert!(rp.contains("列表支持分页"));
     }
@@ -2803,7 +2845,7 @@ return _();})());"#;
 
     #[test]
     fn skeleton_prompt_locks_explicit_pages_and_forbids_templates() {
-        let prompt = build_skeleton_prompt("积分商城小程序，三个tab:首页、订单、我的", "miniprogram");
+        let prompt = build_skeleton_prompt("积分商城小程序，三个tab:首页、订单、我的", "miniprogram", "");
         assert!(
             prompt.contains("首页 / 订单 / 我的"),
             "明确列出的页面必须原样锁定: {prompt}"
@@ -2821,19 +2863,40 @@ return _();})());"#;
 
     #[test]
     fn miniprogram_prompts_reserve_status_bar_and_capsule() {
-        let brief = build_brief_prompt("积分商城小程序", "miniprogram");
+        let brief = build_brief_prompt("积分商城小程序", "miniprogram", "");
         assert!(brief.contains("750rpx 标准视图"), "{brief}");
         assert!(brief.contains("胶囊按钮"), "{brief}");
         assert!(brief.contains("抖音"), "要留出其他小程序平台的兼容说明: {brief}");
-        let skeleton = build_skeleton_prompt("积分商城小程序", "uniapp");
+        let skeleton = build_skeleton_prompt("积分商城小程序", "uniapp", "");
         assert!(skeleton.contains("750rpx 标准视图") && skeleton.contains("胶囊按钮"), "{skeleton}");
-        let task = build_page_task_prompt("积分商城", "首页", &[], 0, 1, "miniprogram");
+        let task = build_page_task_prompt("积分商城", "首页", &[], 0, 1, "miniprogram", "");
         assert!(task.contains("状态栏") && task.contains("胶囊"), "{task}");
     }
 
     #[test]
+    fn prompts_lock_kind_and_minigame_orientation() {
+        let brief = build_brief_prompt("做一个横版跑酷", "minigame", "portrait");
+        assert!(brief.contains("项目类型硬门禁"), "{brief}");
+        assert!(brief.contains("竖屏 9:16") && brief.contains("540×960"), "{brief}");
+        assert!(brief.contains("禁止切换横竖屏"), "{brief}");
+        let skeleton = build_skeleton_prompt("做一个横版跑酷", "minigame", "landscape");
+        assert!(skeleton.contains("横屏 16:9") && skeleton.contains("960×540"), "{skeleton}");
+        let task = build_page_task_prompt("小游戏", "开始界面", &[], 0, 1, "minigame", "portrait");
+        assert!(task.contains("竖屏 9:16") && task.contains("项目类型硬门禁"), "{task}");
+        let edit = build_edit_prompt("改成小程序样式", &[], &[], "minigame", "landscape");
+        assert!(edit.contains("横屏 16:9"), "{edit}");
+        assert!(edit.contains("如果用户的修改要求试图改变项目类型 / 引擎 / 方向"), "{edit}");
+        // 选了 PC 但描述写小程序：门禁仍按 PC 锁死
+        let pc = build_skeleton_prompt("做成微信小程序", "pc", "");
+        assert!(pc.contains("项目类型硬门禁") && pc.contains("「PC」"), "{pc}");
+        assert!(!pc.contains("750rpx"), "PC 提示词不能出现小程序 750rpx 规范: {pc}");
+        let mini = build_replicate_prompt(&[], "miniprogram", "");
+        assert!(mini.contains("750rpx") && mini.contains("胶囊按钮"), "{mini}");
+    }
+
+    #[test]
     fn skeleton_prompt_honors_single_page_without_tabs() {
-        let prompt = build_skeleton_prompt("单页待办 App，无 tab", "");
+        let prompt = build_skeleton_prompt("单页待办 App，无 tab", "", "");
         assert!(prompt.contains("单页 / 无 tab"), "单页约束要写进导航规则");
         assert!(
             prompt.contains("不要做任何底部 tab 栏"),
@@ -2849,6 +2912,7 @@ return _();})());"#;
             &["筛选栏".to_string(), "约战列表".to_string()],
             1,
             3,
+            "",
             "",
         );
         assert!(prompt.contains("第 2/3 项"), "要标出当前是第几项任务");

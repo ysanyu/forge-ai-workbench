@@ -426,10 +426,118 @@ fn read_scripts(pkg_path: &Path) -> Option<(String, String)> {
     None
 }
 
+/// 在 PATH / 常见目录 / macOS .app 包里找 Godot 4 可执行文件。
+fn godot_binary() -> Option<PathBuf> {
+    if let Ok(p) = which::which("godot") {
+        return Some(p);
+    }
+    if let Some(p) = crate::path_ext::candidate_paths("godot").into_iter().next() {
+        return Some(p);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut extra: Vec<PathBuf> = vec![
+        PathBuf::from("/Applications/Godot.app/Contents/MacOS/Godot"),
+        PathBuf::from("/Applications/Godot_mono.app/Contents/MacOS/Godot"),
+    ];
+    if let Some(h) = home {
+        extra.push(h.join("Applications/Godot.app/Contents/MacOS/Godot"));
+    }
+    extra.into_iter().find(|p| p.is_file())
+}
+
+/// Godot 工程没有 package.json：直接给出 `godot --path frontend` 启动计划。
+fn godot_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
+    let rel = if root.join("frontend/project.godot").is_file() {
+        "frontend"
+    } else if root.join("project.godot").is_file() {
+        "."
+    } else {
+        return Ok(None);
+    };
+    let bin = godot_binary().ok_or_else(|| {
+        "未找到 Godot 4。请先安装 Godot 4 并确保 `godot` 命令在 PATH 中，或把 Godot.app 安装到 /Applications。"
+            .to_string()
+    })?;
+    let start = if rel == "." {
+        format!("\"{}\" --path .", bin.display())
+    } else {
+        format!("\"{}\" --path {}", bin.display(), rel)
+    };
+    Ok(Some(RunPlan {
+        dir: rel.to_string(),
+        manager: "godot".to_string(),
+        script: String::new(),
+        need_install: false,
+        install_command: String::new(),
+        start_command: start.clone(),
+        command: start,
+        note: format!(
+            "检测到 Godot 4 小游戏工程（{}），直接用本机 Godot 启动；修改代码后重新运行即可。",
+            bin.display()
+        ),
+    }))
+}
+
+fn layaair_binary() -> Option<PathBuf> {
+    if let Ok(p) = which::which("layaair") {
+        return Some(p);
+    }
+    if let Some(p) = crate::path_ext::candidate_paths("layaair").into_iter().next() {
+        return Some(p);
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let p = PathBuf::from(home).join(".layaair").join(if cfg!(windows) { "layaair.cmd" } else { "layaair" });
+    p.is_file().then_some(p)
+}
+
+/// LayaAir 工程：给出 `layaair run -p .` 启动计划（依赖缺失时先 npm install）。
+fn laya_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
+    let rel = if root.join("frontend/project.laya").is_file() {
+        "frontend"
+    } else if root.join("project.laya").is_file() {
+        "."
+    } else {
+        return Ok(None);
+    };
+    let bin = layaair_binary().ok_or_else(|| {
+        "未找到 LayaAir CLI。请先按官方指引安装：curl -fsSL https://raw.githubusercontent.com/layabox/layaair-cli/master/install.sh | bash && ~/.layaair/layaair install"
+            .to_string()
+    })?;
+    let dir = root.join(rel);
+    let manager = package_manager(&dir);
+    let need_install = dir.join("package.json").is_file() && !dir.join("node_modules").is_dir();
+    let install_command = install_command_for(manager);
+    let start_command = format!("\"{}\" run -p .", bin.display());
+    let mut parts = Vec::new();
+    if rel != "." {
+        parts.push(cd_command(rel));
+    }
+    if need_install {
+        parts.push(install_command.clone());
+    }
+    parts.push(start_command.clone());
+    Ok(Some(RunPlan {
+        dir: rel.to_string(),
+        manager: "layaair".to_string(),
+        script: "run".to_string(),
+        need_install,
+        install_command,
+        start_command,
+        command: parts.join(" && "),
+        note: "检测到 LayaAir 3 小游戏工程，使用 LayaAir CLI 启动预览；修改代码后重新运行即可。".to_string(),
+    }))
+}
+
 /// 检测项目可启动的前端/Node 工程，给出依赖安装与启动命令。
 pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
     let root = std::fs::canonicalize(project)
         .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
+    if let Some(plan) = godot_run_plan(&root)? {
+        return Ok(plan);
+    }
+    if let Some(plan) = laya_run_plan(&root)? {
+        return Ok(plan);
+    }
     let candidates: [&str; 6] = ["frontend", "web", "client", "", "backend", "."];
     let mut chosen: Option<(String, PathBuf, String)> = None;
     for c in candidates {
@@ -614,6 +722,25 @@ mod tests {
         std::fs::create_dir_all(be.join(".venv")).unwrap();
         let again = run_plan(&d, "x").unwrap();
         assert!(!again.command.contains("venv"), "{}", again.command);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn run_plan_recognizes_godot_project_or_explains_missing_engine() {
+        let d = tmp();
+        let fe = d.join("frontend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::write(fe.join("project.godot"), "config_version=5\n").unwrap();
+        match run_plan(&d, "g") {
+            Ok(plan) => {
+                assert_eq!(plan.manager, "godot", "{:?}", plan);
+                assert!(plan.command.contains("--path"));
+                assert!(!plan.need_install);
+            }
+            Err(e) => {
+                assert!(e.contains("Godot"), "缺引擎时要给可操作提示: {}", e);
+            }
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

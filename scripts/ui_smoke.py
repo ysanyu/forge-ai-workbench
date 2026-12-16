@@ -163,6 +163,33 @@ export default function StatusBar() {
           note: "已打开微信开发者工具（项目：miniprogram/）",
         };
       case "list_projects": return [PROJECT, PROJECT2];
+      case "plan_architecture":
+        window.__lastPlanArgs = args;
+        return { summary: "小游戏规划", pages: [{ name: "首页", blocks: ["开始按钮"] }], source: "claude", note: "" };
+      case "generate_project":
+        window.__lastGenerateArgs = args;
+        return {
+          ...PROJECT, kind: args.opts.kind, frontend: args.opts.frontend, ui: args.opts.ui,
+          orientation: args.opts.orientation || "", name: args.opts.name,
+          path: "/Users/demo/Projects/" + args.opts.name,
+        };
+      case "plugin:dialog|open":
+        window.__openDialogArgs = args;
+        return window.__openDialogPath || "/Users/demo/Projects/game-import";
+      case "detect_project":
+        window.__detectProjectPath = args.path;
+        return {
+          kind: "minigame", frontend: "godot", ui: "none", backend: "none", database: "",
+          orientation: "portrait", evidence: ["发现 project.godot，视口 540×960（竖屏）"], specs: [],
+        };
+      case "project_specs":
+        return { files: [], skills: 0, summary: "" };
+      case "import_project":
+        window.__lastImportArgs = args;
+        return {
+          ...PROJECT, name: "game-import", kind: args.kind || "minigame", frontend: "godot",
+          ui: "none", orientation: args.orientation || "", path: args.path,
+        };
       // 首屏的「先装 Claude CLI」引导条依赖这条，返回 null 会直接抛错
       case "claude_status":
         return { installed: true, path: "/opt/homebrew/bin/claude", version: "2.0.14", installCmd: "" };
@@ -2127,26 +2154,78 @@ def main():
         page2.fill("#gDevtoolsPath", "/custom/HBuilderX.app")
         page2.eval_on_selector("#gDevtoolsPath", "el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.blur(); }")
         page2.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => c.hbuilderxPath === '/custom/HBuilderX.app')", timeout=2000)
-        # 小游戏类型：提供 4 个纯代码引擎备选，默认 Phaser 3，不显示 Web UI 选择，后端默认无
+        # 小游戏类型：8 个引擎选项（6 个可用 + Cocos / Unity 置灰待开发），必须选择横屏 / 竖屏比例
         page2.click('#segKind button[data-v="minigame"]')
         page2.wait_for_selector("#segFrontend", timeout=2000)
         game_engines = page2.eval_on_selector_all("#segFrontend button", "els => els.map(e => e.dataset.v)")
-        assert game_engines == ["phaser", "pixi", "three", "canvas"], f"小游戏引擎选项不对: {game_engines}"
+        assert game_engines == ["phaser", "pixi", "three", "canvas", "godot", "laya", "cocos", "unity"], f"小游戏引擎选项不对: {game_engines}"
         assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "phaser"
+        for pending_engine in ["cocos", "unity"]:
+            btn = page2.query_selector(f'#segFrontend button[data-v="{pending_engine}"]')
+            assert "pending" in (btn.get_attribute("class") or ""), f"{pending_engine} 应当置灰待开发"
+            assert btn.get_attribute("aria-disabled") == "true"
+            assert "待开发" in btn.inner_text(), btn.inner_text()
         assert "游戏引擎" in page2.eval_on_selector("#dynFrontend label", "el => el.textContent")
         assert page2.evaluate("document.querySelectorAll('#dynUi .field').length") == 0, "小游戏不应显示 Web UI 组件库选择"
         assert page2.eval_on_selector('#segBackend button.active', "el => el.dataset.v") == "none", "小游戏后端应默认无"
         assert "不生成数据库" in page2.eval_on_selector("#dbLine", "el => el.textContent")
         hint_text = page2.eval_on_selector("#gameEngineHint", "el => el.textContent")
-        assert "Phaser 3" in hint_text and "纯代码" in hint_text and "可视化编辑器" in hint_text, hint_text
-        page2.click('#segFrontend button[data-v="three"]')
-        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('Three.js')", timeout=2000)
-        page2.click('#segFrontend button[data-v="canvas"]')
-        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('原生 Canvas')", timeout=2000)
-        print("  · 新建项目: 小游戏引擎可选 Phaser / PixiJS / Three.js / 原生 Canvas，默认纯前端无后端")
-        page2.click("#cancelGen")
+        assert "Phaser 3" in hint_text and "纯代码" in hint_text and "命令行" in hint_text, hint_text
+        # 置灰引擎点击只提示待开发，不改变当前选择
+        page2.click('#segFrontend button[data-v="cocos"]', force=True)
+        page2.wait_for_function("() => document.body.textContent.includes('Cocos Creator 引擎待开发，敬请期待')", timeout=2000)
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "phaser", "点击待开发引擎不应改变选择"
+        hint_text = page2.eval_on_selector("#gameEngineHint", "el => el.textContent")
+        assert "Cocos Creator 引擎待开发" in hint_text and "当前仍使用 Phaser 3" in hint_text, hint_text
+        page2.click('#segFrontend button[data-v="unity"]', force=True)
+        page2.wait_for_function("() => document.body.textContent.includes('Unity 引擎待开发，敬请期待')", timeout=2000)
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "phaser"
+        # Godot / LayaAir 可用
+        page2.click('#segFrontend button[data-v="godot"]')
+        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('Godot 4')", timeout=2000)
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "godot"
+        page2.click('#segFrontend button[data-v="laya"]')
+        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('LayaAir 3')", timeout=2000)
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "laya"
+        # 横屏 / 竖屏必须可选，并标注比例
+        page2.wait_for_selector("#segOrientation", timeout=2000)
+        orientation_opts = page2.eval_on_selector_all("#segOrientation button", "els => els.map(e => [e.dataset.v, e.textContent])")
+        assert orientation_opts == [["landscape", "横屏（16:9）"], ["portrait", "竖屏（9:16）"]], orientation_opts
+        assert page2.eval_on_selector("#segOrientation button.active", "el => el.dataset.v") == "landscape"
+        assert "960×540" in page2.eval_on_selector("#orientationHint", "el => el.textContent")
+        page2.click('#segOrientation button[data-v="portrait"]')
+        page2.wait_for_function("() => document.getElementById('orientationHint')?.textContent.includes('540×960')", timeout=2000)
+        assert page2.eval_on_selector("#segOrientation button.active", "el => el.dataset.v") == "portrait"
+        # 提交时把类型 / 引擎 / 方向一起传给后端（选型硬门禁）
+        page2.fill("#gName", "竖屏小游戏")
+        page2.fill("#gDir", "/Users/demo/Projects")
+        page2.fill("#gBrief", "做一个横版跑酷小游戏（描述与所选选型冲突也必须按竖屏 / Godot 生成）")
+        page2.click("#doGen")
+        page2.wait_for_function("() => window.__lastPlanArgs && window.__lastGenerateArgs", timeout=3000)
+        plan_args = page2.evaluate("window.__lastPlanArgs")
+        gen_args = page2.evaluate("window.__lastGenerateArgs")
+        assert plan_args["kind"] == "minigame" and plan_args["orientation"] == "portrait", plan_args
+        assert gen_args["opts"]["kind"] == "minigame", gen_args
+        assert gen_args["opts"]["frontend"] == "laya", gen_args
+        assert gen_args["opts"]["orientation"] == "portrait", gen_args
+        print("  · 新建项目: 小游戏支持 Godot / LayaAir，Cocos / Unity 置灰待开发，横竖屏比例与选型参数正确提交")
         page2.close()
         print("  · 新建项目: 小程序 / uni-app 开发者工具路径可录入、自动检测并持久保存")
+
+        # 导入项目弹窗：小游戏识别出竖屏方向，可改横屏并随导入参数提交
+        imp_page = extra_page()
+        imp_page.click("#importProjectBtn")
+        imp_page.wait_for_selector("#impKind", timeout=3000)
+        assert imp_page.eval_on_selector('#impKind button.active', "el => el.dataset.v") == "minigame"
+        assert imp_page.eval_on_selector("#impOrientationField", "el => el.hidden") is False
+        assert imp_page.eval_on_selector('#impOrientation button.active', "el => el.dataset.v") == "portrait"
+        imp_page.click('#impOrientation button[data-v="landscape"]')
+        imp_page.click("#doImport")
+        imp_page.wait_for_function("() => !!window.__lastImportArgs", timeout=3000)
+        imp_args = imp_page.evaluate("window.__lastImportArgs")
+        assert imp_args["kind"] == "minigame" and imp_args["orientation"] == "landscape", imp_args
+        imp_page.close()
+        print("  · 导入项目: 小游戏方向识别 / 修改并随导入提交正常")
 
         # 小程序代码页一键启动：唤醒微信开发者工具，而不是跑终端启动命令
         mini_page = extra_page("miniprogram")

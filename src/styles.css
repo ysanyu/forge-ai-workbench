@@ -578,6 +578,9 @@ input, textarea, select { font-family: inherit; }
 }
 .seg button:hover { border-color: var(--muted); color: var(--text); }
 .seg button.active { background: rgba(91,140,255,.15); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.seg button.pending { opacity: .45; border-style: dashed; cursor: not-allowed; }
+.seg button.pending:hover { border-color: var(--border); color: var(--muted); }
+.seg-pending { display: inline-block; margin-left: 3px; font-size: 10px; padding: 1px 4px; border-radius: 4px; border: 1px solid currentColor; opacity: .85; font-weight: 400; }
 
 /* 新建项目：目录行 / 静态值 / 数据库提示 */
 .dir-row { display: flex; gap: 8px; align-items: center; }

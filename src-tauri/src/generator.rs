@@ -8,7 +8,8 @@
 //! - `mobile`     移动端 H5（React / Vue + 移动 UI 库，视口锁定、默认手机尺寸画布）
 //! - `miniprogram` 微信原生小程序（WXML/WXSS，无构建依赖）
 //! - `uniapp`     uni-app 工程（HBuilderX 可直接打开）
-//! - `minigame`   纯代码网页小游戏（Phaser / PixiJS / Three.js / 原生 Canvas，全流程 AI 可改）
+//! - `minigame`   小游戏（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir，全流程 AI 可改；
+//!                 Cocos Creator / Unity 预留为置灰待开发）
 //!
 //! 后端不等同于「可选装饰」：一旦选择后端，数据库默认就是 MySQL（`database` 字段留空即默认）。
 
@@ -22,8 +23,11 @@ pub const KIND_MINIPROGRAM: &str = "miniprogram";
 pub const KIND_UNIAPP: &str = "uniapp";
 pub const KIND_MINIGAME: &str = "minigame";
 
-/// 小游戏可选引擎：全部为纯代码方案，不依赖可视化编辑器。
-pub const GAME_ENGINES: [&str; 4] = ["phaser", "pixi", "three", "canvas"];
+/// 小游戏已支持引擎：纯代码 / 命令行可运行，不依赖可视化编辑器。
+pub const GAME_ENGINES: [&str; 6] = ["phaser", "pixi", "three", "canvas", "godot", "laya"];
+/// 已列入选项但尚未开发的引擎：前端置灰，选中提示「待开发」，后端拒绝生成。
+pub const PENDING_GAME_ENGINES: [&str; 2] = ["cocos", "unity"];
+/// 小游戏可选方向：横屏 16:9 / 竖屏 9:16
 
 pub const DB_MYSQL: &str = "mysql";
 
@@ -59,6 +63,9 @@ pub struct GenerateOptions {
     pub database: String,
     #[serde(default = "d_str")]
     pub description: String,
+    /// 小游戏方向：landscape（横屏 16:9）| portrait（竖屏 9:16）
+    #[serde(default = "d_str")]
+    pub orientation: String,
     /// 一句话原型描述（新流程：用户只说一句，页面由 Claude 拆）
     #[serde(default = "d_str")]
     pub brief: String,
@@ -95,6 +102,9 @@ pub struct ProjectMeta {
     pub database: String,
     #[serde(default)]
     pub description: String,
+    /// 小游戏方向：landscape（横屏 16:9）| portrait（竖屏 9:16）；非小游戏为空
+    #[serde(default)]
+    pub orientation: String,
     #[serde(default)]
     pub session_id: String,
     #[serde(default)]
@@ -143,12 +153,111 @@ pub fn normalize_game_engine(engine: &str) -> &'static str {
     GAME_ENGINES.iter().copied().find(|e| *e == engine).unwrap_or("phaser")
 }
 
+/// 是否属于置灰待开发的引擎（Cocos Creator / Unity）。
+pub fn is_pending_game_engine(engine: &str) -> bool {
+    let engine = engine.trim();
+    PENDING_GAME_ENGINES.iter().any(|e| *e == engine)
+}
+
 pub fn game_engine_label(engine: &str) -> &'static str {
-    match normalize_game_engine(engine) {
+    match engine.trim() {
         "pixi" => "PixiJS（2D 高性能渲染）",
         "three" => "Three.js（3D）",
         "canvas" => "原生 Canvas（零运行时依赖）",
+        "godot" => "Godot 4（GDScript + 纯文本场景）",
+        "laya" => "LayaAir 3（TypeScript + CLI）",
+        "cocos" => "Cocos Creator（待开发）",
+        "unity" => "Unity（待开发）",
         _ => "Phaser 3（2D 完整游戏框架）",
+    }
+}
+
+/// 方向归一化：只认 portrait，其余一律 landscape。
+pub fn normalize_orientation(orientation: &str) -> &'static str {
+    if orientation.trim().eq_ignore_ascii_case("portrait") || orientation.trim() == "竖屏" {
+        "portrait"
+    } else {
+        "landscape"
+    }
+}
+
+pub fn orientation_label(orientation: &str) -> &'static str {
+    if normalize_orientation(orientation) == "portrait" {
+        "竖屏 9:16"
+    } else {
+        "横屏 16:9"
+    }
+}
+
+/// 小游戏逻辑画布尺寸：横屏 960×540，竖屏 540×960。
+pub fn orientation_size(orientation: &str) -> (f64, f64) {
+    if normalize_orientation(orientation) == "portrait" {
+        (540.0, 960.0)
+    } else {
+        (960.0, 540.0)
+    }
+}
+
+pub fn kind_label(kind: &str) -> &'static str {
+    match normalize_kind(kind) {
+        KIND_MOBILE => "移动端",
+        KIND_MINIPROGRAM => "小程序",
+        KIND_UNIAPP => "uni-app",
+        KIND_MINIGAME => "小游戏",
+        _ => "PC",
+    }
+}
+
+fn kind_form_desc(kind: &str) -> &'static str {
+    match normalize_kind(kind) {
+        KIND_MOBILE => "移动端 H5（手机竖屏视口锁定，移动端 UI 组件库）",
+        KIND_MINIPROGRAM => "微信原生小程序（WXML/WXSS，750rpx 标准视图 + 状态栏胶囊，miniprogram/ 目录）",
+        KIND_UNIAPP => "uni-app 工程（Vue 3 + rpx 750rpx 标准视图，uniapp/ 目录）",
+        KIND_MINIGAME => "小游戏（所选游戏引擎的独立工程，按所选横/竖屏方向）",
+        _ => "PC 桌面 Web（宽屏 1280×800，桌面 UI 组件库）",
+    }
+}
+
+/// 给所有 Claude 提示词注入的「项目类型硬门禁」。
+/// 用户在下拉/分段选择里选定的类型是最高优先级，优先于一句话描述里的任何字眼。
+pub fn kind_gate_rule(kind: &str) -> String {
+    let k = normalize_kind(kind);
+    let label = kind_label(k);
+    format!(
+        "\n\n【项目类型硬门禁｜最高优先级】\n用户已明确选择项目类型为「{}」（{}）。这是不可更改的硬门禁，优先级高于用户描述中的任何字眼：即使描述里写的是别的形态（例如选了 PC 却写“小程序”、选了小程序却写“小游戏”），也必须严格按已选类型「{}」的标准实现，禁止生成另一种类型的骨架、目录、技术栈、画布/视口或交互形态。描述与类型冲突时，一律以所选类型为准。\n",
+        label,
+        kind_form_desc(k),
+        label
+    )
+}
+
+/// 带引擎与方向的硬门禁说明（用于小游戏对话、UI 设计等需要把选型钉死的场景）。
+pub fn kind_gate_rule_full(kind: &str, frontend: &str, orientation: &str) -> String {
+    let k = normalize_kind(kind);
+    let mut out = kind_gate_rule(k);
+    if k == KIND_MINIGAME {
+        let engine = normalize_game_engine(frontend);
+        let (w, h) = orientation_size(orientation);
+        out.push_str(&format!(
+            "小游戏选型同样锁定：引擎 {}（{}），方向 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。\n",
+            normalize_game_engine_label(engine),
+            game_engine_label(engine),
+            orientation_label(orientation),
+            w,
+            h
+        ));
+    }
+    out
+}
+
+fn normalize_game_engine_label(engine: &str) -> &'static str {
+    match normalize_game_engine(engine) {
+        "pixi" => "PixiJS",
+        "three" => "Three.js",
+        "canvas" => "原生 Canvas",
+        "godot" => "Godot 4",
+        "laya" => "LayaAir 3",
+        _ => "Phaser 3",
     }
 }
 
@@ -247,6 +356,13 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     if parent.is_empty() {
         return Err("请选择项目存放位置".to_string());
     }
+    // 待开发引擎在落盘前就拒绝，避免留下空项目目录
+    if normalize_kind(&opts.kind) == KIND_MINIGAME && is_pending_game_engine(&opts.frontend) {
+        return Err(format!(
+            "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
+            game_engine_label(&opts.frontend).replace("（待开发）", "")
+        ));
+    }
     let parent = Path::new(parent);
     fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {}", parent.display(), e))?;
     let project_dir = parent.join(&dir_name);
@@ -274,7 +390,13 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     } else if kind == KIND_UNIAPP {
         frontend = "uni-app".to_string();
     } else if kind == KIND_MINIGAME {
-        // 小游戏只接受纯代码引擎；UI 概念不适用，统一记为 none
+        // 小游戏只接受已支持引擎；Cocos / Unity 是占位项，后端硬拒绝
+        if is_pending_game_engine(&frontend) {
+            return Err(format!(
+                "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
+                game_engine_label(&frontend).replace("（待开发）", "")
+            ));
+        }
         frontend = normalize_game_engine(&frontend).to_string();
         ui = "none".to_string();
     } else {
@@ -300,6 +422,12 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         ));
     }
 
+    let orientation = if kind == KIND_MINIGAME {
+        normalize_orientation(&opts.orientation).to_string()
+    } else {
+        String::new()
+    };
+
     let created_at = chrono::Local::now().to_rfc3339();
 
     // 原型骨架选填：没写一句话、也没给页面规划时直接生成「无原型项目」，
@@ -322,14 +450,21 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     match kind {
         KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
         KIND_UNIAPP => generate_uniapp(&project_dir, opts)?,
-        KIND_MINIGAME => generate_minigame(&project_dir, opts, &frontend)?,
+        KIND_MINIGAME => generate_minigame(&project_dir, opts, &frontend, &orientation)?,
         _ => generate_web_frontend(&project_dir, opts, kind, &frontend, &ui)?,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
     if has_proto {
         // 画布是单一数据源：先建画布数据，再由它导出成品原型
         // brief 一起传进去：单页 / 无 tab 的硬约束要在画布上生效
-        let canvas = crate::canvas::default_canvas_for_plan(kind, &opts.name, &ui, &plan, &opts.brief);
+        let canvas = crate::canvas::default_canvas_for_plan_oriented(
+            kind,
+            &opts.name,
+            &ui,
+            &plan,
+            &opts.brief,
+            &orientation,
+        );
         generate_prototype(&project_dir, &canvas)?;
         // 把新建项目时这句话归档成全局线索，并按页面规划拆出每页的区块线索，
         // 后续修改原型时能具体看到「哪一页有哪些区块」，而不是只有一句笼统描述。
@@ -344,6 +479,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         ui,
         database,
         description: opts.description.clone(),
+        orientation,
         session_id: session_id.to_string(),
         created_at,
         path: project_dir.to_string_lossy().to_string(),
@@ -582,14 +718,26 @@ fn generate_web_frontend(
     Ok(())
 }
 
-/// 小游戏工程：全部走纯代码引擎 + Vite，不依赖可视化编辑器，
-/// Claude 可以直接生成 / 修改全部玩法、界面和资源代码，浏览器里即可运行。
-fn generate_minigame(dir: &Path, opts: &GenerateOptions, engine: &str) -> Result<(), String> {
+/// 小游戏工程：全部走纯代码 / 命令行引擎，不依赖可视化编辑器，
+/// Claude 可以直接生成 / 修改全部玩法、界面和资源代码。
+fn generate_minigame(
+    dir: &Path,
+    opts: &GenerateOptions,
+    engine: &str,
+    orientation: &str,
+) -> Result<(), String> {
     let engine = normalize_game_engine(engine);
+    let orientation = normalize_orientation(orientation);
+    match engine {
+        "godot" => return generate_minigame_godot(dir, opts, orientation),
+        "laya" => return generate_minigame_laya(dir, opts, orientation),
+        _ => {}
+    }
     let root = dir.join("frontend");
     fs::create_dir_all(&root).map_err(|e| format!("创建小游戏目录失败: {}", e))?;
     let title = serde_json::to_string(&opts.name).map_err(|e| e.to_string())?;
     let pkg_name = format!("{}-game", safe_name(&opts.name).to_lowercase());
+    let (w, h) = orientation_size(orientation);
 
     let (deps, dev_deps): (Vec<(&str, &str)>, Vec<(&str, &str)>) = match engine {
         "pixi" => (
@@ -666,17 +814,348 @@ fn generate_minigame(dir: &Path, opts: &GenerateOptions, engine: &str) -> Result
     )?;
     write(
         &root.join("src/main.ts"),
-        &minigame_main_ts(engine, &title),
+        &minigame_main_ts(engine, &title, w, h),
     )?;
     write(
         &root.join("README.md"),
-        &format!(
-            "# {} 小游戏\n\n> 引擎：{}\n\n纯代码小游戏工程（Vite + TypeScript），不使用可视化编辑器，\n全部玩法、界面与资源代码都可以直接通过对话让 Claude 生成和修改。\n\n## 启动\n\n```bash\nnpm install\nnpm run dev\n```\n\n打开终端提示的本地地址即可在浏览器里试玩；也可以在 Forge 代码页点「一键启动」。\n",
-            opts.name,
-            game_engine_label(engine)
-        ),
+        &minigame_readme(opts, engine, orientation),
     )?;
     Ok(())
+}
+
+fn minigame_readme(opts: &GenerateOptions, engine: &str, orientation: &str) -> String {
+    let (w, h) = orientation_size(orientation);
+    let run = match engine {
+        "godot" => format!(
+            "## 启动\n\n需要本机安装 Godot 4（`godot` 命令在 PATH 中，或安装到 /Applications/Godot.app）。\n\n```bash\ngodot --path frontend\n# 用编辑器打开\ngodot --path frontend --editor\n```\n\n也可以在 Forge 代码页点「一键启动」。\n"
+        ),
+        "laya" => format!(
+            "## 启动\n\n需要 Node.js 20+，并先安装 LayaAir CLI（参考官方 `layabox/layaair-skills` 的 `layaair-cli` 指引）：\n\n```bash\ncurl -fsSL https://raw.githubusercontent.com/layabox/layaair-cli/master/install.sh | bash && ~/.layaair/layaair install\n```\n\n然后：\n\n```bash\ncd frontend\nnpm install\n~/.layaair/layaair run -p .   # 已把 layaair 加入 PATH 时也可 npm run dev\n```\n\n也可以在 Forge 代码页点「一键启动」。构建 Web 包：`~/.layaair/layaair build web -p .`。\n"
+        ),
+        _ => "## 启动\n\n```bash\nnpm install\nnpm run dev\n```\n\n打开终端提示的本地地址即可在浏览器里试玩；也可以在 Forge 代码页点「一键启动」。\n".to_string(),
+    };
+    format!(
+        "# {} 小游戏\n\n> 引擎：{}\n> 方向：{}（{:.0}×{:.0}）\n\n纯代码小游戏工程，不使用可视化编辑器；全部玩法、界面与资源代码都可以直接通过对话让 Claude 生成和修改。\n\n{}\n",
+        opts.name,
+        game_engine_label(engine),
+        orientation_label(orientation),
+        w,
+        h,
+        run
+    )
+}
+
+fn generate_minigame_godot(
+    dir: &Path,
+    opts: &GenerateOptions,
+    orientation: &str,
+) -> Result<(), String> {
+    let root = dir.join("frontend");
+    fs::create_dir_all(root.join("src")).map_err(|e| format!("创建 Godot 目录失败: {}", e))?;
+    let (w, h) = orientation_size(orientation);
+    let handheld = if normalize_orientation(orientation) == "portrait" { 1 } else { 0 };
+    let name = esc_html(&opts.name);
+    write(
+        &root.join("project.godot"),
+        &format!(
+            "; Engine configuration file.\nconfig_version=5\n\n[application]\n\nconfig/name=\"{}\"\nrun/main_scene=\"res://main.tscn\"\nconfig/features=PackedStringArray(\"4.3\", \"GL Compatibility\")\n\n[display]\n\nwindow/size/viewport_width={}\nwindow/size/viewport_height={}\nwindow/stretch/mode=\"canvas_items\"\nwindow/stretch/aspect=\"keep\"\nwindow/handheld/orientation={}\n\n[rendering]\n\nrenderer/rendering_method=\"gl_compatibility\"\n",
+            name, w, h, handheld
+        ),
+    )?;
+    write(
+        &root.join("main.tscn"),
+        "[gd_scene load_steps=2 format=3]\n\n[ext_resource type=\"Script\" path=\"res://src/main.gd\" id=\"1_main\"]\n\n[node name=\"Main\" type=\"Node2D\"]\nscript = ExtResource(\"1_main\")\n",
+    )?;
+    let title = serde_json::to_string(&opts.name).map_err(|e| e.to_string())?;
+    write(
+        &root.join("src/main.gd"),
+        &minigame_godot_gd(&title),
+    )?;
+    write(
+        &root.join("README.md"),
+        &minigame_readme(opts, "godot", orientation),
+    )?;
+    Ok(())
+}
+
+fn minigame_godot_gd(title: &str) -> String {
+    format!(
+        r##"extends Node2D
+
+const TITLE := {title}
+var player_pos := Vector2.ZERO
+var coin_pos := Vector2.ZERO
+var score := 0
+var done := false
+
+func _ready() -> void:
+    var view := get_viewport_rect().size
+    player_pos = Vector2(view.x * 0.25, view.y * 0.55)
+    coin_pos = Vector2(view.x * 0.72, view.y * 0.32)
+    queue_redraw()
+
+func _process(delta: float) -> void:
+    if done:
+        return
+    var dir := Vector2.ZERO
+    if Input.is_action_pressed("ui_left") or Input.is_key_pressed(KEY_A):
+        dir.x -= 1.0
+    if Input.is_action_pressed("ui_right") or Input.is_key_pressed(KEY_D):
+        dir.x += 1.0
+    if Input.is_action_pressed("ui_up") or Input.is_key_pressed(KEY_W):
+        dir.y -= 1.0
+    if Input.is_action_pressed("ui_down") or Input.is_key_pressed(KEY_S):
+        dir.y += 1.0
+    if dir.length() > 0.0:
+        dir = dir.normalized()
+    var view := get_viewport_rect().size
+    player_pos.x = clampf(player_pos.x + dir.x * 280.0 * delta, 24.0, view.x - 24.0)
+    player_pos.y = clampf(player_pos.y + dir.y * 280.0 * delta, 90.0, view.y - 24.0)
+    if player_pos.distance_to(coin_pos) < 34.0:
+        score += 1
+        done = true
+    queue_redraw()
+
+func _draw() -> void:
+    var view := get_viewport_rect().size
+    draw_rect(Rect2(Vector2.ZERO, view), Color("#0f172a"))
+    var font := ThemeDB.fallback_font
+    draw_string(font, Vector2(24, 52), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 28, Color("#f8fafc"))
+    draw_string(font, Vector2(24, 84), "方向键 / WASD 移动；可在对话里继续加玩法", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#94a3b8"))
+    if not done:
+        draw_circle(coin_pos, 10.0, Color("#fbbf24"))
+    draw_circle(player_pos, 22.0, Color("#5b8cff"))
+    draw_string(font, Vector2(24, view.y - 24), "得分：%d" % score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#f8fafc"))
+    if done:
+        draw_string(font, Vector2(view.x * 0.5 - 100, view.y * 0.5), "全部收集完成！", HORIZONTAL_ALIGNMENT_LEFT, -1, 36, Color("#f8fafc"))
+"##
+    )
+}
+
+fn generate_minigame_laya(
+    dir: &Path,
+    opts: &GenerateOptions,
+    orientation: &str,
+) -> Result<(), String> {
+    let root = dir.join("frontend");
+    fs::create_dir_all(root.join("src")).map_err(|e| format!("创建 LayaAir 目录失败: {}", e))?;
+    fs::create_dir_all(root.join("assets")).map_err(|e| format!("创建 LayaAir 资源目录失败: {}", e))?;
+    fs::create_dir_all(root.join("settings")).map_err(|e| format!("创建 LayaAir 设置目录失败: {}", e))?;
+    fs::create_dir_all(root.join("local")).map_err(|e| format!("创建 LayaAir 本地目录失败: {}", e))?;
+    let (w, h) = orientation_size(orientation);
+    let pkg_name = format!("{}-game", safe_name(&opts.name).to_lowercase());
+    write(
+        &root.join("project.laya"),
+        "{\n  \"version\": \"3.4.0\"\n}\n",
+    )?;
+    let pkg = serde_json::json!({
+        "name": pkg_name,
+        "version": "0.1.0",
+        "private": true,
+        "scripts": {
+            "dev": "layaair run -p .",
+            "build": "layaair build web -p ."
+        },
+        "devDependencies": {
+            "typescript": "^5.6.0"
+        }
+    });
+    write(
+        &root.join("package.json"),
+        &serde_json::to_string_pretty(&pkg).map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "module": "es6",
+    "target": "es6",
+    "strict": true,
+    "strictNullChecks": false,
+    "noEmitHelpers": true,
+    "sourceMap": false,
+    "experimentalDecorators": true,
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowSyntheticDefaultImports": true,
+    "noEmitOnError": false
+  },
+  "include": ["src/**/*"]
+}
+"#,
+    )?;
+    let screen_mode = if normalize_orientation(orientation) == "portrait" {
+        "vertical"
+    } else {
+        "horizontal"
+    };
+    write(
+        &root.join("settings/PlayerSettings.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "resolution": {
+                "designWidth": w,
+                "designHeight": h,
+                "scaleMode": "showall",
+                "screenMode": screen_mode,
+                "alignH": "center",
+                "alignV": "middle",
+                "backgroundColor": "#0f172a"
+            },
+            "modules": { "laya.ui": true }
+        }))
+        .map_err(|e| e.to_string())?,
+    )?;
+    let scene_uuid = "9b931ecf-fde9-44dd-acf3-15f8dc807965";
+    let script_uuid = "7bad1742-6eed-4d8d-81c0-501dc5bf03d6";
+    write(
+        &root.join("settings/BuildSettings.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "name": opts.name,
+            "startupScene": format!("res://{}", scene_uuid)
+        }))
+        .map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("settings/DimensionsSettings.json"),
+        "{\n  \"dimensions\": {}\n}\n",
+    )?;
+    let scene = serde_json::json!({
+        "_$ver": 1,
+        "_$id": "lxforge01",
+        "_$type": "Scene",
+        "left": 0,
+        "right": 0,
+        "top": 0,
+        "bottom": 0,
+        "name": "Scene2D",
+        "width": w,
+        "height": h,
+        "_$comp": [{
+            "_$type": script_uuid,
+            "scriptPath": "../src/Main.ts"
+        }],
+        "_$child": []
+    });
+    write(
+        &root.join("assets/Scene.ls"),
+        &serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("assets/Scene.ls.meta"),
+        &serde_json::to_string_pretty(&serde_json::json!({ "uuid": scene_uuid }))
+            .map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("src/Main.ts.meta"),
+        &serde_json::to_string_pretty(&serde_json::json!({ "uuid": script_uuid }))
+            .map_err(|e| e.to_string())?,
+    )?;
+    let title = serde_json::to_string(&opts.name).map_err(|e| e.to_string())?;
+    write(
+        &root.join("src/Main.ts"),
+        &minigame_laya_ts(&title),
+    )?;
+    write(
+        &root.join("README.md"),
+        &minigame_readme(opts, "laya", orientation),
+    )?;
+    Ok(())
+}
+
+fn minigame_laya_ts(title: &str) -> String {
+    r##"// Runtime Laya global declaration for TypeScript.
+declare var Laya: any;
+
+const { regClass } = Laya;
+const TITLE = __TITLE__;
+
+@regClass()
+export class Main extends Laya.Script {
+  private player: any;
+  private coin: any;
+  private scoreText: any;
+  private score = 0;
+  private done = false;
+  private keys: Record<string, boolean> = {};
+  private speed = 280;
+
+  onStart(): void {
+    const stage = Laya.stage;
+    const W = stage.width;
+    const H = stage.height;
+
+    const bg = new Laya.Sprite();
+    bg.graphics.drawRect(0, 0, W, H, "#0f172a");
+    stage.addChild(bg);
+
+    const titleText = new Laya.Text();
+    titleText.text = TITLE;
+    titleText.fontSize = 28;
+    titleText.color = "#f8fafc";
+    titleText.pos(24, 20);
+    stage.addChild(titleText);
+
+    const tip = new Laya.Text();
+    tip.text = "方向键 / WASD 移动；可在对话里继续加玩法";
+    tip.fontSize = 14;
+    tip.color = "#94a3b8";
+    tip.pos(24, 60);
+    stage.addChild(tip);
+
+    this.coin = new Laya.Sprite();
+    this.coin.graphics.drawCircle(0, 0, 10, "#fbbf24");
+    this.coin.pos(W * 0.72, H * 0.32);
+    stage.addChild(this.coin);
+
+    this.player = new Laya.Sprite();
+    this.player.graphics.drawCircle(0, 0, 22, "#5b8cff");
+    this.player.pos(W * 0.25, H * 0.55);
+    stage.addChild(this.player);
+
+    this.scoreText = new Laya.Text();
+    this.scoreText.text = "得分：0";
+    this.scoreText.fontSize = 18;
+    this.scoreText.color = "#f8fafc";
+    this.scoreText.pos(24, H - 42);
+    stage.addChild(this.scoreText);
+
+    stage.on(Laya.Event.KEY_DOWN, this, this.onKeyDown);
+    stage.on(Laya.Event.KEY_UP, this, this.onKeyUp);
+    Laya.timer.frameLoop(1, this, this.update);
+  }
+
+  private onKeyDown(e: any): void {
+    this.keys[String(e.keyCode)] = true;
+  }
+
+  private onKeyUp(e: any): void {
+    this.keys[String(e.keyCode)] = false;
+  }
+
+  private update(): void {
+    if (this.done) return;
+    const stage = Laya.stage;
+    const has = (...codes: number[]) => codes.some((c) => this.keys[String(c)]);
+    let dx = 0;
+    let dy = 0;
+    if (has(65, 37)) dx -= 1; // A / Left
+    if (has(68, 39)) dx += 1; // D / Right
+    if (has(87, 38)) dy -= 1; // W / Up
+    if (has(83, 40)) dy += 1; // S / Down
+    const len = Math.hypot(dx, dy) || 1;
+    const dt = Laya.timer.delta / 1000;
+    this.player.x = Math.max(24, Math.min(stage.width - 24, this.player.x + (dx / len) * this.speed * dt));
+    this.player.y = Math.max(90, Math.min(stage.height - 24, this.player.y + (dy / len) * this.speed * dt));
+    if (Math.hypot(this.coin.x - this.player.x, this.coin.y - this.player.y) < 34) {
+      this.coin.visible = false;
+      this.score += 1;
+      this.done = true;
+      this.scoreText.text = `得分：${this.score} · 全部收集完成！`;
+    }
+  }
+}
+"##
+    .replace("__TITLE__", title)
 }
 
 fn esc_html(s: &str) -> String {
@@ -686,14 +1165,18 @@ fn esc_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// 各引擎的起手示例：一个可操控的占位场景，保证生成后 `npm run dev` 直接能玩，
-/// 也作为 Claude 后续迭代玩法逻辑的入口文件。
-fn minigame_main_ts(engine: &str, title: &str) -> String {
+/// 各引擎的起手示例：一个可操控的占位场景，保证生成后直接能玩，
+/// 也作为 Claude 后续迭代玩法逻辑的入口文件。横屏 960×540 / 竖屏 540×960。
+fn minigame_main_ts(engine: &str, title: &str, w: f64, h: f64) -> String {
+    let wi = w as i64;
+    let hi = h as i64;
     match engine {
         "pixi" => format!(
             r##"import {{ Application, Graphics, Text }} from "pixi.js";
 
 const TITLE = {title};
+const W = {wi};
+const H = {hi};
 
 async function boot() {{
   const app = new Application();
@@ -706,9 +1189,9 @@ async function boot() {{
   tip.position.set(24, 60);
 
   const coin = new Graphics().circle(0, 0, 10).fill(0xfbbf24);
-  coin.position.set(520, 220);
+  coin.position.set(W * 0.72, H * 0.32);
   const player = new Graphics().circle(0, 0, 22).fill(0x5b8cff);
-  player.position.set(240, 240);
+  player.position.set(W * 0.25, H * 0.55);
   app.stage.addChild(titleText, tip, coin, player);
 
   const keys = new Set<string>();
@@ -732,12 +1215,16 @@ async function boot() {{
 
 void boot();
 "##,
-            title = title
+            title = title,
+            wi = wi,
+            hi = hi
         ),
         "three" => format!(
             r##"import * as THREE from "three";
 
 const TITLE = {title};
+const W = {wi};
+const H = {hi};
 const root = document.getElementById("game-root")!;
 
 const hud = document.createElement("div");
@@ -752,7 +1239,8 @@ document.body.appendChild(tip);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0f172a);
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
-camera.position.set(0, 2.6, 5.2);
+const portrait = H > W;
+camera.position.set(0, 2.6, portrait ? 8.0 : 5.2);
 camera.lookAt(0, 0.3, 0);
 
 const renderer = new THREE.WebGLRenderer({{ antialias: true }});
@@ -807,24 +1295,28 @@ function animate(now: number) {{
 }}
 requestAnimationFrame(animate);
 "##,
-            title = title
+            title = title,
+            wi = wi,
+            hi = hi
         ),
         "canvas" => format!(
             r##"// 原生 Canvas 2D + TypeScript，零运行时依赖。玩法逻辑直接写在这里。
 const TITLE = {title};
+const W = {wi};
+const H = {hi};
 
 const canvas = document.createElement("canvas");
 const ctx = canvas.getContext("2d")!;
 document.getElementById("game-root")!.appendChild(canvas);
 
 const state = {{
-  width: 960,
-  height: 540,
-  player: {{ x: 240, y: 300, r: 20 }},
+  width: W,
+  height: H,
+  player: {{ x: W * 0.25, y: H * 0.55, r: 20 }},
   coins: [
-    {{ x: 620, y: 180 }},
-    {{ x: 760, y: 360 }},
-    {{ x: 500, y: 420 }},
+    {{ x: W * 0.68, y: H * 0.3 }},
+    {{ x: W * 0.78, y: H * 0.65 }},
+    {{ x: W * 0.52, y: H * 0.78 }},
   ],
   score: 0,
 }};
@@ -899,12 +1391,16 @@ function frame(now: number) {{
 }}
 requestAnimationFrame(frame);
 "##,
-            title = title
+            title = title,
+            wi = wi,
+            hi = hi
         ),
         _ => format!(
             r##"import Phaser from "phaser";
 
 const TITLE = {title};
+const W = {wi};
+const H = {hi};
 
 class MainScene extends Phaser.Scene {{
   private player!: Phaser.GameObjects.Arc;
@@ -918,8 +1414,8 @@ class MainScene extends Phaser.Scene {{
   create() {{
     this.add.text(24, 20, TITLE, {{ fontSize: "28px", color: "#f8fafc", fontStyle: "bold" }});
     this.add.text(24, 60, "方向键 / WASD 移动，可在对话里继续加玩法", {{ fontSize: "14px", color: "#94a3b8" }});
-    this.add.circle(760, 180, 10, 0xfbbf24);
-    this.player = this.add.circle(480, 300, 22, 0x5b8cff);
+    this.add.circle(W * 0.72, H * 0.32, 10, 0xfbbf24);
+    this.player = this.add.circle(W / 2, H / 2, 22, 0x5b8cff);
     this.cursors = this.input.keyboard!.createCursorKeys();
     this.wasd = this.input.keyboard!.addKeys("W,A,S,D") as Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
   }}
@@ -933,15 +1429,15 @@ class MainScene extends Phaser.Scene {{
     if (this.cursors.up.isDown || this.wasd.W.isDown) dy -= 1;
     if (this.cursors.down.isDown || this.wasd.S.isDown) dy += 1;
     const len = Math.hypot(dx, dy) || 1;
-    this.player.x = Phaser.Math.Clamp(this.player.x + (dx / len) * speed, 24, 936);
-    this.player.y = Phaser.Math.Clamp(this.player.y + (dy / len) * speed, 90, 516);
+    this.player.x = Phaser.Math.Clamp(this.player.x + (dx / len) * speed, 24, W - 24);
+    this.player.y = Phaser.Math.Clamp(this.player.y + (dy / len) * speed, 90, H - 24);
   }}
 }}
 
 const config: Phaser.Types.Core.GameConfig = {{
   type: Phaser.AUTO,
-  width: 960,
-  height: 540,
+  width: W,
+  height: H,
   parent: "game-root",
   backgroundColor: "#0f172a",
   scale: {{ mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }},
@@ -950,7 +1446,9 @@ const config: Phaser.Types.Core.GameConfig = {{
 
 new Phaser.Game(config);
 "##,
-            title = title
+            title = title,
+            wi = wi,
+            hi = hi
         ),
     }
 }
@@ -1638,16 +2136,6 @@ fn generate_prototype(dir: &Path, canvas: &crate::canvas::Canvas) -> Result<(), 
     Ok(())
 }
 
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        KIND_MOBILE => "移动端",
-        KIND_MINIPROGRAM => "小程序",
-        KIND_UNIAPP => "uni-app",
-        KIND_MINIGAME => "小游戏",
-        _ => "PC",
-    }
-}
-
 fn generate_docs(
     dir: &Path,
     opts: &GenerateOptions,
@@ -1656,14 +2144,18 @@ fn generate_docs(
     has_proto: bool,
 ) -> Result<(), String> {
     let structure = match meta.kind.as_str() {
-        KIND_MINIPROGRAM => "- `miniprogram/` — 微信原生小程序（开发者工具直接打开这个目录）",
-        KIND_UNIAPP => "- `uniapp/` — uni-app 工程（HBuilderX 直接打开这个目录）",
-        KIND_MINIGAME => "- `frontend/` — 小游戏工程（纯代码引擎 + Vite，无需可视化编辑器，浏览器直接运行）",
-        _ => "- `frontend/` — 前端工程",
+        KIND_MINIPROGRAM => "- `miniprogram/` — 微信原生小程序（开发者工具直接打开这个目录）".to_string(),
+        KIND_UNIAPP => "- `uniapp/` — uni-app 工程（HBuilderX 直接打开这个目录）".to_string(),
+        KIND_MINIGAME => format!(
+            "- `frontend/` — 小游戏工程（{} / {}，无需可视化编辑器）",
+            game_engine_label(&meta.frontend),
+            orientation_label(&meta.orientation)
+        ),
+        _ => "- `frontend/` — 前端工程".to_string(),
     };
     // 没选后端就别在目录结构里留一条空目录
     let structure = if meta.backend == "none" {
-        structure.to_string()
+        structure
     } else {
         format!("{}\n- `backend/` — 后端工程", structure)
     };
@@ -1712,20 +2204,59 @@ fn generate_docs(
     };
     let unit_doc = match meta.kind.as_str() {
         KIND_MINIPROGRAM | KIND_UNIAPP => {
-            "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n"
+            "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n".to_string()
         }
         KIND_MINIGAME => {
-            "\n## 小游戏约定\n- 使用纯代码引擎，全部玩法、界面、关卡与资源代码都在 `frontend/src/` 中；不要依赖任何可视化编辑器或外部素材站点。\n- 每次改动保持 `npm install && npm run dev` 可直接在浏览器运行，不使用需要联网加载的未托管资源。\n"
+            let (w, h) = orientation_size(&meta.orientation);
+            let run = match meta.frontend.as_str() {
+                "godot" => "本机安装 Godot 4 后 `godot --path frontend` 可直接运行；源码入口 `frontend/src/main.gd` 与 `frontend/main.tscn`。".to_string(),
+                "laya" => "本机安装 LayaAir CLI 后 `cd frontend && npm install && npm run dev`（即 `layaair run -p .`）可预览；源码入口 `frontend/src/Main.ts`。".to_string(),
+                _ => "全部玩法、界面、关卡与资源代码都在 `frontend/src/main.ts`；每次改动保持 `npm install && npm run dev` 可直接在浏览器运行，不使用需要联网加载的未托管资源。".to_string(),
+            };
+            format!(
+                "\n## 小游戏约定\n- 引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。\n- {} 不要依赖任何可视化编辑器或外部素材站点。\n",
+                game_engine_label(&meta.frontend),
+                orientation_label(&meta.orientation),
+                w,
+                h,
+                run
+            )
         }
-        _ => "",
+        _ => String::new(),
     };
     let frontend_display = match meta.frontend.as_str() {
         "phaser" => "Phaser 3".to_string(),
         "pixi" => "PixiJS".to_string(),
         "three" => "Three.js".to_string(),
         "canvas" => "原生 Canvas（TypeScript + Vite，零运行时依赖）".to_string(),
+        "godot" => "Godot 4（GDScript + 纯文本场景）".to_string(),
+        "laya" => "LayaAir 3（TypeScript + CLI）".to_string(),
         other => other.to_uppercase(),
     };
+    let orientation_line = if meta.kind == KIND_MINIGAME {
+        let (w, h) = orientation_size(&meta.orientation);
+        format!(
+            "\n- 方向: {}（{:.0}×{:.0}）",
+            orientation_label(&meta.orientation),
+            w,
+            h
+        )
+    } else {
+        String::new()
+    };
+    let gate_doc = format!(
+        "## 选型硬门禁\n- 项目类型已锁定为「{}」{}；后续所有开发必须严格按已选类型、引擎与方向执行，描述里即使出现其他形态也不得改变选型。\n\n",
+        kind_label(&meta.kind),
+        if meta.kind == KIND_MINIGAME {
+            format!(
+                " / 引擎 {} / 方向 {}",
+                game_engine_label(&meta.frontend),
+                orientation_label(&meta.orientation)
+            )
+        } else {
+            String::new()
+        }
+    );
     let readme = format!(
         r#"# {name}
 
@@ -1735,10 +2266,10 @@ fn generate_docs(
 - 类型: {kind}
 - 前端: {frontend}
 - UI: {ui}
-- 后端: {backend}
+- 后端: {backend}{orientation}
 {db}
 
-## 目录结构
+{gate}## 目录结构
 {structure}
 {proto_doc}- `.forge/project.json` — 项目元数据
 - `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
@@ -1754,6 +2285,8 @@ fn generate_docs(
         ui = meta.ui.to_uppercase(),
         backend = meta.backend.to_uppercase(),
         db = db_line,
+        orientation = orientation_line,
+        gate = gate_doc,
         structure = structure,
         proto_doc = proto_doc,
         arch = arch,
@@ -1764,7 +2297,7 @@ fn generate_docs(
         &dir.join(".gitignore"),
         // 只保留前端 / 后端工程与 README，其余内容（问题记录、原型、.claude、.forge 等）全部忽略，
         // 避免本地记录里夹带的敏感信息随提交推到远端服务器。小程序 / uni-app 本身也是前端工程。
-        ".forge/\nnode_modules/\ndist/\nbuild/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前端 / 后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/miniprogram/\n!/uniapp/\n!/README.md\n!/README.en.md\n",
+        ".forge/\nnode_modules/\ndist/\nbuild/\nrelease/\nlibrary/\nlocal/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前端 / 后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/miniprogram/\n!/uniapp/\n!/README.md\n!/README.en.md\n",
     )?;
     Ok(())
 }
@@ -1898,6 +2431,7 @@ mod tests {
             brief: String::new(),
             arch: None,
             pages: vec!["首页".into(), "订单".into()],
+            orientation: String::new(),
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         }
@@ -2176,6 +2710,7 @@ mod tests {
             brief: String::new(),
             arch: None,
             pages: vec![],
+            orientation: String::new(),
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         };
@@ -2367,7 +2902,7 @@ mod tests {
     }
 
     #[test]
-    fn minigame_scaffolds_all_code_first_engines() {
+    fn minigame_scaffolds_all_supported_engines() {
         for engine in GAME_ENGINES {
             let root = tmp_root();
             let mut o = opts(&root, KIND_MINIGAME, engine, "none", "");
@@ -2380,36 +2915,141 @@ mod tests {
             assert_eq!(meta.ui, "none", "小游戏不引入 Web UI 组件库");
             assert_eq!(meta.backend, "none");
             assert!(meta.database.is_empty());
-            assert!(dir.join("frontend/package.json").is_file());
-            assert!(dir.join("frontend/index.html").is_file());
-            assert!(dir.join("frontend/src/main.ts").is_file());
+            assert_eq!(meta.orientation, "landscape");
             assert!(dir.join("frontend/README.md").is_file());
 
-            let pkg = fs::read_to_string(dir.join("frontend/package.json")).unwrap();
-            let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();
             match engine {
-                "phaser" => {
-                    assert!(pkg.contains("\"phaser\""), "{}", pkg);
-                    assert!(main_ts.contains("new Phaser.Game"), "{}", main_ts);
+                "godot" => {
+                    assert!(dir.join("frontend/project.godot").is_file());
+                    assert!(dir.join("frontend/main.tscn").is_file());
+                    assert!(dir.join("frontend/src/main.gd").is_file());
+                    assert!(!dir.join("frontend/package.json").exists());
+                    let project = fs::read_to_string(dir.join("frontend/project.godot")).unwrap();
+                    assert!(project.contains("viewport_width=960") && project.contains("viewport_height=540"), "{}", project);
+                    assert!(project.contains("handheld/orientation=0"), "{}", project);
+                    let gd = fs::read_to_string(dir.join("frontend/src/main.gd")).unwrap();
+                    assert!(gd.contains("extends Node2D") && gd.contains("func _draw"), "{}", gd);
+                    let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
+                    assert!(readme.contains("godot --path frontend"), "{}", readme);
                 }
-                "pixi" => {
-                    assert!(pkg.contains("\"pixi.js\""), "{}", pkg);
-                    assert!(main_ts.contains("new Application"), "{}", main_ts);
-                }
-                "three" => {
-                    assert!(pkg.contains("\"three\""), "{}", pkg);
-                    assert!(main_ts.contains("WebGLRenderer"), "{}", main_ts);
+                "laya" => {
+                    assert!(dir.join("frontend/project.laya").is_file());
+                    assert!(dir.join("frontend/package.json").is_file());
+                    assert!(dir.join("frontend/assets/Scene.ls").is_file());
+                    assert!(dir.join("frontend/src/Main.ts").is_file());
+                    assert!(dir.join("frontend/settings/PlayerSettings.json").is_file());
+                    assert!(!dir.join("frontend/index.html").exists());
+                    let ps = fs::read_to_string(dir.join("frontend/settings/PlayerSettings.json")).unwrap();
+                    assert!(ps.contains("\"screenMode\": \"horizontal\"") && ps.contains("\"designWidth\": 960") && ps.contains("\"designHeight\": 540"), "{}", ps);
+                    let scene = fs::read_to_string(dir.join("frontend/assets/Scene.ls")).unwrap();
+                    assert!(scene.contains("\"width\": 960") && scene.contains("\"height\": 540"), "{}", scene);
+                    let main_ts = fs::read_to_string(dir.join("frontend/src/Main.ts")).unwrap();
+                    assert!(main_ts.contains("Laya.Script") && main_ts.contains("@regClass"), "{}", main_ts);
+                    assert!(!main_ts.contains("Laya.KeyBoard"), "LayaAir 3 运行时没有 KeyBoard 常量: {}", main_ts);
+                    let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
+                    assert!(readme.contains("layaair run -p ."), "{}", readme);
                 }
                 _ => {
-                    assert!(!pkg.contains("\"phaser\"") && !pkg.contains("\"pixi.js\"") && !pkg.contains("\"three\""));
-                    assert!(main_ts.contains("getContext(\"2d\")"), "{}", main_ts);
+                    assert!(dir.join("frontend/package.json").is_file());
+                    assert!(dir.join("frontend/index.html").is_file());
+                    assert!(dir.join("frontend/src/main.ts").is_file());
+                    let pkg = fs::read_to_string(dir.join("frontend/package.json")).unwrap();
+                    let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();
+                    assert!(main_ts.contains("const W = 960;") && main_ts.contains("const H = 540;"), "{}", main_ts);
+                    match engine {
+                        "phaser" => {
+                            assert!(pkg.contains("\"phaser\""), "{}", pkg);
+                            assert!(main_ts.contains("new Phaser.Game"), "{}", main_ts);
+                        }
+                        "pixi" => {
+                            assert!(pkg.contains("\"pixi.js\""), "{}", pkg);
+                            assert!(main_ts.contains("new Application"), "{}", main_ts);
+                        }
+                        "three" => {
+                            assert!(pkg.contains("\"three\""), "{}", pkg);
+                            assert!(main_ts.contains("WebGLRenderer"), "{}", main_ts);
+                        }
+                        _ => {
+                            assert!(!pkg.contains("\"phaser\"") && !pkg.contains("\"pixi.js\"") && !pkg.contains("\"three\""));
+                            assert!(main_ts.contains("getContext(\"2d\")"), "{}", main_ts);
+                        }
+                    }
+                    let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
+                    assert!(readme.contains("npm run dev"), "{}", readme);
                 }
             }
             let readme = fs::read_to_string(dir.join("README.md")).unwrap();
             assert!(readme.contains("小游戏") && readme.contains("引擎"), "{}", readme);
-            assert!(readme.contains("npm run dev"), "{}", readme);
+            assert!(readme.contains("横屏 16:9") && readme.contains("960×540"), "{}", readme);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn minigame_portrait_orientation_reaches_all_engines() {
+        for engine in GAME_ENGINES {
+            let root = tmp_root();
+            let mut o = opts(&root, KIND_MINIGAME, engine, "none", "");
+            o.name = format!("portrait-{}", engine);
+            o.orientation = "portrait".into();
+            let meta = generate(&o, "").unwrap();
+            let dir = root.join(format!("portrait-{}", engine));
+            assert_eq!(meta.orientation, "portrait");
+            match engine {
+                "godot" => {
+                    let project = fs::read_to_string(dir.join("frontend/project.godot")).unwrap();
+                    assert!(project.contains("viewport_width=540") && project.contains("viewport_height=960"), "{}", project);
+                    assert!(project.contains("handheld/orientation=1"), "{}", project);
+                }
+                "laya" => {
+                    let ps = fs::read_to_string(dir.join("frontend/settings/PlayerSettings.json")).unwrap();
+                    assert!(ps.contains("\"screenMode\": \"vertical\"") && ps.contains("\"designWidth\": 540") && ps.contains("\"designHeight\": 960"), "{}", ps);
+                    let scene = fs::read_to_string(dir.join("frontend/assets/Scene.ls")).unwrap();
+                    assert!(scene.contains("\"width\": 540") && scene.contains("\"height\": 960"), "{}", scene);
+                }
+                _ => {
+                    let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();
+                    assert!(main_ts.contains("const W = 540;") && main_ts.contains("const H = 960;"), "{}", main_ts);
+                }
+            }
+            let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+            assert!(readme.contains("竖屏 9:16") && readme.contains("540×960"), "{}", readme);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn pending_game_engines_are_rejected_with_clear_message() {
+        for engine in PENDING_GAME_ENGINES {
+            let root = tmp_root();
+            let mut o = opts(&root, KIND_MINIGAME, engine, "none", "");
+            o.name = format!("pending-{}", engine);
+            let err = generate(&o, "").unwrap_err();
+            assert!(err.contains("待开发"), "{}", err);
+            assert!(err.to_lowercase().contains(engine), "{}", err);
+            assert!(!root.join(format!("pending-{}", engine)).exists(), "待开发引擎不应留下半成品目录");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn kind_gate_lock_is_explicit_for_every_kind() {
+        for kind in [KIND_PC, KIND_MOBILE, KIND_MINIPROGRAM, KIND_UNIAPP, KIND_MINIGAME] {
+            let gate = kind_gate_rule(kind);
+            assert!(gate.contains("项目类型硬门禁"), "{}", gate);
+            assert!(gate.contains(kind_label(kind)), "{}", gate);
+            assert!(gate.contains("以所选类型为准"), "{}", gate);
+        }
+        let full = kind_gate_rule_full(KIND_MINIGAME, "godot", "portrait");
+        assert!(full.contains("Godot 4"), "{}", full);
+        assert!(full.contains("竖屏 9:16") && full.contains("540×960"), "{}", full);
+        assert!(full.contains("禁止改用其它引擎或切换横竖屏"), "{}", full);
+        let pc = generate_gate_for_non_game();
+        assert!(pc.contains("PC") && !pc.contains("小游戏选型同样锁定"), "{}", pc);
+    }
+
+    fn generate_gate_for_non_game() -> String {
+        kind_gate_rule_full(KIND_PC, "react", "portrait")
     }
 
     #[test]
@@ -2425,4 +3065,5 @@ mod tests {
         assert!(!root.join("fallback-game/frontend/src/App.jsx").exists());
         fs::remove_dir_all(root).unwrap();
     }
+
 }

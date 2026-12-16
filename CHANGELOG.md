@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.6.0] - 2026-12-16
+
+### 新增
+- **小游戏新增 Godot 4 / LayaAir 3 引擎**：可用引擎增加到 6 个（Phaser 3 / PixiJS / Three.js / 原生 Canvas / **Godot 4** / **LayaAir 3**）；**Cocos Creator / Unity** 列入引擎选项但置灰并标注「待开发」，点击只提示待开发、不改变当前选择，后端也拒绝用待开发引擎生成项目。
+- **小游戏必须选择横竖屏并标注比例**：新建与导入小游戏时可选「横屏（16:9，逻辑画布 960×540）」或「竖屏（9:16，逻辑画布 540×960）」；方向写入 `.forge/project.json`，贯穿生成脚手架（Godot 视口 / LayaAir 分辨率与场景尺寸 / Web 画布尺寸）、架构规划、原型画布与提示词、对话和 UI 设计约束；导入 Godot / LayaAir 工程时自动识别方向，也可手动覆盖。
+- **项目选型硬门禁**：所选项目类型（PC / 移动端 / 小程序 / uni-app / 小游戏）与引擎、方向是最高优先级硬门禁，描述里写了其它形态（如选 PC 却写「小程序」、选小程序却写「小游戏」）一律以所选类型为准；门禁注入到新建骨架、原型规划/创建/修改、对话每一轮、UI 设计与复刻提示词以及生成项目的 README。
+- **Godot 4 / LayaAir 3 工程与一键启动**：Godot 生成 `frontend/project.godot` + 纯文本场景 + GDScript 可玩起手场景；LayaAir 生成 `frontend/project.laya`、`assets/Scene.ls`、`settings/PlayerSettings.json` 与 TypeScript 起手脚本。代码页「一键启动」支持 `godot --path frontend` 与 `layaair run -p .`（未安装时给出明确安装指引）；导入识别支持 `project.godot` 与 `.laya` 工程及方向识别。
+
+### 修复
+- 修正小游戏选型与一句话描述冲突时可能生成其它形态的问题，选型现在在骨架生成、原型、对话与 UI 环节一致生效。
+- 默认 `.gitignore` 补充忽略 LayaAir 构建产物（`release/` / `library/` / `local/`）。
+
 ## [2.5.0] - 2026-12-16
 
 ### 新增

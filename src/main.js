@@ -833,7 +833,17 @@ function render() {
 
 /** 项目类型 → 中文标签（老项目没有 kind，按 PC 显示） */
 const KIND_LABEL = { pc: "PC", mobile: "移动端", miniprogram: "小程序", uniapp: "uni-app", minigame: "小游戏" };
-const GAME_ENGINE_SHORT = { phaser: "Phaser 3", pixi: "PixiJS", three: "Three.js", canvas: "Canvas" };
+const GAME_ENGINE_SHORT = {
+  phaser: "Phaser 3",
+  pixi: "PixiJS",
+  three: "Three.js",
+  canvas: "Canvas",
+  godot: "Godot 4",
+  laya: "LayaAir 3",
+  cocos: "Cocos Creator",
+  unity: "Unity",
+};
+const ORIENTATION_LABEL = { landscape: "横屏 16:9", portrait: "竖屏 9:16" };
 function kindLabel(k) {
   return KIND_LABEL[k] || "PC";
 }
@@ -842,8 +852,10 @@ function kindLabel(k) {
 function stackLine(p) {
   if (!p) return "";
   const parts = [kindLabel(p.kind)];
-  if (p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend]) parts.push(GAME_ENGINE_SHORT[p.frontend]);
-  else if (p.frontend) parts.push(p.frontend.toUpperCase());
+  if (p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend]) {
+    parts.push(GAME_ENGINE_SHORT[p.frontend]);
+    if (ORIENTATION_LABEL[p.orientation]) parts.push(ORIENTATION_LABEL[p.orientation]);
+  } else if (p.frontend) parts.push(p.frontend.toUpperCase());
   if (p.ui && p.ui !== "native" && p.ui !== "none") parts.push(p.ui.toUpperCase());
   if (p.backend && p.backend !== "none") {
     parts.push(p.backend.toUpperCase());
@@ -1263,7 +1275,7 @@ function renderProjectList() {
           <div class="p-avatar" style="background:${avatarColor(p.name)}">${esc(p.name[0] || "P")}</div>
           <div class="p-info">
             <div class="p-name" title="${esc(p.path)}">${esc(p.name)}</div>
-            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc(p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend] ? GAME_ENGINE_SHORT[p.frontend] : (p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
+            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc(p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend] ? `${GAME_ENGINE_SHORT[p.frontend]}${ORIENTATION_LABEL[p.orientation] ? ` · ${ORIENTATION_LABEL[p.orientation]}` : ""}` : (p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
             ${
               p.protoDurationMs || p.uiDurationMs
                 ? `<div class="p-durations">${durationBadges(p)}</div>`
@@ -8147,7 +8159,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
-        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? "一键启动：在浏览器运行小游戏（自动安装依赖并启动 Vite 开发服务）" : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
+        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? (active.frontend === "godot" ? "一键启动：用本机 Godot 4 运行小游戏（需已安装 Godot）" : active.frontend === "laya" ? "一键启动：用 LayaAir CLI 启动小游戏预览（需已安装 layaair CLI）" : `一键启动：在浏览器运行小游戏（${GAME_ENGINE_SHORT[active.frontend] || "Vite"}，自动安装依赖并启动开发服务）`) : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -9457,7 +9469,7 @@ const KIND_HINT = {
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
   miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
   uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
-  minigame: "纯代码网页小游戏：全程由 Claude 生成与迭代，无需可视化编辑器，浏览器直接试玩；默认不生成后端",
+  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir；Cocos / Unity 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
 };
 const FE_LABEL = {
   react: "React",
@@ -9468,14 +9480,28 @@ const FE_LABEL = {
   pixi: "PixiJS",
   three: "Three.js",
   canvas: "原生 Canvas",
+  godot: "Godot 4",
+  laya: "LayaAir 3",
+  cocos: "Cocos Creator",
+  unity: "Unity",
 };
+/** 置灰待开发的游戏引擎：点击只提示，不改变当前选择 */
+const GAME_ENGINE_PENDING = ["cocos", "unity"];
 const GAME_ENGINE_HINT = {
   phaser: "Phaser 3：2D 完整游戏框架（场景 / 物理 / 输入 / 动画），推荐，AI 可全程生成",
   pixi: "PixiJS：2D 高性能渲染（精灵 / 粒子 / 滤镜），适合画面密集的 2D 玩法",
   three: "Three.js：3D 场景与玩法（WebGL），适合 3D 小游戏",
   canvas: "原生 Canvas 2D + TypeScript：零运行时依赖，最轻量、最稳",
+  godot: "Godot 4：GDScript + 纯文本场景（.tscn/.gd），支持无头 CLI；社区 MCP / 技能生态最成熟，需本机安装 Godot 4",
+  laya: "LayaAir 3：TypeScript + 官方 layaair CLI / 官方 Skills / 官方 MCP，2D/3D 与多端发布；需安装 LayaAir CLI",
+  cocos: "Cocos Creator：微信小游戏生态强，但引擎待开发",
+  unity: "Unity：编辑器 / 资产管线较重，引擎待开发",
 };
-const GAME_ENGINE_NOTE = "全部为纯代码引擎：不需要打开任何可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」即可在浏览器运行。";
+const GAME_ENGINE_NOTE = "已支持引擎均为纯代码 / 命令行方案：不需要打开可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」可运行（Godot / LayaAir 需先安装对应引擎）。";
+const ORIENTATION_HINT = {
+  landscape: "横屏 16:9（逻辑画布 960×540）· 适合横版动作 / 平台 / 竞速",
+  portrait: "竖屏 9:16（逻辑画布 540×960）· 手机竖握，适合休闲 / 跑酷 / 消除",
+};
 const UI_LABEL = {
   tailwind: "Tailwind",
   antd: "Ant Design",
@@ -9498,7 +9524,7 @@ const BE_LABEL = {
 function frontendOptionsFor(kind) {
   if (kind === "miniprogram") return ["wechat-native"];
   if (kind === "uniapp") return ["uni-app"];
-  if (kind === "minigame") return ["phaser", "pixi", "three", "canvas"];
+  if (kind === "minigame") return ["phaser", "pixi", "three", "canvas", "godot", "laya", "cocos", "unity"];
   return ["react", "vue"];
 }
 
@@ -9611,6 +9637,7 @@ function openGenerator() {
     kind: "pc",
     frontend: "react",
     ui: "tailwind",
+    orientation: "landscape",
     backend: "node-express",
     dir: S.boot?.lastProjectDir || S.boot?.defaultProjectDir || "",
     wechatDevtoolsPath: S.boot?.wechatDevtoolsPath || "",
@@ -9649,6 +9676,7 @@ function openGenerator() {
         </div>
         <div id="dynDevtools"></div>
         <div id="dynFrontend"></div>
+        <div id="dynOrientation"></div>
         <div id="dynUi"></div>
         <div class="field">
           <label>后端</label>
@@ -9671,6 +9699,7 @@ function openGenerator() {
           <label>原型骨架 <span class="opt-tag">选填</span></label>
           <textarea id="gBrief" rows="3" placeholder="（选填）一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
           <div class="field-hint">填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充</div>
+          <div class="field-hint"><b>选型硬门禁：</b>项目类型 / 引擎 / 方向以你上面的选择为准，即使描述里写了别的形态（如选 PC 却写小程序、选小程序却写小游戏），也严格按所选类型生成，不会改类型。</div>
         </div>
         <div class="field">
           <label>绑定 TAPD 项目 <span class="opt-tag">选填</span></label>
@@ -9768,24 +9797,62 @@ function openGenerator() {
     syncChoices();
     const fes = frontendOptionsFor(state.kind);
     const isGame = state.kind === "minigame";
+    const gameHintText = (engine) =>
+      `${GAME_ENGINE_HINT[engine] || ""}；${GAME_ENGINE_NOTE}`;
     $("dynFrontend").innerHTML =
       fes.length <= 1
         ? `<div class="field"><label>前端</label><div class="static-val">${esc(FE_LABEL[fes[0]])}</div></div>`
         : `<div class="field"><label>${isGame ? "游戏引擎" : "前端框架"}</label><div class="seg" id="segFrontend">
              ${fes
-               .map(
-                 (v) => `<button data-v="${v}" class="${v === state.frontend ? "active" : ""}">${esc(FE_LABEL[v])}</button>`
-               )
+               .map((v) => {
+                 const pending = isGame && GAME_ENGINE_PENDING.includes(v);
+                 return `<button data-v="${v}" class="${v === state.frontend ? "active" : ""}${pending ? " pending" : ""}"${pending ? ` aria-disabled="true" title="${esc(FE_LABEL[v])} 引擎待开发"` : ""}>${esc(FE_LABEL[v])}${pending ? ' <span class="seg-pending">待开发</span>' : ""}</button>`;
+               })
                .join("")}
-           </div>${isGame ? `<div class="field-hint" id="gameEngineHint">${esc(GAME_ENGINE_HINT[state.frontend] || "")}；${esc(GAME_ENGINE_NOTE)}</div>` : ""}</div>`;
+           </div>${isGame ? `<div class="field-hint" id="gameEngineHint">${esc(gameHintText(state.frontend))}</div>` : ""}</div>`;
     const feSeg = overlay.querySelector("#segFrontend");
-    if (feSeg)
-      bindSeg(feSeg, "frontend", () => {
-        // 当前 UI 属于另一个生态 → 落到新框架的默认 UI，避免出现「React + Element Plus」
-        const bound = UI_FE[state.ui];
-        if (bound && bound !== state.frontend) state.ui = defaultUiFor(state.kind, state.frontend);
-        renderDynamic();
+    if (feSeg) {
+      feSeg.querySelectorAll("button").forEach((b) => {
+        b.onclick = () => {
+          const v = b.dataset.v;
+          if (isGame && GAME_ENGINE_PENDING.includes(v)) {
+            const hint = overlay.querySelector("#gameEngineHint");
+            if (hint) hint.textContent = `${FE_LABEL[v]} 引擎待开发，暂不可选；当前仍使用 ${FE_LABEL[state.frontend]}。`;
+            toast(`${FE_LABEL[v]} 引擎待开发，敬请期待`, "info");
+            return;
+          }
+          feSeg.querySelectorAll("button").forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          state.frontend = v;
+          // 当前 UI 属于另一个生态 → 落到新框架的默认 UI，避免出现「React + Element Plus」
+          const bound = UI_FE[state.ui];
+          if (bound && bound !== state.frontend) state.ui = defaultUiFor(state.kind, state.frontend);
+          renderDynamic();
+        };
       });
+    }
+
+    // 小游戏必须选择横屏 / 竖屏，并在界面上标注比例
+    const orientationHost = $("dynOrientation");
+    if (isGame) {
+      orientationHost.innerHTML = `<div class="field" id="orientationField"><label>游戏方向</label><div class="seg" id="segOrientation">
+        ${[["landscape", "横屏（16:9）"], ["portrait", "竖屏（9:16）"]]
+          .map(([v, label]) => `<button type="button" data-v="${v}" class="${v === state.orientation ? "active" : ""}">${esc(label)}</button>`)
+          .join("")}
+      </div><div class="field-hint" id="orientationHint">${esc(ORIENTATION_HINT[state.orientation] || "")}</div></div>`;
+      const oSeg = overlay.querySelector("#segOrientation");
+      oSeg.querySelectorAll("button").forEach((b) => {
+        b.onclick = () => {
+          oSeg.querySelectorAll("button").forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          state.orientation = b.dataset.v;
+          const hint = overlay.querySelector("#orientationHint");
+          if (hint) hint.textContent = ORIENTATION_HINT[state.orientation] || "";
+        };
+      });
+    } else {
+      orientationHost.innerHTML = "";
+    }
 
     const uis = uiOptionsFor(state.kind);
     if (isGame) {
@@ -9920,6 +9987,7 @@ function openGenerator() {
             kind: state.kind,
             ui: state.ui,
             brief,
+            orientation: state.kind === "minigame" ? state.orientation : "",
           });
         } catch (e) {
           console.warn("架构规划失败，交给生成端兜底", e);
@@ -9936,6 +10004,7 @@ function openGenerator() {
           frontend: state.frontend,
           backend: state.backend,
           ui: state.ui,
+          orientation: state.kind === "minigame" ? state.orientation : "",
           description: brief,
           brief,
           pages: [],
@@ -10001,7 +10070,7 @@ async function openImport() {
     return;
   }
 
-  const state = { kind: det.kind || "pc", ai: null, tapd: null };
+  const state = { kind: det.kind || "pc", ai: null, tapd: null, orientation: det.orientation || "landscape" };
   const uiLabel = (u) => (u === "native" ? "原生样式" : UI_LABEL[u] || u || "无");
   const rowsOf = (d) => [
     ["前端", FE_LABEL[d.frontend] || d.frontend || "未识别"],
@@ -10057,6 +10126,14 @@ async function openImport() {
             ).join("")}
           </div>
         </div>
+        <div class="field" id="impOrientationField" ${state.kind === "minigame" ? "" : "hidden"}>
+          <label>游戏方向</label>
+          <div class="seg" id="impOrientation">
+            <button type="button" data-v="landscape" class="${state.orientation === "landscape" ? "active" : ""}">横屏（16:9）</button>
+            <button type="button" data-v="portrait" class="${state.orientation === "portrait" ? "active" : ""}">竖屏（9:16）</button>
+          </div>
+          <div class="field-hint">小游戏方向会写进项目元数据并作为后续开发的硬约束</div>
+        </div>
         <div class="field">
           <label>绑定 TAPD 项目 <span class="opt-tag">选填</span></label>
           <div id="tapdPickRow"></div>
@@ -10097,8 +10174,13 @@ async function openImport() {
       // 深度识别可能改判类型：同步类型选择器的选中项
       if (KIND_OPTS.some((k) => k.v === det.kind)) {
         state.kind = det.kind;
+        state.orientation = res.detection.orientation || state.orientation || "landscape";
         $("impKind").querySelectorAll("button").forEach((x) => {
           x.classList.toggle("active", x.dataset.v === det.kind);
+        });
+        $("impOrientationField").hidden = state.kind !== "minigame";
+        $("impOrientation").querySelectorAll("button").forEach((x) => {
+          x.classList.toggle("active", x.dataset.v === state.orientation);
         });
       }
       renderDet(det);
@@ -10120,6 +10202,14 @@ async function openImport() {
       $("impKind").querySelectorAll("button").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.kind = b.dataset.v;
+      $("impOrientationField").hidden = state.kind !== "minigame";
+    };
+  });
+  $("impOrientation").querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      $("impOrientation").querySelectorAll("button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.orientation = b.dataset.v;
     };
   });
 
@@ -10160,6 +10250,7 @@ async function openImport() {
       const meta = await invoke("import_project", {
         path,
         kind: state.kind,
+        orientation: state.kind === "minigame" ? state.orientation : "",
         // Claude 深度识别的结论随导入落盘（用户手选的类型仍优先）
         ai: state.ai,
         // 选填的 TAPD 绑定：选了就写进项目元数据

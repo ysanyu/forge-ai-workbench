@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.5.0** ([旧版 v2.4.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.4.2)):
+Direct download for the current release **v2.6.0** ([旧版 v2.5.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.5.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.5.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.5.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.5.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.5.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.6.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.6.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.6.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.6.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.6.0/Forge_2.6.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -160,12 +160,19 @@ the in-app updater reads.
 
 ## What it does
 
-- **Create a project** — type (desktop / mobile / mini program / uni-app) decides the
+- **Create a project** — type (desktop / mobile / mini program / uni-app / minigame) decides the
   scaffold and canvas size; front end React or Vue; UI kit offered per type
   (Tailwind / Ant Design / Element Plus on desktop, Vant / Ant Design Mobile / NutUI on mobile)
   and picking a component library locks the framework; back end Express / FastAPI /
   Spring Boot / PHP with MySQL or PostgreSQL. A one-sentence "prototype description" can be
-  planned into pages by the model before generating.
+  planned into pages by the model before generating. The selected type (and for minigames the
+  engine + landscape 16:9 / portrait 9:16 orientation) is a hard gate enforced in every prompt,
+  so a conflicting description (e.g. desktop selected, "mini program" written) cannot change it.
+- **Minigame engines** — Phaser 3, PixiJS, Three.js, native Canvas, Godot 4 and LayaAir 3 are
+  code-first / CLI-first and fully AI-editable; Cocos Creator and Unity are shown greyed out
+  as "coming soon" and rejected by the backend. Minigames persist their chosen orientation
+  (960×540 landscape or 540×960 portrait), detect it on import for Godot / LayaAir projects,
+  and have one-click run plans (`godot --path frontend`, `layaair run -p .`).
 - **Import an existing project** — shallow full scan detects type, framework, UI library,
   back end and database, each conclusion with evidence; optional model-based deep scan can
   overturn the heuristics. Imports never touch your code.
@@ -238,7 +245,7 @@ forge-app/
 │   │   ├── commands.rs     # every #[tauri::command] the front end calls
 │   │   ├── prototype.rs    # prototype sources, prompts, verification, repair
 │   │   ├── ui_design.rs    # Lanhu / CoDesign / Figma MCP + analysis
-│   │   ├── generator.rs    # project scaffolding (4 kinds x N stacks)
+│   │   ├── generator.rs    # project scaffolding (5 kinds x N stacks)
 │   │   ├── import.rs       # existing-project detection
 │   │   ├── canvas.rs       # prototype canvas schema (v4) and HTML export
 │   │   ├── claude_runner.rs# streaming Claude CLI process management
