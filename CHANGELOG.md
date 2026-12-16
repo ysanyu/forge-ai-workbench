@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.10.0] - 2026-12-16
+
+### 新增
+- **小游戏新增 Talos Engine**：小游戏引擎增加第 7 个可用选项 **Talos Engine**（面向 AI Agent 的引擎：Rust + TypeScript behaviours + `argus.project.json` + `scenes/*.scene.json`，自带 `argus` CLI / `argus-agent` MCP，目前仅支持 Windows 10/11 且需邀请安装 Talos Hub）。生成器产出 `frontend/argus.project.json`、`frontend/scenes/main.scene.json`、`frontend/scenes/behaviors/player.ts` 与 `coin.ts` 起手玩法以及 README；方向写入窗口尺寸（横屏 960×540 / 竖屏 540×960）。
+- **Talos 工程一键启动与导入识别**：代码页「一键启动」在 PATH、常见目录或 `%LOCALAPPDATA%\Argus\engines\<版本>\bin\` 找到 `argus` 时执行 `argus run frontend`，未安装时给出 Windows + Talos Hub 安装指引；导入识别支持 `argus.project.json` 工程并按窗口尺寸判断横竖屏。
+
 ## [2.9.0] - 2026-12-16
 
 ### 新增

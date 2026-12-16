@@ -841,6 +841,7 @@ const GAME_ENGINE_SHORT = {
   canvas: "Canvas",
   godot: "Godot 4",
   laya: "LayaAir 3",
+  talos: "Talos Engine",
   cocos: "Cocos Creator",
   unity: "Unity",
 };
@@ -8744,7 +8745,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
-        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? (active.frontend === "godot" ? "一键启动：用本机 Godot 4 运行小游戏（需已安装 Godot）" : active.frontend === "laya" ? "一键启动：用 LayaAir CLI 启动小游戏预览（需已安装 layaair CLI）" : `一键启动：在浏览器运行小游戏（${GAME_ENGINE_SHORT[active.frontend] || "Vite"}，自动安装依赖并启动开发服务）`) : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
+        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? (active.frontend === "godot" ? "一键启动：用本机 Godot 4 运行小游戏（需已安装 Godot）" : active.frontend === "laya" ? "一键启动：用 LayaAir CLI 启动小游戏预览（需已安装 layaair CLI）" : active.frontend === "talos" ? "一键启动：用本机 Talos CLI（argus）运行小游戏（仅 Windows 10/11，需安装 Talos Hub）" : `一键启动：在浏览器运行小游戏（${GAME_ENGINE_SHORT[active.frontend] || "Vite"}，自动安装依赖并启动开发服务）`) : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -10054,7 +10055,7 @@ const KIND_HINT = {
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
   miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
   uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
-  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir；Cocos / Unity 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
+  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir、Talos Engine；Cocos / Unity 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
 };
 const FE_LABEL = {
   react: "React",
@@ -10067,6 +10068,7 @@ const FE_LABEL = {
   canvas: "原生 Canvas",
   godot: "Godot 4",
   laya: "LayaAir 3",
+  talos: "Talos Engine",
   cocos: "Cocos Creator",
   unity: "Unity",
 };
@@ -10079,10 +10081,11 @@ const GAME_ENGINE_HINT = {
   canvas: "原生 Canvas 2D + TypeScript：零运行时依赖，最轻量、最稳",
   godot: "Godot 4：GDScript + 纯文本场景（.tscn/.gd），支持无头 CLI；社区 MCP / 技能生态最成熟，需本机安装 Godot 4",
   laya: "LayaAir 3：TypeScript + 官方 layaair CLI / 官方 Skills / 官方 MCP，2D/3D 与多端发布；需安装 LayaAir CLI",
+  talos: "Talos Engine：为 AI Agent 而生的引擎（Rust + TypeScript behaviours + 场景 JSON + 内置 MCP / argus CLI），用 argus-agent 驱动；目前仅支持 Windows 10/11，需邀请制安装 Talos Hub",
   cocos: "Cocos Creator：微信小游戏生态强，但引擎待开发",
   unity: "Unity：编辑器 / 资产管线较重，引擎待开发",
 };
-const GAME_ENGINE_NOTE = "已支持引擎均为纯代码 / 命令行方案：不需要打开可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」可运行（Godot / LayaAir 需先安装对应引擎）。";
+const GAME_ENGINE_NOTE = "已支持引擎均为纯代码 / 命令行方案：不需要打开可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」可运行（Godot / LayaAir 需先安装对应引擎，Talos Engine 需 Windows 10/11 + Talos Hub）。";
 const ORIENTATION_HINT = {
   landscape: "横屏 16:9（逻辑画布 960×540）· 适合横版动作 / 平台 / 竞速",
   portrait: "竖屏 9:16（逻辑画布 540×960）· 手机竖握，适合休闲 / 跑酷 / 消除",
@@ -10109,7 +10112,7 @@ const BE_LABEL = {
 function frontendOptionsFor(kind) {
   if (kind === "miniprogram") return ["wechat-native"];
   if (kind === "uniapp") return ["uni-app"];
-  if (kind === "minigame") return ["phaser", "pixi", "three", "canvas", "godot", "laya", "cocos", "unity"];
+  if (kind === "minigame") return ["phaser", "pixi", "three", "canvas", "godot", "laya", "talos", "cocos", "unity"];
   return ["react", "vue"];
 }
 

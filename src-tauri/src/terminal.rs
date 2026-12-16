@@ -528,6 +528,72 @@ fn laya_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
     }))
 }
 
+/// 找 Talos Engine CLI（`argus`）：PATH、常见目录，或 Talos Hub 默认安装目录
+/// `%LOCALAPPDATA%\Argus\engines\<版本>\bin\argus.exe`（选版本号最大的一个）。
+fn talos_binary() -> Option<PathBuf> {
+    if let Ok(p) = which::which("argus") {
+        return Some(p);
+    }
+    if let Some(p) = crate::path_ext::candidate_paths("argus").into_iter().next() {
+        return Some(p);
+    }
+    let exe = if cfg!(windows) { "argus.exe" } else { "argus" };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Argus").join("engines"));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        roots.push(PathBuf::from(home).join("AppData").join("Local").join("Argus").join("engines"));
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path().join("bin").join(exe);
+            if p.is_file() {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found.pop()
+}
+
+/// Talos Engine 工程：给出 `argus run frontend` 启动计划。
+fn talos_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
+    let rel = if root.join("frontend/argus.project.json").is_file() {
+        "frontend"
+    } else if root.join("argus.project.json").is_file() {
+        "."
+    } else {
+        return Ok(None);
+    };
+    let bin = talos_binary().ok_or_else(|| {
+        "未找到 Talos Engine CLI（argus）。Talos Engine 目前仅支持 Windows 10/11（x64）：请先在 Talos Hub 里安装引擎（默认位于 %LOCALAPPDATA%\\Argus\\engines\\<版本>\\bin\\argus.exe），或把 `argus` 加入 PATH。"
+            .to_string()
+    })?;
+    let start = if rel == "." {
+        format!("\"{}\" run .", bin.display())
+    } else {
+        format!("\"{}\" run {}", bin.display(), rel)
+    };
+    Ok(Some(RunPlan {
+        dir: rel.to_string(),
+        manager: "talos".to_string(),
+        script: "run".to_string(),
+        need_install: false,
+        install_command: String::new(),
+        start_command: start.clone(),
+        command: start,
+        note: format!(
+            "检测到 Talos Engine 小游戏工程（{}），用本机 Talos CLI 启动（仅 Windows 10/11）；修改场景或 behaviours 后重新运行即可。",
+            bin.display()
+        ),
+    }))
+}
+
 /// 检测项目可启动的前端/Node 工程，给出依赖安装与启动命令。
 pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
     let root = std::fs::canonicalize(project)
@@ -536,6 +602,9 @@ pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
         return Ok(plan);
     }
     if let Some(plan) = laya_run_plan(&root)? {
+        return Ok(plan);
+    }
+    if let Some(plan) = talos_run_plan(&root)? {
         return Ok(plan);
     }
     let candidates: [&str; 6] = ["frontend", "web", "client", "", "backend", "."];
@@ -739,6 +808,25 @@ mod tests {
             }
             Err(e) => {
                 assert!(e.contains("Godot"), "缺引擎时要给可操作提示: {}", e);
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn run_plan_recognizes_talos_project_or_explains_missing_engine() {
+        let d = tmp();
+        let fe = d.join("frontend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::write(fe.join("argus.project.json"), "{\"schemaVersion\":1}").unwrap();
+        match run_plan(&d, "g") {
+            Ok(plan) => {
+                assert_eq!(plan.manager, "talos", "{:?}", plan);
+                assert!(plan.command.contains(" run "));
+                assert!(!plan.need_install);
+            }
+            Err(e) => {
+                assert!(e.contains("Talos Engine"), "缺引擎时要给可操作提示: {}", e);
             }
         }
         std::fs::remove_dir_all(d).unwrap();

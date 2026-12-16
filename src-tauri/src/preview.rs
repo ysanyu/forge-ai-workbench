@@ -42,7 +42,7 @@ fn frontend_dir(project: &Path) -> Result<PathBuf, String> {
     }
     Err("项目里没有可启动的 Web 前端工程（找不到 frontend/package.json）。\
          uni-app 项目请用 HBuilderX 运行，微信小程序请用微信开发者工具打开 miniprogram/；\
-         Godot / LayaAir 小游戏请改用代码页「一键启动」。"
+         Godot / LayaAir / Talos Engine 小游戏请改用代码页「一键启动」。"
         .to_string())
 }
 

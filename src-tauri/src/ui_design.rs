@@ -1716,9 +1716,9 @@ pub fn with_project_meta(prompt: String, project_meta: &str) -> String {
     };
     let game_rule = if project_meta.contains("minigame") {
         if project_meta.contains("竖屏 9:16") {
-            "\n\n---\n小游戏界面约束：方向锁定为竖屏 9:16（540×960），界面方案必须按竖屏组织；项目是纯代码 / 命令行引擎（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir），界面通常直接画在游戏画布里；改 UI 时优先改游戏渲染代码与 HUD/场景样式，保持不需要可视化编辑器、不引入无法由代码生成的外部资源。"
+            "\n\n---\n小游戏界面约束：方向锁定为竖屏 9:16（540×960），界面方案必须按竖屏组织；项目是纯代码 / 命令行引擎（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine），界面通常直接画在游戏画布里；改 UI 时优先改游戏渲染代码与 HUD/场景样式，保持不需要可视化编辑器、不引入无法由代码生成的外部资源。"
         } else {
-            "\n\n---\n小游戏界面约束：方向锁定为横屏 16:9（960×540），界面方案必须按横屏组织；项目是纯代码 / 命令行引擎（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir），界面通常直接画在游戏画布里；改 UI 时优先改游戏渲染代码与 HUD/场景样式，保持不需要可视化编辑器、不引入无法由代码生成的外部资源。"
+            "\n\n---\n小游戏界面约束：方向锁定为横屏 16:9（960×540），界面方案必须按横屏组织；项目是纯代码 / 命令行引擎（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine），界面通常直接画在游戏画布里；改 UI 时优先改游戏渲染代码与 HUD/场景样式，保持不需要可视化编辑器、不引入无法由代码生成的外部资源。"
         }
     } else {
         ""

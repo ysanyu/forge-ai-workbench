@@ -2939,6 +2939,7 @@ fn chat_blocking(
             let engine_rule = match meta.frontend.as_str() {
                 "godot" => "工程是 Godot 4（frontend/project.godot，GDScript + 纯文本场景），改动后保持无头导入/启动无脚本错误，可直接用 Godot 运行。",
                 "laya" => "工程是 LayaAir 3（frontend/project.laya，TypeScript），改动后保持 LayaAir CLI 可运行 / 构建，玩法入口在 frontend/src/。",
+                "talos" => "工程是 Talos Engine（frontend/argus.project.json + frontend/scenes/main.scene.json，玩法是 TypeScript behaviours，入口 frontend/scenes/behaviors/）；改动后保持场景 JSON 与 behaviours 可被 `argus run frontend` 运行、`argus validate` 无报错；Talos 目前仅支持 Windows 10/11。",
                 _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
             };
             format!(

@@ -8,7 +8,7 @@
 //! - `mobile`     移动端 H5（React / Vue + 移动 UI 库，视口锁定、默认手机尺寸画布）
 //! - `miniprogram` 微信原生小程序（WXML/WXSS，无构建依赖）
 //! - `uniapp`     uni-app 工程（HBuilderX 可直接打开）
-//! - `minigame`   小游戏（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir，全流程 AI 可改；
+//! - `minigame`   小游戏（Phaser / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine，全流程 AI 可改；
 //!                 Cocos Creator / Unity 预留为置灰待开发）
 //!
 //! 后端不等同于「可选装饰」：一旦选择后端，数据库默认就是 MySQL（`database` 字段留空即默认）。
@@ -24,7 +24,7 @@ pub const KIND_UNIAPP: &str = "uniapp";
 pub const KIND_MINIGAME: &str = "minigame";
 
 /// 小游戏已支持引擎：纯代码 / 命令行可运行，不依赖可视化编辑器。
-pub const GAME_ENGINES: [&str; 6] = ["phaser", "pixi", "three", "canvas", "godot", "laya"];
+pub const GAME_ENGINES: [&str; 7] = ["phaser", "pixi", "three", "canvas", "godot", "laya", "talos"];
 /// 已列入选项但尚未开发的引擎：前端置灰，选中提示「待开发」，后端拒绝生成。
 pub const PENDING_GAME_ENGINES: [&str; 2] = ["cocos", "unity"];
 /// 小游戏可选方向：横屏 16:9 / 竖屏 9:16
@@ -166,6 +166,7 @@ pub fn game_engine_label(engine: &str) -> &'static str {
         "canvas" => "原生 Canvas（零运行时依赖）",
         "godot" => "Godot 4（GDScript + 纯文本场景）",
         "laya" => "LayaAir 3（TypeScript + CLI）",
+        "talos" => "Talos Engine（TypeScript + 场景 JSON + AI MCP）",
         "cocos" => "Cocos Creator（待开发）",
         "unity" => "Unity（待开发）",
         _ => "Phaser 3（2D 完整游戏框架）",
@@ -257,6 +258,7 @@ fn normalize_game_engine_label(engine: &str) -> &'static str {
         "canvas" => "原生 Canvas",
         "godot" => "Godot 4",
         "laya" => "LayaAir 3",
+        "talos" => "Talos Engine",
         _ => "Phaser 3",
     }
 }
@@ -359,7 +361,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     // 待开发引擎在落盘前就拒绝，避免留下空项目目录
     if normalize_kind(&opts.kind) == KIND_MINIGAME && is_pending_game_engine(&opts.frontend) {
         return Err(format!(
-            "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
+            "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine）",
             game_engine_label(&opts.frontend).replace("（待开发）", "")
         ));
     }
@@ -393,7 +395,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         // 小游戏只接受已支持引擎；Cocos / Unity 是占位项，后端硬拒绝
         if is_pending_game_engine(&frontend) {
             return Err(format!(
-                "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir）",
+                "{} 引擎待开发，请选择已支持的引擎（Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot / LayaAir / Talos Engine）",
                 game_engine_label(&frontend).replace("（待开发）", "")
             ));
         }
@@ -733,6 +735,7 @@ fn generate_minigame(
     match engine {
         "godot" => return generate_minigame_godot(dir, opts, orientation),
         "laya" => return generate_minigame_laya(dir, opts, orientation),
+        "talos" => return generate_minigame_talos(dir, opts, orientation),
         _ => {}
     }
     let root = dir.join("frontend");
@@ -833,6 +836,9 @@ fn minigame_readme(opts: &GenerateOptions, engine: &str, orientation: &str) -> S
         ),
         "laya" => format!(
             "## 启动\n\n需要 Node.js 20+，并先安装 LayaAir CLI（参考官方 `layabox/layaair-skills` 的 `layaair-cli` 指引）：\n\n```bash\ncurl -fsSL https://raw.githubusercontent.com/layabox/layaair-cli/master/install.sh | bash && ~/.layaair/layaair install\n```\n\n然后：\n\n```bash\ncd frontend\nnpm install\n~/.layaair/layaair run -p .   # 已把 layaair 加入 PATH 时也可 npm run dev\n```\n\n也可以在 Forge 代码页点「一键启动」。构建 Web 包：`~/.layaair/layaair build web -p .`。\n"
+        ),
+        "talos" => format!(
+            "## 启动\n\nTalos Engine 目前仅支持 Windows 10/11（x64），且处于邀请制早期访问，需先安装 Talos Hub（https://talosengine.ai/，在 Hub 里安装引擎版本）。\n\n通过 Talos Hub 打开 `frontend/`（`argus.project.json` 所在目录）即可在编辑器里 Play。命令行运行：`argus run frontend`（Hub 默认不把 `argus` 加到 PATH，PowerShell 里用 `& \"$env:LOCALAPPDATA\\Argus\\engines\\<版本>\\bin\\argus.exe\" run frontend`）。校验场景：`argus validate frontend/scenes/main.scene.json`。\n\n连接 Claude（项目内 `.mcp.json`）：在 `frontend/` 下执行 `argus-agent mcp install --for claude`，或在 Hub 里点 Connect your AI。脚本化调用 `claude -p` 时需要 `--allowedTools mcp__argus`。\n\n也可以在 Forge 代码页点「一键启动」（本机 PATH 或 Hub 默认目录里有 `argus` 时自动调用）。\n"
         ),
         _ => "## 启动\n\n```bash\nnpm install\nnpm run dev\n```\n\n打开终端提示的本地地址即可在浏览器里试玩；也可以在 Forge 代码页点「一键启动」。\n".to_string(),
     };
@@ -1062,6 +1068,172 @@ fn generate_minigame_laya(
         &minigame_readme(opts, "laya", orientation),
     )?;
     Ok(())
+}
+
+/// Talos Engine 工程：`argus.project.json` + `scenes/main.scene.json` +
+/// `scenes/behaviors/*.ts`（TypeScript behaviours）。Talos 原生面向 AI Agent
+/// （自带 MCP / CLI），目前仅支持 Windows 10/11 并需邀请制安装 Talos Hub。
+fn generate_minigame_talos(
+    dir: &Path,
+    opts: &GenerateOptions,
+    orientation: &str,
+) -> Result<(), String> {
+    let root = dir.join("frontend");
+    fs::create_dir_all(root.join("scenes/behaviors"))
+        .map_err(|e| format!("创建 Talos Engine 工程目录失败: {}", e))?;
+    let (w, h) = orientation_size(orientation);
+    let title = serde_json::to_string(&opts.name).map_err(|e| e.to_string())?;
+
+    let slug: String = safe_name(&opts.name)
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let slug = if slug.is_empty() {
+        "game".to_string()
+    } else {
+        slug
+    };
+    let executable = format!("forge-{}", slug);
+    let app_id = format!("dev.forge.{}", slug.replace('-', "."));
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "projectId": uuid::Uuid::new_v4().to_string(),
+        "kind": "3d",
+        "application": {
+            "id": app_id,
+            "displayName": opts.name,
+            "executableName": executable,
+            "version": "0.1.0"
+        },
+        "startupScene": "scenes/main.scene.json",
+        "window": {
+            "width": w as i64,
+            "height": h as i64,
+            "resizable": true,
+            "frame": "fixed"
+        }
+    });
+    write(
+        &root.join("argus.project.json"),
+        &serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+    )?;
+
+    let scene = serde_json::json!({
+        "version": 1,
+        "meta": {
+            "name": opts.name,
+            "genre": "third-person",
+            "bounds": { "min": [-12, -1, -12], "max": [12, 20, 12] },
+            "budgets": { "triangles": 50000, "drawCalls": 200, "textureMB": 32, "dynamicBodies": 16 },
+            "environment": { "ambient": 0.45 },
+            "strings": {}
+        },
+        "assets": {
+            "cube": { "kind": "glb", "path": "builtin:cube", "triangles": 12 }
+        },
+        "entities": [
+            {
+                "id": "camera", "name": "camera", "tags": [],
+                "transform": { "position": [0, 9, 12], "rotation": [-0.3826834, 0, 0, 0.9238795], "scale": [1, 1, 1] },
+                "components": [{ "type": "camera", "kind": "fixed", "fov": 60, "primary": true }]
+            },
+            {
+                "id": "sun", "name": "sun", "tags": [],
+                "transform": { "position": [0, 14, 0], "rotation": [-0.3826834, 0, 0, 0.9238795], "scale": [1, 1, 1] },
+                "components": [{ "type": "light", "kind": "directional", "color": "#ffffff", "intensity": 2.5, "castShadow": true }]
+            },
+            {
+                "id": "ground", "name": "ground", "tags": [],
+                "transform": { "position": [0, -0.25, 0], "rotation": [0, 0, 0, 1], "scale": [20, 0.5, 20] },
+                "components": [
+                    { "type": "mesh", "asset": "cube", "color": "#1e293b" },
+                    { "type": "collider", "shape": "box", "size": [1, 1, 1] },
+                    { "type": "rigidbody", "kind": "static" }
+                ]
+            },
+            {
+                "id": "player", "name": "player", "tags": ["player"],
+                "transform": { "position": [0, 0.4, 2], "rotation": [0, 0, 0, 1], "scale": [0.8, 0.8, 0.8] },
+                "components": [
+                    { "type": "mesh", "asset": "cube", "color": "#5b8cff", "castShadow": true },
+                    { "type": "script", "module": "behaviors/player" }
+                ]
+            },
+            {
+                "id": "coin", "name": "coin", "tags": ["coin"],
+                "transform": { "position": [2.5, 0.9, -2], "rotation": [0, 0, 0, 1], "scale": [0.6, 0.6, 0.6] },
+                "components": [
+                    { "type": "mesh", "asset": "cube", "color": "#fbbf24", "castShadow": true },
+                    { "type": "script", "module": "behaviors/coin" }
+                ]
+            }
+        ]
+    });
+    write(
+        &root.join("scenes/main.scene.json"),
+        &serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("scenes/behaviors/player.ts"),
+        &format!("// 玩家移动：WASD / 左摇杆（默认输入映射的 move 动作）\nconst SPEED = 6;\n\n{}", minigame_talos_player_ts()),
+    )?;
+    write(
+        &root.join("scenes/behaviors/coin.ts"),
+        &format!("// 金币：旋转 + 靠近收集（得分写日志，可继续扩展计分界面）\nconst TITLE = {};\n\n{}", title, minigame_talos_coin_ts()),
+    )?;
+    write(
+        &root.join("README.md"),
+        &minigame_readme(opts, "talos", orientation),
+    )?;
+    Ok(())
+}
+
+fn minigame_talos_player_ts() -> String {
+    r#"import type { Behavior } from "@argus/api";
+
+const player: Behavior = {
+  update(ctx, dt) {
+    const input = ctx.input;
+    if (!input) return;
+    const move = input.axis("move");
+    const forward = move[0] ?? 0;
+    const right = move[1] ?? 0;
+    if (Math.abs(forward) < 0.01 && Math.abs(right) < 0.01) return;
+    ctx.entity.translate([right * SPEED * dt, 0, -forward * SPEED * dt]);
+  },
+};
+
+export default player;
+"#
+    .to_string()
+}
+
+fn minigame_talos_coin_ts() -> String {
+    r#"import type { Behavior } from "@argus/api";
+
+const coin: Behavior<{ angle: number; collected: boolean }> = {
+  init(ctx) {
+    ctx.state.angle = 0;
+    ctx.state.collected = false;
+  },
+  update(ctx, dt) {
+    if (ctx.state.collected) return;
+    ctx.state.angle = (ctx.state.angle ?? 0) + dt * 2.5;
+    const half = ctx.state.angle / 2;
+    ctx.entity.rotation = [0, Math.sin(half), 0, Math.cos(half)];
+    const player = ctx.world.find("player");
+    if (player && ctx.entity.distanceTo(player) < 1.5) {
+      ctx.state.collected = true;
+      ctx.entity.visible = false;
+      ctx.log(`${TITLE}：金币已收集`);
+    }
+  },
+};
+
+export default coin;
+"#
+    .to_string()
 }
 
 fn minigame_laya_ts(title: &str) -> String {
@@ -2213,6 +2385,7 @@ fn generate_docs(
             let run = match meta.frontend.as_str() {
                 "godot" => "本机安装 Godot 4 后 `godot --path frontend` 可直接运行；源码入口 `frontend/src/main.gd` 与 `frontend/main.tscn`。".to_string(),
                 "laya" => "本机安装 LayaAir CLI 后 `cd frontend && npm install && npm run dev`（即 `layaair run -p .`）可预览；源码入口 `frontend/src/Main.ts`。".to_string(),
+                "talos" => "Talos Engine 目前仅支持 Windows 10/11（邀请制），需在 Talos Hub 安装引擎后 `argus run frontend` 运行；工程入口 `frontend/argus.project.json`、场景 `frontend/scenes/main.scene.json`、玩法 behaviours 在 `frontend/scenes/behaviors/`。".to_string(),
                 _ => "全部玩法、界面、关卡与资源代码都在 `frontend/src/main.ts`；每次改动保持 `npm install && npm run dev` 可直接在浏览器运行，不使用需要联网加载的未托管资源。".to_string(),
             };
             format!(
@@ -2233,6 +2406,7 @@ fn generate_docs(
         "canvas" => "原生 Canvas（TypeScript + Vite，零运行时依赖）".to_string(),
         "godot" => "Godot 4（GDScript + 纯文本场景）".to_string(),
         "laya" => "LayaAir 3（TypeScript + CLI）".to_string(),
+        "talos" => "Talos Engine（TypeScript + 场景 JSON）".to_string(),
         other => other.to_uppercase(),
     };
     let orientation_line = if meta.kind == KIND_MINIGAME {
@@ -2953,6 +3127,31 @@ mod tests {
                     let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
                     assert!(readme.contains("layaair run -p ."), "{}", readme);
                 }
+                "talos" => {
+                    assert!(dir.join("frontend/argus.project.json").is_file());
+                    assert!(dir.join("frontend/scenes/main.scene.json").is_file());
+                    assert!(dir.join("frontend/scenes/behaviors/player.ts").is_file());
+                    assert!(dir.join("frontend/scenes/behaviors/coin.ts").is_file());
+                    assert!(!dir.join("frontend/package.json").exists());
+                    assert!(!dir.join("frontend/index.html").exists());
+                    let manifest = fs::read_to_string(dir.join("frontend/argus.project.json")).unwrap();
+                    let mv: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+                    assert_eq!(mv["schemaVersion"], 1);
+                    assert_eq!(mv["startupScene"], "scenes/main.scene.json");
+                    assert_eq!(mv["window"]["width"], 960);
+                    assert_eq!(mv["window"]["height"], 540);
+                    assert_eq!(mv["application"]["version"], "0.1.0");
+                    let scene = fs::read_to_string(dir.join("frontend/scenes/main.scene.json")).unwrap();
+                    let sv: serde_json::Value = serde_json::from_str(&scene).unwrap();
+                    assert_eq!(sv["version"], 1);
+                    assert!(sv["entities"].as_array().map(|a| a.len() >= 4).unwrap_or(false), "{}", scene);
+                    let player_ts = fs::read_to_string(dir.join("frontend/scenes/behaviors/player.ts")).unwrap();
+                    assert!(player_ts.contains("@argus/api") && player_ts.contains("export default"), "{}", player_ts);
+                    let coin_ts = fs::read_to_string(dir.join("frontend/scenes/behaviors/coin.ts")).unwrap();
+                    assert!(coin_ts.contains("@argus/api") && coin_ts.contains("export default"), "{}", coin_ts);
+                    let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
+                    assert!(readme.contains("argus run frontend"), "{}", readme);
+                }
                 _ => {
                     assert!(dir.join("frontend/package.json").is_file());
                     assert!(dir.join("frontend/index.html").is_file());
@@ -3010,6 +3209,12 @@ mod tests {
                     assert!(ps.contains("\"screenMode\": \"vertical\"") && ps.contains("\"designWidth\": 540") && ps.contains("\"designHeight\": 960"), "{}", ps);
                     let scene = fs::read_to_string(dir.join("frontend/assets/Scene.ls")).unwrap();
                     assert!(scene.contains("\"width\": 540") && scene.contains("\"height\": 960"), "{}", scene);
+                }
+                "talos" => {
+                    let manifest = fs::read_to_string(dir.join("frontend/argus.project.json")).unwrap();
+                    let mv: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+                    assert_eq!(mv["window"]["width"], 540);
+                    assert_eq!(mv["window"]["height"], 960);
                 }
                 _ => {
                     let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();

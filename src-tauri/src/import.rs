@@ -290,6 +290,26 @@ fn detect_laya_orientation(dir: &Path) -> String {
     "landscape".into()
 }
 
+/// Talos Engine 工程的方向：读 `argus.project.json` 的 `window.width/height`。
+fn detect_talos_orientation(dir: &Path) -> String {
+    if let Some(v) = read_json(dir, "argus.project.json") {
+        let w = v
+            .get("window")
+            .and_then(|x| x.get("width"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0);
+        let h = v
+            .get("window")
+            .and_then(|x| x.get("height"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0);
+        if h > w && h > 0.0 {
+            return "portrait".into();
+        }
+    }
+    "landscape".into()
+}
+
 /// 识别一个目录。`dir` 是项目根目录（不是某个子目录）。
 pub fn detect(dir: &Path) -> Result<Detection, String> {
     if !dir.is_dir() {
@@ -351,6 +371,21 @@ pub fn detect(dir: &Path) -> Result<Detection, String> {
                 let (w, h) = generator::orientation_size(&d.orientation);
                 d.evidence.push(format!(
                     "{} 下有 .laya 工程文件（{}×{}）→ LayaAir 3 小游戏（{}）",
+                    rel(dir, &c),
+                    w,
+                    h,
+                    generator::orientation_label(&d.orientation)
+                ));
+                break;
+            }
+            if has(&c, "argus.project.json") {
+                kind = "minigame".to_string();
+                d.frontend = "talos".to_string();
+                d.ui = "none".to_string();
+                d.orientation = detect_talos_orientation(&c);
+                let (w, h) = generator::orientation_size(&d.orientation);
+                d.evidence.push(format!(
+                    "{} 下有 argus.project.json（{}×{}）→ Talos Engine 小游戏（{}）",
                     rel(dir, &c),
                     w,
                     h,
@@ -668,7 +703,7 @@ pub fn analysis_prompt(dir: &str, det: &Detection) -> String {
 1. 前端代码可能藏在任意子目录（如 biz-demo/、admin/、client/），不要只看根目录。
 2. 后端同理：pom.xml / requirements.txt / 服务端 package.json 藏在子目录里也要找。
 3. 纯文档/资料目录（docs、部署包、SDK）不算后端，除非里面真的是可构建的工程。
-4. kind 只能是 pc / mobile / miniprogram / uniapp / minigame 之一；判断依据是页面形态与 UI 库，不是框架名；依赖 phaser / pixi.js / three 等纯代码游戏引擎的按 minigame。
+4. kind 只能是 pc / mobile / miniprogram / uniapp / minigame 之一；判断依据是页面形态与 UI 库，不是框架名；依赖 phaser / pixi.js / three 等纯代码游戏引擎、或存在 argus.project.json / project.godot / project.laya 的按 minigame（frontend 分别填 phaser / pixi / three / talos / godot / laya）。
 5. ui 填组件库小写标识（antd / element-plus / vant / antd-mobile / nutui / tailwind / native / none）；没把握就填 none。
 6. database 只填 mysql / postgres / sqlite / oracle / mongodb，没有后端就留空。
 
@@ -963,6 +998,24 @@ mod tests {
         assert_eq!(det.ui, "none");
         assert_eq!(det.orientation, "portrait");
         assert!(det.evidence.iter().any(|e| e.contains(".laya") && e.contains("LayaAir")), "{:?}", det.evidence);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn detects_talos_project_and_orientation() {
+        let d = tmp();
+        w(
+            &d,
+            "frontend/argus.project.json",
+            r#"{"schemaVersion":1,"startupScene":"scenes/main.scene.json","window":{"width":540,"height":960}}"#,
+        );
+        w(&d, "frontend/scenes/main.scene.json", r#"{"version":1,"entities":[]}"#);
+        let det = detect(&d).unwrap();
+        assert_eq!(det.kind, "minigame");
+        assert_eq!(det.frontend, "talos");
+        assert_eq!(det.ui, "none");
+        assert_eq!(det.orientation, "portrait");
+        assert!(det.evidence.iter().any(|e| e.contains("argus.project.json") && e.contains("Talos Engine")), "{:?}", det.evidence);
         fs::remove_dir_all(d).unwrap();
     }
 
