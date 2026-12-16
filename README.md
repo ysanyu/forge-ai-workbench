@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.4.2** 的直接下载（[旧版 v2.4.1](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.4.1)）：
+当前版本 **v2.5.0** 的直接下载（[旧版 v2.4.2](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.4.2)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.4.2_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.4.2/Forge_2.4.2_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.4.2_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.4.2/Forge_2.4.2_x64.dmg) |
-| Windows（安装向导） | [Forge_2.4.2_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.4.2/Forge_2.4.2_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.4.2_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.4.2/Forge_2.4.2_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.5.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.5.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.5.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.5.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.5.0/Forge_2.5.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -177,6 +177,7 @@ xattr -cr /Applications/Forge.app
    | 移动端 | `frontend/` 锁死视口的 H5，原型画板 390×844 | Vant / NutUI（Vue）、Ant Design Mobile（React）/ 无 |
    | 小程序 | `miniprogram/` 微信原生（WXML/WXSS，开发者工具直接打开） | 原生样式 |
    | uni-app | `uniapp/` 工程（HBuilderX 直接打开） | 原生组件 |
+   | 小游戏 | `frontend/` 纯代码引擎 + Vite，浏览器直接运行；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas**，全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
 
    - 后端：Node(Express) / Python(FastAPI) / **Java(Spring Boot)** / **PHP(原生，无需框架)** / 无。**只要后端不是「无」，数据库默认就是 MySQL**，连接串与驱动会一起写进后端配置；选「无」则不生成数据库。
    - **选 UI 组件库会锁框架**：Element Plus / Vant / NutUI 只出 Vue，Ant Design / Ant Design Mobile 只出 React；点完 UI 那排按钮，框架自动切过去并锁住，下面有一行提示说明原因。Tailwind 与「无」不干预框架。
@@ -363,7 +364,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ```
 <存放位置>/<项目名>/
-├── frontend/            # PC / 移动端：React 或 Vue（vite）
+├── frontend/            # PC / 移动端：React 或 Vue（vite）；小游戏：Phaser / PixiJS / Three.js / 原生 Canvas
 │   # 或 miniprogram/    # 小程序：app.json + pages/*.wxml
 │   # 或 uniapp/         # uni-app：pages.json + pages/*.vue
 ├── backend/             # Express / FastAPI / Spring Boot / PHP（可选）
@@ -390,7 +391,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 ## 技术要点
 
 - 项目寻址：项目不再由「总目录 + 项目名」定位，配置里维护一张 `projects` 注册表（绝对路径列表），`active_project` 也存绝对路径。所有命令（聊天 / 画布 / 修复）统一走 `resolve_project_dir`：传绝对路径直接用，传项目名则回注册表按目录名匹配（兼容旧调用）。老配置首次读取时会自动迁移：扫描原 `output_root` 下的项目登记进注册表、把 active 的名字换成路径、剔掉已不存在的路径。
-- 项目类型 `kind` 决定骨架而非只是标签：`pc|mobile|miniprogram|uniapp` 分别生成 Web 前端 / 锁视口的 H5 / 微信原生小程序 / uni-app 工程，并决定默认画布尺寸（手机类型用 390×844 的手机线框，桌面继续 1280×800）。
+- 项目类型 `kind` 决定骨架而非只是标签：`pc|mobile|miniprogram|uniapp|minigame` 分别生成 Web 前端 / 锁视口的 H5 / 微信原生小程序 / uni-app 工程 / 纯代码小游戏工程，并决定默认画布尺寸（手机类型用 390×844 的手机线框，桌面继续 1280×800）。小游戏可选引擎 `phaser|pixi|three|canvas`，全部是纯代码方案（Vite + TypeScript），不需要打开任何可视化编辑器，适合全程由 AI 生成和迭代。
 - UI 候选按**类型**给，不按框架过滤：PC 是 `tailwind / antd / element-plus / none`，移动端是 `vant / antd-mobile / nutui / none`。UI 库再反过来锁框架（`align_framework`）：Element Plus / Vant / NutUI 只出 Vue，antd / antd-mobile 只出 React，Tailwind 与 none 不干预。前端一面只留「选 UI 即自动切框架」的提示，服务端 `generate()` 里先定 ui 再对齐 framework 兜底一次，防止把桌面组件库塞进移动端项目。
 - 数据库：`backend != none` 时 `database` 留空即默认 MySQL。脚手架按库名生成驱动与连接串（MySQL / PostgreSQL），其它库直接报错而不是生成一个连不上的工程。
 - 导入识别（`import.rs`）：先看结构特征（`pages.json + manifest.json` → uni-app；`project.config.json + app.json + wxml` → 微信原生），再看 `package.json` 依赖（`@tarojs/*` → Taro；`vue` / `react` 定框架；`vant` / `@nutui/*` / `antd-mobile` → UI 与移动端信号；`user-scalable=no` 视口也算移动端信号），最后看后端构建文件（pom / requirements / express）与依赖里的数据库线索。每个结论都带一条 `evidence` 给用户核对，识别不准可以手动改类型；用户改过之后，桌面 UI 会被换成该类型的默认 UI。

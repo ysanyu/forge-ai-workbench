@@ -832,7 +832,8 @@ function render() {
 }
 
 /** 项目类型 → 中文标签（老项目没有 kind，按 PC 显示） */
-const KIND_LABEL = { pc: "PC", mobile: "移动端", miniprogram: "小程序", uniapp: "uni-app" };
+const KIND_LABEL = { pc: "PC", mobile: "移动端", miniprogram: "小程序", uniapp: "uni-app", minigame: "小游戏" };
+const GAME_ENGINE_SHORT = { phaser: "Phaser 3", pixi: "PixiJS", three: "Three.js", canvas: "Canvas" };
 function kindLabel(k) {
   return KIND_LABEL[k] || "PC";
 }
@@ -841,7 +842,8 @@ function kindLabel(k) {
 function stackLine(p) {
   if (!p) return "";
   const parts = [kindLabel(p.kind)];
-  if (p.frontend) parts.push(p.frontend.toUpperCase());
+  if (p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend]) parts.push(GAME_ENGINE_SHORT[p.frontend]);
+  else if (p.frontend) parts.push(p.frontend.toUpperCase());
   if (p.ui && p.ui !== "native" && p.ui !== "none") parts.push(p.ui.toUpperCase());
   if (p.backend && p.backend !== "none") {
     parts.push(p.backend.toUpperCase());
@@ -1261,7 +1263,7 @@ function renderProjectList() {
           <div class="p-avatar" style="background:${avatarColor(p.name)}">${esc(p.name[0] || "P")}</div>
           <div class="p-info">
             <div class="p-name" title="${esc(p.path)}">${esc(p.name)}</div>
-            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc((p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
+            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc(p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend] ? GAME_ENGINE_SHORT[p.frontend] : (p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
             ${
               p.protoDurationMs || p.uiDurationMs
                 ? `<div class="p-durations">${durationBadges(p)}</div>`
@@ -8145,7 +8147,7 @@ function renderCode(container) {
         </div>
       </div>
       <div class="ctb-actions">
-        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
+        <button class="btn-sm code-action-btn run" id="codeRunBtn" type="button" title="${active.kind === "miniprogram" ? "一键启动：唤醒微信开发者工具打开 miniprogram/" : active.kind === "uniapp" ? "一键启动：选择运行平台并在 HBuilderX 中打开 uniapp/" : active.kind === "minigame" ? "一键启动：在浏览器运行小游戏（自动安装依赖并启动 Vite 开发服务）" : "一键启动项目：自动拉起终端，检测依赖，缺少依赖时自动安装后启动"}">${st.terminalStarting ? '<span class="spinner"></span> 启动中…' : `${icon("play", 14)} 一键启动`}</button>
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
@@ -9448,14 +9450,32 @@ const KIND_OPTS = [
   { v: "mobile", label: "移动端" },
   { v: "miniprogram", label: "小程序" },
   { v: "uniapp", label: "uni-app" },
+  { v: "minigame", label: "小游戏" },
 ];
 const KIND_HINT = {
   pc: "桌面 Web（后台 / 官网），原型画板 1280×800",
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
   miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
   uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
+  minigame: "纯代码网页小游戏：全程由 Claude 生成与迭代，无需可视化编辑器，浏览器直接试玩；默认不生成后端",
 };
-const FE_LABEL = { react: "React", vue: "Vue", "wechat-native": "微信原生（WXML）", "uni-app": "uni-app（Vue 3）" };
+const FE_LABEL = {
+  react: "React",
+  vue: "Vue",
+  "wechat-native": "微信原生（WXML）",
+  "uni-app": "uni-app（Vue 3）",
+  phaser: "Phaser 3",
+  pixi: "PixiJS",
+  three: "Three.js",
+  canvas: "原生 Canvas",
+};
+const GAME_ENGINE_HINT = {
+  phaser: "Phaser 3：2D 完整游戏框架（场景 / 物理 / 输入 / 动画），推荐，AI 可全程生成",
+  pixi: "PixiJS：2D 高性能渲染（精灵 / 粒子 / 滤镜），适合画面密集的 2D 玩法",
+  three: "Three.js：3D 场景与玩法（WebGL），适合 3D 小游戏",
+  canvas: "原生 Canvas 2D + TypeScript：零运行时依赖，最轻量、最稳",
+};
+const GAME_ENGINE_NOTE = "全部为纯代码引擎：不需要打开任何可视化编辑器，Claude 可直接生成 / 修改玩法与资源代码；代码页「一键启动」即可在浏览器运行。";
 const UI_LABEL = {
   tailwind: "Tailwind",
   antd: "Ant Design",
@@ -9478,6 +9498,7 @@ const BE_LABEL = {
 function frontendOptionsFor(kind) {
   if (kind === "miniprogram") return ["wechat-native"];
   if (kind === "uniapp") return ["uni-app"];
+  if (kind === "minigame") return ["phaser", "pixi", "three", "canvas"];
   return ["react", "vue"];
 }
 
@@ -9492,6 +9513,7 @@ const UI_FE = { "element-plus": "vue", vant: "vue", nutui: "vue", antd: "react",
 function uiOptionsFor(kind) {
   if (kind === "mobile") return ["vant", "antd-mobile", "nutui", "none"];
   if (kind === "miniprogram" || kind === "uniapp") return ["native"];
+  if (kind === "minigame") return ["none"];
   return ["tailwind", "antd", "element-plus", "none"];
 }
 
@@ -9499,6 +9521,7 @@ function uiOptionsFor(kind) {
 function defaultUiFor(kind, frontend) {
   if (kind === "mobile") return frontend === "vue" ? "vant" : "antd-mobile";
   if (kind === "miniprogram" || kind === "uniapp") return "native";
+  if (kind === "minigame") return "none";
   return frontend === "vue" ? "element-plus" : "tailwind";
 }
 
@@ -9744,16 +9767,17 @@ function openGenerator() {
   const renderDynamic = () => {
     syncChoices();
     const fes = frontendOptionsFor(state.kind);
+    const isGame = state.kind === "minigame";
     $("dynFrontend").innerHTML =
       fes.length <= 1
         ? `<div class="field"><label>前端</label><div class="static-val">${esc(FE_LABEL[fes[0]])}</div></div>`
-        : `<div class="field"><label>前端框架</label><div class="seg" id="segFrontend">
+        : `<div class="field"><label>${isGame ? "游戏引擎" : "前端框架"}</label><div class="seg" id="segFrontend">
              ${fes
                .map(
                  (v) => `<button data-v="${v}" class="${v === state.frontend ? "active" : ""}">${esc(FE_LABEL[v])}</button>`
                )
                .join("")}
-           </div></div>`;
+           </div>${isGame ? `<div class="field-hint" id="gameEngineHint">${esc(GAME_ENGINE_HINT[state.frontend] || "")}；${esc(GAME_ENGINE_NOTE)}</div>` : ""}</div>`;
     const feSeg = overlay.querySelector("#segFrontend");
     if (feSeg)
       bindSeg(feSeg, "frontend", () => {
@@ -9764,26 +9788,31 @@ function openGenerator() {
       });
 
     const uis = uiOptionsFor(state.kind);
-    $("dynUi").innerHTML =
-      uis.length <= 1
-        ? `<div class="field"><label>UI</label><div class="static-val">${esc(UI_LABEL[uis[0]])}</div></div>`
-        : `<div class="field"><label>UI 方案</label><div class="seg" id="segUi">
-             ${uis
-               .map((v) => `<button data-v="${v}" class="${v === state.ui ? "active" : ""}">${esc(UI_LABEL[v])}</button>`)
-               .join("")}
-           </div><div class="field-hint" id="uiHint"></div></div>`;
-    const uiSeg = overlay.querySelector("#segUi");
-    // 选 Element Plus / Vant 会自动切到 Vue，这里把这件事说清楚，别让人以为点错了
-    if (uiSeg) bindSeg(uiSeg, "ui", renderDynamic);
+    if (isGame) {
+      // 小游戏界面直接画在游戏画布里，不需要也不应该选 Web UI 组件库
+      $("dynUi").innerHTML = "";
+    } else {
+      $("dynUi").innerHTML =
+        uis.length <= 1
+          ? `<div class="field"><label>UI</label><div class="static-val">${esc(UI_LABEL[uis[0]])}</div></div>`
+          : `<div class="field"><label>UI 方案</label><div class="seg" id="segUi">
+               ${uis
+                 .map((v) => `<button data-v="${v}" class="${v === state.ui ? "active" : ""}">${esc(UI_LABEL[v])}</button>`)
+                 .join("")}
+             </div><div class="field-hint" id="uiHint"></div></div>`;
+      const uiSeg = overlay.querySelector("#segUi");
+      // 选 Element Plus / Vant 会自动切到 Vue，这里把这件事说清楚，别让人以为点错了
+      if (uiSeg) bindSeg(uiSeg, "ui", renderDynamic);
 
-    const uiHint = overlay.querySelector("#uiHint");
-    if (uiHint) {
-      const bound = UI_FE[state.ui];
-      uiHint.textContent = bound
-        ? `${UI_LABEL[state.ui]} 只支持 ${FE_LABEL[bound]}，已自动选定`
-        : state.ui === "none"
-          ? "不引组件库，只生成基础结构与样式"
-          : "Tailwind 只处理样式，不改框架";
+      const uiHint = overlay.querySelector("#uiHint");
+      if (uiHint) {
+        const bound = UI_FE[state.ui];
+        uiHint.textContent = bound
+          ? `${UI_LABEL[state.ui]} 只支持 ${FE_LABEL[bound]}，已自动选定`
+          : state.ui === "none"
+            ? "不引组件库，只生成基础结构与样式"
+            : "Tailwind 只处理样式，不改框架";
+      }
     }
 
     $("kindHint").textContent = KIND_HINT[state.kind];
@@ -9821,7 +9850,16 @@ function openGenerator() {
     }
   };
 
-  bindSeg($("segKind"), "kind", renderDynamic);
+  bindSeg($("segKind"), "kind", () => {
+    // 小游戏默认纯前端即可运行；用户仍可手动选后端（如排行榜 / 联机服务）
+    if (state.kind === "minigame") {
+      state.backend = "none";
+      overlay.querySelectorAll("#segBackend button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.v === "none");
+      });
+    }
+    renderDynamic();
+  });
   bindSeg($("segBackend"), "backend", renderDb);
   renderDynamic();
   renderTapdRow();

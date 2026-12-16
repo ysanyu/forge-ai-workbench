@@ -267,10 +267,28 @@ pub fn detect(dir: &Path) -> Result<Detection, String> {
     // 2) 前端框架与 UI
     if let Some((pkgdir, pkg)) = find_pkg(dir) {
         let deps = dep_names(&pkg);
+        let game_engine = ["phaser", "pixi.js", "three"]
+            .iter()
+            .find(|name| has_dep(&deps, name))
+            .map(|name| match *name {
+                "pixi.js" => "pixi",
+                "three" => "three",
+                _ => "phaser",
+            });
         if has_dep_prefix(&deps, "@tarojs/") {
             kind = "miniprogram".to_string();
             d.frontend = "taro".to_string();
             d.evidence.push(format!("{} 依赖 @tarojs/* → Taro 多端项目", rel(dir, &pkgdir)));
+        } else if let Some(engine) = game_engine {
+            kind = "minigame".to_string();
+            d.frontend = engine.to_string();
+            d.ui = "none".to_string();
+            d.evidence.push(format!(
+                "{} 依赖 {} → 纯代码小游戏（{}）",
+                rel(dir, &pkgdir),
+                engine,
+                generator::game_engine_label(engine)
+            ));
         } else if d.frontend.is_empty() {
             // 只有还没判定出前端时才按依赖推断，避免把 uni-app 工程改写成 "vue"
             if has_dep(&deps, "vue") || has_dep_prefix(&deps, "vue-router") {
@@ -508,7 +526,7 @@ fn apply_field(
 }
 
 fn valid_kind(v: &str) -> bool {
-    matches!(v, "pc" | "mobile" | "miniprogram" | "uniapp")
+    matches!(v, "pc" | "mobile" | "miniprogram" | "uniapp" | "minigame")
 }
 
 fn valid_token(v: &str) -> bool {
@@ -550,7 +568,7 @@ pub fn analysis_prompt(dir: &str, det: &Detection) -> String {
 1. 前端代码可能藏在任意子目录（如 biz-demo/、admin/、client/），不要只看根目录。
 2. 后端同理：pom.xml / requirements.txt / 服务端 package.json 藏在子目录里也要找。
 3. 纯文档/资料目录（docs、部署包、SDK）不算后端，除非里面真的是可构建的工程。
-4. kind 只能是 pc / mobile / miniprogram / uniapp 之一；判断依据是页面形态与 UI 库，不是框架名。
+4. kind 只能是 pc / mobile / miniprogram / uniapp / minigame 之一；判断依据是页面形态与 UI 库，不是框架名；依赖 phaser / pixi.js / three 等纯代码游戏引擎的按 minigame。
 5. ui 填组件库小写标识（antd / element-plus / vant / antd-mobile / nutui / tailwind / native / none）；没把握就填 none。
 6. database 只填 mysql / postgres / sqlite / oracle / mongodb，没有后端就留空。
 
@@ -763,6 +781,18 @@ mod tests {
         let det = detect(&d).unwrap();
         assert_eq!(det.kind, "miniprogram");
         assert_eq!(det.frontend, "wechat-native");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn detects_minigame_engine_dependency() {
+        let d = tmp();
+        w(&d, "frontend/package.json", r#"{"dependencies":{"phaser":"^3.90.0"}}"#);
+        let det = detect(&d).unwrap();
+        assert_eq!(det.kind, "minigame");
+        assert_eq!(det.frontend, "phaser");
+        assert_eq!(det.ui, "none");
+        assert!(det.evidence.iter().any(|e| e.contains("小游戏")), "{:?}", det.evidence);
         fs::remove_dir_all(d).unwrap();
     }
 

@@ -2127,6 +2127,23 @@ def main():
         page2.fill("#gDevtoolsPath", "/custom/HBuilderX.app")
         page2.eval_on_selector("#gDevtoolsPath", "el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.blur(); }")
         page2.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => c.hbuilderxPath === '/custom/HBuilderX.app')", timeout=2000)
+        # 小游戏类型：提供 4 个纯代码引擎备选，默认 Phaser 3，不显示 Web UI 选择，后端默认无
+        page2.click('#segKind button[data-v="minigame"]')
+        page2.wait_for_selector("#segFrontend", timeout=2000)
+        game_engines = page2.eval_on_selector_all("#segFrontend button", "els => els.map(e => e.dataset.v)")
+        assert game_engines == ["phaser", "pixi", "three", "canvas"], f"小游戏引擎选项不对: {game_engines}"
+        assert page2.eval_on_selector('#segFrontend button.active', "el => el.dataset.v") == "phaser"
+        assert "游戏引擎" in page2.eval_on_selector("#dynFrontend label", "el => el.textContent")
+        assert page2.evaluate("document.querySelectorAll('#dynUi .field').length") == 0, "小游戏不应显示 Web UI 组件库选择"
+        assert page2.eval_on_selector('#segBackend button.active', "el => el.dataset.v") == "none", "小游戏后端应默认无"
+        assert "不生成数据库" in page2.eval_on_selector("#dbLine", "el => el.textContent")
+        hint_text = page2.eval_on_selector("#gameEngineHint", "el => el.textContent")
+        assert "Phaser 3" in hint_text and "纯代码" in hint_text and "可视化编辑器" in hint_text, hint_text
+        page2.click('#segFrontend button[data-v="three"]')
+        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('Three.js')", timeout=2000)
+        page2.click('#segFrontend button[data-v="canvas"]')
+        page2.wait_for_function("() => document.getElementById('gameEngineHint')?.textContent.includes('原生 Canvas')", timeout=2000)
+        print("  · 新建项目: 小游戏引擎可选 Phaser / PixiJS / Three.js / 原生 Canvas，默认纯前端无后端")
         page2.click("#cancelGen")
         page2.close()
         print("  · 新建项目: 小程序 / uni-app 开发者工具路径可录入、自动检测并持久保存")

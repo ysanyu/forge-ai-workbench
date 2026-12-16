@@ -8,6 +8,7 @@
 //! - `mobile`     移动端 H5（React / Vue + 移动 UI 库，视口锁定、默认手机尺寸画布）
 //! - `miniprogram` 微信原生小程序（WXML/WXSS，无构建依赖）
 //! - `uniapp`     uni-app 工程（HBuilderX 可直接打开）
+//! - `minigame`   纯代码网页小游戏（Phaser / PixiJS / Three.js / 原生 Canvas，全流程 AI 可改）
 //!
 //! 后端不等同于「可选装饰」：一旦选择后端，数据库默认就是 MySQL（`database` 字段留空即默认）。
 
@@ -19,6 +20,10 @@ pub const KIND_PC: &str = "pc";
 pub const KIND_MOBILE: &str = "mobile";
 pub const KIND_MINIPROGRAM: &str = "miniprogram";
 pub const KIND_UNIAPP: &str = "uniapp";
+pub const KIND_MINIGAME: &str = "minigame";
+
+/// 小游戏可选引擎：全部为纯代码方案，不依赖可视化编辑器。
+pub const GAME_ENGINES: [&str; 4] = ["phaser", "pixi", "three", "canvas"];
 
 pub const DB_MYSQL: &str = "mysql";
 
@@ -37,10 +42,10 @@ pub struct GenerateOptions {
     /// 父目录（项目会创建在 dir/<项目名>）。为空时报错，不再有全局默认。
     #[serde(default = "d_str")]
     pub dir: String,
-    /// pc | mobile | miniprogram | uniapp
+    /// pc | mobile | miniprogram | uniapp | minigame
     #[serde(default = "d_kind")]
     pub kind: String,
-    /// react | vue | wechat-native | uni-app
+    /// react | vue | wechat-native | uni-app | phaser | pixi | three | canvas
     #[serde(default = "d_str")]
     pub frontend: String,
     /// node-express | python-fastapi | java-spring | none
@@ -76,7 +81,7 @@ pub struct GenerateOptions {
 pub struct ProjectMeta {
     #[serde(default)]
     pub name: String,
-    /// pc | mobile | miniprogram | uniapp（老项目没有这个字段，读出来是空串）
+    /// pc | mobile | miniprogram | uniapp | minigame（老项目没有这个字段，读出来是空串）
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -127,7 +132,23 @@ pub fn normalize_kind(kind: &str) -> &'static str {
         KIND_MOBILE => KIND_MOBILE,
         KIND_MINIPROGRAM => KIND_MINIPROGRAM,
         KIND_UNIAPP => KIND_UNIAPP,
+        KIND_MINIGAME => KIND_MINIGAME,
         _ => KIND_PC,
+    }
+}
+
+/// 小游戏引擎归一化：未知值回落到最稳妥的 Phaser 3。
+pub fn normalize_game_engine(engine: &str) -> &'static str {
+    let engine = engine.trim();
+    GAME_ENGINES.iter().copied().find(|e| *e == engine).unwrap_or("phaser")
+}
+
+pub fn game_engine_label(engine: &str) -> &'static str {
+    match normalize_game_engine(engine) {
+        "pixi" => "PixiJS（2D 高性能渲染）",
+        "three" => "Three.js（3D）",
+        "canvas" => "原生 Canvas（零运行时依赖）",
+        _ => "Phaser 3（2D 完整游戏框架）",
     }
 }
 
@@ -136,6 +157,7 @@ pub fn default_frontend(kind: &str) -> &'static str {
     match kind {
         KIND_MINIPROGRAM => "wechat-native",
         KIND_UNIAPP => "uni-app",
+        KIND_MINIGAME => "phaser",
         _ => "react",
     }
 }
@@ -146,6 +168,7 @@ pub fn default_ui(kind: &str, frontend: &str) -> &'static str {
         (KIND_MOBILE, "vue") => "vant",
         (KIND_MOBILE, _) => "antd-mobile",
         (KIND_MINIPROGRAM, _) | (KIND_UNIAPP, _) => "native",
+        (KIND_MINIGAME, _) => "none",
         (_, "vue") => "element-plus",
         _ => "tailwind",
     }
@@ -161,6 +184,7 @@ pub fn ui_options(kind: &str, _frontend: &str) -> Vec<&'static str> {
     match kind {
         KIND_MOBILE => vec!["vant", "antd-mobile", "nutui", "none"],
         KIND_MINIPROGRAM | KIND_UNIAPP => vec!["native"],
+        KIND_MINIGAME => vec!["none"],
         _ => vec!["tailwind", "antd", "element-plus", "none"],
     }
 }
@@ -247,9 +271,12 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     }
     if kind == KIND_MINIPROGRAM {
         frontend = "wechat-native".to_string();
-    }
-    if kind == KIND_UNIAPP {
+    } else if kind == KIND_UNIAPP {
         frontend = "uni-app".to_string();
+    } else if kind == KIND_MINIGAME {
+        // 小游戏只接受纯代码引擎；UI 概念不适用，统一记为 none
+        frontend = normalize_game_engine(&frontend).to_string();
+        ui = "none".to_string();
     } else {
         // 选 Element Plus / Vant 就等于要 Vue 工程，框架跟着 UI 走
         frontend = align_frontend(&ui, &frontend);
@@ -295,6 +322,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     match kind {
         KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
         KIND_UNIAPP => generate_uniapp(&project_dir, opts)?,
+        KIND_MINIGAME => generate_minigame(&project_dir, opts, &frontend)?,
         _ => generate_web_frontend(&project_dir, opts, kind, &frontend, &ui)?,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
@@ -552,6 +580,379 @@ fn generate_web_frontend(
         }
     }
     Ok(())
+}
+
+/// 小游戏工程：全部走纯代码引擎 + Vite，不依赖可视化编辑器，
+/// Claude 可以直接生成 / 修改全部玩法、界面和资源代码，浏览器里即可运行。
+fn generate_minigame(dir: &Path, opts: &GenerateOptions, engine: &str) -> Result<(), String> {
+    let engine = normalize_game_engine(engine);
+    let root = dir.join("frontend");
+    fs::create_dir_all(&root).map_err(|e| format!("创建小游戏目录失败: {}", e))?;
+    let title = serde_json::to_string(&opts.name).map_err(|e| e.to_string())?;
+    let pkg_name = format!("{}-game", safe_name(&opts.name).to_lowercase());
+
+    let (deps, dev_deps): (Vec<(&str, &str)>, Vec<(&str, &str)>) = match engine {
+        "pixi" => (
+            vec![("pixi.js", "^8.6.0")],
+            vec![("typescript", "^5.6.0"), ("vite", "^6.0.0")],
+        ),
+        "three" => (
+            vec![("three", "^0.170.0")],
+            vec![
+                ("@types/three", "^0.170.0"),
+                ("typescript", "^5.6.0"),
+                ("vite", "^6.0.0"),
+            ],
+        ),
+        "canvas" => (
+            vec![],
+            vec![("typescript", "^5.6.0"), ("vite", "^6.0.0")],
+        ),
+        _ => (
+            vec![("phaser", "^3.90.0")],
+            vec![("typescript", "^5.6.0"), ("vite", "^6.0.0")],
+        ),
+    };
+
+    let mut deps_obj = serde_json::Map::new();
+    for (k, v) in deps {
+        deps_obj.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+    }
+    let mut dev_obj = serde_json::Map::new();
+    for (k, v) in dev_deps {
+        dev_obj.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+    }
+    let pkg = serde_json::json!({
+        "name": pkg_name,
+        "version": "0.1.0",
+        "private": true,
+        "type": "module",
+        "scripts": {
+            "dev": "vite",
+            "build": "vite build",
+            "preview": "vite preview"
+        },
+        "dependencies": deps_obj,
+        "devDependencies": dev_obj
+    });
+    write(
+        &root.join("package.json"),
+        &serde_json::to_string_pretty(&pkg).map_err(|e| e.to_string())?,
+    )?;
+    write(
+        &root.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+"#,
+    )?;
+    let safe_title = esc_html(&opts.name);
+    write(
+        &root.join("index.html"),
+        &format!(
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>{}</title>\n  <style>\n    html, body {{ margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0f172a; }}\n    #game-root {{ width: 100%; height: 100%; display: grid; place-items: center; }}\n    canvas {{ display: block; }}\n  </style>\n</head>\n<body>\n  <div id=\"game-root\"></div>\n  <script type=\"module\" src=\"/src/main.ts\"></script>\n</body>\n</html>\n",
+            safe_title
+        ),
+    )?;
+    write(
+        &root.join("src/main.ts"),
+        &minigame_main_ts(engine, &title),
+    )?;
+    write(
+        &root.join("README.md"),
+        &format!(
+            "# {} 小游戏\n\n> 引擎：{}\n\n纯代码小游戏工程（Vite + TypeScript），不使用可视化编辑器，\n全部玩法、界面与资源代码都可以直接通过对话让 Claude 生成和修改。\n\n## 启动\n\n```bash\nnpm install\nnpm run dev\n```\n\n打开终端提示的本地地址即可在浏览器里试玩；也可以在 Forge 代码页点「一键启动」。\n",
+            opts.name,
+            game_engine_label(engine)
+        ),
+    )?;
+    Ok(())
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// 各引擎的起手示例：一个可操控的占位场景，保证生成后 `npm run dev` 直接能玩，
+/// 也作为 Claude 后续迭代玩法逻辑的入口文件。
+fn minigame_main_ts(engine: &str, title: &str) -> String {
+    match engine {
+        "pixi" => format!(
+            r##"import {{ Application, Graphics, Text }} from "pixi.js";
+
+const TITLE = {title};
+
+async function boot() {{
+  const app = new Application();
+  await app.init({{ background: "#0f172a", resizeTo: window, antialias: true }});
+  document.getElementById("game-root")!.appendChild(app.canvas);
+
+  const titleText = new Text({{ text: TITLE, style: {{ fill: "#f8fafc", fontSize: 28, fontWeight: "700" }} }});
+  titleText.position.set(24, 20);
+  const tip = new Text({{ text: "方向键 / WASD 移动，可在对话里继续加玩法", style: {{ fill: "#94a3b8", fontSize: 14 }} }});
+  tip.position.set(24, 60);
+
+  const coin = new Graphics().circle(0, 0, 10).fill(0xfbbf24);
+  coin.position.set(520, 220);
+  const player = new Graphics().circle(0, 0, 22).fill(0x5b8cff);
+  player.position.set(240, 240);
+  app.stage.addChild(titleText, tip, coin, player);
+
+  const keys = new Set<string>();
+  window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+  app.ticker.add((ticker) => {{
+    const speed = 0.25 * ticker.deltaMS;
+    let dx = 0;
+    let dy = 0;
+    if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+    if (keys.has("arrowright") || keys.has("d")) dx += 1;
+    if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+    if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+    const len = Math.hypot(dx, dy) || 1;
+    player.x = Math.max(24, Math.min(app.screen.width - 24, player.x + (dx / len) * speed));
+    player.y = Math.max(90, Math.min(app.screen.height - 24, player.y + (dy / len) * speed));
+    player.rotation += 0.01;
+  }});
+}}
+
+void boot();
+"##,
+            title = title
+        ),
+        "three" => format!(
+            r##"import * as THREE from "three";
+
+const TITLE = {title};
+const root = document.getElementById("game-root")!;
+
+const hud = document.createElement("div");
+hud.textContent = TITLE;
+hud.style.cssText = "position:fixed;left:24px;top:20px;color:#f8fafc;font:700 28px system-ui,sans-serif;pointer-events:none";
+document.body.appendChild(hud);
+const tip = document.createElement("div");
+tip.textContent = "方向键 / WASD 移动，可在对话里继续加玩法";
+tip.style.cssText = "position:fixed;left:24px;top:60px;color:#94a3b8;font:14px system-ui,sans-serif;pointer-events:none";
+document.body.appendChild(tip);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f172a);
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 2.6, 5.2);
+camera.lookAt(0, 0.3, 0);
+
+const renderer = new THREE.WebGLRenderer({{ antialias: true }});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+root.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 2));
+const light = new THREE.DirectionalLight(0xffffff, 2);
+light.position.set(3, 5, 2);
+scene.add(light);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(12, 12),
+  new THREE.MeshStandardMaterial({{ color: 0x1e293b }})
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.6;
+scene.add(ground);
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.9, 0.9, 0.9),
+  new THREE.MeshStandardMaterial({{ color: 0x5b8cff, metalness: 0.2, roughness: 0.4 }})
+);
+scene.add(player);
+
+const keys = new Set<string>();
+window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+window.addEventListener("resize", () => {{
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}});
+
+let last = performance.now();
+function animate(now: number) {{
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  let dx = 0;
+  let dz = 0;
+  if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+  if (keys.has("arrowright") || keys.has("d")) dx += 1;
+  if (keys.has("arrowup") || keys.has("w")) dz -= 1;
+  if (keys.has("arrowdown") || keys.has("s")) dz += 1;
+  const len = Math.hypot(dx, dz) || 1;
+  player.position.x = THREE.MathUtils.clamp(player.position.x + (dx / len) * 3.2 * dt, -4.5, 4.5);
+  player.position.z = THREE.MathUtils.clamp(player.position.z + (dz / len) * 3.2 * dt, -4.5, 4.5);
+  player.rotation.y += dt * 0.8;
+  renderer.render(scene, camera);
+}}
+requestAnimationFrame(animate);
+"##,
+            title = title
+        ),
+        "canvas" => format!(
+            r##"// 原生 Canvas 2D + TypeScript，零运行时依赖。玩法逻辑直接写在这里。
+const TITLE = {title};
+
+const canvas = document.createElement("canvas");
+const ctx = canvas.getContext("2d")!;
+document.getElementById("game-root")!.appendChild(canvas);
+
+const state = {{
+  width: 960,
+  height: 540,
+  player: {{ x: 240, y: 300, r: 20 }},
+  coins: [
+    {{ x: 620, y: 180 }},
+    {{ x: 760, y: 360 }},
+    {{ x: 500, y: 420 }},
+  ],
+  score: 0,
+}};
+
+function resize() {{
+  const scale = Math.min(window.innerWidth / state.width, window.innerHeight / state.height);
+  canvas.width = state.width;
+  canvas.height = state.height;
+  canvas.style.width = `${{state.width * scale}}px`;
+  canvas.style.height = `${{state.height * scale}}px`;
+}}
+window.addEventListener("resize", resize);
+resize();
+
+const keys = new Set<string>();
+window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+let last = performance.now();
+function frame(now: number) {{
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  let dx = 0;
+  let dy = 0;
+  if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+  if (keys.has("arrowright") || keys.has("d")) dx += 1;
+  if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+  if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+  const len = Math.hypot(dx, dy) || 1;
+  state.player.x = Math.max(24, Math.min(state.width - 24, state.player.x + (dx / len) * 280 * dt));
+  state.player.y = Math.max(90, Math.min(state.height - 24, state.player.y + (dy / len) * 280 * dt));
+  state.coins = state.coins.filter((c) => {{
+    if (Math.hypot(c.x - state.player.x, c.y - state.player.y) < state.player.r + 12) {{
+      state.score += 1;
+      return false;
+    }}
+    return true;
+  }});
+
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, state.width, state.height);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "700 28px system-ui, sans-serif";
+  ctx.fillText(TITLE, 24, 52);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "14px system-ui, sans-serif";
+  ctx.fillText("方向键 / WASD 移动，吃光金币；可在对话里继续加玩法", 24, 80);
+  ctx.fillStyle = "#fbbf24";
+  for (const c of state.coins) {{
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }}
+  ctx.fillStyle = "#5b8cff";
+  ctx.beginPath();
+  ctx.arc(state.player.x, state.player.y, state.player.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "600 18px system-ui, sans-serif";
+  ctx.fillText(`得分：${{state.score}}`, 24, state.height - 24);
+
+  if (!state.coins.length) {{
+    ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.fillRect(0, 0, state.width, state.height);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 36px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("全部收集完成！", state.width / 2, state.height / 2);
+    ctx.textAlign = "start";
+  }}
+  requestAnimationFrame(frame);
+}}
+requestAnimationFrame(frame);
+"##,
+            title = title
+        ),
+        _ => format!(
+            r##"import Phaser from "phaser";
+
+const TITLE = {title};
+
+class MainScene extends Phaser.Scene {{
+  private player!: Phaser.GameObjects.Arc;
+  private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
+  private wasd!: Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
+
+  constructor() {{
+    super("main");
+  }}
+
+  create() {{
+    this.add.text(24, 20, TITLE, {{ fontSize: "28px", color: "#f8fafc", fontStyle: "bold" }});
+    this.add.text(24, 60, "方向键 / WASD 移动，可在对话里继续加玩法", {{ fontSize: "14px", color: "#94a3b8" }});
+    this.add.circle(760, 180, 10, 0xfbbf24);
+    this.player = this.add.circle(480, 300, 22, 0x5b8cff);
+    this.cursors = this.input.keyboard!.createCursorKeys();
+    this.wasd = this.input.keyboard!.addKeys("W,A,S,D") as Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
+  }}
+
+  update(_time: number, delta: number) {{
+    const speed = 0.28 * delta;
+    let dx = 0;
+    let dy = 0;
+    if (this.cursors.left.isDown || this.wasd.A.isDown) dx -= 1;
+    if (this.cursors.right.isDown || this.wasd.D.isDown) dx += 1;
+    if (this.cursors.up.isDown || this.wasd.W.isDown) dy -= 1;
+    if (this.cursors.down.isDown || this.wasd.S.isDown) dy += 1;
+    const len = Math.hypot(dx, dy) || 1;
+    this.player.x = Phaser.Math.Clamp(this.player.x + (dx / len) * speed, 24, 936);
+    this.player.y = Phaser.Math.Clamp(this.player.y + (dy / len) * speed, 90, 516);
+  }}
+}}
+
+const config: Phaser.Types.Core.GameConfig = {{
+  type: Phaser.AUTO,
+  width: 960,
+  height: 540,
+  parent: "game-root",
+  backgroundColor: "#0f172a",
+  scale: {{ mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }},
+  scene: [MainScene],
+}};
+
+new Phaser.Game(config);
+"##,
+            title = title
+        ),
+    }
 }
 
 /// 微信原生小程序。不引入 npm 构建，开发者工具直接打开 `miniprogram/` 即可运行。
@@ -1242,6 +1643,7 @@ fn kind_label(kind: &str) -> &'static str {
         KIND_MOBILE => "移动端",
         KIND_MINIPROGRAM => "小程序",
         KIND_UNIAPP => "uni-app",
+        KIND_MINIGAME => "小游戏",
         _ => "PC",
     }
 }
@@ -1256,6 +1658,7 @@ fn generate_docs(
     let structure = match meta.kind.as_str() {
         KIND_MINIPROGRAM => "- `miniprogram/` — 微信原生小程序（开发者工具直接打开这个目录）",
         KIND_UNIAPP => "- `uniapp/` — uni-app 工程（HBuilderX 直接打开这个目录）",
+        KIND_MINIGAME => "- `frontend/` — 小游戏工程（纯代码引擎 + Vite，无需可视化编辑器，浏览器直接运行）",
         _ => "- `frontend/` — 前端工程",
     };
     // 没选后端就别在目录结构里留一条空目录
@@ -1311,7 +1714,17 @@ fn generate_docs(
         KIND_MINIPROGRAM | KIND_UNIAPP => {
             "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n"
         }
+        KIND_MINIGAME => {
+            "\n## 小游戏约定\n- 使用纯代码引擎，全部玩法、界面、关卡与资源代码都在 `frontend/src/` 中；不要依赖任何可视化编辑器或外部素材站点。\n- 每次改动保持 `npm install && npm run dev` 可直接在浏览器运行，不使用需要联网加载的未托管资源。\n"
+        }
         _ => "",
+    };
+    let frontend_display = match meta.frontend.as_str() {
+        "phaser" => "Phaser 3".to_string(),
+        "pixi" => "PixiJS".to_string(),
+        "three" => "Three.js".to_string(),
+        "canvas" => "原生 Canvas（TypeScript + Vite，零运行时依赖）".to_string(),
+        other => other.to_uppercase(),
     };
     let readme = format!(
         r#"# {name}
@@ -1337,7 +1750,7 @@ fn generate_docs(
         name = opts.name,
         desc = if opts.description.is_empty() { opts.name.as_str() } else { opts.description.as_str() },
         kind = kind_label(&meta.kind),
-        frontend = meta.frontend.to_uppercase(),
+        frontend = frontend_display,
         ui = meta.ui.to_uppercase(),
         backend = meta.backend.to_uppercase(),
         db = db_line,
@@ -1950,6 +2363,66 @@ mod tests {
         assert!(gi2.contains(".forge/"), "{}", gi2);
         assert!(gi2.contains("!/frontend/"), "{}", gi2);
         assert!(gi2.contains("/*"), "{}", gi2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn minigame_scaffolds_all_code_first_engines() {
+        for engine in GAME_ENGINES {
+            let root = tmp_root();
+            let mut o = opts(&root, KIND_MINIGAME, engine, "none", "");
+            o.name = format!("game-{}", engine);
+            let meta = generate(&o, "sid-game").unwrap();
+            let dir = root.join(format!("game-{}", engine));
+
+            assert_eq!(meta.kind, KIND_MINIGAME);
+            assert_eq!(meta.frontend, engine);
+            assert_eq!(meta.ui, "none", "小游戏不引入 Web UI 组件库");
+            assert_eq!(meta.backend, "none");
+            assert!(meta.database.is_empty());
+            assert!(dir.join("frontend/package.json").is_file());
+            assert!(dir.join("frontend/index.html").is_file());
+            assert!(dir.join("frontend/src/main.ts").is_file());
+            assert!(dir.join("frontend/README.md").is_file());
+
+            let pkg = fs::read_to_string(dir.join("frontend/package.json")).unwrap();
+            let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();
+            match engine {
+                "phaser" => {
+                    assert!(pkg.contains("\"phaser\""), "{}", pkg);
+                    assert!(main_ts.contains("new Phaser.Game"), "{}", main_ts);
+                }
+                "pixi" => {
+                    assert!(pkg.contains("\"pixi.js\""), "{}", pkg);
+                    assert!(main_ts.contains("new Application"), "{}", main_ts);
+                }
+                "three" => {
+                    assert!(pkg.contains("\"three\""), "{}", pkg);
+                    assert!(main_ts.contains("WebGLRenderer"), "{}", main_ts);
+                }
+                _ => {
+                    assert!(!pkg.contains("\"phaser\"") && !pkg.contains("\"pixi.js\"") && !pkg.contains("\"three\""));
+                    assert!(main_ts.contains("getContext(\"2d\")"), "{}", main_ts);
+                }
+            }
+            let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+            assert!(readme.contains("小游戏") && readme.contains("引擎"), "{}", readme);
+            assert!(readme.contains("npm run dev"), "{}", readme);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn minigame_normalizes_unknown_engine_to_phaser() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIGAME, "react", "none", "antd");
+        o.name = "fallback-game".into();
+        let meta = generate(&o, "").unwrap();
+        assert_eq!(meta.kind, KIND_MINIGAME);
+        assert_eq!(meta.frontend, "phaser");
+        assert_eq!(meta.ui, "none");
+        assert!(root.join("fallback-game/frontend/src/main.ts").is_file());
+        assert!(!root.join("fallback-game/frontend/src/App.jsx").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

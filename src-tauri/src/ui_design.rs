@@ -1590,9 +1590,14 @@ pub fn with_project_meta(prompt: String, project_meta: &str) -> String {
     } else {
         ""
     };
+    let game_rule = if project_meta.contains("minigame") {
+        "\n\n---\n小游戏界面约束：项目是纯代码引擎（如 Phaser / PixiJS / Three.js / 原生 Canvas），界面通常直接画在游戏画布里；改 UI 时优先改游戏渲染代码与 HUD/场景样式，保持不需要可视化编辑器、不引入无法由代码生成的外部资源。"
+    } else {
+        ""
+    };
     format!(
-        "{}\n\n---\n项目登记的技术栈（供参考，以实际代码为准）：\n{}{}",
-        prompt, project_meta, mini_rule
+        "{}\n\n---\n项目登记的技术栈（供参考，以实际代码为准）：\n{}{}{}",
+        prompt, project_meta, mini_rule, game_rule
     )
 }
 
@@ -1665,6 +1670,11 @@ mod tests {
         assert!(p.contains("抖音"), "要为其他小程序平台留兼容说明: {p}");
         let pc = with_project_meta("生成首页".into(), "类型: pc / 前端: react / UI: antd");
         assert!(!pc.contains("胶囊"));
+        let game = with_project_meta(
+            "生成首页".into(),
+            "类型: minigame / 前端: phaser / UI: none / 后端: none / 数据库: ",
+        );
+        assert!(game.contains("小游戏界面约束") && game.contains("Phaser"), "{game}");
     }
 
     #[test]

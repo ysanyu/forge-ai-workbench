@@ -2847,6 +2847,9 @@ fn chat_blocking(
         "miniprogram" | "uniapp" => {
             "\n\n---\n项目约定：这是小程序 / uni-app 项目，样式尺寸默认统一使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写，不要混用 px / rem。"
         }
+        "minigame" => {
+            "\n\n---\n项目约定：这是纯代码小游戏项目，全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材；每次改动保持 `npm run dev` 可直接在浏览器运行。"
+        }
         _ => "",
     };
     let prompt_with_unit = if unit_rule.is_empty() {
