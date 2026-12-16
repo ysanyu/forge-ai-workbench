@@ -100,6 +100,8 @@ pub fn run() {
             commands::prototype_edit,
             commands::prototype_page_task,
             commands::prototype_create_brief,
+            commands::game_design_read,
+            commands::game_design_save,
             commands::rename_project,
             commands::pin_project,
             commands::remove_project,

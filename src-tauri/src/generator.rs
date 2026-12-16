@@ -240,7 +240,7 @@ pub fn kind_gate_rule_full(kind: &str, frontend: &str, orientation: &str) -> Str
         let engine = normalize_game_engine(frontend);
         let (w, h) = orientation_size(orientation);
         out.push_str(&format!(
-            "小游戏选型同样锁定：引擎 {}（{}），方向 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。\n",
+            "小游戏选型同样锁定：引擎 {}（{}），方向 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。\n小游戏必须是完整可玩循环：开始界面 → 核心玩法（操作 + 分数 / 血量 / 计时反馈）→ 胜负结算 → 可重新开始；禁止只做静态界面、只能移动的占位圆点或没有胜负与重开的半成品。\n",
             normalize_game_engine_label(engine),
             game_engine_label(engine),
             orientation_label(orientation),
@@ -502,12 +502,199 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
 
     // 写元数据到 .forge/project.json
     write_meta(&project_dir, &meta)?;
+    if kind == KIND_MINIGAME {
+        // 新项目先落一份默认玩法设计卡，用户可在「玩法」页直接编辑
+        let pages: Vec<String> = plan.pages.iter().map(|p| p.name.clone()).collect();
+        let template = game_design_template(
+            &opts.name,
+            if opts.description.trim().is_empty() { &opts.brief } else { &opts.description },
+            &meta.frontend,
+            &meta.orientation,
+            &pages,
+        );
+        ensure_forge_ignored(&project_dir);
+        let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
+    }
     Ok(meta)
 }
 
 pub fn write_meta(project_dir: &Path, meta: &ProjectMeta) -> Result<(), String> {
     let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
     write(&project_dir.join(".forge/project.json"), &json)
+}
+
+// ---------------- 小游戏：玩法设计卡 ----------------
+
+/// 小游戏玩法设计卡的固定落盘位置（随 `.forge/` 被 git 忽略）。
+pub const GAME_DESIGN_REL: &str = ".forge/game-design.md";
+
+#[derive(serde::Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDesignState {
+    pub content: String,
+    pub from_template: bool,
+}
+
+fn design_page_names(project_dir: &Path) -> Vec<String> {
+    let raw = fs::read_to_string(project_dir.join(".forge/arch.json")).unwrap_or_default();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    v.get("pages")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.get("name").and_then(|n| n.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 生成默认的玩法设计卡模板。新建小游戏时写入 `.forge/game-design.md`，
+/// 老项目 missing 时「玩法」页也拿它兜底，用户直接改就能用。
+pub fn game_design_template(
+    name: &str,
+    description: &str,
+    engine: &str,
+    orientation: &str,
+    pages: &[String],
+) -> String {
+    let (w, h) = orientation_size(orientation);
+    let brief_line = if description.trim().is_empty() {
+        "（待补充：一句话说清玩家做什么、为什么好玩）".to_string()
+    } else {
+        description.trim().to_string()
+    };
+    let page_lines = if pages.is_empty() {
+        "- 开始界面\n- 核心玩法（HUD：分数 / 血量 / 计时）\n- 结算界面".to_string()
+    } else {
+        pages
+            .iter()
+            .map(|p| format!("- {}", p))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        r#"# {name} · 玩法设计卡
+
+> 引擎：{engine} ｜ 方向：{orientation}（{w:.0}×{h:.0}）
+> 一句话玩法：{brief}
+> 这张卡是「玩法原型 → 代码 → 验收」的共同依据；改玩法时先改这里，再同步原型和代码。
+
+## 1. 核心循环（必填）
+- 开始界面：标题 + 开始按钮（点击 / 空格进入游戏）
+- 核心玩法：（玩家反复做什么动作？目标是什么？）
+- 分数 / 资源：（怎么得分、扣分或消耗资源？）
+- 失败条件：（什么情况算输？血量归零 / 超时 / 撞到障碍……）
+- 胜利 / 结算条件：（什么情况算赢或一局结束？）
+- 重新开始：结算后按 R 或点击「再来一局」，所有状态重置
+
+## 2. 操作方式
+- 键盘：（如 WASD / 方向键移动，空格跳跃，R 重开）
+- 鼠标 / 触屏：（如有，写清点击 / 拖拽 / 滑动的作用）
+
+## 3. 界面清单
+{page_lines}
+- 每个界面都要有明确状态切换；核心玩法界面必须有 HUD（分数 / 血量 / 计时等至少一项）
+
+## 4. 关卡与难度节奏
+- （首版至少 1 个可玩关卡 / 波次；难度如何递增？）
+
+## 5. 资源与占位规则
+- 首版全部用代码绘制的图形 / 渐变 / 内置几何体占位，不引用联网素材。
+- 正式素材放进 `frontend/` 的资源目录（或 `public/assets/`），并在本节列出文件名与用途。
+- 音效 / 音乐缺失时用静音或代码合成短音，禁止让资源 404 导致白屏。
+
+## 6. 验收清单（每次改完整条确认）
+- [ ] 启动后先看到开始界面，点击或按空格能进入核心玩法
+- [ ] 核心玩法有明确目标，分数 / 血量 / 计时会随操作变化
+- [ ] 达成胜利或失败条件后进入结算界面，显示结果与得分
+- [ ] 结算后可重新开始，分数 / 血量 / 位置 / 计时全部重置
+- [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
+"#,
+        name = name,
+        engine = game_engine_label(engine),
+        orientation = orientation_label(orientation),
+        w = w,
+        h = h,
+        brief = brief_line,
+        page_lines = page_lines
+    )
+}
+
+/// 读取玩法设计卡；不存在时返回默认模板（不落盘），并标记 `from_template`。
+pub fn game_design_state(project_dir: &Path) -> Result<GameDesignState, String> {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    if meta.kind != KIND_MINIGAME {
+        return Err("玩法设计卡仅用于小游戏项目".to_string());
+    }
+    let file = project_dir.join(GAME_DESIGN_REL);
+    if let Ok(content) = fs::read_to_string(&file) {
+        if !content.trim().is_empty() {
+            return Ok(GameDesignState {
+                content,
+                from_template: false,
+            });
+        }
+    }
+    let pages = design_page_names(project_dir);
+    Ok(GameDesignState {
+        content: game_design_template(
+            &meta.name,
+            &meta.description,
+            &meta.frontend,
+            &meta.orientation,
+            &pages,
+        ),
+        from_template: true,
+    })
+}
+
+/// 保存玩法设计卡（仅允许小游戏项目；固定写 `.forge/game-design.md`）。
+pub fn save_game_design(project_dir: &Path, content: &str) -> Result<GameDesignState, String> {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    if meta.kind != KIND_MINIGAME {
+        return Err("玩法设计卡仅用于小游戏项目".to_string());
+    }
+    let text = content.trim();
+    if text.is_empty() {
+        return Err("玩法设计卡不能为空：请至少写清核心循环、操作和胜负条件".to_string());
+    }
+    if text.chars().count() > 60_000 {
+        return Err("玩法设计卡太长了（最多 60000 字），请精简后再保存".to_string());
+    }
+    ensure_forge_ignored(project_dir);
+    fs::create_dir_all(project_dir.join(".forge"))
+        .map_err(|e| format!("创建 .forge 目录失败: {}", e))?;
+    fs::write(project_dir.join(GAME_DESIGN_REL), format!("{}\n", text))
+        .map_err(|e| format!("保存玩法设计卡失败: {}", e))?;
+    Ok(GameDesignState {
+        content: format!("{}\n", text),
+        from_template: false,
+    })
+}
+
+/// 给聊天 / 原型提示词注入玩法设计卡（只对小游戏项目生效）。
+pub fn game_design_prompt_block(project_dir: &Path) -> String {
+    let meta = read_meta(project_dir).unwrap_or_default();
+    if meta.kind != KIND_MINIGAME {
+        return String::new();
+    }
+    let Ok(state) = game_design_state(project_dir) else {
+        return String::new();
+    };
+    let clipped: String = state.content.chars().take(3000).collect();
+    let template_hint = if state.from_template {
+        "（当前还是默认模板：对话里如果用户明确了玩法，请同步把设计卡补全写回 `.forge/game-design.md`）"
+    } else {
+        ""
+    };
+    format!(
+        "\n\n---\n【小游戏玩法设计卡（.forge/game-design.md，玩法 / 原型 / 代码必须对齐）】{}\n{}\n",
+        template_hint, clipped
+    )
 }
 
 /// 原型架构的优先级：Claude 规划（arch）> 手填页面名（pages）> 描述关键词（brief）> 通用三页。
@@ -887,23 +1074,55 @@ fn generate_minigame_godot(
 }
 
 fn minigame_godot_gd(title: &str) -> String {
-    format!(
-        r##"extends Node2D
+    r##"extends Node2D
 
-const TITLE := {title}
-var player_pos := Vector2.ZERO
-var coin_pos := Vector2.ZERO
+const TITLE := __TITLE__
+const SPEED := 280.0
+const COIN_SPOTS := [Vector2(0.68, 0.28), Vector2(0.78, 0.62), Vector2(0.52, 0.78), Vector2(0.30, 0.70)]
+
+var phase := "ready"
 var score := 0
-var done := false
+var lives := 3
+var invuln := 0.0
+var player_pos := Vector2.ZERO
+var hazard_pos := Vector2.ZERO
+var hazard_vel := Vector2(130.0, 95.0)
+var coins: Array = []
+var view := Vector2.ZERO
 
 func _ready() -> void:
-    var view := get_viewport_rect().size
-    player_pos = Vector2(view.x * 0.25, view.y * 0.55)
-    coin_pos = Vector2(view.x * 0.72, view.y * 0.32)
+    view = get_viewport_rect().size
+    reset_positions()
     queue_redraw()
 
+func reset_positions() -> void:
+    player_pos = Vector2(view.x * 0.25, view.y * 0.5)
+    hazard_pos = Vector2(view.x * 0.75, view.y * 0.7)
+    hazard_vel = Vector2(130.0, 95.0)
+    coins = []
+    for spot in COIN_SPOTS:
+        coins.append(Vector2(view.x * spot.x, view.y * spot.y))
+    score = 0
+    lives = 3
+    invuln = 0.0
+
+func start_game() -> void:
+    reset_positions()
+    phase = "playing"
+    queue_redraw()
+
+func _unhandled_input(event: InputEvent) -> void:
+    if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+        if phase != "playing":
+            start_game()
+    if event is InputEventKey and event.pressed and not event.echo:
+        if event.keycode == KEY_R:
+            start_game()
+        elif (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER) and phase != "playing":
+            start_game()
+
 func _process(delta: float) -> void:
-    if done:
+    if phase != "playing":
         return
     var dir := Vector2.ZERO
     if Input.is_action_pressed("ui_left") or Input.is_key_pressed(KEY_A):
@@ -916,28 +1135,55 @@ func _process(delta: float) -> void:
         dir.y += 1.0
     if dir.length() > 0.0:
         dir = dir.normalized()
-    var view := get_viewport_rect().size
-    player_pos.x = clampf(player_pos.x + dir.x * 280.0 * delta, 24.0, view.x - 24.0)
-    player_pos.y = clampf(player_pos.y + dir.y * 280.0 * delta, 90.0, view.y - 24.0)
-    if player_pos.distance_to(coin_pos) < 34.0:
-        score += 1
-        done = true
+    player_pos.x = clampf(player_pos.x + dir.x * SPEED * delta, 24.0, view.x - 24.0)
+    player_pos.y = clampf(player_pos.y + dir.y * SPEED * delta, 96.0, view.y - 24.0)
+
+    hazard_pos += hazard_vel * delta
+    if hazard_pos.x < 24.0 or hazard_pos.x > view.x - 24.0:
+        hazard_vel.x = -hazard_vel.x
+    if hazard_pos.y < 96.0 or hazard_pos.y > view.y - 24.0:
+        hazard_vel.y = -hazard_vel.y
+
+    for i in range(coins.size() - 1, -1, -1):
+        if player_pos.distance_to(coins[i]) < 30.0:
+            coins.remove_at(i)
+            score += 1
+    if coins.is_empty():
+        phase = "won"
+    elif invuln > 0.0:
+        invuln -= delta
+    elif player_pos.distance_to(hazard_pos) < 36.0:
+        lives -= 1
+        invuln = 1.0
+        player_pos = Vector2(view.x * 0.25, view.y * 0.5)
+        if lives <= 0:
+            phase = "lost"
     queue_redraw()
 
 func _draw() -> void:
-    var view := get_viewport_rect().size
     draw_rect(Rect2(Vector2.ZERO, view), Color("#0f172a"))
     var font := ThemeDB.fallback_font
-    draw_string(font, Vector2(24, 52), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 28, Color("#f8fafc"))
-    draw_string(font, Vector2(24, 84), "方向键 / WASD 移动；可在对话里继续加玩法", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#94a3b8"))
-    if not done:
-        draw_circle(coin_pos, 10.0, Color("#fbbf24"))
-    draw_circle(player_pos, 22.0, Color("#5b8cff"))
-    draw_string(font, Vector2(24, view.y - 24), "得分：%d" % score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#f8fafc"))
-    if done:
-        draw_string(font, Vector2(view.x * 0.5 - 100, view.y * 0.5), "全部收集完成！", HORIZONTAL_ALIGNMENT_LEFT, -1, 36, Color("#f8fafc"))
-"##
-    )
+    draw_string(font, Vector2(24, 44), TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color("#f8fafc"))
+    draw_string(font, Vector2(24, 72), "WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#94a3b8"))
+    draw_string(font, Vector2(24, 104), "得分：%d · 生命：%d · 剩余金币：%d" % [score, lives, coins.size()], HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#f8fafc"))
+    if phase != "ready":
+        for c in coins:
+            draw_circle(c, 10.0, Color("#fbbf24"))
+        draw_circle(hazard_pos, 18.0, Color("#ef4444"))
+        draw_circle(player_pos, 20.0, Color("#5b8cff"))
+    if phase != "playing":
+        draw_rect(Rect2(Vector2.ZERO, view), Color(0.06, 0.09, 0.16, 0.76))
+        var headline := TITLE
+        var hint := "按 空格 / 回车 开始\nWASD / 方向键移动，收集金币并躲开红色障碍"
+        if phase == "won":
+            headline = "胜利！得分：%d" % score
+            hint = "按 R 或点击画面 再来一局"
+        elif phase == "lost":
+            headline = "游戏结束！得分：%d" % score
+            hint = "按 R 或点击画面 再来一局"
+        draw_string(font, Vector2(0, view.y * 0.42), headline, HORIZONTAL_ALIGNMENT_CENTER, view.x, 34, Color("#f8fafc"))
+        draw_string(font, Vector2(0, view.y * 0.42 + 52), hint, HORIZONTAL_ALIGNMENT_CENTER, view.x, 18, Color("#cbd5e1"))
+"##.replace("__TITLE__", title)
 }
 
 fn generate_minigame_laya(
@@ -1242,21 +1488,32 @@ declare var Laya: any;
 
 const { regClass } = Laya;
 const TITLE = __TITLE__;
+const COIN_SPOTS = [[0.68, 0.28], [0.78, 0.62], [0.52, 0.78], [0.30, 0.70]];
 
 @regClass()
 export class Main extends Laya.Script {
+  private W = 0;
+  private H = 0;
   private player: any;
-  private coin: any;
-  private scoreText: any;
+  private hazard: any;
+  private coins: any[] = [];
+  private hudText: any;
+  private overlayText: any;
+  private phase = "ready";
   private score = 0;
-  private done = false;
+  private lives = 3;
+  private invuln = 0;
+  private hazardVx = 130;
+  private hazardVy = 95;
   private keys: Record<string, boolean> = {};
   private speed = 280;
 
   onStart(): void {
     const stage = Laya.stage;
-    const W = stage.width;
-    const H = stage.height;
+    this.W = stage.width;
+    this.H = stage.height;
+    const W = this.W;
+    const H = this.H;
 
     const bg = new Laya.Sprite();
     bg.graphics.drawRect(0, 0, W, H, "#0f172a");
@@ -1264,51 +1521,109 @@ export class Main extends Laya.Script {
 
     const titleText = new Laya.Text();
     titleText.text = TITLE;
-    titleText.fontSize = 28;
+    titleText.fontSize = 26;
     titleText.color = "#f8fafc";
-    titleText.pos(24, 20);
+    titleText.pos(24, 14);
     stage.addChild(titleText);
 
     const tip = new Laya.Text();
-    tip.text = "方向键 / WASD 移动；可在对话里继续加玩法";
-    tip.fontSize = 14;
+    tip.text = "WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍";
+    tip.fontSize = 13;
     tip.color = "#94a3b8";
-    tip.pos(24, 60);
+    tip.pos(24, 48);
     stage.addChild(tip);
 
-    this.coin = new Laya.Sprite();
-    this.coin.graphics.drawCircle(0, 0, 10, "#fbbf24");
-    this.coin.pos(W * 0.72, H * 0.32);
-    stage.addChild(this.coin);
+    this.hudText = new Laya.Text();
+    this.hudText.text = "";
+    this.hudText.fontSize = 18;
+    this.hudText.color = "#f8fafc";
+    this.hudText.pos(24, 76);
+    stage.addChild(this.hudText);
+
+    this.hazard = new Laya.Sprite();
+    this.hazard.graphics.drawCircle(0, 0, 18, "#ef4444");
+    stage.addChild(this.hazard);
+
+    for (let i = 0; i < COIN_SPOTS.length; i++) {
+      const coin = new Laya.Sprite();
+      coin.graphics.drawCircle(0, 0, 10, "#fbbf24");
+      stage.addChild(coin);
+      this.coins.push(coin);
+    }
 
     this.player = new Laya.Sprite();
-    this.player.graphics.drawCircle(0, 0, 22, "#5b8cff");
-    this.player.pos(W * 0.25, H * 0.55);
+    this.player.graphics.drawCircle(0, 0, 20, "#5b8cff");
     stage.addChild(this.player);
 
-    this.scoreText = new Laya.Text();
-    this.scoreText.text = "得分：0";
-    this.scoreText.fontSize = 18;
-    this.scoreText.color = "#f8fafc";
-    this.scoreText.pos(24, H - 42);
-    stage.addChild(this.scoreText);
+    this.overlayText = new Laya.Text();
+    this.overlayText.fontSize = 26;
+    this.overlayText.color = "#f8fafc";
+    this.overlayText.align = "center";
+    this.overlayText.width = W;
+    this.overlayText.pos(0, H * 0.38);
+    stage.addChild(this.overlayText);
 
     stage.on(Laya.Event.KEY_DOWN, this, this.onKeyDown);
     stage.on(Laya.Event.KEY_UP, this, this.onKeyUp);
+    stage.on(Laya.Event.CLICK, this, this.onStageClick);
     Laya.timer.frameLoop(1, this, this.update);
+    this.showOverlay();
+  }
+
+  private resetGame(): void {
+    this.phase = "playing";
+    this.score = 0;
+    this.lives = 3;
+    this.invuln = 0;
+    this.hazardVx = 130;
+    this.hazardVy = 95;
+    this.player.pos(this.W * 0.25, this.H * 0.5);
+    this.hazard.pos(this.W * 0.75, this.H * 0.7);
+    for (let i = 0; i < this.coins.length; i++) {
+      this.coins[i].visible = true;
+      this.coins[i].pos(this.W * COIN_SPOTS[i][0], this.H * COIN_SPOTS[i][1]);
+    }
+    this.overlayText.visible = false;
+    this.updateHud();
+  }
+
+  private updateHud(): void {
+    const left = this.coins.filter((c) => c.visible).length;
+    this.hudText.text = `得分 ${this.score} · 生命 ${this.lives} · 剩余金币 ${left}`;
+  }
+
+  private showOverlay(): void {
+    const body = this.phase === "ready"
+      ? `${TITLE}\n\n按 空格 / 回车 / 点击 开始\nWASD / 方向键移动，收集金币并躲开红色障碍`
+      : this.phase === "won"
+        ? `胜利！得分：${this.score}\n\n按 R 或点击 再来一局`
+        : `游戏结束！得分：${this.score}\n\n按 R 或点击 再来一局`;
+    this.overlayText.text = body;
+    this.overlayText.visible = true;
+    this.updateHud();
   }
 
   private onKeyDown(e: any): void {
-    this.keys[String(e.keyCode)] = true;
+    const code = Number(e.keyCode);
+    if ((code === 32 || code === 13) && this.phase !== "playing") {
+      this.resetGame();
+    }
+    if (code === 82 && this.phase !== "ready") this.resetGame();
+    this.keys[String(code)] = true;
   }
 
   private onKeyUp(e: any): void {
     this.keys[String(e.keyCode)] = false;
   }
 
+  private onStageClick(): void {
+    if (this.phase !== "playing") this.resetGame();
+  }
+
   private update(): void {
-    if (this.done) return;
-    const stage = Laya.stage;
+    if (this.phase !== "playing") return;
+    const W = this.W;
+    const H = this.H;
     const has = (...codes: number[]) => codes.some((c) => this.keys[String(c)]);
     let dx = 0;
     let dy = 0;
@@ -1318,13 +1633,36 @@ export class Main extends Laya.Script {
     if (has(83, 40)) dy += 1; // S / Down
     const len = Math.hypot(dx, dy) || 1;
     const dt = Laya.timer.delta / 1000;
-    this.player.x = Math.max(24, Math.min(stage.width - 24, this.player.x + (dx / len) * this.speed * dt));
-    this.player.y = Math.max(90, Math.min(stage.height - 24, this.player.y + (dy / len) * this.speed * dt));
-    if (Math.hypot(this.coin.x - this.player.x, this.coin.y - this.player.y) < 34) {
-      this.coin.visible = false;
-      this.score += 1;
-      this.done = true;
-      this.scoreText.text = `得分：${this.score} · 全部收集完成！`;
+    this.player.x = Math.max(24, Math.min(W - 24, this.player.x + (dx / len) * this.speed * dt));
+    this.player.y = Math.max(96, Math.min(H - 24, this.player.y + (dy / len) * this.speed * dt));
+
+    this.hazard.x += this.hazardVx * dt;
+    this.hazard.y += this.hazardVy * dt;
+    if (this.hazard.x < 24 || this.hazard.x > W - 24) this.hazardVx = -this.hazardVx;
+    if (this.hazard.y < 96 || this.hazard.y > H - 24) this.hazardVy = -this.hazardVy;
+
+    for (const coin of this.coins) {
+      if (coin.visible && Math.hypot(coin.x - this.player.x, coin.y - this.player.y) < 30) {
+        coin.visible = false;
+        this.score += 1;
+        this.updateHud();
+      }
+    }
+    if (this.coins.every((c) => !c.visible)) {
+      this.phase = "won";
+      this.showOverlay();
+      return;
+    }
+    if (this.invuln > 0) this.invuln -= dt;
+    if (this.invuln <= 0 && Math.hypot(this.hazard.x - this.player.x, this.hazard.y - this.player.y) < 36) {
+      this.lives -= 1;
+      this.invuln = 1;
+      this.player.pos(W * 0.25, H * 0.5);
+      this.updateHud();
+      if (this.lives <= 0) {
+        this.phase = "lost";
+        this.showOverlay();
+      }
     }
   }
 }
@@ -1344,36 +1682,109 @@ fn esc_html(s: &str) -> String {
 fn minigame_main_ts(engine: &str, title: &str, w: f64, h: f64) -> String {
     let wi = w as i64;
     let hi = h as i64;
-    match engine {
-        "pixi" => format!(
-            r##"import {{ Application, Graphics, Text }} from "pixi.js";
+    let src = match engine {
+        "pixi" => r##"import { Application, Graphics, Text } from "pixi.js";
 
-const TITLE = {title};
-const W = {wi};
-const H = {hi};
+const TITLE = __TITLE__;
+const W = __W__;
+const H = __H__;
 
-async function boot() {{
+type Phase = "ready" | "playing" | "won" | "lost";
+
+async function boot() {
   const app = new Application();
-  await app.init({{ background: "#0f172a", resizeTo: window, antialias: true }});
+  await app.init({ width: W, height: H, background: "#0f172a", antialias: true });
   document.getElementById("game-root")!.appendChild(app.canvas);
+  const fit = () => {
+    const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+    app.canvas.style.width = `${W * scale}px`;
+    app.canvas.style.height = `${H * scale}px`;
+  };
+  window.addEventListener("resize", fit);
+  fit();
 
-  const titleText = new Text({{ text: TITLE, style: {{ fill: "#f8fafc", fontSize: 28, fontWeight: "700" }} }});
-  titleText.position.set(24, 20);
-  const tip = new Text({{ text: "方向键 / WASD 移动，可在对话里继续加玩法", style: {{ fill: "#94a3b8", fontSize: 14 }} }});
-  tip.position.set(24, 60);
+  const titleText = new Text({ text: TITLE, style: { fill: "#f8fafc", fontSize: 26, fontWeight: "700" } });
+  titleText.position.set(24, 16);
+  const tip = new Text({ text: "WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍", style: { fill: "#94a3b8", fontSize: 13 } });
+  tip.position.set(24, 48);
+  const hud = new Text({ text: "", style: { fill: "#f8fafc", fontSize: 18, fontWeight: "600" } });
+  hud.position.set(24, 72);
+  app.stage.addChild(titleText, tip, hud);
 
-  const coin = new Graphics().circle(0, 0, 10).fill(0xfbbf24);
-  coin.position.set(W * 0.72, H * 0.32);
-  const player = new Graphics().circle(0, 0, 22).fill(0x5b8cff);
-  player.position.set(W * 0.25, H * 0.55);
-  app.stage.addChild(titleText, tip, coin, player);
+  const spots = [[0.68, 0.28], [0.78, 0.62], [0.52, 0.78], [0.30, 0.70]];
+  const coins = spots.map(([x, y]) => {
+    const g = new Graphics().circle(0, 0, 10).fill(0xfbbf24);
+    g.position.set(W * x, H * y);
+    return g;
+  });
+  const hazard = new Graphics().circle(0, 0, 18).fill(0xef4444);
+  const player = new Graphics().circle(0, 0, 20).fill(0x5b8cff);
+  app.stage.addChild(hazard, ...coins, player);
 
+  const overlay = new Text({
+    text: "",
+    style: { fill: "#f8fafc", fontSize: 26, fontWeight: "700", align: "center", wordWrap: true, wordWrapWidth: W - 60 },
+  });
+  overlay.anchor.set(0.5);
+  overlay.position.set(W / 2, H / 2);
+  app.stage.addChild(overlay);
+
+  let phase: Phase = "ready";
+  let score = 0;
+  let lives = 3;
+  let invuln = 0;
+  let hazardVx = 130;
+  let hazardVy = 95;
   const keys = new Set<string>();
-  window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
-  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 
-  app.ticker.add((ticker) => {{
-    const speed = 0.25 * ticker.deltaMS;
+  function updateHud() {
+    hud.text = `得分 ${score} · 生命 ${lives} · 剩余金币 ${coins.filter((c) => c.visible).length}`;
+  }
+  function showOverlay() {
+    const body = phase === "ready"
+      ? `${TITLE}\n\n按 空格 / 回车 / 点击 开始\nWASD / 方向键移动，收集金币并躲开红色障碍`
+      : phase === "won"
+        ? `胜利！得分：${score}\n\n按 R 或点击 再来一局`
+        : `游戏结束！得分：${score}\n\n按 R 或点击 再来一局`;
+    overlay.text = body;
+    overlay.visible = true;
+    updateHud();
+  }
+  function resetGame() {
+    phase = "playing";
+    score = 0;
+    lives = 3;
+    invuln = 0;
+    hazardVx = 130;
+    hazardVy = 95;
+    player.position.set(W * 0.25, H * 0.5);
+    hazard.position.set(W * 0.75, H * 0.7);
+    coins.forEach((c, i) => {
+      c.position.set(W * spots[i][0], H * spots[i][1]);
+      c.visible = true;
+    });
+    overlay.visible = false;
+    updateHud();
+  }
+
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if ((k === " " || k === "enter") && phase !== "playing") {
+      e.preventDefault();
+      resetGame();
+    }
+    if (k === "r" && phase !== "ready") resetGame();
+    keys.add(k);
+  });
+  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+  app.canvas.addEventListener("pointerdown", () => {
+    if (phase !== "playing") resetGame();
+  });
+
+  showOverlay();
+  app.ticker.add((ticker) => {
+    const dt = Math.min(0.05, ticker.deltaMS / 1000);
+    if (phase !== "playing") return;
     let dx = 0;
     let dy = 0;
     if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
@@ -1381,43 +1792,68 @@ async function boot() {{
     if (keys.has("arrowup") || keys.has("w")) dy -= 1;
     if (keys.has("arrowdown") || keys.has("s")) dy += 1;
     const len = Math.hypot(dx, dy) || 1;
-    player.x = Math.max(24, Math.min(app.screen.width - 24, player.x + (dx / len) * speed));
-    player.y = Math.max(90, Math.min(app.screen.height - 24, player.y + (dy / len) * speed));
-    player.rotation += 0.01;
-  }});
-}}
+    player.x = Math.max(24, Math.min(W - 24, player.x + (dx / len) * 280 * dt));
+    player.y = Math.max(96, Math.min(H - 24, player.y + (dy / len) * 280 * dt));
+
+    hazard.x += hazardVx * dt;
+    hazard.y += hazardVy * dt;
+    if (hazard.x < 24 || hazard.x > W - 24) hazardVx = -hazardVx;
+    if (hazard.y < 96 || hazard.y > H - 24) hazardVy = -hazardVy;
+
+    for (const c of coins) {
+      if (c.visible && Math.hypot(c.x - player.x, c.y - player.y) < 30) {
+        c.visible = false;
+        score += 1;
+        updateHud();
+      }
+    }
+    if (coins.every((c) => !c.visible)) {
+      phase = "won";
+      showOverlay();
+      return;
+    }
+    if (invuln > 0) invuln -= dt;
+    if (invuln <= 0 && Math.hypot(hazard.x - player.x, hazard.y - player.y) < 36) {
+      lives -= 1;
+      invuln = 1;
+      player.position.set(W * 0.25, H * 0.5);
+      updateHud();
+      if (lives <= 0) {
+        phase = "lost";
+        showOverlay();
+      }
+    }
+  });
+}
 
 void boot();
-"##,
-            title = title,
-            wi = wi,
-            hi = hi
-        ),
-        "three" => format!(
-            r##"import * as THREE from "three";
+"##.to_string(),
+        "three" => r##"import * as THREE from "three";
 
-const TITLE = {title};
-const W = {wi};
-const H = {hi};
+const TITLE = __TITLE__;
+const W = __W__;
+const H = __H__;
 const root = document.getElementById("game-root")!;
 
 const hud = document.createElement("div");
-hud.textContent = TITLE;
-hud.style.cssText = "position:fixed;left:24px;top:20px;color:#f8fafc;font:700 28px system-ui,sans-serif;pointer-events:none";
+hud.style.cssText = "position:fixed;left:24px;top:20px;color:#f8fafc;font:700 22px system-ui,sans-serif;pointer-events:none";
 document.body.appendChild(hud);
 const tip = document.createElement("div");
-tip.textContent = "方向键 / WASD 移动，可在对话里继续加玩法";
-tip.style.cssText = "position:fixed;left:24px;top:60px;color:#94a3b8;font:14px system-ui,sans-serif;pointer-events:none";
+tip.textContent = "WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍立方";
+tip.style.cssText = "position:fixed;left:24px;top:54px;color:#94a3b8;font:13px system-ui,sans-serif;pointer-events:none";
 document.body.appendChild(tip);
+const overlay = document.createElement("div");
+overlay.style.cssText = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;white-space:pre-line;color:#f8fafc;font:700 24px/1.6 system-ui,sans-serif;background:rgba(15,23,42,.72);padding:24px;box-sizing:border-box";
+document.body.appendChild(overlay);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0f172a);
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
 const portrait = H > W;
-camera.position.set(0, 2.6, portrait ? 8.0 : 5.2);
-camera.lookAt(0, 0.3, 0);
+camera.position.set(0, portrait ? 8.6 : 6.4, portrait ? 9.0 : 6.4);
+camera.lookAt(0, 0, 0);
 
-const renderer = new THREE.WebGLRenderer({{ antialias: true }});
+const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 root.appendChild(renderer.domElement);
@@ -1429,7 +1865,7 @@ scene.add(light);
 
 const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(12, 12),
-  new THREE.MeshStandardMaterial({{ color: 0x1e293b }})
+  new THREE.MeshStandardMaterial({ color: 0x1e293b })
 );
 ground.rotation.x = -Math.PI / 2;
 ground.position.y = -0.6;
@@ -1437,165 +1873,383 @@ scene.add(ground);
 
 const player = new THREE.Mesh(
   new THREE.BoxGeometry(0.9, 0.9, 0.9),
-  new THREE.MeshStandardMaterial({{ color: 0x5b8cff, metalness: 0.2, roughness: 0.4 }})
+  new THREE.MeshStandardMaterial({ color: 0x5b8cff, metalness: 0.2, roughness: 0.4 })
 );
 scene.add(player);
 
+const hazard = new THREE.Mesh(
+  new THREE.SphereGeometry(0.55, 20, 20),
+  new THREE.MeshStandardMaterial({ color: 0xef4444 })
+);
+hazard.position.y = 0.05;
+scene.add(hazard);
+
+const spots = [
+  new THREE.Vector3(2.8, 0, -2.8),
+  new THREE.Vector3(-2.8, 0, -2.8),
+  new THREE.Vector3(3.2, 0, 2.6),
+  new THREE.Vector3(-2.4, 0, 2.8),
+];
+const coins = spots.map((p) => {
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.55, 0.55),
+    new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.3, roughness: 0.3 })
+  );
+  m.position.copy(p);
+  scene.add(m);
+  return m;
+});
+
 const keys = new Set<string>();
-window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+let phase: "ready" | "playing" | "won" | "lost" = "ready";
+let score = 0;
+let lives = 3;
+let invuln = 0;
+let hazardVx = 2.4;
+let hazardVz = 1.8;
+
+function updateHud() {
+  hud.textContent = `${TITLE}　得分 ${score} · 生命 ${lives} · 剩余金币 ${coins.filter((c) => c.visible).length}`;
+}
+function showOverlay() {
+  overlay.textContent = phase === "ready"
+    ? `${TITLE}\n\n按 空格 / 回车 / 点击 开始\nWASD / 方向键移动，收集金币并躲开红色障碍`
+    : phase === "won"
+      ? `胜利！得分：${score}\n\n按 R 或点击 再来一局`
+      : `游戏结束！得分：${score}\n\n按 R 或点击 再来一局`;
+  overlay.style.display = "flex";
+  updateHud();
+}
+function resetGame() {
+  phase = "playing";
+  score = 0;
+  lives = 3;
+  invuln = 0;
+  hazardVx = 2.4;
+  hazardVz = 1.8;
+  player.position.set(0, 0, 0);
+  hazard.position.set(3.4, 0.05, 3.2);
+  coins.forEach((c, i) => {
+    c.position.copy(spots[i]);
+    c.visible = true;
+  });
+  overlay.style.display = "none";
+  updateHud();
+}
+
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if ((k === " " || k === "enter") && phase !== "playing") {
+    e.preventDefault();
+    resetGame();
+  }
+  if (k === "r" && phase !== "ready") resetGame();
+  keys.add(k);
+});
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
-window.addEventListener("resize", () => {{
+window.addEventListener("pointerdown", () => {
+  if (phase !== "playing") resetGame();
+});
+window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-}});
+});
 
+showOverlay();
 let last = performance.now();
-function animate(now: number) {{
+function animate(now: number) {
   requestAnimationFrame(animate);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  let dx = 0;
-  let dz = 0;
-  if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
-  if (keys.has("arrowright") || keys.has("d")) dx += 1;
-  if (keys.has("arrowup") || keys.has("w")) dz -= 1;
-  if (keys.has("arrowdown") || keys.has("s")) dz += 1;
-  const len = Math.hypot(dx, dz) || 1;
-  player.position.x = THREE.MathUtils.clamp(player.position.x + (dx / len) * 3.2 * dt, -4.5, 4.5);
-  player.position.z = THREE.MathUtils.clamp(player.position.z + (dz / len) * 3.2 * dt, -4.5, 4.5);
-  player.rotation.y += dt * 0.8;
+  if (phase === "playing") {
+    let dx = 0;
+    let dz = 0;
+    if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+    if (keys.has("arrowright") || keys.has("d")) dx += 1;
+    if (keys.has("arrowup") || keys.has("w")) dz -= 1;
+    if (keys.has("arrowdown") || keys.has("s")) dz += 1;
+    const len = Math.hypot(dx, dz) || 1;
+    player.position.x = THREE.MathUtils.clamp(player.position.x + (dx / len) * 3.6 * dt, -4.5, 4.5);
+    player.position.z = THREE.MathUtils.clamp(player.position.z + (dz / len) * 3.6 * dt, -4.5, 4.5);
+    player.rotation.y += dt * 0.8;
+
+    hazard.position.x += hazardVx * dt;
+    hazard.position.z += hazardVz * dt;
+    if (hazard.position.x < -4.2 || hazard.position.x > 4.2) hazardVx = -hazardVx;
+    if (hazard.position.z < -4.2 || hazard.position.z > 4.2) hazardVz = -hazardVz;
+
+    for (const c of coins) {
+      if (c.visible && Math.hypot(c.position.x - player.position.x, c.position.z - player.position.z) < 0.85) {
+        c.visible = false;
+        score += 1;
+        updateHud();
+      }
+    }
+    if (coins.every((c) => !c.visible)) {
+      phase = "won";
+      showOverlay();
+    } else {
+      if (invuln > 0) invuln -= dt;
+      if (invuln <= 0 && Math.hypot(hazard.position.x - player.position.x, hazard.position.z - player.position.z) < 1.05) {
+        lives -= 1;
+        invuln = 1;
+        player.position.set(0, 0, 0);
+        updateHud();
+        if (lives <= 0) {
+          phase = "lost";
+          showOverlay();
+        }
+      }
+    }
+  }
   renderer.render(scene, camera);
-}}
+}
 requestAnimationFrame(animate);
-"##,
-            title = title,
-            wi = wi,
-            hi = hi
-        ),
-        "canvas" => format!(
-            r##"// 原生 Canvas 2D + TypeScript，零运行时依赖。玩法逻辑直接写在这里。
-const TITLE = {title};
-const W = {wi};
-const H = {hi};
+"##.to_string(),
+        "canvas" => r##"// 原生 Canvas 2D + TypeScript，零运行时依赖。玩法逻辑直接写在这里。
+const TITLE = __TITLE__;
+const W = __W__;
+const H = __H__;
 
 const canvas = document.createElement("canvas");
 const ctx = canvas.getContext("2d")!;
 document.getElementById("game-root")!.appendChild(canvas);
 
-const state = {{
-  width: W,
-  height: H,
-  player: {{ x: W * 0.25, y: H * 0.55, r: 20 }},
-  coins: [
-    {{ x: W * 0.68, y: H * 0.3 }},
-    {{ x: W * 0.78, y: H * 0.65 }},
-    {{ x: W * 0.52, y: H * 0.78 }},
-  ],
-  score: 0,
-}};
+type Phase = "ready" | "playing" | "won" | "lost";
+const COIN_SPOTS = [
+  [0.68, 0.28],
+  [0.78, 0.62],
+  [0.52, 0.78],
+  [0.30, 0.70],
+] as const;
 
-function resize() {{
-  const scale = Math.min(window.innerWidth / state.width, window.innerHeight / state.height);
-  canvas.width = state.width;
-  canvas.height = state.height;
-  canvas.style.width = `${{state.width * scale}}px`;
-  canvas.style.height = `${{state.height * scale}}px`;
-}}
+const state = {
+  phase: "ready" as Phase,
+  score: 0,
+  lives: 3,
+  invuln: 0,
+  player: { x: W * 0.25, y: H * 0.5, r: 20 },
+  coins: [] as { x: number; y: number; taken: boolean }[],
+  hazard: { x: W * 0.75, y: H * 0.7, r: 18, vx: 130, vy: 95 },
+};
+
+function resize() {
+  const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  canvas.width = W;
+  canvas.height = H;
+  canvas.style.width = `${W * scale}px`;
+  canvas.style.height = `${H * scale}px`;
+}
 window.addEventListener("resize", resize);
 resize();
 
 const keys = new Set<string>();
-window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+function resetGame() {
+  state.phase = "playing";
+  state.score = 0;
+  state.lives = 3;
+  state.invuln = 0;
+  state.player.x = W * 0.25;
+  state.player.y = H * 0.5;
+  state.coins = COIN_SPOTS.map(([x, y]) => ({ x: W * x, y: H * y, taken: false }));
+  state.hazard.x = W * 0.75;
+  state.hazard.y = H * 0.7;
+  state.hazard.vx = 130;
+  state.hazard.vy = 95;
+}
+
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if ((k === " " || k === "enter") && state.phase !== "playing") {
+    e.preventDefault();
+    resetGame();
+  }
+  if (k === "r" && state.phase !== "ready") resetGame();
+  keys.add(k);
+});
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+canvas.addEventListener("pointerdown", () => {
+  if (state.phase !== "playing") resetGame();
+});
+resetGame();
+state.phase = "ready";
 
 let last = performance.now();
-function frame(now: number) {{
+function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  let dx = 0;
-  let dy = 0;
-  if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
-  if (keys.has("arrowright") || keys.has("d")) dx += 1;
-  if (keys.has("arrowup") || keys.has("w")) dy -= 1;
-  if (keys.has("arrowdown") || keys.has("s")) dy += 1;
-  const len = Math.hypot(dx, dy) || 1;
-  state.player.x = Math.max(24, Math.min(state.width - 24, state.player.x + (dx / len) * 280 * dt));
-  state.player.y = Math.max(90, Math.min(state.height - 24, state.player.y + (dy / len) * 280 * dt));
-  state.coins = state.coins.filter((c) => {{
-    if (Math.hypot(c.x - state.player.x, c.y - state.player.y) < state.player.r + 12) {{
-      state.score += 1;
-      return false;
-    }}
-    return true;
-  }});
+
+  if (state.phase === "playing") {
+    let dx = 0;
+    let dy = 0;
+    if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+    if (keys.has("arrowright") || keys.has("d")) dx += 1;
+    if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+    if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+    const len = Math.hypot(dx, dy) || 1;
+    state.player.x = Math.max(24, Math.min(W - 24, state.player.x + (dx / len) * 280 * dt));
+    state.player.y = Math.max(96, Math.min(H - 24, state.player.y + (dy / len) * 280 * dt));
+
+    const hz = state.hazard;
+    hz.x += hz.vx * dt;
+    hz.y += hz.vy * dt;
+    if (hz.x < 24 || hz.x > W - 24) hz.vx = -hz.vx;
+    if (hz.y < 96 || hz.y > H - 24) hz.vy = -hz.vy;
+
+    for (const c of state.coins) {
+      if (!c.taken && Math.hypot(c.x - state.player.x, c.y - state.player.y) < 30) {
+        c.taken = true;
+        state.score += 1;
+      }
+    }
+    if (state.coins.every((c) => c.taken)) {
+      state.phase = "won";
+    } else {
+      if (state.invuln > 0) state.invuln -= dt;
+      if (state.invuln <= 0 && Math.hypot(hz.x - state.player.x, hz.y - state.player.y) < 36) {
+        state.lives -= 1;
+        state.invuln = 1;
+        state.player.x = W * 0.25;
+        state.player.y = H * 0.5;
+        if (state.lives <= 0) state.phase = "lost";
+      }
+    }
+  }
 
   ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, state.width, state.height);
+  ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = "#f8fafc";
-  ctx.font = "700 28px system-ui, sans-serif";
-  ctx.fillText(TITLE, 24, 52);
+  ctx.font = "700 26px system-ui, sans-serif";
+  ctx.fillText(TITLE, 24, 46);
   ctx.fillStyle = "#94a3b8";
-  ctx.font = "14px system-ui, sans-serif";
-  ctx.fillText("方向键 / WASD 移动，吃光金币；可在对话里继续加玩法", 24, 80);
-  ctx.fillStyle = "#fbbf24";
-  for (const c of state.coins) {{
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, 10, 0, Math.PI * 2);
-    ctx.fill();
-  }}
-  ctx.fillStyle = "#5b8cff";
-  ctx.beginPath();
-  ctx.arc(state.player.x, state.player.y, state.player.r, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillText("WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍", 24, 72);
   ctx.fillStyle = "#f8fafc";
   ctx.font = "600 18px system-ui, sans-serif";
-  ctx.fillText(`得分：${{state.score}}`, 24, state.height - 24);
+  const left = state.coins.filter((c) => !c.taken).length;
+  ctx.fillText(`得分 ${state.score} · 生命 ${state.lives} · 剩余金币 ${left}`, 24, 102);
 
-  if (!state.coins.length) {{
-    ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
-    ctx.fillRect(0, 0, state.width, state.height);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "700 36px system-ui, sans-serif";
+  if (state.phase !== "ready") {
+    ctx.fillStyle = "#fbbf24";
+    for (const c of state.coins) {
+      if (c.taken) continue;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#ef4444";
+    ctx.beginPath();
+    ctx.arc(state.hazard.x, state.hazard.y, state.hazard.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#5b8cff";
+    ctx.beginPath();
+    ctx.arc(state.player.x, state.player.y, state.player.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (state.phase !== "playing") {
+    ctx.fillStyle = "rgba(15, 23, 42, 0.76)";
+    ctx.fillRect(0, 0, W, H);
     ctx.textAlign = "center";
-    ctx.fillText("全部收集完成！", state.width / 2, state.height / 2);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 32px system-ui, sans-serif";
+    const headline = state.phase === "ready" ? TITLE : state.phase === "won" ? `胜利！得分：${state.score}` : `游戏结束！得分：${state.score}`;
+    ctx.fillText(headline, W / 2, H / 2 - 20);
+    ctx.font = "18px system-ui, sans-serif";
+    ctx.fillStyle = "#cbd5e1";
+    const hint = state.phase === "ready"
+      ? "按 空格 / 回车 / 点击 开始\nWASD / 方向键移动，收集金币并躲开红色障碍"
+      : "按 R 或点击 再来一局";
+    hint.split("\n").forEach((line, i) => ctx.fillText(line, W / 2, H / 2 + 26 + i * 28));
     ctx.textAlign = "start";
-  }}
+  }
   requestAnimationFrame(frame);
-}}
+}
 requestAnimationFrame(frame);
-"##,
-            title = title,
-            wi = wi,
-            hi = hi
-        ),
-        _ => format!(
-            r##"import Phaser from "phaser";
+"##.to_string(),
+        _ => r##"import Phaser from "phaser";
 
-const TITLE = {title};
-const W = {wi};
-const H = {hi};
+const TITLE = __TITLE__;
+const W = __W__;
+const H = __H__;
+const COIN_SPOTS = [[0.68, 0.28], [0.78, 0.62], [0.52, 0.78], [0.30, 0.70]];
 
-class MainScene extends Phaser.Scene {{
+class MainScene extends Phaser.Scene {
   private player!: Phaser.GameObjects.Arc;
+  private hazard!: Phaser.GameObjects.Arc;
+  private coins: Phaser.GameObjects.Arc[] = [];
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
+  private hud!: Phaser.GameObjects.Text;
+  private overlay!: Phaser.GameObjects.Text;
+  private phase: "ready" | "playing" | "won" | "lost" = "ready";
+  private score = 0;
+  private lives = 3;
+  private invuln = 0;
+  private hazardVx = 130;
+  private hazardVy = 95;
 
-  constructor() {{
+  constructor() {
     super("main");
-  }}
+  }
 
-  create() {{
-    this.add.text(24, 20, TITLE, {{ fontSize: "28px", color: "#f8fafc", fontStyle: "bold" }});
-    this.add.text(24, 60, "方向键 / WASD 移动，可在对话里继续加玩法", {{ fontSize: "14px", color: "#94a3b8" }});
-    this.add.circle(W * 0.72, H * 0.32, 10, 0xfbbf24);
-    this.player = this.add.circle(W / 2, H / 2, 22, 0x5b8cff);
+  create() {
+    this.add.rectangle(W / 2, H / 2, W, H, 0x0f172a);
+    this.hud = this.add.text(24, 20, "", { fontSize: "20px", color: "#f8fafc", fontStyle: "bold" });
+    this.add.text(24, 52, "WASD / 方向键移动 · 收集全部金币 · 躲开红色障碍", { fontSize: "13px", color: "#94a3b8" });
+    this.hazard = this.add.circle(W * 0.75, H * 0.7, 18, 0xef4444);
+    this.coins = COIN_SPOTS.map(([x, y]) => this.add.circle(W * x, H * y, 10, 0xfbbf24));
+    this.player = this.add.circle(W * 0.25, H * 0.5, 20, 0x5b8cff);
+    this.overlay = this.add
+      .text(W / 2, H / 2, "", { fontSize: "26px", color: "#f8fafc", align: "center", fontStyle: "bold", wordWrap: { width: W - 80 } })
+      .setOrigin(0.5);
+
     this.cursors = this.input.keyboard!.createCursorKeys();
     this.wasd = this.input.keyboard!.addKeys("W,A,S,D") as Record<"W" | "A" | "S" | "D", Phaser.Input.Keyboard.Key>;
-  }}
+    const start = () => {
+      if (this.phase !== "playing") this.resetGame();
+    };
+    this.input.keyboard!.on("keydown-SPACE", start);
+    this.input.keyboard!.on("keydown-ENTER", start);
+    this.input.keyboard!.on("keydown-R", () => this.resetGame());
+    this.input.on("pointerdown", start);
+    this.showOverlay();
+  }
 
-  update(_time: number, delta: number) {{
-    const speed = 0.28 * delta;
+  private updateHud() {
+    const left = this.coins.filter((c) => c.visible).length;
+    this.hud.setText(`得分 ${this.score} · 生命 ${this.lives} · 剩余金币 ${left}`);
+  }
+
+  private showOverlay() {
+    const body = this.phase === "ready"
+      ? `${TITLE}\n\n按 空格 / 回车 / 点击 开始\nWASD / 方向键移动，收集金币并躲开红色障碍`
+      : this.phase === "won"
+        ? `胜利！得分：${this.score}\n\n按 R 或点击 再来一局`
+        : `游戏结束！得分：${this.score}\n\n按 R 或点击 再来一局`;
+    this.overlay.setText(body).setVisible(true);
+    this.updateHud();
+  }
+
+  private resetGame() {
+    this.phase = "playing";
+    this.score = 0;
+    this.lives = 3;
+    this.invuln = 0;
+    this.hazardVx = 130;
+    this.hazardVy = 95;
+    this.player.setPosition(W * 0.25, H * 0.5);
+    this.hazard.setPosition(W * 0.75, H * 0.7);
+    this.coins.forEach((c, i) => c.setPosition(W * COIN_SPOTS[i][0], H * COIN_SPOTS[i][1]).setVisible(true));
+    this.overlay.setVisible(false);
+    this.updateHud();
+  }
+
+  update(_time: number, delta: number) {
+    if (this.phase !== "playing") return;
+    const dt = delta / 1000;
+    const speed = 280 * dt;
     let dx = 0;
     let dy = 0;
     if (this.cursors.left.isDown || this.wasd.A.isDown) dx -= 1;
@@ -1604,27 +2258,55 @@ class MainScene extends Phaser.Scene {{
     if (this.cursors.down.isDown || this.wasd.S.isDown) dy += 1;
     const len = Math.hypot(dx, dy) || 1;
     this.player.x = Phaser.Math.Clamp(this.player.x + (dx / len) * speed, 24, W - 24);
-    this.player.y = Phaser.Math.Clamp(this.player.y + (dy / len) * speed, 90, H - 24);
-  }}
-}}
+    this.player.y = Phaser.Math.Clamp(this.player.y + (dy / len) * speed, 96, H - 24);
 
-const config: Phaser.Types.Core.GameConfig = {{
+    this.hazard.x += this.hazardVx * dt;
+    this.hazard.y += this.hazardVy * dt;
+    if (this.hazard.x < 24 || this.hazard.x > W - 24) this.hazardVx = -this.hazardVx;
+    if (this.hazard.y < 96 || this.hazard.y > H - 24) this.hazardVy = -this.hazardVy;
+
+    for (const c of this.coins) {
+      if (c.visible && Phaser.Math.Distance.Between(c.x, c.y, this.player.x, this.player.y) < 30) {
+        c.setVisible(false);
+        this.score += 1;
+        this.updateHud();
+      }
+    }
+    if (this.coins.every((c) => !c.visible)) {
+      this.phase = "won";
+      this.showOverlay();
+      return;
+    }
+    if (this.invuln > 0) this.invuln -= delta;
+    if (this.invuln <= 0 && Phaser.Math.Distance.Between(this.hazard.x, this.hazard.y, this.player.x, this.player.y) < 36) {
+      this.lives -= 1;
+      this.invuln = 1000;
+      this.player.setPosition(W * 0.25, H * 0.5);
+      this.updateHud();
+      if (this.lives <= 0) {
+        this.phase = "lost";
+        this.showOverlay();
+      }
+    }
+  }
+}
+
+const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   width: W,
   height: H,
   parent: "game-root",
   backgroundColor: "#0f172a",
-  scale: {{ mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }},
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   scene: [MainScene],
-}};
+};
 
 new Phaser.Game(config);
-"##,
-            title = title,
-            wi = wi,
-            hi = hi
-        ),
-    }
+"##.to_string(),
+    };
+    src.replace("__TITLE__", title)
+        .replace("__W__", &wi.to_string())
+        .replace("__H__", &hi.to_string())
 }
 
 /// 微信原生小程序。不引入 npm 构建，开发者工具直接打开 `miniprogram/` 即可运行。
@@ -2376,6 +3058,11 @@ fn generate_docs(
     } else {
         "- 原型未生成：新建时没有填写原型骨架，可在 Forge 的原型页用「一句话创建」补齐\n"
     };
+    let game_design_doc = if meta.kind == KIND_MINIGAME {
+        "- `.forge/game-design.md` — 玩法设计卡（核心循环 / 操作 / 胜负 / 资源与验收，原型和代码都要对齐）\n"
+    } else {
+        ""
+    };
     let unit_doc = match meta.kind.as_str() {
         KIND_MINIPROGRAM | KIND_UNIAPP => {
             "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n".to_string()
@@ -2447,7 +3134,7 @@ fn generate_docs(
 
 {gate}## 目录结构
 {structure}
-{proto_doc}- `.forge/project.json` — 项目元数据
+{proto_doc}{game_design_doc}- `.forge/project.json` — 项目元数据
 - `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
 
 {arch}{unit_doc}
@@ -2465,6 +3152,7 @@ fn generate_docs(
         gate = gate_doc,
         structure = structure,
         proto_doc = proto_doc,
+        game_design_doc = game_design_doc,
         arch = arch,
         unit_doc = unit_doc
     );
@@ -3095,6 +3783,8 @@ mod tests {
             assert!(meta.database.is_empty());
             assert_eq!(meta.orientation, "landscape");
             assert!(dir.join("frontend/README.md").is_file());
+            let design = fs::read_to_string(dir.join(".forge/game-design.md")).unwrap();
+            assert!(design.contains("核心循环") && design.contains("验收清单") && design.contains("重新开始"), "{}", design);
 
             match engine {
                 "godot" => {
@@ -3107,6 +3797,7 @@ mod tests {
                     assert!(project.contains("handheld/orientation=0"), "{}", project);
                     let gd = fs::read_to_string(dir.join("frontend/src/main.gd")).unwrap();
                     assert!(gd.contains("extends Node2D") && gd.contains("func _draw"), "{}", gd);
+                    assert!(gd.contains("playing") && gd.contains("won") && gd.contains("lost") && gd.contains("开始"), "Godot 起手要有完整循环: {}", gd);
                     let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
                     assert!(readme.contains("godot --path frontend"), "{}", readme);
                 }
@@ -3124,6 +3815,14 @@ mod tests {
                     let main_ts = fs::read_to_string(dir.join("frontend/src/Main.ts")).unwrap();
                     assert!(main_ts.contains("Laya.Script") && main_ts.contains("@regClass"), "{}", main_ts);
                     assert!(!main_ts.contains("Laya.KeyBoard"), "LayaAir 3 运行时没有 KeyBoard 常量: {}", main_ts);
+                    assert!(
+                        main_ts.contains("playing")
+                            && main_ts.contains("won")
+                            && main_ts.contains("lost")
+                            && main_ts.contains("再来一局"),
+                        "Laya 起手要有完整循环: {}",
+                        main_ts
+                    );
                     let readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
                     assert!(readme.contains("layaair run -p ."), "{}", readme);
                 }
@@ -3159,6 +3858,7 @@ mod tests {
                     let pkg = fs::read_to_string(dir.join("frontend/package.json")).unwrap();
                     let main_ts = fs::read_to_string(dir.join("frontend/src/main.ts")).unwrap();
                     assert!(main_ts.contains("const W = 960;") && main_ts.contains("const H = 540;"), "{}", main_ts);
+                    assert!(main_ts.contains("playing") && main_ts.contains("won") && main_ts.contains("lost") && main_ts.contains("开始"), "Web 引擎起手要有完整循环: {}", main_ts);
                     match engine {
                         "phaser" => {
                             assert!(pkg.contains("\"phaser\""), "{}", pkg);
@@ -3184,8 +3884,47 @@ mod tests {
             let readme = fs::read_to_string(dir.join("README.md")).unwrap();
             assert!(readme.contains("小游戏") && readme.contains("引擎"), "{}", readme);
             assert!(readme.contains("横屏 16:9") && readme.contains("960×540"), "{}", readme);
+            assert!(readme.contains("game-design.md"), "{}", readme);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn game_design_roundtrip_prompt_and_non_minigame_guard() {
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIGAME, "phaser", "none", "");
+        o.name = "design-game".into();
+        o.orientation = "portrait".into();
+        o.description = "竖屏躲避赛：吃金币得分，撞障碍扣血".into();
+        generate(&o, "").unwrap();
+        let dir = root.join("design-game");
+
+        // 新建即落默认设计卡；读取与保存往返
+        let state = game_design_state(&dir).unwrap();
+        assert!(!state.from_template, "新建小游戏应已写入默认设计卡");
+        assert!(state.content.contains("竖屏躲避赛"), "{}", state.content);
+        assert!(state.content.contains("核心循环"), "{}", state.content);
+        assert!(state.content.contains("540×960"), "{}", state.content);
+
+        let saved = save_game_design(&dir, "## 核心循环\n- 新玩法内容").unwrap();
+        assert!(!saved.from_template);
+        assert_eq!(game_design_state(&dir).unwrap().content, "## 核心循环\n- 新玩法内容\n");
+        let prompt = game_design_prompt_block(&dir);
+        assert!(prompt.contains("玩法设计卡") && prompt.contains("新玩法内容"), "{}", prompt);
+        assert!(save_game_design(&dir, "   ").unwrap_err().contains("不能为空"));
+
+        // 非小游戏项目：读取/保存都被拒绝，聊天提示词也不注入设计卡
+        let pc_root = tmp_root();
+        let mut pc = opts(&pc_root, KIND_PC, "react", "none", "tailwind");
+        pc.name = "pc-app".into();
+        generate(&pc, "").unwrap();
+        let pc_dir = pc_root.join("pc-app");
+        assert!(game_design_state(&pc_dir).unwrap_err().contains("仅用于小游戏"));
+        assert!(save_game_design(&pc_dir, "x").unwrap_err().contains("仅用于小游戏"));
+        assert!(game_design_prompt_block(&pc_dir).is_empty());
+        assert!(!pc_dir.join(".forge/game-design.md").exists());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(pc_root).unwrap();
     }
 
     #[test]
@@ -3253,6 +3992,7 @@ mod tests {
         assert!(full.contains("Godot 4"), "{}", full);
         assert!(full.contains("竖屏 9:16") && full.contains("540×960"), "{}", full);
         assert!(full.contains("禁止改用其它引擎或切换横竖屏"), "{}", full);
+        assert!(full.contains("完整可玩循环") && full.contains("重新开始"), "{}", full);
         let pc = generate_gate_for_non_game();
         assert!(pc.contains("PC") && !pc.contains("小游戏选型同样锁定"), "{}", pc);
     }

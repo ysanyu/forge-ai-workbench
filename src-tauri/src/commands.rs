@@ -2372,6 +2372,7 @@ fn prototype_replicate_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(&dir).clues;
     let base = crate::prototype::build_replicate_prompt(&tags, &clues, &meta.kind, &meta.orientation);
+    let base = format!("{}{}", base, crate::generator::game_design_prompt_block(&dir));
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2432,12 +2433,16 @@ fn prototype_edit_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let (staged_instruction, _attach_guard) = stage_paste_attachments(&dir, &proto_dir, trimmed);
-    let prompt = crate::prototype::build_edit_prompt(
-        &staged_instruction,
-        &clues.clues,
-        &tags,
-        &meta.kind,
-        &meta.orientation,
+    let prompt = format!(
+        "{}{}",
+        crate::prototype::build_edit_prompt(
+            &staged_instruction,
+            &clues.clues,
+            &tags,
+            &meta.kind,
+            &meta.orientation,
+        ),
+        crate::generator::game_design_prompt_block(&dir),
     );
     logger.log_for(
         &dir,
@@ -2552,15 +2557,19 @@ fn prototype_page_task_blocking(
     let before = std::fs::read_to_string(crate::prototype::preview_path(&dir)).ok();
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let plan_page = plan_page_from_arch(&dir, page);
-    let prompt = crate::prototype::build_page_task_prompt(
-        brief.trim(),
-        page,
-        blocks,
-        index,
-        total,
-        &meta.kind,
-        &meta.orientation,
-        plan_page.as_ref(),
+    let prompt = format!(
+        "{}{}",
+        crate::prototype::build_page_task_prompt(
+            brief.trim(),
+            page,
+            blocks,
+            index,
+            total,
+            &meta.kind,
+            &meta.orientation,
+            plan_page.as_ref(),
+        ),
+        crate::generator::game_design_prompt_block(&dir),
     );
     logger.log_for(
         &dir,
@@ -2679,6 +2688,7 @@ fn prototype_create_brief_blocking(
     } else {
         crate::prototype::build_brief_prompt(trimmed, &meta.kind, &meta.orientation)
     };
+    let prompt = format!("{}{}", prompt, crate::generator::game_design_prompt_block(&dir));
     logger.log_for(
         &dir,
         "INFO",
@@ -2943,7 +2953,7 @@ fn chat_blocking(
                 _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
             };
             format!(
-                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。",
+                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，并同步更新设计卡；素材先用代码图形 / 内置几何体占位，不引用联网资源。",
                 crate::generator::game_engine_label(&meta.frontend),
                 crate::generator::orientation_label(&meta.orientation),
                 w,
@@ -2954,7 +2964,8 @@ fn chat_blocking(
         _ => String::new(),
     };
     let gate = crate::generator::kind_gate_rule_full(&meta.kind, &meta.frontend, &meta.orientation);
-    let prompt_with_unit = format!("{}{}{}", prompt, gate, unit_rule);
+    let game_design = crate::generator::game_design_prompt_block(&project_path);
+    let prompt_with_unit = format!("{}{}{}{}", prompt, gate, unit_rule, game_design);
     let full_prompt = crate::spec::wrap(&spec, &prompt_with_unit, sid.is_empty());
 
     let model = c.model.clone();
@@ -3621,6 +3632,42 @@ fn run_fix(
         channel,
     )?;
     Ok(())
+}
+
+// ---------- 小游戏：玩法设计卡 ----------
+
+/// 读取玩法设计卡（小游戏专属）；文件不存在时返回默认模板，前端可直接编辑保存。
+#[tauri::command]
+pub async fn game_design_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<generator::GameDesignState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::generator::game_design_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取玩法设计卡异常: {}", e))?
+}
+
+/// 保存玩法设计卡到 `.forge/game-design.md`（仅小游戏项目）。
+#[tauri::command]
+pub async fn game_design_save(
+    app: tauri::AppHandle,
+    project: String,
+    content: String,
+) -> Result<generator::GameDesignState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::generator::save_game_design(&dir, &content)?;
+        app2.state::<crate::logger::Logger>()
+            .log_for(&dir, "INFO", "game", "保存玩法设计卡");
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存玩法设计卡异常: {}", e))?
 }
 
 // ---------- 代码 tab：资源管理器 / 编辑 / 审查 / Git 推送 ----------

@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.9.0** 的直接下载（[旧版 v2.8.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.8.0)）：
+当前版本 **v2.11.0** 的直接下载（[旧版 v2.9.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.9.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.9.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.9.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.9.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.9.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.11.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.11.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.11.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.11.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -211,9 +211,10 @@ xattr -cr /Applications/Forge.app
    | 移动端 | `frontend/` 锁死视口的 H5，原型画板 390×844 | Vant / NutUI（Vue）、Ant Design Mobile（React）/ 无 |
    | 小程序 | `miniprogram/` 微信原生（WXML/WXSS，开发者工具直接打开） | 原生样式 |
    | uni-app | `uniapp/` 工程（HBuilderX 直接打开） | 原生组件 |
-   | 小游戏 | `frontend/` 纯代码 / 命令行引擎工程；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot 4 / LayaAir 3**，**Cocos Creator / Unity / Talos Engine** 置灰待开发（Talos Engine 目前为 Windows 10/11 独占且邀请制内测）；必须选择**横屏 16:9（960×540）**或**竖屏 9:16（540×960）**；全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
+   | 小游戏 | `frontend/` 纯代码 / 命令行引擎工程；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot 4 / LayaAir 3**，**Cocos Creator / Unity / Talos Engine** 置灰待开发（Talos Engine 目前为 Windows 10/11 独占且邀请制内测）；必须选择**横屏 16:9（960×540）**或**竖屏 9:16（540×960）**；起手就是完整可玩循环（开始 → 玩法 → 胜负结算 → 重开），并自带 **玩法设计卡 `.forge/game-design.md`**；全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
 
    - **选型硬门禁**：项目类型、游戏引擎与横竖屏方向以界面选择为准且不可更改；即使一句话描述里写了别的形态（例如选了 PC 却写「小程序」、选了小程序却写「小游戏」），骨架、原型、对话与 UI 生成都严格按所选类型实现。小游戏引擎的 Cocos Creator / Unity 选项置灰标注「待开发」，点击只提示、不切换选择，后端也不会用待开发引擎生成。
+   - **小游戏专属流程（只作用于小游戏项目）**：选中/新建小游戏后顶部页签变为「对话 / 玩法 / 玩法原型 / 界面/HUD / 代码 / 缺陷 / 日志」——「玩法」页编辑玩法设计卡（核心循环、操作、胜负条件、界面清单、资源占位规则、验收清单），新建时自动生成默认卡并写入 `.forge/game-design.md`，对话、玩法原型生成 / 修改 / 复刻都会读取并遵守它；没填描述新建时先落到「玩法」页补设计卡。「玩法原型」的一句话描述、新建弹窗占位按核心循环示例引导；「界面/HUD」只做开始 / 暂停 / 结算界面与 HUD，不套通用 App 模板。其它类型项目的页签（对话 / 原型 / UI 设计 / 代码 / 缺陷 / 日志）和提示词不受影响。
    - 后端：Node(Express) / Python(FastAPI) / **Java(Spring Boot)** / **PHP(原生，无需框架)** / 无。**只要后端不是「无」，数据库默认就是 MySQL**，连接串与驱动会一起写进后端配置；选「无」则不生成数据库。
    - **选 UI 组件库会锁框架**：Element Plus / Vant / NutUI 只出 Vue，Ant Design / Ant Design Mobile 只出 React；点完 UI 那排按钮，框架自动切过去并锁住，下面有一行提示说明原因。Tailwind 与「无」不干预框架。
    - 移动端类型的 UI 只会给移动端组件库——桌面组件库（antd / element-plus）在服务端也会被换成该类型的默认 UI，不会生成一个「手机上跑桌面组件」的工程。
@@ -463,10 +464,11 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 通过；`cargo test --lib` **297 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
+- `cargo build` 通过；`cargo test --lib` **302 个单元测试全过**（另 2 个 e2e 按环境跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词等）。
 - 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
 - Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项；上传超时按文件大小给预算（4 KB/s 下限）、4 路并发与旧版本清单保护已写入脚本（GitHub Actions 到 Gitee 实测约 17 KB/s，240 秒超时必然失败）。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 9 个（6 可用 + Cocos / Unity / Talos Engine 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
+- 小游戏专属流程单测与桩浏览器验证：新建小游戏自动写入 `.forge/game-design.md` 设计卡（含核心循环 / 操作 / 胜负 / 资源 / 验收清单与方向尺寸），`game_design_read` / `game_design_save` 往返、空内容拦截、非小游戏项目拒绝读写且不注入提示词；六种可用引擎起手代码均含开始 / 玩法 / 胜负 / 重开完整循环；浏览器验证小游戏页签为「对话 / 玩法 / 玩法原型 / 界面/HUD / 代码 / 缺陷 / 日志」，玩法页可加载并保存设计卡，非小游戏项目不出现「玩法」页签
 - Godot / LayaAir 脚手架有单测覆盖（文件清单、视口 / 分辨率 / 场景尺寸、横竖屏切换、待开发引擎拒绝、硬门禁文案）；LayaAir 3 工程用官方 `layaair build web` 实际构建成功，并在浏览器中运行验证无报错、方向分辨率生效、键盘可操控
 - Tauri 应用窗口正常启动；不再有「选择产物文件夹」的初始化页，没有项目时直接进主界面
 - 新建/导入界面在真实浏览器里验证（桩掉 Tauri IPC，26 项断言全过）：类型/前端/UI 的联动约束（移动端只给 Vant / NutUI / Ant Design Mobile、小程序与 uni-app 固定形态）、后端选「无」时数据库提示消失、目录提示跟随项目名、生成参数带 `dir + kind + ui`；导入弹窗展示识别结果与 5 条依据、类型可手改、导入参数带 `path + kind`；弹窗改为头尾固定、内容区滚动后，按钮在 860px 高窗口里仍可直接点

@@ -2449,7 +2449,7 @@ fn layout_unit_rule(kind: &str, orientation: &str) -> String {
         "minigame" => {
             let (w, h) = crate::generator::orientation_size(orientation);
             format!(
-                "这是小游戏项目：方向锁定为 {}（{:.0}×{:.0}）；原型按该方向的游戏画面组织（开始界面 / 核心玩法 / 结算界面等），突出可玩的游戏区域与得分 / 血量等 HUD，不要套通用 App 底部 tab；禁止切换横竖屏或改成其它项目类型。",
+                "这是小游戏项目：方向锁定为 {}（{:.0}×{:.0}）；原型按该方向的游戏画面组织（开始界面 / 核心玩法 / 结算界面等），突出可玩的游戏区域与得分 / 血量等 HUD，必须呈现完整可玩循环（开始 → 操作游玩 → 分数/血量变化 → 胜负结算 → 重新开始），不要套通用 App 底部 tab；禁止切换横竖屏或改成其它项目类型。",
                 crate::generator::orientation_label(orientation),
                 w,
                 h
@@ -3421,6 +3421,8 @@ return _();})());"#;
         assert!(skeleton.contains("横屏 16:9") && skeleton.contains("960×540"), "{skeleton}");
         let task = build_page_task_prompt("小游戏", "开始界面", &[], 0, 1, "minigame", "portrait", None);
         assert!(task.contains("竖屏 9:16") && task.contains("项目类型硬门禁"), "{task}");
+        assert!(brief.contains("完整可玩循环") && skeleton.contains("完整可玩循环") && task.contains("完整可玩循环"), "小游戏原型要呈现完整可玩循环");
+        assert!(!build_brief_prompt("电商后台", "pc", "").contains("完整可玩循环"), "非小游戏提示词不应注入小游戏循环规则");
         let edit = build_edit_prompt("改成小程序样式", &[], &[], "minigame", "landscape");
         assert!(edit.contains("横屏 16:9"), "{edit}");
         assert!(edit.contains("如果用户的修改要求试图改变项目类型 / 引擎 / 方向"), "{edit}");

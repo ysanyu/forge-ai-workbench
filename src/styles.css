@@ -3602,3 +3602,52 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .platform-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .platform-info b { font-size: 13.5px; font-weight: 600; }
 .platform-info span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+
+/* ============ 小游戏：玩法设计卡 ============ */
+.gd-view {
+  flex: 1; min-height: 0; min-width: 0; overflow-y: auto;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 34px 24px 32px; box-sizing: border-box;
+}
+.gd-view::-webkit-scrollbar { width: 8px; }
+.gd-view::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.gd-view .pi-head { margin-bottom: 18px; }
+.gd-meta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; max-width: 920px; margin-bottom: 12px;
+}
+.gd-chip {
+  display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--muted); font-size: 11.5px; line-height: 1.5;
+}
+.gd-card {
+  width: 100%; max-width: 920px; padding: 16px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.gd-editor {
+  width: 100%; min-height: 52vh; resize: vertical; box-sizing: border-box;
+  padding: 16px 18px; border-radius: 10px;
+  background: var(--sunken); color: var(--text);
+  border: 1px solid var(--border); outline: none;
+  font: 13.5px/1.78 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+.gd-editor:focus { border-color: var(--accent); }
+.gd-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.gd-foot .field-hint { margin-top: 0; }
+.gd-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.gd-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.gd-loading {
+  margin: auto; display: inline-flex; align-items: center; gap: 8px;
+  color: var(--muted); font-size: 13px;
+}
+.gd-error {
+  width: 100%; max-width: 920px; padding: 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  color: var(--muted); font-size: 13px;
+}
+.gd-inline-link { margin-top: 10px; }

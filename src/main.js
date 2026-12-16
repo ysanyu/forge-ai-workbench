@@ -231,7 +231,11 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "proto", "ui", "code", "bugs", "logs"].includes(name)) return;
+  if (!["chat", "design", "proto", "ui", "code", "bugs", "logs"].includes(name)) return;
+  if (name === "design" && S.active?.kind !== "minigame") {
+    toast("玩法设计卡只用于小游戏项目", "info");
+    return;
+  }
   S.tab = name;
   // 点页签视作「离开当前面板」，下次回来直接看列表/预览而不是停留在子页面
   T.settings = false;
@@ -1157,6 +1161,9 @@ async function toggleProjectRecording() {
 
 function renderApp() {
   const active = S.active;
+  const isGame = active?.kind === "minigame";
+  // 「玩法」页签只属于小游戏项目；切到其它类型项目时自动回到对话页
+  if (S.tab === "design" && !isGame) S.tab = "chat";
   const recOn = !!activeRecording()?.st.active;
   app.innerHTML = `
     <div class="app">
@@ -1188,8 +1195,9 @@ function renderApp() {
           ${active ? `<button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
           <div class="tabs">
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
-            <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>原型</span></button>
-            <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>UI 设计</span></button>
+            ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
+            <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
+            <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
             <button class="tab ${S.tab === "code" ? "active" : ""}" data-tab="code">${icon("code-2", 15)}<span>代码</span></button>
             <button class="tab ${S.tab === "bugs" ? "active" : ""}" data-tab="bugs">${icon("bug", 15)}<span>缺陷</span></button>
             <button class="tab ${S.tab === "logs" ? "active" : ""}" data-tab="logs">${icon("scroll-text", 15)}<span>日志</span></button>
@@ -1674,6 +1682,8 @@ function renderView() {
   const c = document.getElementById("viewContainer");
   if (S.tab === "logs") {
     renderLogs(c);
+  } else if (S.tab === "design" && S.active?.kind === "minigame") {
+    renderDesign(c);
   } else if (S.tab === "proto") {
     renderProto(c);
   } else if (S.tab === "ui") {
@@ -1685,6 +1695,130 @@ function renderView() {
   } else {
     renderChat(c);
   }
+}
+
+// ---------- 小游戏：玩法设计卡 ----------
+
+const gameDesignByPath = new Map();
+function gameDesignState(path) {
+  if (!gameDesignByPath.has(path)) {
+    gameDesignByPath.set(path, {
+      content: "",
+      fromTemplate: false,
+      loaded: false,
+      loading: false,
+      saving: false,
+      dirty: false,
+      error: "",
+    });
+  }
+  return gameDesignByPath.get(path);
+}
+
+async function renderDesign(container) {
+  container = ensureViewContainer(container);
+  if (!S.active || S.active.kind !== "minigame") {
+    renderChat(container);
+    return;
+  }
+  const path = S.active.path;
+  const gd = gameDesignState(path);
+  const active = S.active;
+  if (!gd.loaded && !gd.loading) {
+    gd.loading = true;
+    try {
+      const st = await invoke("game_design_read", { project: path });
+      if (S.active?.path === path) {
+        gd.content = st?.content || "";
+        gd.fromTemplate = !!st?.fromTemplate;
+        gd.dirty = false;
+        gd.error = "";
+      }
+    } catch (e) {
+      gd.error = String(e);
+    }
+    gd.loaded = true;
+    gd.loading = false;
+    if (S.active?.path === path && S.tab === "design") renderDesign(container);
+    return;
+  }
+  if (gd.loading) {
+    container.innerHTML = `<div class="gd-view"><div class="gd-loading"><span class="spinner"></span> 正在读取玩法设计卡…</div></div>`;
+    return;
+  }
+  if (gd.error) {
+    container.innerHTML = `
+      <div class="gd-view">
+        <div class="pi-head">
+          <div class="pi-icon">${icon("ruler", 22)}</div>
+          <h2>玩法设计卡</h2>
+        </div>
+        <div class="pi-card gd-error">
+          <p>读取失败：${esc(gd.error)}</p>
+          <button class="btn-sm" id="gdRetry">重试</button>
+        </div>
+      </div>`;
+    document.getElementById("gdRetry").onclick = () => {
+      gd.loaded = false;
+      gd.error = "";
+      renderDesign(container);
+    };
+    return;
+  }
+  const engineLabel = GAME_ENGINE_SHORT[active.frontend] || active.frontend || "未识别";
+  const orientationLabel = ORIENTATION_LABEL[active.orientation] || "未设置方向";
+  container.innerHTML = `
+    <div class="gd-view">
+      <div class="pi-head">
+        <div class="pi-icon">${icon("ruler", 22)}</div>
+        <h2>玩法设计卡</h2>
+        <p>先把核心循环、操作、胜负条件和验收清单写清楚；之后「玩法原型」与对话改代码都会读取并遵守这张卡。</p>
+      </div>
+      <div class="gd-meta">
+        <span class="gd-chip">引擎：${esc(engineLabel)}</span>
+        <span class="gd-chip">方向：${esc(orientationLabel)}</span>
+        <span class="gd-chip" id="gdStatus">${gd.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/game-design.md"}</span>
+      </div>
+      <div class="pi-card gd-card">
+        <textarea class="gd-editor" id="gdContent" spellcheck="false">${esc(gd.content)}</textarea>
+        <div class="gd-foot">
+          <span class="field-hint">保存后立即生效：对话、原型骨架和原型修改都会带上这张设计卡。</span>
+          <div class="gd-actions">
+            <button class="btn-sm" id="gdGoProto">${icon("layout-template", 14)} 去玩法原型</button>
+            <button class="btn btn-primary" id="gdSave">${icon("save", 14)} 保存设计卡</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const editor = document.getElementById("gdContent");
+  const saveBtn = document.getElementById("gdSave");
+  editor.oninput = () => {
+    gd.content = editor.value;
+    gd.dirty = true;
+  };
+  document.getElementById("gdGoProto").onclick = () => switchTab("proto");
+  saveBtn.onclick = async () => {
+    if (gd.saving) return;
+    gd.saving = true;
+    saveBtn.disabled = true;
+    saveBtn.innerHTML = '<span class="spinner"></span> 保存中…';
+    try {
+      const st = await invoke("game_design_save", { project: path, content: gd.content });
+      gd.content = st?.content ?? gd.content;
+      gd.fromTemplate = false;
+      gd.dirty = false;
+      const status = document.getElementById("gdStatus");
+      if (status) status.textContent = "已保存到 .forge/game-design.md";
+      if (editor && editor.value !== gd.content) editor.value = gd.content;
+      toast("玩法设计卡已保存，对话和原型会按它对齐", "success");
+    } catch (e) {
+      toast(`保存玩法设计卡失败：${e}`, "error");
+    } finally {
+      gd.saving = false;
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = `${icon("save", 14)} 保存设计卡`;
+    }
+  };
 }
 
 // ---------- 原型：导入 / 预览 ----------
@@ -1835,8 +1969,9 @@ function renderProtoImport(container) {
         </div>
         <div class="pi-body">
           ${P.source === "brief" ? `
-            <textarea class="pi-url pi-brief" id="protoBrief" rows="3" placeholder="例如：一个在线课程 App，有首页、课程列表、课程详情、视频播放、会员中心和我的学习">${esc(P.brief)}</textarea>
-            <div class="field-hint">用一句话描述你的产品，Claude 会据此生成可预览的原型骨架（无需素材或链接）</div>
+            <textarea class="pi-url pi-brief" id="protoBrief" rows="3" placeholder="${S.active?.kind === "minigame" ? "例如：横版跑酷：开始界面 → 跳跃躲障碍吃金币 → 撞障碍扣血 → 到达终点结算，按 R 重开；操作：空格跳跃" : "例如：一个在线课程 App，有首页、课程列表、课程详情、视频播放、会员中心和我的学习"}">${esc(P.brief)}</textarea>
+            <div class="field-hint">${S.active?.kind === "minigame" ? "描述核心玩法循环、操作和胜负条件；Claude 会按游戏画面生成可点击的玩法原型（开始 / 玩法 / 结算），不套 App 底栏。可先去「玩法」页完善设计卡。" : "用一句话描述你的产品，Claude 会据此生成可预览的原型骨架（无需素材或链接）"}</div>
+            ${S.active?.kind === "minigame" ? `<div class="gd-inline-link"><button class="btn-sm" id="protoOpenDesign">${icon("ruler", 14)} 打开玩法设计卡</button></div>` : ""}
           ` : P.source === "file" ? `
             <div class="pi-pick-mode">
               <button class="pi-mode-btn ${P.pickType === "file" ? "active" : ""}" data-pick="file">${icon("file-text", 14)} 单个文件</button>
@@ -1919,6 +2054,7 @@ function renderProtoImport(container) {
     resetProtoImport(P);
     renderProto(container);
   });
+  document.getElementById("protoOpenDesign")?.addEventListener("click", () => switchTab("design"));
   document.getElementById("protoDo").onclick = () =>
     P.source === "brief" ? doCreateBrief(container) : doImportPrototype(container);
 }
@@ -4624,12 +4760,13 @@ function renderUIPicker(container) {
   const configured = U.kind === "lanhu" ? S.boot.uiLanhuConfigured
     : U.kind === "codesign" ? S.boot.uiCodesignConfigured : true;
 
+  const isGame = S.active?.kind === "minigame";
   container.innerHTML = `
     <div class="ui-import-view">
       <div class="pi-head">
         <div class="pi-icon">${icon("palette", 22)}</div>
-        <h2>UI 设计稿 → 代码</h2>
-        <p>先选设计平台，粘贴设计稿地址。Claude 会通过对应 MCP 读取设计，产出还原分析与页面清单，再按项目组件库和大厂 UI 规范复刻到当前项目。</p>
+        <h2>${isGame ? "游戏界面 / HUD 设计稿 → 代码" : "UI 设计稿 → 代码"}</h2>
+        <p>${isGame ? "小游戏只做开始 / 暂停 / 结算界面与 HUD，不套通用 App 页面模板。选设计平台粘贴地址，Claude 会读取设计稿并把界面 / HUD 样式改到游戏渲染代码里。" : "先选设计平台，粘贴设计稿地址。Claude 会通过对应 MCP 读取设计，产出还原分析与页面清单，再按项目组件库和大厂 UI 规范复刻到当前项目。"}</p>
       </div>
       <div class="pi-card">
         <div class="ui-type-grid">${types}</div>
@@ -4665,8 +4802,8 @@ function renderUIPicker(container) {
       </div>
       <div class="pi-card ui-from-proto">
         <div class="ufp-text">
-          <b>已有原型？</b>
-          <span>把原型里的页面整理成 UI 设计页，之后可以逐页预览、复刻、修改，不用重新分析设计稿。</span>
+          <b>已有${isGame ? "玩法原型" : "原型"}？</b>
+          <span>${isGame ? "把玩法原型里的开始 / 玩法 / 结算画面整理成界面清单，再按 HUD 与菜单样式逐页微调。" : "把原型里的页面整理成 UI 设计页，之后可以逐页预览、复刻、修改，不用重新分析设计稿。"}</span>
         </div>
         <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>${icon("layout-template", 14)} 从原型生成</button>
       </div>
@@ -10344,7 +10481,7 @@ const KIND_HINT = {
   mobile: "手机 H5：锁死视口，UI 只给移动端组件库，原型画板 390×844",
   miniprogram: "微信原生小程序：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；开发者工具打开 miniprogram/",
   uniapp: "uni-app：rpx（750rpx 标准视图），顶部预留状态栏与胶囊；HBuilderX 打开 uniapp/",
-  minigame: "小游戏：可选纯代码 / 命令行引擎（含 Godot、LayaAir；Cocos / Unity / Talos Engine 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
+  minigame: "小游戏：完整可玩循环（开始 → 玩法 → 胜负结算 → 重开），可选纯代码 / 命令行引擎（含 Godot、LayaAir；Cocos / Unity / Talos Engine 待开发），需选择横屏 16:9 或竖屏 9:16；默认不生成后端",
 };
 const FE_LABEL = {
   react: "React",
@@ -10575,7 +10712,7 @@ function openGenerator() {
         <div class="field">
           <label>原型骨架 <span class="opt-tag">选填</span></label>
           <textarea id="gBrief" rows="3" placeholder="（选填）一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
-          <div class="field-hint">填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充</div>
+          <div class="field-hint" id="gBriefHint">填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充</div>
           <div class="field-hint"><b>选型硬门禁：</b>项目类型 / 引擎 / 方向以你上面的选择为准，即使描述里写了别的形态（如选 PC 却写小程序、选小程序却写小游戏），也严格按所选类型生成，不会改类型。</div>
         </div>
         <div class="field">
@@ -10674,6 +10811,18 @@ function openGenerator() {
     syncChoices();
     const fes = frontendOptionsFor(state.kind);
     const isGame = state.kind === "minigame";
+    const briefInput = $("gBrief");
+    const briefHint = $("gBriefHint");
+    if (briefInput) {
+      briefInput.placeholder = isGame
+        ? "例如：横版跑酷：开始界面 → 跳跃躲障碍吃金币 → 撞障碍扣血 → 到达终点结算，按 R 重开；操作：空格跳跃"
+        : "（选填）一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab";
+    }
+    if (briefHint) {
+      briefHint.textContent = isGame
+        ? "填了会生成玩法设计卡（.forge/game-design.md）+ 可点击的玩法原型骨架；留空会直接生成可玩起手小游戏，之后可在「玩法」页补设计卡。"
+        : "填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充";
+    }
     const gameHintText = (engine) =>
       `${GAME_ENGINE_HINT[engine] || ""}；${GAME_ENGINE_NOTE}`;
     $("dynFrontend").innerHTML =
@@ -10900,7 +11049,8 @@ function openGenerator() {
       close();
       // 新项目直接落到原型页：首版骨架在后台生成，用户能立刻看到进度和结果，
       // 不用先停在对话页再手动切 tab 才发现原型已经好了。
-      S.tab = "proto";
+      // 小游戏且没写描述时先落到「玩法」页，先补玩法设计卡再出原型。
+      S.tab = state.kind === "minigame" && !brief ? "design" : "proto";
       renderApp();
       // 目录里可能已有旧对话（重建同名项目时），按新项目会话读一次
       void loadChatHistory(meta.path);
@@ -10908,11 +11058,13 @@ function openGenerator() {
       const byClaude = plan?.source === "claude";
       if (brief) {
         toast(
-          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…`,
+          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡已生成，可在「玩法」页调整" : ""}`,
           "success"
         );
         // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
         void generateSkeletonForProject(meta.path, brief, plan);
+      } else if (state.kind === "minigame") {
+        toast(`项目「${name}」已生成 · 先到「玩法」页补全设计卡，再去「玩法原型」`, "success");
       } else {
         toast(`项目「${name}」已生成 · 未填写原型骨架，可在原型页补充`, "success");
       }

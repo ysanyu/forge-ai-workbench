@@ -102,8 +102,11 @@ export default function StatusBar() {
     try { return localStorage.getItem("__mockProjectKind") || "pc"; } catch (_) { return "pc"; }
   })();
   const PROJECT = {
-    name: "示例商城", kind: PROJECT_KIND, frontend: "react", ui: "antd",
-    backend: "node", database: "mysql",
+    name: "示例商城", kind: PROJECT_KIND,
+    frontend: PROJECT_KIND === "minigame" ? "phaser" : "react",
+    ui: PROJECT_KIND === "minigame" ? "none" : "antd",
+    backend: PROJECT_KIND === "minigame" ? "none" : "node", database: PROJECT_KIND === "minigame" ? "" : "mysql",
+    ...(PROJECT_KIND === "minigame" ? { orientation: "landscape" } : {}),
     description: "桩数据：验证主界面渲染", session_id: "", created_at: "2026-12-01T10:00:00Z",
     path: "/Users/demo/Projects/shop", tapd_workspace_id: "", tapd_workspace_name: "",
     pinned: false,
@@ -193,6 +196,18 @@ export default function StatusBar() {
       // 首屏的「先装 Claude CLI」引导条依赖这条，返回 null 会直接抛错
       case "claude_status":
         return { installed: true, path: "/opt/homebrew/bin/claude", version: "2.0.14", installCmd: "" };
+
+      // ---- 小游戏玩法设计卡 ----
+      case "game_design_read":
+        window.__gameDesignProject = args.project;
+        return {
+          content: window.__gameDesignContent || "# 示例玩法设计卡\n\n## 1. 核心循环\n- 开始界面 → 核心玩法 → 结算\n",
+          fromTemplate: !window.__gameDesignContent,
+        };
+      case "game_design_save":
+        window.__gameDesignSaved = args.content;
+        window.__gameDesignContent = args.content;
+        return { content: args.content, fromTemplate: false };
 
       // ---- 原型页 ----
       case "prototype_state":
@@ -2357,6 +2372,34 @@ def main():
         assert mini_launch["project"] == "/Users/demo/Projects/shop" and mini_launch["platform"] is None, mini_launch
         assert mini_page.evaluate("(window.__terminalExecs || []).length") == 0, "小程序启动应唤醒开发者工具而不是跑终端命令"
         mini_page.close()
+
+        # 小游戏项目专属页签：多出「玩法」，原型 / UI 改名，并可在玩法页编辑保存设计卡
+        game_page = extra_page("minigame")
+        game_page.wait_for_selector(".project-item", timeout=5000)
+        game_page.click(".project-item")
+        game_page.wait_for_timeout(400)
+        game_tabs = game_page.eval_on_selector_all(
+            ".tabs .tab", "els => els.map(e => [e.dataset.tab, e.textContent.trim()])"
+        )
+        assert game_tabs == [
+            ["chat", "对话"], ["design", "玩法"], ["proto", "玩法原型"],
+            ["ui", "界面/HUD"], ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"],
+        ], f"小游戏页签不对: {game_tabs}"
+        game_page.click('.tab[data-tab="design"]')
+        game_page.wait_for_selector("#gdContent", timeout=5000)
+        assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"
+        assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
+        game_page.fill("#gdContent", "# 玩法设计卡\n核心循环：开始 → 吃金币 → 结算 → 重开")
+        game_page.click("#gdSave")
+        game_page.wait_for_function("() => (window.__gameDesignSaved || '').includes('吃金币')", timeout=3000)
+        game_page.wait_for_function("() => (document.getElementById('gdStatus')?.textContent || '').includes('已保存')", timeout=3000)
+        # 玩法原型页的一句话提示改成玩法循环描述
+        game_page.click('.tab[data-tab="proto"]')
+        game_page.wait_for_timeout(500)
+        game_page.close()
+        # 非小游戏项目不出现「玩法」页签
+        assert page.query_selector('.tab[data-tab="design"]') is None, "非小游戏项目不应有玩法设计页签"
+        print("  · 小游戏专属流程: 「玩法」设计卡页签 / 玩法原型 / 界面HUD 改名，保存设计卡正常；其它类型不受影响")
 
         # uni-app 代码页一键启动：先选运行平台，再唤醒 HBuilderX
         uni_page = extra_page("uniapp")

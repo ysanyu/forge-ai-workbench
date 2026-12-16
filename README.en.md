@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.9.0** ([旧版 v2.8.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.8.0)):
+Direct download for the current release **v2.11.0** ([旧版 v2.9.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.9.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.9.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.9.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.9.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.9.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.11.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.11.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.11.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.11.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.11.0/Forge_2.11.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -192,6 +192,13 @@ token is not configured the job is skipped and GitHub Releases keep working.
   backend. Minigames persist their chosen orientation (960×540 landscape or 540×960 portrait),
   detect it on import for Godot / LayaAir project, and have one-click run plans
   (`godot --path frontend`, `layaair run -p .`).
+- **Minigame-only flow** — minigame projects get a dedicated top tab set
+  (Chat / Game design / Gameplay prototype / UI & HUD / Code / Bugs / Logs). The Game design tab
+  edits `.forge/game-design.md` (core loop, controls, win/lose, screens, asset rules, acceptance
+  checklist), which is scaffolded on creation and injected into chat, prototype and code prompts.
+  Starters for all six engines are a complete playable loop (start → play → score/lives → win or
+  lose → restart) instead of a lone movable dot. Other project types keep their tabs and prompts
+  unchanged.
 - **Import an existing project** — shallow full scan detects type, framework, UI library,
   back end and database, each conclusion with evidence; optional model-based deep scan can
   overturn the heuristics. Imports never touch your code.
