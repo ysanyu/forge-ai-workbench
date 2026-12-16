@@ -502,16 +502,20 @@ fn format_interaction_text(
 /// 只生成 `source = auto` 的条目，由 [`seed_tags_from_plan`] 合并时保留人工标签。
 pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag> {
     let now = now_label();
-    let mut texts: Vec<(String, String)> = Vec::new();
+    // (page, text, kind, anchorLabel)：有明确触发元素的交互先按标签钉生成（前端再按
+    // 元素文案/选择器模拟点选绑定到具体元素）；页面角色、状态说明没有具体元素，直接用说明。
+    let mut items: Vec<(String, String, String, String)> = Vec::new();
     for page in pages {
         let name = page.name.trim();
         if name.is_empty() {
             continue;
         }
         if page.is_detail() {
-            texts.push((
+            items.push((
                 name.to_string(),
                 format!("【{}】详情 / 流程页：由其他页面点击进入，不要放进顶部或底部 tab 导航", name),
+                "note".to_string(),
+                String::new(),
             ));
         }
         for it in &page.interactions {
@@ -523,7 +527,9 @@ pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag
                 &it.effect,
             );
             if !text.trim().is_empty() {
-                texts.push((name.to_string(), text));
+                let trigger = it.trigger.trim().to_string();
+                let kind = if trigger.is_empty() { "note" } else { "pin" };
+                items.push((name.to_string(), text, kind.to_string(), trigger));
             }
         }
         for note in &page.notes {
@@ -536,18 +542,19 @@ pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag
             } else {
                 format!("【{}】{}", name, n)
             };
-            texts.push((name.to_string(), text));
+            items.push((name.to_string(), text, "note".to_string(), String::new()));
         }
     }
     let mut out: Vec<ProtoTag> = Vec::new();
-    for (i, (page, text)) in texts.into_iter().enumerate() {
+    for (i, (page, text, kind, anchor_label)) in items.into_iter().enumerate() {
         if out.iter().any(|t| t.text == text) {
             continue;
         }
         let (x, y) = auto_tag_pos(out.len());
+        let bound = kind == "pin";
         out.push(ProtoTag {
             id: format!("auto-plan-{:02}", i + 1),
-            kind: "pin".to_string(),
+            kind: kind.to_string(),
             text,
             x,
             y,
@@ -555,7 +562,7 @@ pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag
             source: "auto".to_string(),
             page,
             anchor_selector: String::new(),
-            anchor_label: String::new(),
+            anchor_label: if bound { anchor_label.chars().take(120).collect() } else { String::new() },
         });
         if out.len() >= 24 {
             break;
@@ -691,13 +698,21 @@ pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
     let now = now_label();
     let mut out: Vec<ProtoTag> = Vec::new();
     for item in items {
-        let (page, text, kind) = match item {
+        // (page, text, kind, selector, anchorLabel)
+        let (page, text, kind, selector, anchor_label) = match item {
             serde_json::Value::String(s) => {
                 let t = s.trim();
                 if t.is_empty() {
                     continue;
                 }
-                (String::new(), t.to_string(), "pin".to_string())
+                // 纯字符串没有元素绑定信息，只能是说明
+                (
+                    String::new(),
+                    t.to_string(),
+                    "note".to_string(),
+                    String::new(),
+                    String::new(),
+                )
             }
             serde_json::Value::Object(_) => {
                 let page = json_str(item, &["page", "pageName", "page_name"]);
@@ -707,25 +722,39 @@ pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
                 let effect = json_str(item, &["effect", "behavior", "logic", "result", "description", "desc"]);
                 let note = json_str(item, &["note", "text", "requirement"]);
                 let kind_raw = json_str(item, &["kind", "type"]);
-                let kind = if kind_raw == "note" || kind_raw.contains("说明") {
+                let selector = json_str(
+                    item,
+                    &["selector", "anchorSelector", "anchor_selector", "cssSelector", "css_selector"],
+                );
+                let mut anchor_label = json_str(
+                    item,
+                    &["anchorLabel", "anchor_label", "elementLabel", "element_label", "label"],
+                );
+                if anchor_label.is_empty() && !trigger.is_empty() {
+                    anchor_label = trigger.trim().chars().take(120).collect();
+                }
+                // 标签钉必须绑定具体元素：只有带 selector 或触发元素文案时才允许是 pin，
+                // 其余（页面用途、状态条件、纯 effect 等）一律是说明。
+                let explicit_note = kind_raw == "note" || kind_raw.contains("说明");
+                let pin_like = !selector.is_empty() || !trigger.is_empty() || !anchor_label.is_empty();
+                let kind = if explicit_note || !pin_like {
                     "note".to_string()
                 } else {
                     "pin".to_string()
                 };
-                if trigger.is_empty() && target.is_empty() && !effect.is_empty() && params.is_empty() {
+                let text = if trigger.is_empty() && target.is_empty() && !effect.is_empty() && params.is_empty() {
                     // 只有 effect：当作该页的逻辑说明
                     let prefix = if page.is_empty() { String::new() } else { format!("【{}】", page) };
-                    (page, format!("{}{}", prefix, effect), kind)
+                    format!("{}{}", prefix, effect)
                 } else if !trigger.is_empty() || !target.is_empty() || !params.is_empty() {
-                    let text = format_interaction_text(&page, &trigger, &target, &params, &effect);
-                    (page, text, kind)
+                    format_interaction_text(&page, &trigger, &target, &params, &effect)
                 } else if !note.is_empty() {
                     let prefix = if page.is_empty() { String::new() } else { format!("【{}】", page) };
-                    let text = if note.starts_with('【') { note } else { format!("{}{}", prefix, note) };
-                    (page, text, kind)
+                    if note.starts_with('【') { note } else { format!("{}{}", prefix, note) }
                 } else {
                     continue;
-                }
+                };
+                (page, text, kind, selector, anchor_label)
             }
             _ => continue,
         };
@@ -734,6 +763,7 @@ pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
             continue;
         }
         let (x, y) = auto_tag_pos(out.len());
+        let bound = kind == "pin";
         out.push(ProtoTag {
             id: format!("auto-logic-{:02}", out.len() + 1),
             kind,
@@ -743,8 +773,8 @@ pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
             created_at: now.clone(),
             source: "auto".to_string(),
             page: page.chars().take(60).collect(),
-            anchor_selector: String::new(),
-            anchor_label: String::new(),
+            anchor_selector: if bound { selector.chars().take(400).collect() } else { String::new() },
+            anchor_label: if bound { anchor_label.chars().take(120).collect() } else { String::new() },
         });
         if out.len() >= 20 {
             break;
@@ -2254,8 +2284,10 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
 【逻辑标签更新（如果本轮改变了交互或状态逻辑必做）】
 如果本轮修改改变了跳转 / 参数 / 状态条件，请输出**更新后的完整逻辑标签列表**（覆盖所有页面，而不是只写变化，已有但未变的也要保留）；没有变化就输出空数组。
 <<<PROTO_LOGIC>>>
-[{{"page":"页面名","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应数据"}},{{"page":"图床首页","note":"上传进度只在选择文件并调用上传接口后出现，初始态不显示"}}]
+[{{"kind":"pin","page":"页面名","selector":".join-btn","anchorLabel":"去拼团","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应数据"}},{{"kind":"note","page":"图床首页","note":"上传进度只在选择文件并调用上传接口后出现，初始态不显示"}}]
 <<<END>>>
+- `kind:"pin"` 必须带当前页 HTML 里真实存在的元素 `selector`（精确到按钮 / 卡片 / 输入框 / 列表项 / 文字），`anchorLabel` 写元素文案；不能绑定背景、页面根容器、手机画框。
+- 没有具体元素承载的逻辑（页面用途、整体状态条件、接口约束等）只能用 `kind:"note"` + `note`，不要写 `selector`。
 
 完成后用一两句话说明改了哪些区块。不要在回复里贴大段代码。"##,
         clue_block = clue_block,
@@ -2399,10 +2431,12 @@ fn proto_logic_output_rule() -> &'static str {
     r##"【原型逻辑提炼（必做，UI 生成与复刻会必读）】
 完成后在回复的最后另起一段输出（不要放进代码块）：
 <<<PROTO_LOGIC>>>
-[{"page":"页面名","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应团购数据"},{"page":"图床首页","note":"上传进度只在点击「上传新图片」选择文件并调用上传接口后出现，初始态不显示"}]
+[{"kind":"pin","page":"页面名","selector":".join-btn","anchorLabel":"去拼团","trigger":"点击「去拼团」","target":"拼团详情","params":"团购 id","effect":"跳转到拼团详情并加载对应团购数据"},{"kind":"note","page":"图床首页","note":"上传进度只在点击「上传新图片」选择文件并调用上传接口后出现，初始态不显示"}]
 <<<END>>>
+- **标签（pin）必须绑定具体元素**：`kind:"pin"` 的每条都必须带 `selector`，写当前页 HTML 里真实存在的 CSS 选择器，精确指向按钮 / 卡片 / 输入框 / 列表项 / 文字等具体元素；`anchorLabel` 写该元素上的文案摘要。
+- **背景不算项目内容，不能绑定标签**：严禁用 `kind:"pin"` 指向背景、页面根容器、手机画框、灰色留白或整页容器；这些位置没有可绑定元素。
+- **没有具体元素承载的逻辑只能用说明（note）**：页面用途、整体流程、状态出现条件、接口约束等写 `kind:"note"` + `note`（不要带 `selector`）。缺少 `selector` 或匹配不到元素的 pin 会被自动降级为说明。
 - 每页至少写出关键跳转、携带参数和状态 / 接口触发条件；`target` 必须是实际存在的页面名，页内交互留空。
-- `note` 写清初始 / 进行中 / 成功 / 失败等状态的出现条件；没有交互的纯展示页也要写清页面用途。
 - 没有内容时输出 `<<<PROTO_LOGIC>>>[]<<<END>>>`。"##
 }
 
@@ -2619,9 +2653,11 @@ pub fn build_page_task_prompt(
 【本页逻辑标签（必做）】
 完成后在回复最后另起一段输出（只写本页即可，不要放进代码块）：
 <<<PROTO_LOGIC>>>
-[{{"page":"{page}","trigger":"点击「按钮文案」","target":"目标页面名（页内交互留空）","params":"携带参数（没有留空）","effect":"触发后的行为 / 接口 / 状态变化"}},{{"page":"{page}","note":"状态出现的条件，例如：上传进度只在选择文件并调用上传接口后出现"}}]
+[{{"kind":"pin","page":"{page}","selector":".当前页真实存在的按钮或卡片选择器","anchorLabel":"按钮文案","trigger":"点击「按钮文案」","target":"目标页面名（页内交互留空）","params":"携带参数（没有留空）","effect":"触发后的行为 / 接口 / 状态变化"}},{{"kind":"note","page":"{page}","note":"状态出现的条件，例如：上传进度只在选择文件并调用上传接口后出现"}}]
 <<<END>>>
-没有交互时也要写出页面用途说明；没有内容输出 `<<<PROTO_LOGIC>>>[]<<<END>>>`。
+- 标签钉（pin）必须带当前页 HTML 里真实存在的元素 `selector` 和 `anchorLabel`，模拟用户点选绑定到具体元素；不能指向背景、页面根容器、手机画框或留白。
+- 没有具体元素承载的页面用途 / 状态条件 / 整体逻辑只能用说明（note），不要写 `selector`。
+- 没有交互时也要写出页面用途说明；没有内容输出 `<<<PROTO_LOGIC>>>[]<<<END>>>`。
 
 完成后用一两句话说明这一页做了什么。"##,
         cur = index + 1,
@@ -3567,6 +3603,45 @@ return _();})());"#;
     }
 
     #[test]
+    fn proto_logic_pins_require_selector_and_unbound_becomes_note() {
+        let raw = "说明\n<<<PROTO_LOGIC>>>\n[\
+          {\"kind\":\"pin\",\"page\":\"图床首页\",\"selector\":\".upload-box\",\"anchorLabel\":\"上传新图片\",\"trigger\":\"点击「上传新图片」\",\"effect\":\"选择文件并上传\"},\
+          {\"page\":\"图床首页\",\"note\":\"页面用途：管理图片\"},\
+          {\"page\":\"图床首页\",\"effect\":\"上传进度只在调用上传接口后出现\"},\
+          \"纯文字逻辑\"\
+        ]\n<<<END>>>";
+        let tags = parse_proto_logic(raw);
+        assert_eq!(tags.len(), 4, "{tags:?}");
+        assert_eq!(tags[0].kind, "pin");
+        assert_eq!(tags[0].anchor_selector, ".upload-box");
+        assert_eq!(tags[0].anchor_label, "上传新图片");
+        for t in &tags[1..] {
+            assert_eq!(t.kind, "note", "没有具体元素绑定的逻辑必须是说明: {}", t.text);
+            assert!(t.anchor_selector.is_empty());
+            assert!(t.anchor_label.is_empty());
+        }
+        // 没有 selector、只有触发文案的交互先保留为待绑定 pin，由前端按元素文案匹配后再决定
+        let pending = parse_proto_logic(
+            "<<<PROTO_LOGIC>>>[{\"page\":\"拼团首页\",\"trigger\":\"点击「去拼团」\",\"target\":\"拼团详情\"}]<<<END>>>",
+        );
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "pin");
+        assert_eq!(pending[0].anchor_label, "点击「去拼团」");
+        assert!(pending[0].anchor_selector.is_empty());
+    }
+
+    #[test]
+    fn prompts_require_pin_selector_and_forbid_background() {
+        let brief = build_brief_prompt("图床首页，单页", "pc", "");
+        assert!(brief.contains("kind:\"pin\"") && brief.contains("selector"), "{}", brief);
+        assert!(brief.contains("背景"), "{}", brief);
+        let edit = build_edit_prompt("改一下", &[], &[], "pc", "");
+        assert!(edit.contains("selector") && edit.contains("背景"), "{}", edit);
+        let task = build_page_task_prompt("图床", "图床首页", &[], 0, 1, "pc", "", None);
+        assert!(task.contains("selector") && task.contains("背景"), "{}", task);
+    }
+
+    #[test]
     fn plan_auto_tags_preserve_manual_tags_and_merge_per_page() {
         let dir = std::env::temp_dir().join(format!("forge-auto-tags-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3594,10 +3669,22 @@ return _();})());"#;
         assert!(tags.iter().any(|t| t.text == "人工标签不能被自动标签覆盖" && t.source == "manual"));
         assert!(tags.iter().any(|t| t.source == "auto" && t.text.contains("去拼团") && t.text.contains("团购 id")));
         assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("参团成功")));
-        assert!(
-            tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("不要放进")),
-            "详情页角色也应变成逻辑标签"
-        );
+        let role_tag = tags
+            .iter()
+            .find(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("不要放进"))
+            .expect("详情页角色也应变成逻辑标签");
+        assert_eq!(role_tag.kind, "note", "页面角色 / 状态说明没有具体元素，应是说明");
+        let interact_tag = tags
+            .iter()
+            .find(|t| t.source == "auto" && t.text.contains("去拼团") && t.text.contains("团购 id"))
+            .expect("交互应生成标签");
+        assert_eq!(interact_tag.kind, "pin");
+        assert_eq!(interact_tag.anchor_label, "点击「去拼团」");
+        let note_tag = tags
+            .iter()
+            .find(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("参团成功"))
+            .expect("状态说明应生成说明");
+        assert_eq!(note_tag.kind, "note");
 
         // 按页替换自动标签：只替换该页，人工标签与其它页自动标签保留
         let mut incoming = parse_proto_logic(

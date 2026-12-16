@@ -920,7 +920,7 @@ def main():
 
         # 标签 + 说明：两种补充需求的表现形式（编号钉 / 粉色虚线说明框）
         page.evaluate("""window.__protoTags = [
-          { id: 't1', text: '点击提交后校验手机号并跳转到订单详情页', x: 0.42, y: 0.35, createdAt: '2026-12-15 09:00' },
+          { id: 't1', kind: 'pin', text: '点击提交后校验手机号并跳转到订单详情页', x: 0.42, y: 0.35, anchorSelector: '.hero', anchorLabel: '', createdAt: '2026-12-15 09:00' },
           { id: 'n1', kind: 'note', text: '1、显示用户头像和昵称\\n2、点击可查看条形数据', x: 0.68, y: 0.62, createdAt: '2026-12-15 09:05', source: 'auto', page: '首页' },
         ]""")
         page.click('.tab[data-tab="chat"]')
@@ -936,9 +936,12 @@ def main():
         assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 1
         assert page.eval_on_selector_all(".proto-note", "els => els.length") == 1
         assert page.eval_on_selector(".proto-note", "el => el.classList.contains('is-auto') && el.dataset.source === 'auto'"), "自动提炼的标签要有来源标记"
-        old_tag_kind = page.evaluate("window.__protoTags[0].kind || ''")
+        page.wait_for_function(
+            "window.__protoTagsSaved && window.__protoTagsSaved.some((t) => t.id === 't1' && t.kind === 'pin' && t.anchorSelector && t.anchorSelector.includes('hero') && t.anchorLabel && t.anchorLabel.includes('测试项目'))",
+            timeout=5000,
+        )
         pin_left = page.eval_on_selector(".proto-pin", "el => parseFloat(el.style.left)")
-        assert abs(pin_left - 42.0) < 0.01, f"钉子应按归一化坐标定位，实际 {pin_left}%"
+        assert 0 < pin_left < 100, f"标签钉应吸附到元素上方，实际 {pin_left}%"
         note_text = page.eval_on_selector(".proto-note", "el => el.textContent")
         assert "显示用户头像和昵称" in note_text and "点击可查看条形数据" in note_text, note_text
         note_border = page.eval_on_selector(".proto-note", "el => getComputedStyle(el).borderTopStyle")
@@ -1071,7 +1074,7 @@ def main():
         page.locator(".proto-pin").first.click(button="right")
         page.wait_for_selector(".proto-ctx-menu", timeout=5000)
         pin_menu = page.eval_on_selector_all(".proto-ctx-menu .ctx-item", "els => els.map((e) => e.textContent.trim())")
-        assert pin_menu == ["修改标签", "删除标签"], f"标签右键菜单应为 修改标签/删除标签，实际 {pin_menu}"
+        assert pin_menu == ["修改标签", "转为说明", "删除标签"], f"标签右键菜单应为 修改标签/转为说明/删除标签，实际 {pin_menu}"
         page.locator(".proto-ctx-menu .ctx-item").nth(0).click()
         page.wait_for_selector("#protoTagText", timeout=5000)
         assert page.eval_on_selector("#protoTagText", "el => el.value") == "点击提交后校验手机号并跳转到订单详情页"
@@ -1119,11 +1122,11 @@ def main():
         page.wait_for_timeout(200)
         assert page.eval_on_selector_all(".proto-note", "els => els.length") == 2, "确认后应删掉一条说明"
 
-        # 删除二次确认（标签）：右键菜单 删除标签
+        # 删除二次确认（标签）：右键菜单 删除标签（第 3 项，前面是修改标签 / 转为说明）
         pins_before = page.eval_on_selector_all(".proto-pin", "els => els.length")
         page.locator(".proto-pin").first.click(button="right")
         page.wait_for_selector(".proto-ctx-menu", timeout=5000)
-        page.locator(".proto-ctx-menu .ctx-item").nth(1).click()
+        page.locator(".proto-ctx-menu .ctx-item").nth(2).click()
         page.wait_for_selector("#cfOk", timeout=5000)
         page.click("#cfOk")
         page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 3", timeout=5000)
@@ -1338,9 +1341,9 @@ def main():
         # 标签 / 说明跟着页面走：不同页面只显示自己的标签与说明
         page.evaluate("""() => {
           window.__protoTags = [
-            { id: 'p-home', text: '首页专属标签', x: 0.25, y: 0.2, page: '首页' },
+            { id: 'p-home', kind: 'pin', text: '首页专属标签', x: 0.25, y: 0.2, page: '首页', anchorSelector: '.card', anchorLabel: '首页卡片' },
             { id: 'n-home', kind: 'note', text: '首页说明：展示推荐卡片', x: 0.5, y: 0.5, page: '首页' },
-            { id: 'p-list', text: '列表专属标签', x: 0.25, y: 0.2, page: '商品列表' },
+            { id: 'p-list', kind: 'pin', text: '列表专属标签', x: 0.25, y: 0.2, page: '商品列表', anchorSelector: '.card', anchorLabel: '商品项 1' },
           ];
         }""")
         page.click('.tab[data-tab="chat"]')
