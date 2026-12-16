@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.8.0** 的直接下载（[旧版 v2.7.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.7.0)）：
+当前版本 **v2.9.0** 的直接下载（[旧版 v2.8.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.8.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.8.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.8.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.8.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.8.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.9.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.9.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.9.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.9.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -290,6 +290,7 @@ MCP 配置只在调用期间写到 `.forge/ui/mcp-<平台>.json`，结束即删�
 - **项目规范生效**：解析同样注入 `CLAUDE.md` / 坑点记录 / `.claude/skills` 等项目规范，产物符合仓库约定（比如仓库自带的 `@corp/ui` 组件库）。
 - **产物**：Claude 把成品写成单文件、自包含的 `prototype/index.html`（CSS/JS 内联，图片用在线地址或 data URI）；若 Claude 只在回复里给了 ```html``` 代码块，会从回复中抠出 HTML 兜底写入。来源与更新时间记在 `prototype/meta.json`。
 - **预览**：成品用 iframe（`data:` URL 承载，保留 sandbox）内嵌在原型 Tab 里展示，可交互；顶部提供「重新上传原型」「⚡ 按 UI 规范生成代码」「🌐 浏览器打开」。
+- **标签 / 说明按页走、标签吸附元素**：不同页面只显示各自的标签和说明；多页首版骨架逐页生成时预览自动切到正在生成的页，完成一页就刷新该页的标签。标签钉绑定预览里的元素并位于元素上方，拖动时自动吸附最近元素且高亮（元素上右键可选「添加标签 / 添加说明」，空白处右键只能添加说明；顶部「添加标签」进入点选元素模式）；说明用于写整块 / 大致逻辑，不强绑定元素。
 - **历史版本**：导入、对话修改、画布导出都会自动在 `.forge/prototype/versions/` 存一版（内容没变不重复存，最多 30 版）。预览工具栏的下拉可切到任一历史版本查看；确认后点「恢复此版本」覆盖当前原型，恢复前会自动备份，点错了还能切回来。重新导入会清空旧历史。
 - **解析与项目隔离**：每个项目的原型解析状态独立保存。解析中切到别的项目不会打断后台 Claude 进程，进度继续累积并写回原项目；切回后可直接预览，不会串到别的项目。
 

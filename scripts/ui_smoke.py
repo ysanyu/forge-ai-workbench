@@ -233,6 +233,7 @@ export default function StatusBar() {
       }
       case "read_prototype_html":
         window.__htmlReads = (window.__htmlReads || 0) + 1;
+        if (window.__protoPagedHtml) return window.__protoPagedHtml;
         // 一段手机端原型，用来确认 iframe 预览区与底部指令条的位置关系
         return `<!doctype html><html><head><meta charset="utf-8"><style>
           body{margin:0;background:#eef1f6;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#1a1f2b}
@@ -966,7 +967,7 @@ def main():
         assert page.eval_on_selector_all(".proto-note", "els => els.length") == 2
         assert page.evaluate("window.__protoTagsSaved[2].kind") == "note"
 
-        # 展示区右键：压掉默认菜单 → 自定义菜单可选「添加标签 / 添加说明」
+        # 展示区空白右键（iframe 外，非元素）：只能添加说明，不能添加标签
         ctx = page.evaluate("""() => {
           const canvas = document.querySelector('.proto-canvas');
           const frame = document.getElementById('protoFrame').getBoundingClientRect();
@@ -981,33 +982,13 @@ def main():
         assert ctx["prevented"], "展示区内右键应压掉浏览器默认菜单"
         page.wait_for_selector(".proto-ctx-menu", timeout=5000)
         menu_labels = page.eval_on_selector_all(".proto-ctx-menu .ctx-item", "els => els.map((e) => e.textContent.trim())")
-        assert menu_labels == ["添加标签", "添加说明"], f"空白处右键菜单应为 添加标签/添加说明，实际 {menu_labels}"
+        assert menu_labels == ["添加说明"], f"非元素区域右键只能添加说明，实际 {menu_labels}"
         page.locator(".proto-ctx-menu .ctx-item").nth(0).click()
-        page.wait_for_selector("#protoTagText", timeout=5000)
-        page.fill("#protoTagText", "订单列表支持下拉刷新与分页")
-        page.click("#protoTagOk")
-        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 4", timeout=5000)
-        page.wait_for_timeout(200)
-        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 2, "新增后应有两枚标签钉"
-
-        # 右键 → 添加说明：在点击位置带蒙版输入，Enter 保存
-        page.evaluate("""() => {
-          const canvas = document.querySelector('.proto-canvas');
-          const frame = document.getElementById('protoFrame').getBoundingClientRect();
-          const ev = new MouseEvent('contextmenu', {
-            bubbles: true, cancelable: true,
-            clientX: frame.left + frame.width * 0.6,
-            clientY: frame.top + frame.height * 0.5,
-          });
-          canvas.dispatchEvent(ev);
-        }""")
-        page.wait_for_selector(".proto-ctx-menu", timeout=5000)
-        page.locator(".proto-ctx-menu .ctx-item").nth(1).click()
         page.wait_for_selector(".proto-tag-mask", timeout=5000)
         page.wait_for_selector(".proto-note.is-new .proto-note-input", timeout=5000)
         page.fill(".proto-note.is-new .proto-note-input", "右键新增说明第一行\n右键新增说明第二行")
         page.keyboard.press("Enter")
-        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 5", timeout=5000)
+        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 4", timeout=5000)
         page.wait_for_timeout(200)
         note_xy = page.evaluate("""() => {
           const el = [...document.querySelectorAll('.proto-note')].pop();
@@ -1015,6 +996,58 @@ def main():
         }""")
         assert abs(note_xy["left"] - 60.0) < 1.0 and abs(note_xy["top"] - 50.0) < 1.0, f"右键新增说明应落在点击位置：{note_xy}"
         assert page.eval_on_selector_all(".proto-note", "els => els.length") == 3
+
+        # 顶部「添加标签」进入点选模式：在预览里点元素后弹窗，标签自动吸附并绑定该元素
+        page.click("#protoAddTag")
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector("#protoAddTag", "el => el.classList.contains('is-picking')"), "点选标签时按钮应处于点选态"
+        page.frame_locator("#protoFrame").locator(".hero").click()
+        page.wait_for_selector("#protoTagText", timeout=5000)
+        page.fill("#protoTagText", "订单列表支持下拉刷新与分页")
+        page.click("#protoTagOk")
+        page.wait_for_function("window.__protoTagsSaved && window.__protoTagsSaved.length === 5", timeout=5000)
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 2, "新增后应有两枚标签钉"
+        picked_tag = page.evaluate("window.__protoTagsSaved[4]")
+        assert picked_tag.get("anchorLabel") or picked_tag.get("anchorSelector"), f"点选新增的标签应绑定元素: {picked_tag}"
+
+        # 拖动标签钉：自动吸附到最近元素并高亮，松手后保存吸附后的坐标与绑定信息
+        drag_pin = page.evaluate("""() => {
+          const pin = [...document.querySelectorAll('.proto-pin')].pop();
+          const dot = pin.querySelector('.proto-pin-dot');
+          const r = dot.getBoundingClientRect();
+          const frame = document.getElementById('protoFrame').getBoundingClientRect();
+          return {
+            id: pin.dataset.id,
+            cx: r.left + r.width / 2,
+            cy: r.top + r.height / 2,
+            tx: frame.left + frame.width * 0.5,
+            ty: frame.top + frame.height * 0.72,
+            x: parseFloat(pin.style.left),
+            y: parseFloat(pin.style.top),
+          };
+        }""")
+        page.mouse.move(drag_pin["cx"], drag_pin["cy"])
+        page.mouse.down()
+        page.mouse.move(drag_pin["tx"], drag_pin["ty"], steps=8)
+        page.wait_for_timeout(180)
+        hl_display = page.frame_locator("#protoFrame").locator("[data-forge-anchor-hl]").evaluate("el => el.style.display")
+        assert hl_display == "block", f"拖动标签时应在预览里高亮吸附元素，实际 {hl_display}"
+        page.mouse.up()
+        page.wait_for_function(
+            f"window.__protoTagsSaved && (() => {{ const t = window.__protoTagsSaved.find((x) => x.id === '{drag_pin['id']}'); return t && t.anchorLabel && (Math.abs(parseFloat(t.x) * 100 - {drag_pin['x']}) > 1 || Math.abs(parseFloat(t.y) * 100 - {drag_pin['y']}) > 1); }})()",
+            timeout=5000,
+        )
+        dragged_tag = page.evaluate(f"window.__protoTagsSaved.find((x) => x.id === '{drag_pin['id']}')")
+        assert dragged_tag.get("anchorLabel"), f"拖动后应保留元素绑定: {dragged_tag}"
+
+        # iframe 内元素上右键：可选「添加标签 / 添加说明」
+        page.frame_locator("#protoFrame").locator(".card").first.click(button="right")
+        page.wait_for_selector(".proto-ctx-menu", timeout=5000)
+        el_menu = page.eval_on_selector_all(".proto-ctx-menu .ctx-item", "els => els.map((e) => e.textContent.trim())")
+        assert el_menu == ["添加标签", "添加说明"], f"元素上右键应可选标签与说明，实际 {el_menu}"
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
 
         # 说明右键菜单：修改 / 删除；修改后原地变输入框，Enter 保存回只读文本框（无蒙版）
         page.locator(".proto-note").first.click(button="right")
@@ -1261,7 +1294,31 @@ def main():
         assert skel["retry"], "失败线索右侧应有重试按钮"
         shot(page, "23c-原型页-首版骨架失败状态")
 
-        # 点「重试」：从失败页继续，进度落盘后恢复成已完成
+        # 点「重试」：从失败页继续，进度落盘后恢复成已完成；生成时预览应切到当前生成页
+        page.evaluate("""() => {
+          window.__protoPagedHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+            body{margin:0;font:14px -apple-system,"PingFang SC",sans-serif;background:#eef1f6}
+            .bar{display:flex;gap:8px;padding:8px;background:#fff;border-bottom:1px solid #e5e7eb}
+            .bar button{padding:6px 12px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
+            .bar button.on{background:#2563eb;color:#fff}
+            .frame{display:none;max-width:340px;margin:16px auto;background:#fff;border-radius:16px;padding:16px;min-height:520px}
+            .frame.on{display:block}
+            .card{border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin:10px 0}
+          </style></head><body>
+            <div class="bar" data-forge-chrome="1">
+              <button data-p="0">首页</button><button data-p="1">商品列表</button>
+              <button data-p="2">商品详情</button><button data-p="3">预约</button>
+            </div>
+            <div class="frame on" data-page="首页"><h2>首页</h2><div class="card">首页卡片</div></div>
+            <div class="frame" data-page="商品列表"><h2>商品列表</h2><div class="card">商品项 1</div></div>
+            <div class="frame" data-page="商品详情"><h2>商品详情</h2><div class="card">详情卡片</div></div>
+            <div class="frame" data-page="预约"><h2>预约</h2><div class="card">预约表单</div></div>
+            <script>
+              var tabs=document.querySelectorAll('.bar button'), frames=document.querySelectorAll('.frame');
+              tabs.forEach(function(t){t.onclick=function(){var i=Number(t.getAttribute('data-p'));tabs.forEach(function(x){x.classList.toggle('on',x===t);});frames.forEach(function(f,idx){f.classList.toggle('on',idx===i);});};});
+            </script>
+          </body></html>`;
+        }""")
         page.click(".pc-skel-group .pc-retry")
         page.wait_for_function(
             "() => window.__protoSkeleton?.status === 'done'", timeout=6000
@@ -1275,7 +1332,54 @@ def main():
           tasks: (window.__protoSkeleton?.tasks || []).map((t) => t.status).join(','),
         })""")
         assert retried["status"] == "done" and retried["tasks"] == "done,done", retried
+        page.frame_locator("#protoFrame").locator('.frame.on[data-page="预约"]').wait_for(timeout=5000)
         shot(page, "23d-原型页-首版骨架重试完成")
+
+        # 标签 / 说明跟着页面走：不同页面只显示自己的标签与说明
+        page.evaluate("""() => {
+          window.__protoTags = [
+            { id: 'p-home', text: '首页专属标签', x: 0.25, y: 0.2, page: '首页' },
+            { id: 'n-home', kind: 'note', text: '首页说明：展示推荐卡片', x: 0.5, y: 0.5, page: '首页' },
+            { id: 'p-list', text: '列表专属标签', x: 0.25, y: 0.2, page: '商品列表' },
+          ];
+        }""")
+        page.click('.tab[data-tab="chat"]')
+        page.wait_for_timeout(200)
+        page.click('.tab[data-tab="proto"]')
+        page.wait_for_timeout(800)
+        page.frame_locator("#protoFrame").locator('.bar [data-p="0"]').click()
+        page.wait_for_function(
+            "() => { const pins = [...document.querySelectorAll('.proto-pin')]; return pins.length === 1 && pins[0].textContent.includes('首页专属标签'); }",
+            timeout=5000,
+        )
+        assert page.eval_on_selector_all(".proto-note", "els => els.length") == 1, "首页应显示自己的说明"
+        page.frame_locator("#protoFrame").locator('.bar [data-p="1"]').click()
+        page.wait_for_function(
+            "() => { const pins = [...document.querySelectorAll('.proto-pin')]; return pins.length === 1 && pins[0].textContent.includes('列表专属标签'); }",
+            timeout=5000,
+        )
+        assert page.eval_on_selector_all(".proto-note", "els => els.length") == 0, "商品列表不应显示首页的说明"
+        # 在商品列表点选元素新增标签：记录所属页面并绑定当前页元素
+        page.click("#protoAddTag")
+        page.wait_for_timeout(150)
+        page.frame_locator("#protoFrame").locator('.frame.on .card').click()
+        page.wait_for_selector("#protoTagText", timeout=5000)
+        page.fill("#protoTagText", "列表卡片点击进入详情")
+        page.click("#protoTagOk")
+        page.wait_for_function(
+            "window.__protoTagsSaved && window.__protoTagsSaved.some((t) => t.text === '列表卡片点击进入详情' && t.page === '商品列表')",
+            timeout=5000,
+        )
+        page.wait_for_timeout(200)
+        assert page.eval_on_selector_all(".proto-pin", "els => els.length") == 2, "商品列表应显示自己的两枚标签"
+        list_tag = page.evaluate("window.__protoTagsSaved.find((t) => t.text === '列表卡片点击进入详情')")
+        assert "商品项" in (list_tag.get("anchorLabel") or ""), f"标签应绑定到列表卡片元素: {list_tag}"
+        page.frame_locator("#protoFrame").locator('.bar [data-p="0"]').click()
+        page.wait_for_function(
+            "() => { const pins = [...document.querySelectorAll('.proto-pin')]; return pins.length === 1 && pins[0].textContent.includes('首页专属标签'); }",
+            timeout=5000,
+        )
+        page.evaluate("window.__protoPagedHtml = null")
 
         # 首版骨架可收起 / 展开：点分组标题或「收起小任务」按钮都能生效
         page.click(".pc-skel-group > .pc-group-head")

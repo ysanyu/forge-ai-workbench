@@ -191,6 +191,36 @@ async function uploadAttachment(releaseId, filePath, name, existing) {
   return "";
 }
 
+async function ensureRepoBranch(repoInfo) {
+  let branch = String(repoInfo?.default_branch || "").trim();
+  if (branch) return branch;
+  // Gitee 新建的空仓库没有默认分支：先写一个 README 初始化，后续才能建 tag / Release / latest.json
+  console.log("  ! Gitee 仓库还是空的，先初始化默认分支");
+  const readme = Buffer.from(
+    `# Forge Releases\n\n本仓库用于同步 Forge 更新镜像，请勿手动修改。\n`,
+    "utf8"
+  ).toString("base64");
+  const message = `chore: 初始化 ${repoFull} 镜像仓库`;
+  const candidates = [null, "master", "main"];
+  let lastErr = null;
+  for (const b of candidates) {
+    try {
+      const fields = { content: readme, message };
+      if (b) fields.branch = b;
+      await giteeApi("POST", `/repos/${owner}/${repo}/contents/README.md`, {
+        form: formOf(fields),
+      });
+      const info = await giteeApi("GET", `/repos/${owner}/${repo}`);
+      branch = String(info?.default_branch || b || "master").trim() || "master";
+      console.log(`  ✓ 已初始化 Gitee 默认分支: ${branch}`);
+      return branch;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("Gitee 空仓库初始化失败");
+}
+
 async function writeRepoContent(branch, filePath, contentText) {
   const content = Buffer.from(contentText, "utf8").toString("base64");
   const apiPath = `/repos/${owner}/${repo}/contents/${filePath}`;
@@ -276,7 +306,7 @@ async function main() {
     }
   } else {
     const repoInfo = await giteeApi("GET", `/repos/${owner}/${repo}`);
-    const branch = repoInfo?.default_branch || "master";
+    const branch = await ensureRepoBranch(repoInfo);
     const releaseName = `Forge ${tag}`;
     const releaseBody = release.body || latest.notes || releaseName;
     const releaseInfo = await ensureRelease(branch, releaseName, releaseBody);

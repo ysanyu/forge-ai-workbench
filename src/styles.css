@@ -3390,6 +3390,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ---------- 原型功能标签（等同项目需求，落盘 .forge/prototype/tags.json） ---------- */
 .proto-add-tag { margin-left: 2px; flex-shrink: 0; }
+.proto-add-tag.is-picking {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  background: rgba(91, 140, 255, .12) !important;
+}
 .proto-tags-layer {
   position: absolute; inset: 0; z-index: 6;
   pointer-events: none;

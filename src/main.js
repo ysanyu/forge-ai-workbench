@@ -1713,6 +1713,7 @@ function newProtoState() {
     clues: [], // 每次修改原型后由 Claude 提炼的线索
     cluesOpen: true, // 左侧线索浮窗是否展开（用户可手动收起）
     tags: [], // 用户标注的标签 / 需求文本（等同项目需求，落盘 .forge/prototype/tags.json，清空/重导入不丢）
+    activePage: "", // 当前预览 iframe 实际显示的页面名（由注入脚本上报；不同页面显示各自的标签 / 说明）
     tagsLoadError: "", // 标签文件读取失败时置位：防止前端拿内存数据覆盖原文件
     noteDraft: null, // 正在录入 / 修改需求文本的草稿：{id,path,text,x,y,isNew}
     overlayCollapsed: false, // 预览区左侧「思考过程」浮窗是否往左收成窄条
@@ -2046,6 +2047,14 @@ async function runSkeletonTasks(path) {
       const task = tasks[i];
       if (task.status === "done") continue;
       task.status = "running";
+      // 多页生成时预览自动切到正在生成的页面；标签 / 说明也跟着这一页显示
+      if (normalizeProtoPageName(task.page)) {
+        p.activePage = normalizeProtoPageName(task.page);
+        if (S.active?.path === path && S.tab === "proto") {
+          renderProtoTags(p);
+          sendProtoGoto(p.activePage);
+        }
+      }
       persistSkeleton(path);
       p.progress = "";
       p.thinking = "";
@@ -2070,8 +2079,9 @@ async function runSkeletonTasks(path) {
       p.state = st;
       task.status = "done";
       persistSkeleton(path);
-      // 完成一项就同步刷新预览，让用户看到原型一页页变完整
+      // 完成一项就同步刷新预览 + 标签：标签 / 说明按页逐个补齐
       await refreshProtoFrame(path);
+      await reloadProtoTags(path, p);
       updateProtoCluesDom(p);
     }
   } catch (e) {
@@ -2688,9 +2698,10 @@ async function refreshProtoFrame(path) {
     const html = await invoke("read_prototype_html", { project: path });
     if (S.active?.path !== path || S.tab !== "proto") return;
     const frame = document.getElementById("protoFrame");
-    if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
+    const p = protoState(path);
+    if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true, page: p.activePage }));
     const time = document.querySelector(".pb-time");
-    const st = protoState(path).state;
+    const st = p.state;
     if (time) time.textContent = st?.updatedAt || "";
   } catch {
     /* 生成过程中文件可能还没落盘 / 正被写入，下一次事件再试 */
@@ -2797,8 +2808,101 @@ function setProtoFrameHtml(frame, html) {
   frame.src = "data:text/html;charset=utf-8," + encodeURIComponent(html);
 }
 
+/** 给原型 iframe 内的注入脚本发切页指令（切到正在生成的页面 / 保留当前页）。 */
+function sendProtoGoto(page) {
+  const name = normalizeProtoPageName(page);
+  const frame = document.getElementById("protoFrame");
+  if (!name || !frame?.contentWindow) return;
+  try {
+    frame.contentWindow.postMessage({ type: "forge-proto-goto", page: name }, "*");
+  } catch (e) {
+    /* iframe 还没加载好时忽略，后续注入脚本会按 INITIAL_PAGE 切页 */
+  }
+}
+
+function sendProtoHighlight(hit) {
+  const frame = document.getElementById("protoFrame");
+  if (!frame?.contentWindow) return;
+  try {
+    frame.contentWindow.postMessage({ type: "forge-proto-highlight", hit: hit || null }, "*");
+  } catch (e) {}
+}
+
+let protoHitSeq = 0;
+const protoHitPending = new Map();
+
+/** 向 iframe 内脚本询问坐标最近的元素并高亮；超时返回 null，不阻塞拖拽。 */
+function requestProtoHit(x, y, timeoutMs = 180) {
+  return new Promise((resolve) => {
+    const frame = document.getElementById("protoFrame");
+    if (!frame?.contentWindow) {
+      resolve(null);
+      return;
+    }
+    const id = ++protoHitSeq;
+    const timer = setTimeout(() => {
+      protoHitPending.delete(id);
+      resolve(null);
+    }, timeoutMs);
+    protoHitPending.set(id, (hit) => {
+      clearTimeout(timer);
+      resolve(hit || null);
+    });
+    try {
+      frame.contentWindow.postMessage(
+        { type: "forge-proto-hittest", id, x: clampNum(Number(x) || 0, 0, 1), y: clampNum(Number(y) || 0, 0, 1) },
+        "*"
+      );
+    } catch (e) {
+      clearTimeout(timer);
+      protoHitPending.delete(id);
+      resolve(null);
+    }
+  });
+}
+
+function protoHitPos(hit, fallback) {
+  if (!hit) return fallback;
+  return {
+    x: clampNum(Number(hit.x) || 0, 0, 1),
+    y: clampNum(Number(hit.y) || 0.035, 0, 1),
+  };
+}
+
+function protoHitAnchor(hit) {
+  return {
+    anchorSelector: String(hit?.selector || "").trim().slice(0, 400),
+    anchorLabel: String(hit?.label || "").trim().slice(0, 120),
+  };
+}
+
+function applyProtoHitToTag(tag, hit) {
+  if (!tag || !hit) return false;
+  tag.x = clampNum(Number(hit.x) || 0, 0, 1);
+  tag.y = clampNum(Number(hit.y) || 0.035, 0, 1);
+  Object.assign(tag, protoHitAnchor(hit));
+  return true;
+}
+
+let protoPickingPath = "";
+function setProtoPickMode(path, on) {
+  protoPickingPath = on ? path : "";
+  const frame = document.getElementById("protoFrame");
+  try {
+    frame?.contentWindow?.postMessage({ type: "forge-proto-pick", on: !!on }, "*");
+  } catch (e) {}
+  const btn = document.getElementById("protoAddTag");
+  if (btn) {
+    btn.classList.toggle("is-picking", !!on);
+    btn.title = on
+      ? "正在点选元素：在预览里点击要绑定标签的元素（Esc 取消）"
+      : "在预览里点选元素添加标签（也可直接在元素上右键）";
+  }
+}
+
 function renderProtoPreview(container) {
   container = ensureViewContainer(container);
+  if (protoPickingPath) setProtoPickMode(protoPickingPath, false);
   const st = P.state || {};
   const done = !!st.replicaAt;
   const versionOpts = (P.versions || [])
@@ -2827,7 +2931,7 @@ function renderProtoPreview(container) {
           <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">${icon("zap", 14)} 按 UI 规范生成代码</button>
           <button class="btn-sm" id="protoOpen">${icon("globe", 14)} 浏览器打开</button>
           <button class="btn-sm proto-add-tag" id="protoAddNote" title="在预览区添加说明（补充需求，便于后端理解功能）">${icon("message-square", 14)} 添加说明</button>
-          <button class="btn-sm proto-add-tag" id="protoAddTag" title="在预览区添加编号标签（等同于项目需求，便于后端理解功能）">${icon("tag", 14)} 添加标签</button>
+          <button class="btn-sm proto-add-tag" id="protoAddTag" title="在预览里点选元素添加标签（也可直接在元素上右键）">${icon("tag", 14)} 添加标签</button>
         </div>
       </div>
       <div class="proto-stage">
@@ -2969,7 +3073,7 @@ function renderProtoPreview(container) {
           : await invoke("read_prototype_html", { project: path });
         if (S.active?.path !== path || S.tab !== "proto") return;
         const frame = document.getElementById("protoFrame");
-        if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
+        if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true, page: P.activePage }));
         if (id) toast("正在预览历史版本；确认后可点「恢复此版本」", "success");
       } catch (e) {
         toast(`切换版本失败: ${e}`, "error");
@@ -3002,7 +3106,7 @@ function renderProtoPreview(container) {
     .then((html) => {
       if (S.active?.path !== path || S.tab !== "proto") return;
       const frame = document.getElementById("protoFrame");
-      if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true }));
+      if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true, page: P.activePage }));
     })
     .catch((e) => toast(`加载预览失败: ${e}`, "error"));
 
@@ -3023,6 +3127,40 @@ const PROTO_NOTE_PLACEHOLDER = "输入说明，例如：1、显示用户头像�
 
 function protoTagKind(t) {
   return t && t.kind === "note" ? "note" : "pin";
+}
+
+function normalizeProtoPageName(name) {
+  return String(name || "").trim();
+}
+
+/** 当前预览实际显示的页面（生成时也会切到正在生成的页），新标签 / 说明挂到这一页。 */
+function protoFocusPage(p = P) {
+  return normalizeProtoPageName(p?.activePage);
+}
+
+/** 标签 / 说明按所属页面归属：空 page 视为全局（兼容老数据）。 */
+function protoTagMatchesPage(tag, page) {
+  const want = normalizeProtoPageName(page);
+  if (!want) return true;
+  const own = normalizeProtoPageName(tag?.page);
+  return !own || own === want;
+}
+
+function visibleProtoTags(p = P) {
+  const page = normalizeProtoPageName(p?.activePage);
+  return (p?.tags || []).filter((t) => protoTagMatchesPage(t, page));
+}
+
+async function reloadProtoTags(path, p) {
+  if (p.tagsLoadError) return;
+  try {
+    const tags = (await invoke("prototype_tags", { project: path })) || [];
+    if (p.tagsLoadError) return;
+    p.tags = tags;
+    if (p === P && S.tab === "proto") renderProtoTags(p);
+  } catch {
+    /* 标签读取失败不打断预览 / 生成 */
+  }
 }
 
 function clampNum(v, min, max) {
@@ -3054,14 +3192,22 @@ async function saveProtoTags(path, p, next, prevSnapshot) {
   }
 }
 
-/** 编号钉点按钮新增时的默认落点：按已有数量往下错开，避免叠在一起。 */
+/** 编号钉点按钮新增时的默认落点：按当前页已有数量往下错开，避免叠在一起。 */
 function defaultTagPos(p) {
-  const n = (p.tags || []).length;
+  const n = visibleProtoTags(p).length;
   return { x: 0.5, y: 0.3 + (n % 6) * 0.07 };
 }
 
+function protoNoteDraftVisible(p, d) {
+  if (!d) return false;
+  return protoTagMatchesPage({ page: d.page }, p.activePage);
+}
+
 function protoTagsVisible(p) {
-  return !p.viewVersion && ((p.tags || []).length > 0 || !!p.noteDraft);
+  return (
+    !p.viewVersion &&
+    (visibleProtoTags(p).length > 0 || (!!p.noteDraft && protoNoteDraftVisible(p, p.noteDraft)))
+  );
 }
 
 function renderProtoTags(p = P) {
@@ -3075,7 +3221,7 @@ function renderProtoTags(p = P) {
   layer.hidden = false;
   let pinNo = 0;
   const parts = [];
-  if (p.noteDraft && p.noteDraft.isNew) {
+  if (p.noteDraft && p.noteDraft.isNew && protoNoteDraftVisible(p, p.noteDraft)) {
     const d = p.noteDraft;
     parts.push(`<div class="proto-tag-mask" data-forge-mask="1"></div>`);
     parts.push(`<div class="proto-note is-editing is-new" data-draft="1" style="left:${(Number(d.x) * 100).toFixed(2)}%;top:${(Number(d.y) * 100).toFixed(2)}%">
@@ -3083,7 +3229,10 @@ function renderProtoTags(p = P) {
       <div class="proto-note-hint">Enter 保存 · Shift+Enter 换行 · Esc 取消</div>
     </div>`);
   }
-  for (const t of p.tags || []) {
+  const page = normalizeProtoPageName(p.activePage);
+  const pageTip = page ? ` · 页面「${page}」` : "";
+  const bindTip = t => (t.anchorLabel ? ` · 绑定「${t.anchorLabel}」` : "");
+  for (const t of visibleProtoTags(p)) {
     const kind = protoTagKind(t);
     const auto = t.source === "auto";
     const srcAttr = auto ? ` data-source="auto"` : "";
@@ -3098,18 +3247,18 @@ function renderProtoTags(p = P) {
           <div class="proto-note-hint">Enter 保存 · Shift+Enter 换行 · Esc 取消</div>
         </div>`);
       } else {
-        parts.push(`<div class="proto-note${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}右键可修改或删除，拖动可移动">${esc(t.text)}</div>`);
+        parts.push(`<div class="proto-note${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}${esc(pageTip)}${esc(bindTip(t))}右键可修改或删除，拖动可移动">${esc(t.text)}</div>`);
       }
     } else {
       pinNo += 1;
-      parts.push(`<div class="proto-pin${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}标签 ${pinNo}（点击查看 / 编辑，拖动可移动，右键可修改 / 删除）">
+      parts.push(`<div class="proto-pin${autoClass}" data-id="${esc(t.id)}"${srcAttr} style="${style}" title="${srcTip}标签 ${pinNo}${esc(pageTip)}${esc(bindTip(t))}（点击查看 / 编辑，拖动可移动，右键可修改 / 删除）">
         <span class="proto-pin-dot">${pinNo}</span>
         <span class="proto-pin-tip">${esc(t.text)}</span>
       </div>`);
     }
   }
   layer.innerHTML = parts.join("");
-  if (p.noteDraft) bindProtoNoteEditor(p);
+  if (p.noteDraft && protoNoteDraftVisible(p, p.noteDraft)) bindProtoNoteEditor(p);
 }
 
 /** 所有正在编辑的需求文本 textarea 绑定：自动增高、Enter 保存、Esc 取消、失焦保存。 */
@@ -3179,6 +3328,7 @@ function startNewProtoNote(path, p, pos) {
     text: "",
     x: clampNum(Number(base.x) || 0, 0, 1),
     y: clampNum(Number(base.y) || 0, 0, 1),
+    page: protoFocusPage(p),
     isNew: true,
   };
   if (p === P && S.tab === "proto") renderProtoTags(p);
@@ -3194,6 +3344,7 @@ function startEditProtoNote(path, p, tag) {
     text: tag.text || "",
     x: Number(tag.x) || 0.5,
     y: Number(tag.y) || 0.5,
+    page: normalizeProtoPageName(tag.page),
     isNew: false,
   };
   if (p === P && S.tab === "proto") renderProtoTags(p);
@@ -3217,7 +3368,15 @@ async function commitProtoNoteDraft(path, p) {
   if (d.isNew) {
     next = [
       ...prevTags,
-      { id: protoTagId(), kind: "note", text, x: clampNum(d.x, 0, 1), y: clampNum(d.y, 0, 1), createdAt: "" },
+      {
+        id: protoTagId(),
+        kind: "note",
+        text,
+        x: clampNum(d.x, 0, 1),
+        y: clampNum(d.y, 0, 1),
+        createdAt: "",
+        page: normalizeProtoPageName(d.page || protoFocusPage(p)),
+      },
     ];
   } else {
     next = prevTags.map((t) => (t.id === d.id ? { ...t, text } : t));
@@ -3260,6 +3419,10 @@ function bindProtoTagsLayer(path, p) {
       startY: ev.clientY,
       originX: Number(tag.x) || 0,
       originY: Number(tag.y) || 0,
+      rawX: Number(tag.x) || 0,
+      rawY: Number(tag.y) || 0,
+      hit: null,
+      hitTimer: null,
     };
     try { el.setPointerCapture(ev.pointerId); } catch (e) { /* 老内核没有就靠 move 目标兜底 */ }
     ev.preventDefault();
@@ -3286,19 +3449,58 @@ function bindProtoTagsLayer(path, p) {
       x = clampNum(x, 0, 1);
       y = clampNum(y, 0, 1);
     }
-    drag.tag.x = x;
-    drag.tag.y = y;
-    drag.el.style.left = (x * 100).toFixed(2) + "%";
-    drag.el.style.top = (y * 100).toFixed(2) + "%";
+    if (drag.kind === "pin") {
+      // 标签钉不直接跟随指针：向 iframe 询问最近元素，吸附到元素上方并高亮
+      drag.rawX = x;
+      drag.rawY = y;
+      if (!drag.hitTimer) {
+        drag.hitTimer = setTimeout(async () => {
+          const d = drag;
+          if (!d) return;
+          d.hitTimer = null;
+          const hit = await requestProtoHit(d.rawX, d.rawY, 120);
+          if (drag !== d) return;
+          if (!hit) return;
+          d.hit = hit;
+          applyProtoHitToTag(d.tag, hit);
+          d.el.style.left = (d.tag.x * 100).toFixed(2) + "%";
+          d.el.style.top = (d.tag.y * 100).toFixed(2) + "%";
+        }, 35);
+      }
+    } else {
+      drag.tag.x = x;
+      drag.tag.y = y;
+      drag.el.style.left = (x * 100).toFixed(2) + "%";
+      drag.el.style.top = (y * 100).toFixed(2) + "%";
+    }
   });
-  const finish = () => {
+  const finish = async () => {
     if (!drag) return;
     const d = drag;
     drag = null;
+    if (d.hitTimer) {
+      clearTimeout(d.hitTimer);
+      d.hitTimer = null;
+    }
     d.el.classList.remove("dragging");
     if (d.moved) {
+      if (d.kind === "pin") {
+        let finalHit = await requestProtoHit(d.rawX, d.rawY, 180);
+        if (!finalHit && d.hit) finalHit = d.hit;
+        if (finalHit) {
+          applyProtoHitToTag(d.tag, finalHit);
+        } else {
+          d.tag.x = clampNum(d.rawX, 0, 1);
+          d.tag.y = clampNum(d.rawY, 0, 1);
+          d.tag.anchorSelector = "";
+          d.tag.anchorLabel = "";
+        }
+        d.el.style.left = (d.tag.x * 100).toFixed(2) + "%";
+        d.el.style.top = (d.tag.y * 100).toFixed(2) + "%";
+        sendProtoHighlight(null);
+      }
       saveProtoTags(path, p, (p.tags || []).slice()).then((ok) => {
-        if (ok) toast(d.kind === "note" ? "说明位置已保存" : "标签位置已保存", "success");
+        if (ok) toast(d.kind === "note" ? "说明位置已保存" : "标签已吸附元素并保存", "success");
       });
     } else if (d.kind === "pin") {
       openProtoTagDialog(path, p, d.tag);
@@ -3308,8 +3510,10 @@ function bindProtoTagsLayer(path, p) {
   layer.addEventListener("pointerup", finish);
   layer.addEventListener("pointercancel", () => {
     if (drag) {
+      if (drag.hitTimer) clearTimeout(drag.hitTimer);
       drag.el.classList.remove("dragging");
       drag = null;
+      if (S.tab === "proto") sendProtoHighlight(null);
     }
   });
 }
@@ -3317,12 +3521,13 @@ function bindProtoTagsLayer(path, p) {
 // ---------- 原型自定义右键菜单（压掉浏览器默认菜单） ----------
 
 let protoCtxMenuEl = null;
-function closeProtoCtxMenu() {
+function closeProtoCtxMenu(keepHighlight = false) {
   if (protoCtxMenuEl) protoCtxMenuEl.remove();
   protoCtxMenuEl = null;
   document.removeEventListener("mousedown", onProtoCtxOutside, true);
   document.removeEventListener("keydown", onProtoCtxEsc, true);
   window.removeEventListener("blur", closeProtoCtxMenu);
+  if (!keepHighlight && S.tab === "proto") sendProtoHighlight(null);
 }
 function onProtoCtxOutside(ev) {
   if (protoCtxMenuEl && !protoCtxMenuEl.contains(ev.target)) closeProtoCtxMenu();
@@ -3331,7 +3536,7 @@ function onProtoCtxEsc(ev) {
   if (ev.key === "Escape") closeProtoCtxMenu();
 }
 function openProtoCtxMenu(x, y, items) {
-  closeProtoCtxMenu();
+  closeProtoCtxMenu(true);
   protoCtxMenuEl = document.createElement("div");
   protoCtxMenuEl.className = "ctx-menu proto-ctx-menu";
   protoCtxMenuEl.innerHTML = items
@@ -3359,20 +3564,22 @@ function openProtoCtxMenu(x, y, items) {
   }, 0);
 }
 
-/** 展示区空白处右键菜单：选择「添加标签」或「添加说明」。 */
-function openProtoCanvasMenu(path, p, norm, clientX, clientY) {
-  openProtoCtxMenu(clientX, clientY, [
-    {
+/** 展示区右键菜单：右键在元素上可选「添加标签 / 添加说明」，空白处只能添加说明。 */
+function openProtoCanvasMenu(path, p, norm, clientX, clientY, hit = null) {
+  const items = [];
+  if (hit) {
+    items.push({
       label: "添加标签",
       icon: icon("tag", 15),
-      onClick: () => openProtoTagDialog(path, p, null, norm),
-    },
-    {
-      label: "添加说明",
-      icon: icon("message-square", 15),
-      onClick: () => startNewProtoNote(path, p, norm),
-    },
-  ]);
+      onClick: () => openProtoTagDialog(path, p, null, protoHitPos(hit, norm), hit),
+    });
+  }
+  items.push({
+    label: "添加说明",
+    icon: icon("message-square", 15),
+    onClick: () => startNewProtoNote(path, p, norm),
+  });
+  openProtoCtxMenu(clientX, clientY, items);
 }
 
 /** 标签 / 说明自身的右键菜单：修改 / 删除。 */
@@ -3421,7 +3628,16 @@ function bindProtoTagActions(container, path) {
       fn(p);
     });
   };
-  bindBtn("protoAddTag", (p) => openProtoTagDialog(path, p, null));
+  bindBtn("protoAddTag", () => {
+    const activePath = S.active?.path || path;
+    if (protoPickingPath === activePath) {
+      setProtoPickMode(activePath, false);
+      toast("已取消标签点选", "info");
+      return;
+    }
+    setProtoPickMode(activePath, true);
+    toast("请在原型预览里点击要绑定标签的元素（Esc 取消）", "info");
+  });
   bindBtn("protoAddNote", (p) => startNewProtoNote(path, p, { x: 0.5, y: 0.5 }));
   const canvas = container.querySelector(".proto-canvas");
   if (canvas && !canvas.__tagBound) {
@@ -3446,23 +3662,75 @@ function bindProtoTagActions(container, path) {
       const rect = (frame || canvas).getBoundingClientRect();
       const x = clampNum((ev.clientX - rect.left) / rect.width, 0, 1);
       const y = clampNum((ev.clientY - rect.top) / rect.height, 0, 1);
-      openProtoCanvasMenu(path, p, { x, y }, ev.clientX, ev.clientY);
+      // iframe 外属于非元素区域：只能添加说明
+      openProtoCanvasMenu(path, p, { x, y }, ev.clientX, ev.clientY, null);
     });
   }
 }
 
-/** iframe 是跨源沙箱，内部右键靠注入脚本 postMessage 上来。全局只绑一次。 */
+/** iframe 是跨源沙箱，内部右键 / 点选 / 页面切换 / 命中元素都靠注入脚本 postMessage 上来。全局只绑一次。 */
 let protoTagContextBound = false;
 function ensureProtoTagContextListener() {
   if (protoTagContextBound) return;
   protoTagContextBound = true;
+  const allowed = new Set([
+    "forge-proto-context",
+    "forge-proto-page",
+    "forge-proto-hittest-result",
+    "forge-proto-pick-result",
+    "forge-proto-pick-cancel",
+  ]);
   window.addEventListener("message", (ev) => {
-    if (!ev.data || ev.data.type !== "forge-proto-context") return;
+    if (!ev.data || !allowed.has(ev.data.type)) return;
     if (S.tab !== "proto" || !S.active) return;
     const frame = document.getElementById("protoFrame");
     if (!frame || !ev.source || ev.source !== frame.contentWindow) return;
     const path = S.active.path;
     const p = protoState(path);
+    if (ev.data.type === "forge-proto-hittest-result") {
+      const id = ev.data.id;
+      const pending = protoHitPending.get(id);
+      if (pending) {
+        protoHitPending.delete(id);
+        pending(ev.data.hit && typeof ev.data.hit === "object" ? ev.data.hit : null);
+      }
+      return;
+    }
+    if (ev.data.type === "forge-proto-pick-cancel") {
+      setProtoPickMode(path, false);
+      return;
+    }
+    if (ev.data.type === "forge-proto-pick-result") {
+      setProtoPickMode(path, false);
+      const hit = ev.data.hit && typeof ev.data.hit === "object" ? ev.data.hit : null;
+      if (!hit) {
+        toast("这里没有可绑定的元素，请点击界面里的按钮、卡片或文字", "info");
+        return;
+      }
+      if (p.viewVersion) {
+        toast("正在看历史版本；切回当前版本再标注", "info");
+        return;
+      }
+      const pos = protoHitPos(hit, defaultTagPos(p));
+      openProtoTagDialog(path, p, null, pos, hit);
+      return;
+    }
+    if (ev.data.type === "forge-proto-page") {
+      const page = normalizeProtoPageName(ev.data.page).slice(0, 80);
+      if (p.activePage !== page) {
+        p.activePage = page;
+        if (
+          p.noteDraft &&
+          normalizeProtoPageName(p.noteDraft.page) &&
+          page &&
+          normalizeProtoPageName(p.noteDraft.page) !== page
+        ) {
+          p.noteDraft = null;
+        }
+        renderProtoTags(p);
+      }
+      return;
+    }
     const x = Number(ev.data.x);
     const y = Number(ev.data.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -3473,15 +3741,28 @@ function ensureProtoTagContextListener() {
     }
     const nx = clampNum(x, 0, 1);
     const ny = clampNum(y, 0, 1);
+    const hit = ev.data.hit && typeof ev.data.hit === "object" ? ev.data.hit : null;
     const rect = frame.getBoundingClientRect();
-    openProtoCanvasMenu(path, p, { x: nx, y: ny }, rect.left + nx * rect.width, rect.top + ny * rect.height);
+    openProtoCanvasMenu(path, p, { x: nx, y: ny }, rect.left + nx * rect.width, rect.top + ny * rect.height, hit);
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || !protoPickingPath || S.tab !== "proto") return;
+    if (S.active?.path !== protoPickingPath) return;
+    setProtoPickMode(protoPickingPath, false);
+    toast("已取消标签点选", "info");
   });
 }
 
 /** 新增 / 编辑编号标签弹窗；editing 传已有标签，defaults 传右键落点。 */
-function openProtoTagDialog(path, p, tag = null, defaults = null) {
+function openProtoTagDialog(path, p, tag = null, defaults = null, hit = null) {
   const editing = !!tag;
-  const pos = editing ? { x: Number(tag.x) || 0.5, y: Number(tag.y) || 0.5 } : defaults || defaultTagPos(p);
+  const rawPos = editing ? { x: Number(tag.x) || 0.5, y: Number(tag.y) || 0.5 } : defaults || defaultTagPos(p);
+  const pos = editing ? rawPos : protoHitPos(hit, rawPos);
+  const tagPage = editing ? normalizeProtoPageName(tag.page) : protoFocusPage(p);
+  const anchor = editing
+    ? { anchorSelector: tag.anchorSelector || "", anchorLabel: tag.anchorLabel || "" }
+    : protoHitAnchor(hit);
+  if (!editing && hit) sendProtoHighlight(hit);
   const overlay = document.createElement("div");
   overlay.className = "overlay";
   overlay.innerHTML = `
@@ -3491,9 +3772,9 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
         <div class="field">
           <label>功能描述</label>
           <textarea id="protoTagText" rows="4" placeholder="例如：点击提交后校验手机号，成功后跳转到订单详情页；列表支持下拉刷新…">${editing ? esc(tag.text) : ""}</textarea>
-          <div class="field-hint">标签与说明本质一致，都是<b>补充需求</b>的表现形式：一起落盘到项目 <code>.forge/prototype/tags.json</code>。Claude 也会按原型理解自动生成逻辑标签（标注「自动提炼」，与人工标签等效，可随时修改 / 删除）；之后修改原型、生成多状态 UI 设计稿、UI 一键复刻、原型生成代码都会带上这些逻辑与线索。</div>
+          <div class="field-hint">标签钉会<b>绑定并吸附到预览里的元素上方</b>，拖动时自动吸附最近元素并高亮；说明用于写整块 / 大致逻辑，不强绑定元素。两者都是<b>补充需求</b>，一起落盘到项目 <code>.forge/prototype/tags.json</code>。Claude 也会按原型理解自动生成逻辑标签（标注「自动提炼」，与人工标签等效，可随时修改 / 删除）；之后修改原型、生成多状态 UI 设计稿、UI 一键复刻、原型生成代码都会带上这些逻辑与线索。</div>
         </div>
-        <div class="field-hint" style="margin-top:10px">标注位置：横向 ${(pos.x * 100).toFixed(0)}% · 纵向 ${(pos.y * 100).toFixed(0)}%；保存后可在预览区直接拖动调整。</div>
+        <div class="field-hint" style="margin-top:10px">${tagPage ? `所属页面：<b>${esc(tagPage)}</b> · ` : ""}${anchor.anchorLabel || anchor.anchorSelector ? `绑定元素：<b>${esc(anchor.anchorLabel || anchor.anchorSelector)}</b> · ` : "未绑定元素（保存后可拖动到元素上吸附） · "}标注位置：横向 ${(pos.x * 100).toFixed(0)}% · 纵向 ${(pos.y * 100).toFixed(0)}%；保存后可在预览区直接拖动调整。</div>
       </div>
       <div class="modal-foot">
         ${editing ? `<button class="btn btn-danger-ghost" id="protoTagDelete">${icon("trash-2", 14)} 删除标签</button>` : ""}
@@ -3509,6 +3790,7 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
   const close = () => {
     document.removeEventListener("keydown", onKey, true);
     overlay.remove();
+    sendProtoHighlight(null);
   };
   const onKey = (e) => {
     if (e.key === "Escape") {
@@ -3540,7 +3822,16 @@ function openProtoTagDialog(path, p, tag = null, defaults = null) {
     } else {
       ok = await saveProtoTags(path, p, [
         ...(p.tags || []),
-        { id: protoTagId(), kind: "pin", text, x: pos.x, y: pos.y, createdAt: "" },
+        {
+          id: protoTagId(),
+          kind: "pin",
+          text,
+          x: pos.x,
+          y: pos.y,
+          createdAt: "",
+          page: normalizeProtoPageName(tagPage || protoFocusPage(p)),
+          ...anchor,
+        },
       ]);
       if (ok) toast("已添加标签", "success");
     }
@@ -3727,12 +4018,14 @@ async function pumpProtoEditQueue(path) {
         },
       ];
     }
+    // 改完后同步一次自动标签（可能随本轮修改更新），再刷新 iframe
+    await reloadProtoTags(path, p);
     // 只刷新 iframe 与顶栏时间，保留用户正在输入的队列草稿
     if (S.active?.path === path && S.tab === "proto") {
       const html = await invoke("read_prototype_html", { project: path });
       if (S.active?.path === path && S.tab === "proto") {
         const frame = document.getElementById("protoFrame");
-        if (frame) setProtoFrameHtml(frame, html);
+        if (frame) setProtoFrameHtml(frame, injectStageEnhancements(html, { proto: true, page: p.activePage }));
         const time = document.querySelector(".pb-time");
         if (time) time.textContent = p.state?.updatedAt || "";
       }
@@ -4600,10 +4893,13 @@ function injectStageEnhancements(html, opts = {}) {
   const design = !!opts.design;
   const leaderOn = !!opts.leaderOn;
   const proto = !!opts.proto;
+  const protoPage = String(opts.page || "").trim();
+  const initialPageJson = JSON.stringify(protoPage).replace(/</g, "\\u003c");
   const script = `<script>(function(){
 var IS_DESIGN = ${design ? "true" : "false"};
 var LEADER_ON = ${leaderOn ? "true" : "false"};
 var PROTO_BRIDGE = ${proto ? "true" : "false"};
+var INITIAL_PAGE = ${initialPageJson};
 function fitDesign(){
   if (!IS_DESIGN) return;
   var dev = document.querySelector('.device');
@@ -4726,18 +5022,300 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
   window.addEventListener('blur', hide);
 })();
 if (PROTO_BRIDGE) {
-  // 原型标注：iframe 内右键一律压掉浏览器默认菜单，把归一化坐标回传父页面开「添加标签」
+  // ---- 元素吸附 / 高亮 / 点选：标签钉强绑定预览里的元素，说明不强绑定 ----
+  var anchorHost = null, anchorBox = null;
+  var PICKING = false;
+  function ensureAnchorHost(){
+    if (anchorHost) return;
+    anchorHost = document.createElement('div');
+    anchorHost.setAttribute('data-forge-anchor-hl', '1');
+    anchorHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;display:none;';
+    anchorBox = document.createElement('div');
+    anchorBox.style.cssText = 'position:absolute;border:2px solid #f97316;background:rgba(249,115,22,.14);border-radius:6px;box-sizing:border-box;box-shadow:0 0 0 3px rgba(249,115,22,.18);';
+    anchorHost.appendChild(anchorBox);
+    document.documentElement.appendChild(anchorHost);
+  }
+  function hideProtoHighlight(){
+    if (anchorHost) anchorHost.style.display = 'none';
+  }
+  function showProtoHighlight(hit){
+    if (!hit || !hit.rect) { hideProtoHighlight(); return; }
+    ensureAnchorHost();
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    anchorHost.style.display = 'block';
+    anchorBox.style.left = (Math.max(0, Math.min(1, hit.rect.x)) * vw) + 'px';
+    anchorBox.style.top = (Math.max(0, Math.min(1, hit.rect.y)) * vh) + 'px';
+    anchorBox.style.width = (Math.max(0, Math.min(1, hit.rect.w)) * vw) + 'px';
+    anchorBox.style.height = (Math.max(0, Math.min(1, hit.rect.h)) * vh) + 'px';
+  }
+  function protoLooksLikeElement(el){
+    if (!el || el.nodeType !== 1) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (el.closest && el.closest('[data-forge-leader],[data-forge-anchor-hl],[data-forge-chrome],.bar,.backdrop')) return false;
+    if (el.classList && el.classList.contains('frame')) return false;
+    var tag = el.tagName.toUpperCase();
+    if (/^(BUTTON|A|INPUT|TEXTAREA|SELECT|IMG|SVG|LABEL|SUMMARY|LI|H1|H2|H3|H4|H5|H6|P|SPAN|STRONG|EM|TD|TH)$/.test(tag)) return true;
+    if (el.hasAttribute('data-go') || el.hasAttribute('onclick') || el.getAttribute('role')) return true;
+    if (el.classList && /(card|item|cell|row|btn|button|tab|chip|tag|list|product|goods|entry|tile|block|box|panel|hero|banner|cover|thumb|field|form|group|nav|title|subtitle|price|avatar|icon)/i.test(String(el.className || ''))) return true;
+    if (el.children && el.children.length === 0 && String(el.textContent || '').trim()) return true;
+    for (var i = 0; i < (el.childNodes || []).length; i++) {
+      var n = el.childNodes[i];
+      if (n.nodeType === 3 && String(n.textContent || '').trim()) return true;
+    }
+    return false;
+  }
+  function protoElementAt(px, py){
+    var raw = document.elementFromPoint(px, py);
+    var el = raw;
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (protoLooksLikeElement(el)) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function protoSelectorOf(el){
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + String(el.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+    var parts = [], cur = el, guard = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && guard++ < 8) {
+      var tag = cur.tagName.toLowerCase();
+      if (cur.id) { parts.unshift('#' + cur.id); break; }
+      var classes = typeof cur.className === 'string'
+        ? cur.className.trim().split(/\\s+/).filter(function(c){ return c && !/^forge/.test(c); }).slice(0, 2)
+        : [];
+      var part = tag + (classes.length ? '.' + classes.join('.') : '');
+      var parent = cur.parentElement;
+      if (parent) {
+        var sibs = Array.prototype.filter.call(parent.children, function(x){ return x.tagName === cur.tagName; });
+        if (sibs.length > 1) part += ':nth-of-type(' + (sibs.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(part);
+      if (cur.classList && cur.classList.contains('frame')) break;
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  }
+  function protoHitInfo(el){
+    if (!el) return null;
+    var r = el.getBoundingClientRect();
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    if (r.width < 2 || r.height < 2) return null;
+    var label = String(
+      el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') ||
+      el.getAttribute('alt') || el.textContent || ''
+    ).replace(/\\s+/g, ' ').trim();
+    if (!label) label = el.tagName.toLowerCase();
+    return {
+      x: Math.max(0, Math.min(1, (r.left + r.width / 2) / vw)),
+      y: Math.max(0.035, Math.min(1, r.top / vh)),
+      rect: { x: r.left / vw, y: r.top / vh, w: r.width / vw, h: r.height / vh },
+      selector: protoSelectorOf(el),
+      label: label.slice(0, 60),
+      tag: el.tagName.toLowerCase()
+    };
+  }
+  function protoNearestHit(px, py){
+    var direct = protoElementAt(px, py);
+    if (direct) return protoHitInfo(direct);
+    var host = document.querySelector('.frame.on:not(.ov)') || document.body;
+    var nodes = host ? host.querySelectorAll('*') : [];
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    var best = null, bestScore = Infinity;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!protoLooksLikeElement(el)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) continue;
+      if (r.right < 0 || r.left > vw || r.bottom < 0 || r.top > vh) continue;
+      var cs = window.getComputedStyle ? getComputedStyle(el) : null;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) continue;
+      var dx = px < r.left ? r.left - px : px > r.right ? px - r.right : 0;
+      var dy = py < r.top ? r.top - py : py > r.bottom ? py - r.bottom : 0;
+      var dist = Math.sqrt(dx * dx + dy * dy);
+      // 越远越差；同等距离时优先面积更小、更贴近具体控件的元素
+      var score = dist + Math.sqrt(Math.max(0, r.width * r.height)) / Math.max(vw, vh) * 2;
+      if (score < bestScore) { bestScore = score; best = el; }
+    }
+    return protoHitInfo(best);
+  }
+  function setProtoPicking(on){
+    PICKING = !!on;
+    document.documentElement.style.cursor = PICKING ? 'crosshair' : '';
+    if (!PICKING) hideProtoHighlight();
+  }
+
+  // 原型标注：iframe 内右键压掉默认菜单；元素上带吸附信息，空白处只有说明可选
   document.addEventListener('contextmenu', function(e){
     e.preventDefault();
     var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    var hitEl = protoElementAt(e.clientX, e.clientY);
+    var hit = hitEl ? protoHitInfo(hitEl) : null;
+    if (hit) showProtoHighlight(hit); else hideProtoHighlight();
     try {
       window.parent.postMessage({
         type: 'forge-proto-context',
         x: Math.max(0, Math.min(1, e.clientX / vw)),
-        y: Math.max(0, Math.min(1, e.clientY / vh))
+        y: Math.max(0, Math.min(1, e.clientY / vh)),
+        hit: hit
       }, '*');
     } catch (err) { /* 沙箱里 postMessage 失败就当没点 */ }
   }, true);
+
+  // 页面归属：上报当前页面，并支持父页面在逐页生成时把预览切到对应页面
+  var lastPagePosted = null;
+  var pageNotifyTimer = 0;
+  function pageNameOf(el){
+    return el ? String(el.getAttribute('data-page') || '').trim() : '';
+  }
+  function pageFrames(){
+    return Array.prototype.slice.call(document.querySelectorAll('.frame[data-page]'));
+  }
+  function currentProtoPage(){
+    var fs = pageFrames(), i;
+    for (i = 0; i < fs.length; i++) {
+      if (fs[i].classList.contains('on') && !fs[i].classList.contains('ov')) return pageNameOf(fs[i]);
+    }
+    for (i = 0; i < fs.length; i++) {
+      if (fs[i].classList.contains('on')) return pageNameOf(fs[i]);
+    }
+    if (!fs.length) {
+      var nodes = Array.prototype.slice.call(document.querySelectorAll('[data-page]'));
+      for (i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el === document.body || el === document.documentElement) continue;
+        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (!r || r.width < 40 || r.height < 40) continue;
+        var cs = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) continue;
+        return pageNameOf(el);
+      }
+    }
+    return '';
+  }
+  function clickBarTab(idx){
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.bar [data-p]'));
+    for (var i = 0; i < tabs.length; i++) {
+      if (Number(tabs[i].getAttribute('data-p')) === idx) { tabs[i].click(); return true; }
+    }
+    return false;
+  }
+  function switchProtoPage(name){
+    name = String(name || '').trim();
+    if (!name) return false;
+    var fs = pageFrames(), idx = -1, i;
+    for (i = 0; i < fs.length; i++) {
+      if (pageNameOf(fs[i]) === name) { idx = i; break; }
+    }
+    if (idx >= 0) {
+      if (clickBarTab(idx)) return true;
+      var named = document.querySelector('.bar [data-p="' + name.replace(/"/g, '') + '"]');
+      if (named) { named.click(); return true; }
+      // 有些原型用 data-page 直接做切页按钮
+      var btns = Array.prototype.slice.call(document.querySelectorAll('.bar button, .bar [role="tab"]'));
+      for (i = 0; i < btns.length; i++) {
+        if (String(btns[i].getAttribute('data-page') || '').trim() === name) { btns[i].click(); return true; }
+      }
+    }
+    var cands = Array.prototype.slice.call(document.querySelectorAll('.bar button, .bar [role="tab"], nav button, [data-forge-chrome] button, .tabs button, .tabbar button, .tabbar div'));
+    for (i = 0; i < cands.length; i++) {
+      if (String(cands[i].textContent || '').trim() === name) { cands[i].click(); return true; }
+    }
+    return false;
+  }
+  function postProtoPage(){
+    pageNotifyTimer = 0;
+    var p = currentProtoPage();
+    if (p === lastPagePosted) return;
+    lastPagePosted = p;
+    try { window.parent.postMessage({ type: 'forge-proto-page', page: p }, '*'); } catch (err) {}
+  }
+  function scheduleProtoPage(){
+    if (pageNotifyTimer) return;
+    pageNotifyTimer = setTimeout(postProtoPage, 40);
+  }
+  window.addEventListener('message', function(e){
+    var d = e.data;
+    if (!d || !d.type) return;
+    if (d.type === 'forge-proto-goto') {
+      var want = String(d.page || '').trim();
+      if (!want) return;
+      var tries = 0;
+      (function attempt(){
+        if (switchProtoPage(want)) {
+          postProtoPage();
+          setTimeout(scheduleProtoPage, 120);
+          setTimeout(scheduleProtoPage, 360);
+          return;
+        }
+        if (tries++ < 6) setTimeout(attempt, 80);
+      })();
+      return;
+    }
+    if (d.type === 'forge-proto-hittest') {
+      var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+      var hit = protoNearestHit((Number(d.x) || 0) * vw, (Number(d.y) || 0) * vh);
+      if (hit) showProtoHighlight(hit); else hideProtoHighlight();
+      try { window.parent.postMessage({ type: 'forge-proto-hittest-result', id: d.id, hit: hit }, '*'); } catch (err) {}
+      return;
+    }
+    if (d.type === 'forge-proto-highlight') {
+      if (d.hit) showProtoHighlight(d.hit); else hideProtoHighlight();
+      return;
+    }
+    if (d.type === 'forge-proto-pick') {
+      setProtoPicking(!!d.on);
+      return;
+    }
+  });
+  document.addEventListener('mousemove', function(e){
+    if (!PICKING) return;
+    var el = protoElementAt(e.clientX, e.clientY);
+    var hit = el ? protoHitInfo(el) : null;
+    if (hit) showProtoHighlight(hit); else hideProtoHighlight();
+  }, true);
+  document.addEventListener('keydown', function(e){
+    if (PICKING && e.key === 'Escape') {
+      e.preventDefault();
+      setProtoPicking(false);
+      try { window.parent.postMessage({ type: 'forge-proto-pick-cancel' }, '*'); } catch (err) {}
+    }
+  }, true);
+  document.addEventListener('click', function(e){
+    if (PICKING) {
+      e.preventDefault();
+      e.stopPropagation();
+      var el = protoElementAt(e.clientX, e.clientY);
+      if (!el) return;
+      var hit = protoHitInfo(el);
+      if (hit) showProtoHighlight(hit);
+      setProtoPicking(false);
+      try { window.parent.postMessage({ type: 'forge-proto-pick-result', hit: hit }, '*'); } catch (err) {}
+      return;
+    }
+    scheduleProtoPage();
+    setTimeout(scheduleProtoPage, 120);
+  }, true);
+  window.addEventListener('hashchange', scheduleProtoPage);
+  window.addEventListener('popstate', scheduleProtoPage);
+  try {
+    var protoObserver = new MutationObserver(function(){ scheduleProtoPage(); });
+    protoObserver.observe(document.documentElement, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden']
+    });
+  } catch (err) {}
+  function bootProtoPage(){
+    if (INITIAL_PAGE && switchProtoPage(INITIAL_PAGE)) {
+      // 等原型自身脚本完成切页后统一上报
+    }
+    setTimeout(scheduleProtoPage, 0);
+    setTimeout(scheduleProtoPage, 180);
+    setTimeout(scheduleProtoPage, 500);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootProtoPage);
+  } else {
+    bootProtoPage();
+  }
 }
 })();<\/script>`;
   return /<\/body\s*>/i.test(html)

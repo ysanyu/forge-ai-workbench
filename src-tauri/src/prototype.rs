@@ -290,6 +290,12 @@ pub struct ProtoTag {
     /// 自动标签所属页面名（人工标签可为空）
     #[serde(default)]
     pub page: String,
+    /// 标签钉绑定的元素选择器（说明类不绑定，可为空）
+    #[serde(default)]
+    pub anchor_selector: String,
+    /// 标签钉绑定元素的文案摘要，用于悬浮提示与后续理解
+    #[serde(default)]
+    pub anchor_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -353,6 +359,8 @@ pub fn save_tags(dir: &Path, tags: &[ProtoTag]) -> Result<Vec<ProtoTag>, String>
             },
             source: if t.source.trim() == "auto" { "auto".to_string() } else { "manual".to_string() },
             page: t.page.trim().chars().take(60).collect(),
+            anchor_selector: t.anchor_selector.trim().chars().take(400).collect(),
+            anchor_label: t.anchor_label.trim().chars().take(120).collect(),
         });
     }
     let p = tags_path(dir);
@@ -392,12 +400,18 @@ pub fn tags_prompt_block(tags: &[ProtoTag]) -> String {
             } else {
                 format!("页面：{}；", t.page.trim())
             };
+            let anchor = if t.anchor_label.trim().is_empty() {
+                String::new()
+            } else {
+                format!("绑定元素：{}；", t.anchor_label.trim())
+            };
             format!(
-                "{}. {}{}（{}位置：横向 {:.0}%，纵向 {:.0}%）",
+                "{}. {}{}（{}{}位置：横向 {:.0}%，纵向 {:.0}%）",
                 i + 1,
                 src,
                 t.text.trim(),
                 page,
+                anchor,
                 t.x * 100.0,
                 t.y * 100.0
             )
@@ -540,6 +554,8 @@ pub fn auto_tags_from_plan(pages: &[crate::architect::PlanPage]) -> Vec<ProtoTag
             created_at: now.clone(),
             source: "auto".to_string(),
             page,
+            anchor_selector: String::new(),
+            anchor_label: String::new(),
         });
         if out.len() >= 24 {
             break;
@@ -600,11 +616,10 @@ pub fn merge_auto_tags(
         })
         .collect();
     let manual_count = out.iter().take_while(|t| !is_auto_tag(t)).count();
+    // 逐页生成时每次 PROTO_LOGIC 都从 01 开始编号；跨页合并必须去重，否则 save_tags 会因 id 重复整批失败
+    let mut used_ids: std::collections::HashSet<String> = out.iter().map(|t| t.id.clone()).collect();
     for (i, tag) in incoming.iter_mut().enumerate() {
         tag.source = "auto".to_string();
-        if tag.id.trim().is_empty() {
-            tag.id = format!("auto-logic-{}-{:02}", manual_count + i + 1, i + 1);
-        }
         let (x, y) = auto_tag_pos(out.len());
         if !tag.x.is_finite() || !tag.y.is_finite() || (tag.x == 0.0 && tag.y == 0.0) {
             tag.x = x;
@@ -618,6 +633,21 @@ pub fn merge_auto_tags(
             continue;
         }
         tag.text = text;
+        let mut id = if tag.id.trim().is_empty() {
+            format!("auto-logic-{}-{:02}", manual_count + i + 1, i + 1)
+        } else {
+            tag.id.trim().to_string()
+        };
+        if used_ids.contains(&id) {
+            let base = id.clone();
+            let mut k = 2usize;
+            while used_ids.contains(&id) {
+                id = format!("{}-{}", base, k);
+                k += 1;
+            }
+        }
+        used_ids.insert(id.clone());
+        tag.id = id;
         out.push(tag.clone());
     }
     save_tags(dir, &out).map(|_| ())
@@ -713,6 +743,8 @@ pub fn parse_proto_logic(raw: &str) -> Vec<ProtoTag> {
             created_at: now.clone(),
             source: "auto".to_string(),
             page: page.chars().take(60).collect(),
+            anchor_selector: String::new(),
+            anchor_label: String::new(),
         });
         if out.len() >= 20 {
             break;
@@ -2943,8 +2975,8 @@ mod tests {
         let saved = save_tags(
             &dir,
             &[
-                ProtoTag { id: String::new(), kind: "pin".into(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new(), source: String::new(), page: String::new() },
-                ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into(), source: String::new(), page: String::new() },
+                ProtoTag { id: String::new(), kind: "pin".into(), text: "  提交订单后校验手机号并跳详情  ".into(), x: 0.4, y: 1.6, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() },
+                ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持下拉刷新".into(), x: -0.2, y: f64::NAN, created_at: "2026-12-15 09:00".into(), source: String::new(), page: String::new(), ..Default::default() },
             ],
         )
         .unwrap();
@@ -2974,7 +3006,7 @@ mod tests {
     fn tags_reject_empty_text_and_corrupt_file_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("forge-proto-tags-err-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join(".forge/prototype")).unwrap();
-        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), kind: "pin".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }]).unwrap_err();
+        let err = save_tags(&dir, &[ProtoTag { id: "t1".into(), kind: "pin".into(), text: "  ".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() }]).unwrap_err();
         assert!(err.contains("不能为空"), "{}", err);
 
         // 文件损坏：读取出错而不是返回空，避免前端拿空列表把原文件覆盖掉
@@ -2986,7 +3018,7 @@ mod tests {
         );
 
         // 保存失败（空文本）也不覆盖原文件
-        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), kind: "pin".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }, ProtoTag { id: "t10".into(), kind: "pin".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() }]).is_err();
+        let _ = save_tags(&dir, &[ProtoTag { id: "t9".into(), kind: "pin".into(), text: "x".into(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() }, ProtoTag { id: "t10".into(), kind: "pin".into(), text: String::new(), x: 0.5, y: 0.5, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() }]).is_err();
         assert!(fs::read_to_string(tags_path(&dir)).unwrap().contains("not json"), "失败保存不能覆盖原文件");
 
         fs::remove_dir_all(dir).unwrap();
@@ -3009,8 +3041,8 @@ mod tests {
         let saved = save_tags(
             &dir,
             &[
-                ProtoTag { id: "n1".into(), kind: "note".into(), text: "1、显示头像\n2、点击查看数据".into(), x: 0.3, y: 0.4, created_at: String::new(), source: String::new(), page: String::new() },
-                ProtoTag { id: "p1".into(), kind: "".into(), text: "提交后校验".into(), x: 0.6, y: 0.5, created_at: String::new(), source: String::new(), page: String::new() },
+                ProtoTag { id: "n1".into(), kind: "note".into(), text: "1、显示头像\n2、点击查看数据".into(), x: 0.3, y: 0.4, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() },
+                ProtoTag { id: "p1".into(), kind: "".into(), text: "提交后校验".into(), x: 0.6, y: 0.5, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() },
             ],
         )
         .unwrap();
@@ -3025,8 +3057,8 @@ mod tests {
     #[test]
     fn tags_prompt_block_lists_requirements() {
         let tags = vec![
-            ProtoTag { id: "t1".into(), kind: "pin".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new(), source: String::new(), page: String::new() },
-            ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new(), source: String::new(), page: String::new() },
+            ProtoTag { id: "t1".into(), kind: "pin".into(), text: "提交后跳转订单详情".into(), x: 0.5, y: 0.3, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() },
+            ProtoTag { id: "t2".into(), kind: "pin".into(), text: "列表支持分页".into(), x: 0.0, y: 0.9, created_at: String::new(), source: String::new(), page: String::new(), ..Default::default() },
         ];
         let block = tags_prompt_block(&tags);
         assert!(block.contains("提交后跳转订单详情"));
@@ -3547,6 +3579,7 @@ return _();})());"#;
             created_at: String::new(),
             source: "manual".into(),
             page: String::new(),
+            ..Default::default()
         }];
         save_tags(&dir, &manual).unwrap();
         let plan = crate::architect::parse_plan(
@@ -3577,6 +3610,17 @@ return _();})());"#;
         assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团首页" && t.text.contains("上传进度")));
         assert!(!tags.iter().any(|t| t.source == "auto" && t.page == "拼团首页" && t.text.contains("去拼团")));
         assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情"), "其它页自动标签应保留");
+
+        // 连续合并第二页：两页的 auto-logic id 都从 01 开始也不能因重复导致整批保存失败
+        let incoming2 = parse_proto_logic(
+            "<<<PROTO_LOGIC>>>[{\"page\":\"拼团详情\",\"note\":\"点击立即参团后显示支付结果\"}]<<<END>>>",
+        );
+        merge_auto_tags(&dir, Some("拼团详情"), incoming2).unwrap();
+        let tags = read_tags(&dir).unwrap();
+        assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团首页" && t.text.contains("上传进度")));
+        assert!(tags.iter().any(|t| t.source == "auto" && t.page == "拼团详情" && t.text.contains("支付结果")));
+        let ids: std::collections::HashSet<&str> = tags.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), tags.len(), "跨页合并后的标签 id 必须唯一");
 
         // 清空原型自动标签时人工标签保留
         clear_auto_tags(&dir);

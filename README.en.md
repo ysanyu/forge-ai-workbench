@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.8.0** ([旧版 v2.7.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.7.0)):
+Direct download for the current release **v2.9.0** ([旧版 v2.8.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.8.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.8.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.8.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.8.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.8.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.8.0/Forge_2.8.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.9.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.9.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.9.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.9.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.9.0/Forge_2.9.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -220,7 +220,10 @@ token is not configured the job is skipped and GitHub Releases keep working.
   into **1..N page tasks** that run one by one — each finished page refreshes the preview
   immediately, and the task list collapses when all pages are done. Prototype clues show
   **Done / Running / Queued**, edits submitted during a run are queued and executed in order,
-  and live thinking/tool output stays in the overlay to the left of the preview.
+  and live thinking/tool output stays in the overlay to the left of the preview. Tags and notes
+  are **page-scoped** (each page shows only its own), the preview switches to the page being
+  generated, and tags snap to / stay bound to preview elements with a highlight while dragging;
+  right-clicking an element offers tag or note, while blank areas only offer notes.
 - **UI design hand-off** — Lanhu / CoDesign / Figma over MCP: analyze a design, then
   replicate it into project source. Analysis produces a **page gallery** with one preview image
   and a per-page status (todo / done / modified); selecting a page opens a large preview and a
