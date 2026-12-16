@@ -1785,21 +1785,45 @@ async function renderDesign(container) {
         <span class="gd-chip" id="gdStatus">${gd.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/game-design.md"}</span>
       </div>
       <div class="pi-card gd-card">
-        <textarea class="gd-editor" id="gdContent" spellcheck="false">${esc(gd.content)}</textarea>
+        <div class="gd-split">
+          <div class="gd-pane gd-pane-edit">
+            <div class="gd-pane-head"><span>Markdown 编辑</span><span class="gd-pane-hint">保存后对话与原型会按它对齐</span></div>
+            <textarea class="gd-editor" id="gdContent" spellcheck="false" placeholder="在这里写玩法设计卡（Markdown）…">${esc(gd.content)}</textarea>
+          </div>
+          <div class="gd-pane gd-pane-preview">
+            <div class="gd-pane-head"><span>实时预览</span><span class="gd-pane-hint">左侧编辑，右侧同步高亮渲染</span></div>
+            <div class="gd-preview" id="gdPreview"></div>
+          </div>
+        </div>
         <div class="gd-foot">
           <span class="field-hint">保存后立即生效：对话、原型骨架和原型修改都会带上这张设计卡。</span>
           <div class="gd-actions">
             <button class="btn-sm" id="gdGoProto">${icon("layout-template", 14)} 去玩法原型</button>
-            <button class="btn btn-primary" id="gdSave">${icon("save", 14)} 保存设计卡</button>
+            <button class="btn btn-sm btn-primary" id="gdSave">${icon("save", 14)} 保存设计卡</button>
           </div>
         </div>
       </div>
     </div>`;
   const editor = document.getElementById("gdContent");
+  const preview = document.getElementById("gdPreview");
   const saveBtn = document.getElementById("gdSave");
+  const renderPreview = () => {
+    if (!preview) return;
+    const html = renderClueMarkdown(gd.content);
+    preview.innerHTML = html || '<p class="gd-preview-empty">还没有内容——在左侧写 Markdown，这里会实时渲染。</p>';
+  };
+  renderPreview();
   editor.oninput = () => {
     gd.content = editor.value;
     gd.dirty = true;
+    renderPreview();
+  };
+  // 左右同步滚动（按比例），长文档对照着改更顺手
+  editor.onscroll = () => {
+    if (!preview) return;
+    const max = editor.scrollHeight - editor.clientHeight;
+    const ratio = max > 0 ? editor.scrollTop / max : 0;
+    preview.scrollTop = ratio * (preview.scrollHeight - preview.clientHeight);
   };
   document.getElementById("gdGoProto").onclick = () => switchTab("proto");
   saveBtn.onclick = async () => {
@@ -1815,6 +1839,10 @@ async function renderDesign(container) {
       const status = document.getElementById("gdStatus");
       if (status) status.textContent = "已保存到 .forge/game-design.md";
       if (editor && editor.value !== gd.content) editor.value = gd.content;
+      if (preview) {
+        const html = renderClueMarkdown(gd.content);
+        preview.innerHTML = html || '<p class="gd-preview-empty">还没有内容——在左侧写 Markdown，这里会实时渲染。</p>';
+      }
       toast("玩法设计卡已保存，对话和原型会按它对齐", "success");
     } catch (e) {
       toast(`保存玩法设计卡失败：${e}`, "error");
@@ -2371,6 +2399,15 @@ function renderClueMarkdown(md = "") {
     }
     if (code) { code.lines.push(raw); continue; }
     if (!line.trim()) { closeBlocks(); continue; }
+    const task = line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
+    if (task) {
+      if (quote) { out.push("</blockquote>"); quote = false; }
+      if (list && list !== "ul") { out.push(`</${list}>`); list = ""; }
+      if (!list) { out.push("<ul>"); list = "ul"; }
+      const done = task[1].toLowerCase() === "x";
+      out.push(`<li class="md-task${done ? " done" : ""}"><span class="md-check" aria-hidden="true">${done ? "✓" : ""}</span><span>${inline(task[2])}</span></li>`);
+      continue;
+    }
     const ul = line.match(/^\s*[-*+]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (ul || ol) {

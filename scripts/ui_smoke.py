@@ -2494,7 +2494,26 @@ def main():
         game_page.wait_for_selector("#gdContent", timeout=5000)
         assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"
         assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
-        game_page.fill("#gdContent", "# 玩法设计卡\n核心循环：开始 → 吃金币 → 结算 → 重开")
+        # 左右分屏：左边 Markdown 编辑，右边实时高亮渲染
+        assert game_page.query_selector(".gd-split .gd-pane-edit #gdContent") is not None, "左侧应为 Markdown 编辑区"
+        assert game_page.query_selector(".gd-split .gd-pane-preview #gdPreview") is not None, "右侧应为实时预览区"
+        assert "核心循环" in game_page.inner_text("#gdPreview"), "初始预览应渲染设计卡内容"
+        assert game_page.query_selector("#gdPreview .md-h") is not None, "预览应渲染 Markdown 标题"
+        edit_box = game_page.eval_on_selector("#gdContent", "el => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height }; }")
+        prev_box = game_page.eval_on_selector("#gdPreview", "el => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height }; }")
+        assert prev_box["x"] > edit_box["x"] + 100, f"预览应在编辑区右侧: {edit_box} / {prev_box}"
+        assert abs(prev_box["h"] - edit_box["h"]) <= 2, f"左右面板高度应一致: {edit_box} / {prev_box}"
+        # 底部两个按钮高度一致
+        btn_proto = game_page.eval_on_selector("#gdGoProto", "el => el.getBoundingClientRect().height")
+        btn_save = game_page.eval_on_selector("#gdSave", "el => el.getBoundingClientRect().height")
+        assert abs(btn_proto - btn_save) <= 1, f"底部按钮高度不一致: {btn_proto} vs {btn_save}"
+        game_page.fill("#gdContent", "# 玩法设计卡\n\n## 核心循环\n- 开始 → 吃金币 → 结算 → 重开\n- [ ] 验收项\n\n**重点** `HUD`")
+        game_page.wait_for_function("() => document.querySelector('#gdPreview')?.textContent.includes('吃金币')", timeout=3000)
+        assert game_page.query_selector("#gdPreview .md-h2") is not None, "实时预览应更新标题"
+        assert game_page.query_selector("#gdPreview li.md-task") is not None, "实时预览应渲染验收清单复选框"
+        assert game_page.inner_text("#gdPreview").find("✓") < 0, "未勾选的验收项不应显示勾"
+        assert game_page.query_selector("#gdPreview strong") is not None and game_page.query_selector("#gdPreview code") is not None, "实时预览应渲染加粗与行内代码"
+        assert "吃金币" in game_page.eval_on_selector("#gdContent", "el => el.value"), "编辑区内容应保留"
         game_page.click("#gdSave")
         game_page.wait_for_function("() => (window.__gameDesignSaved || '').includes('吃金币')", timeout=3000)
         game_page.wait_for_function("() => (document.getElementById('gdStatus')?.textContent || '').includes('已保存')", timeout=3000)

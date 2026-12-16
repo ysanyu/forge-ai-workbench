@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.12.0** 的直接下载（[旧版 v2.11.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.11.0)）：
+当前版本 **v2.13.0** 的直接下载（[旧版 v2.12.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.12.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.12.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.12.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.12.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.12.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.12.0/Forge_2.12.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.13.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.13.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.13.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.13.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.13.0/Forge_2.13.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -214,7 +214,7 @@ xattr -cr /Applications/Forge.app
    | 小游戏 | `frontend/` 纯代码 / 命令行引擎工程；可选 **Phaser 3 / PixiJS / Three.js / 原生 Canvas / Godot 4 / LayaAir 3**，**Cocos Creator / Unity / Talos Engine** 置灰待开发（Talos Engine 目前为 Windows 10/11 独占且邀请制内测）；必须选择**横屏 16:9（960×540）**或**竖屏 9:16（540×960）**；起手就是完整可玩循环（开始 → 玩法 → 胜负结算 → 重开），并自带 **玩法设计卡 `.forge/game-design.md`**；全部不需要可视化编辑器、可全程 AI 生成与修改 | 不选 Web UI 库 |
 
    - **选型硬门禁**：项目类型、游戏引擎与横竖屏方向以界面选择为准且不可更改；即使一句话描述里写了别的形态（例如选了 PC 却写「小程序」、选了小程序却写「小游戏」），骨架、原型、对话与 UI 生成都严格按所选类型实现。小游戏引擎的 Cocos Creator / Unity 选项置灰标注「待开发」，点击只提示、不切换选择，后端也不会用待开发引擎生成。
-   - **小游戏专属流程（只作用于小游戏项目）**：选中/新建小游戏后顶部页签变为「对话 / 玩法 / 玩法原型 / 界面/HUD / 代码 / 缺陷 / 日志」——「玩法」页编辑玩法设计卡（核心循环、操作、胜负条件、界面清单、资源占位规则、验收清单），新建时自动生成默认卡并写入 `.forge/game-design.md`，对话、玩法原型生成 / 修改 / 复刻都会读取并遵守它；没填描述新建时先落到「玩法」页补设计卡。「玩法原型」的一句话描述、新建弹窗占位按核心循环示例引导；「界面/HUD」只做开始 / 暂停 / 结算界面与 HUD，不套通用 App 模板。其它类型项目的页签（对话 / 原型 / UI 设计 / 代码 / 缺陷 / 日志）和提示词不受影响。
+   - **小游戏专属流程（只作用于小游戏项目）**：选中/新建小游戏后顶部页签变为「对话 / 玩法 / 玩法原型 / 界面/HUD / 代码 / 缺陷 / 日志」——「玩法」页编辑玩法设计卡（核心循环、操作、胜负条件、界面清单、资源占位规则、验收清单），左侧 Markdown 编辑、右侧实时高亮渲染并同步滚动，新建时自动生成默认卡并写入 `.forge/game-design.md`，对话、玩法原型生成 / 修改 / 复刻都会读取并遵守它；没填描述新建时先落到「玩法」页补设计卡。「玩法原型」的一句话描述、新建弹窗占位按核心循环示例引导；「界面/HUD」只做开始 / 暂停 / 结算界面与 HUD，不套通用 App 模板。其它类型项目的页签（对话 / 原型 / UI 设计 / 代码 / 缺陷 / 日志）和提示词不受影响。
    - **通用需求 / 验收卡（非小游戏）**：新建非小游戏项目会自动生成 `.forge/product-spec.md`（产品目标、用户角色与场景、核心流程与页面、业务规则与字段、接口 / 数据 / 状态、可勾选验收清单，带入项目名、描述与规划页面）；顶栏「需求/验收卡」按钮打开轻量弹窗即可编辑，不新增页签；对话、原型、UI 设计与验收提示词都会读取它，并要求按验收清单对齐。小游戏项目继续使用玩法设计卡。
    - **分类型质量清单注入提示词**：PC、移动端 H5、微信小程序、uni-app 以及 Node / FastAPI / Spring Boot / PHP 后端各有一份质量清单（响应式 / 视口 / 安全区 / 小程序 API 与 WXML 标签限制 / uni-app 平台差异 / 鉴权与错误处理等），自动注入对话、原型、UI 设计与验收自动修复提示词，小游戏不注入。
    - **项目验收与自动修复**：代码页工具栏「验收」做确定性检查——PC / 移动端校验工程结构与 `index.html`（移动端锁视口）、自动安装依赖并执行 `npm run build` 确认产物；小程序校验 `project.config.json` / `app.json` / 页面清单 / `tabBar` / JSON 语法 / JS 语法与浏览器 API、HTML 标签禁用项；uni-app 校验 `pages.json` / 页面 `.vue` / `manifest.json` / `main.js` / `App.vue`；后端按 Node / FastAPI / Spring Boot / PHP 校验入口、依赖与语法；同时检查 `.gitignore` 忽略 `.forge/`。验收只检查不改文件，结果写入 `.forge/verify/latest.json`；未通过时可点「自动修复（Claude）」按问题清单修（最多 2 轮、每轮重验、可停止），修完自动刷新代码页。小游戏项目按玩法设计卡验收，不走这套构建检查。
