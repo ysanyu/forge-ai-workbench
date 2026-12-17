@@ -634,6 +634,56 @@ fn parse_bilibili(resolved_url: &str, source_url: &str) -> Result<VideoInfo, Str
 
 // ---------- 引擎 1.5：内置抖音解析（移动端分享页 SSR） ----------
 
+/// 判断抖音链接是不是创作者主页（含 `share/user` / `user` 与 `sec_uid=`）。
+/// 主页分享链接不是作品链接，解析 / 导出 / yt-dlp 都拿不到作品列表，必须提前拦下并给出明确提示。
+pub fn is_douyin_creator_homepage(url: &str) -> bool {
+    let parsed = match reqwest::Url::parse(url) {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    let host_raw = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host_raw.trim_start_matches("www.").trim_start_matches("m.");
+    if !matches!(host, "v.douyin.com" | "douyin.com" | "iesdouyin.com") {
+        return false;
+    }
+    // 长链上有作品 ID 就按作品处理（分享文案可能同时带 sec_uid）。
+    if extract_douyin_video_id(url).is_some() {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    if path.contains("/share/user/") || path.contains("/user/") {
+        return true;
+    }
+    parsed.query_pairs().any(|(k, v)| {
+        matches!(k.as_ref(), "sec_uid" | "secuid") && v.starts_with("MS4wLjABAAAA")
+    })
+}
+
+/// 短链需要先跳转一次才知道目标是不是主页；展开失败时按原链判断，避免误伤。
+pub fn douyin_creator_homepage_message(url: &str) -> Option<String> {
+    let resolved = if reqwest::Url::parse(url)
+        .map(|u| u.host_str().unwrap_or("") == "v.douyin.com")
+        .unwrap_or(false)
+    {
+        resolve_short_url_with_ua(url, MOBILE_USER_AGENT).unwrap_or_else(|_| url.to_string())
+    } else {
+        url.to_string()
+    };
+    if !is_douyin_creator_homepage(&resolved) && !is_douyin_creator_homepage(url) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(&resolved).ok();
+    let uid = parsed
+        .as_ref()
+        .and_then(|u| u.query_pairs().find(|(k, _)| matches!(k.as_ref(), "sec_uid" | "secuid")))
+        .map(|(_, v)| v.to_string())
+        .unwrap_or_default();
+    Some(format!(
+        "这是抖音创作者主页分享链接{}，主页作品列表在抖音 Web 端有风控，无法直接读取。请在抖音里打开该作者主页，点进想要解析的具体作品，复制作品分享链接后再试（UP 主作品解析需要同一位作者的 3~10 条单作品链接）。",
+        if uid.is_empty() { String::new() } else { format!("（sec_uid: {}）", uid) }
+    ))
+}
+
 /// 从抖音链接里提取作品 ID：`/video/<id>`、`/note/<id>`、`/share/video/<id>` 或 `?modal_id=<id>`。
 pub fn extract_douyin_video_id(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
@@ -1202,6 +1252,11 @@ pub fn parse_with_key(
 ) -> Result<VideoInfo, String> {
     let url = extract_share_url(input)?;
     validate_user_url(&url)?;
+    if detect_platform(&url).0 == "douyin" {
+        if let Some(msg) = douyin_creator_homepage_message(&url) {
+            return Err(msg);
+        }
+    }
     let (platform, label) = detect_platform(&url);
     if platform == "unknown" {
         return Err(format!(
@@ -3687,3 +3742,4 @@ mod tests {
         assert!(info.items[0].url.contains("/play/"), "{}", info.items[0].url);
     }
 }
+

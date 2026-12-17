@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use tauri::ipc::Channel;
-use tauri::Manager;
 
 const OUTPUT_FOLDER: &str = "ForgeCreators";
 const MAX_INPUTS: usize = 12;
@@ -93,70 +92,6 @@ pub fn state(app: &tauri::AppHandle) -> Value {
         "outputDir": default_output_dir(),
         "note": "粘贴同一位 UP 主的 3~10 条单作品链接；创作者主页分享链接无法直接拿到作品列表。",
     })
-}
-
-/// 从分享链接里拿 sec_uid（仅用于判断是不是主页链接 / 给出提示，不作为身份凭据）。
-fn sec_uid_from_url(url: &str) -> String {
-    if let Ok(u) = reqwest::Url::parse(url) {
-        for (k, v) in u.query_pairs() {
-            if k == "sec_uid" || k == "secuid" {
-                return v.to_string();
-            }
-        }
-        let segs: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
-        for (i, s) in segs.iter().enumerate() {
-            if matches!(*s, "user" | "share") {
-                if let Some(next) = segs.get(i + 1) {
-                    if next.starts_with("MS4wLjABAAAA") {
-                        return next.to_string();
-                    }
-                }
-            }
-        }
-    }
-    String::new()
-}
-
-fn looks_like_creator_homepage(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.contains("/share/user/")
-        || lower.contains("/user/")
-        || (sec_uid_from_url(url).starts_with("MS4wLjABAAAA")
-            && !crate::video_tool::extract_douyin_video_id(url).is_some())
-}
-
-/// 尝试从抖音主页分享页读昵称；风控拦截时返回空，调用方给出可读提示。
-fn douyin_nickname(url: &str) -> String {
-    let client = match reqwest::blocking::Client::builder()
-        .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
-        .timeout(Duration::from_secs(20))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return String::new(),
-    };
-    let resp = match client.get(url).send() {
-        Ok(r) => r,
-        Err(_) => return String::new(),
-    };
-    let html = match resp.text() {
-        Ok(t) => t,
-        Err(_) => return String::new(),
-    };
-    // 无风控时分享页会带 window._ROUTER_DATA；其中 user 信息字段随版本变化，保守取 nickname。
-    if let Ok(data) = crate::video_tool::parse_douyin_router_data(&html) {
-        let raw = data.to_string();
-        if let Some(p) = raw.find("nickname") {
-            let tail = &raw[p + 9..];
-            if let Some(q) = tail.find('"') {
-                let name = tail[..q].trim();
-                if !name.is_empty() && name.len() < 60 {
-                    return name.to_string();
-                }
-            }
-        }
-    }
-    String::new()
 }
 
 fn slugify(s: &str) -> String {
@@ -290,19 +225,8 @@ pub fn analyze(
         emit(channel, format!("正在解析第 {}/{} 条链接…", idx + 1, cleaned.len()));
         let url = crate::video_tool::extract_share_url(raw)?;
         crate::video_tool::validate_user_url(&url)?;
-        if looks_like_creator_homepage(&url) {
-            let uid = sec_uid_from_url(&url);
-            let nick = douyin_nickname(&url);
-            let hint = if uid.is_empty() {
-                "这是创作者主页分享链接".to_string()
-            } else {
-                format!("这是创作者主页分享链接（sec_uid: {}）", uid)
-            };
-            return Err(format!(
-                "{}{}，主页作品列表在抖音 Web 端有风控，无法直接读取。请打开该作者主页，复制其中 3~10 条具体作品的分享链接，每条一行后重试；若作品来自小红书 / 快手 / 视频号，请先在「短视频解析导出」里配置在线解析 Key。",
-                hint,
-                if nick.is_empty() { String::new() } else { format!("，作者「{}」", nick) }
-            ));
+        if let Some(msg) = crate::video_tool::douyin_creator_homepage_message(&url) {
+            return Err(msg);
         }
         let info = crate::video_tool::parse_with_key(
             raw, cfg.tool_redfox_key.as_deref(), crate::video_tool::find_ytdlp().as_deref(),
@@ -406,12 +330,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_creator_homepage_links() {
-        // 短链要先联网跳转才知道是不是主页；这里只断言能直接看出的 URL，
-        // 不把网络可达性写进单测（v.douyin.com/xxx 可能是视频也可能是主页）。
-        assert!(looks_like_creator_homepage("https://www.douyin.com/user/MS4wLjABAAAAabc"));
-        assert!(looks_like_creator_homepage("https://www.douyin.com/share/user/MS4wLjABAAAAabc"));
-        assert!(!looks_like_creator_homepage("https://www.douyin.com/video/7123456789012345678"));
+    fn creator_homepage_links_are_detected() {
+        let long_home = "https://www.iesdouyin.com/share/user/MS4wLjABAAAAXmBKQnwNELhCeWavf6zOcZFI8G_ULtGjADJlIH7CBsTybJW5qeuRxVtxG3jM1wTK?sec_uid=MS4wLjABAAAAXmBKQnwNELhCeWavf6zOcZFI8G_ULtGjADJlIH7CBsTybJW5qeuRxVtxG3jM1wTK";
+        assert!(crate::video_tool::is_douyin_creator_homepage(long_home));
+        assert!(crate::video_tool::is_douyin_creator_homepage("https://www.douyin.com/user/MS4wLjABAAAAabc"));
+        assert!(crate::video_tool::is_douyin_creator_homepage("https://www.douyin.com/share/user/MS4wLjABAAAAabc"));
+        assert!(!crate::video_tool::is_douyin_creator_homepage("https://www.douyin.com/video/7123456789012345678"));
+        let msg = crate::video_tool::douyin_creator_homepage_message(long_home).unwrap();
+        assert!(msg.contains("请在抖音里打开该作者主页") && msg.contains("作品分享链接"), "{}", msg);
     }
 
     #[test]

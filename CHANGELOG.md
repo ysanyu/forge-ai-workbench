@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.24.1] - 2026-12-17
+
+### 修复
+- **抖音创作者主页链接给出明确提示**：`iesdouyin.com/share/user/...`、`douyin.com/user/...` 以及会跳转到主页的 `v.douyin.com` 短链，现在在解析入口统一识别，直接提示「这是创作者主页分享链接，无法直接读取作品列表；请点进具体作品后复制作品分享链接」，不再出现「没有找到作品 ID / yt-dlp Unsupported URL」这种底层报错。短视频工具与 UP 主作品解析共用同一判断，避免主页链接进入各解析引擎空转。
+
 ## [2.24.0] - 2026-12-17
 
 ### 新增
