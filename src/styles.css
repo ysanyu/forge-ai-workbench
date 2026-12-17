@@ -4093,7 +4093,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-page-head {
   position: relative; z-index: 5;
   flex-shrink: 0; display: flex; align-items: center; gap: 14px;
-  padding: 14px 26px; border-bottom: 1px solid var(--border-subtle);
+  padding: 14px 24px; border-bottom: 1px solid var(--border-subtle);
   background: var(--topbar-bg); backdrop-filter: blur(8px);
 }
 .vt-page-head .toolbox-back { align-self: center; }
@@ -4129,14 +4129,14 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-tip-pop ol { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .vt-tip-note { color: var(--muted-2); font-size: 11px; }
 .vt-page-body {
-  flex: 1; min-height: 0; padding: 14px 22px 16px;
+  flex: 1; min-height: 0; padding: 14px 24px 16px;
   background: radial-gradient(760px 260px at 16% -12%, var(--bg-glow), transparent 70%);
 }
 .vt-page-body.vt-stack {
   display: flex; flex-direction: column; gap: 12px; overflow: hidden;
 }
 .vt-top {
-  flex: 1; min-height: 0; width: 100%; max-width: 1280px; margin: 0 auto;
+  flex: 1; min-height: 0; width: 100%;
   display: flex; flex-direction: column;
 }
 .vt-history {
@@ -4200,6 +4200,21 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-history-state.parsed {
   color: var(--success-text); border-color: rgba(62, 207, 142, .3); background: rgba(62, 207, 142, .07);
 }
+.vt-history-state.parsing {
+  color: var(--accent-text); border-color: var(--accent-soft-border); background: var(--accent-soft);
+}
+.vt-history-state.parsing .spinner,
+.vt-history-item .btn-sm.parsing .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+.vt-history-item.highlight {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--accent-soft-border);
+  animation: vtRowHighlight 1.4s ease;
+}
+@keyframes vtRowHighlight {
+  0% { box-shadow: inset 3px 0 0 var(--accent), 0 0 0 4px rgba(79, 124, 255, .35); }
+  100% { box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--accent-soft-border); }
+}
 .vt-history-mini-title {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 10.5px; color: var(--muted);
@@ -4220,6 +4235,25 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-history-detail-view { gap: 12px; }
 .vt-history-detail-view .vt-history-empty { flex: 1; }
 .vt-history-detail-view .vt-md { flex: 1; min-height: 0; overflow-y: auto; }
+.vt-parse-job {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px;
+  border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--panel-2);
+  overflow-y: auto;
+}
+.vt-parse-job-name {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+}
+.vt-parse-job-name svg { color: var(--accent); flex-shrink: 0; }
+.vt-parse-job-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-parse-steps { display: flex; flex-direction: column; gap: 9px; }
+.vt-parse-step {
+  display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.55;
+  color: var(--muted);
+}
+.vt-parse-step svg { flex-shrink: 0; margin-top: 2px; color: var(--success-text); }
+.vt-parse-step .spinner { width: 12px; height: 12px; flex-shrink: 0; margin-top: 3px; }
+.vt-parse-step.active { color: var(--text); font-weight: 600; }
 .vt-hd-cover {
   border-radius: 10px; overflow: hidden; border: 1px solid var(--border-subtle);
   background: var(--sunken); flex-shrink: 0;
@@ -4272,7 +4306,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-history .vt-hint { padding-top: 2px; }
 /* 解析窗口：默认置底，列表区域可独立滚动 */
 .vt-dock {
-  flex-shrink: 0; width: 100%; max-width: 1280px; margin: 0 auto;
+  flex-shrink: 0; width: 100%;
   display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px;
   border-radius: 12px; border: 1px solid var(--border); background: var(--panel);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, .12);

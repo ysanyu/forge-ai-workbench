@@ -22,6 +22,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::Manager;
@@ -1662,6 +1663,8 @@ pub struct HistoryItem {
 
 const HISTORY_MANIFEST: &str = ".forge-history.json";
 const HISTORY_MAX_RECORDS: usize = 1000;
+/// 多个导出 / 多个视频拆解同时完成时，清单是读-改-写，必须串行避免互相覆盖。
+static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1705,6 +1708,7 @@ fn save_export_metadata(dir: &Path, info: &VideoInfo, files: &[ExportedFile]) {
     if keys.is_empty() {
         return;
     }
+    let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let exported_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -1757,6 +1761,7 @@ fn write_manifest(dir: &Path, manifest: &HistoryManifest) {
 
 /// 给某条旧导出历史补录本地解析结果（写回隐藏清单，不改动媒体文件）。
 fn save_local_parse(dir: &Path, key: &str, parse: HistoryParse) {
+    let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut manifest = load_manifest(dir);
     manifest.version = 1;
     if let Some(rec) = manifest.records.iter_mut().find(|r| r.file == key) {
@@ -2124,7 +2129,8 @@ pub fn history_detail(path: &str) -> Result<serde_json::Value, String> {
     let markdown = stored_report(&dir, &item).ok_or_else(|| {
         "这条视频还没有生成拆解报告：请回到列表点「解析」，会转写语音、读取关键帧并生成视频拆解报告".to_string()
     })?;
-    Ok(serde_json::json!({ "item": item, "markdown": markdown }))
+    let report_path = report_path_string(&dir, &item);
+    Ok(serde_json::json!({ "item": item, "markdown": markdown, "reportPath": report_path }))
 }
 
 // ---------- 导出历史：首帧缩略图与视频拆解报告 ----------
@@ -2194,7 +2200,7 @@ fn stored_report(dir: &Path, item: &HistoryItem) -> Option<String> {
     if text.trim().is_empty() { None } else { Some(text) }
 }
 
-fn save_report(dir: &Path, item: &HistoryItem, markdown: &str) -> Result<(), String> {
+fn save_report(dir: &Path, item: &HistoryItem, markdown: &str) -> Result<PathBuf, String> {
     let p = report_path_for(dir, &item.path, item.modified_at, item.bytes)
         .ok_or_else(|| "无法写入视频拆解报告：文件路径不可用".to_string())?;
     if let Some(parent) = p.parent() {
@@ -2211,7 +2217,13 @@ fn save_report(dir: &Path, item: &HistoryItem, markdown: &str) -> Result<(), Str
         let _ = std::fs::remove_file(&tmp);
         std::fs::write(&p, markdown).map_err(|e| format!("写入视频拆解报告失败：{}", e))?;
     }
-    Ok(())
+    Ok(p)
+}
+
+fn report_path_string(dir: &Path, item: &HistoryItem) -> String {
+    report_path_for(dir, &item.path, item.modified_at, item.bytes)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// 导出历史列表缩略图：视频取首帧、图片取画面，返回 data:image/jpeg;base64。
@@ -3053,7 +3065,8 @@ pub fn parse_local_history(
         })?;
     if let Some(report) = stored_report(&dir, &item) {
         item.analysis_ready = true;
-        return Ok(serde_json::json!({ "item": item, "markdown": report }));
+        let report_path = report_path_string(&dir, &item);
+        return Ok(serde_json::json!({ "item": item, "markdown": report, "reportPath": report_path }));
     }
 
     let key = relative_key(&dir, &item.path);
@@ -3075,7 +3088,7 @@ pub fn parse_local_history(
         save_local_parse(&dir, &key, parse.clone());
     }
     item.parse = Some(parse);
-    save_report(&dir, &item, &markdown)?;
+    let report_path = save_report(&dir, &item, &markdown)?;
     item.analysis_ready = true;
 
     let logger = app.state::<crate::logger::Logger>();
@@ -3084,7 +3097,11 @@ pub fn parse_local_history(
         "video_tool",
         &format!("视频拆解报告完成：文件={} 字数={}", item.name, markdown.chars().count()),
     );
-    Ok(serde_json::json!({ "item": item, "markdown": markdown }))
+    Ok(serde_json::json!({
+        "item": item,
+        "markdown": markdown,
+        "reportPath": report_path.to_string_lossy().to_string(),
+    }))
 }
 
 pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {

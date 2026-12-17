@@ -35,6 +35,12 @@ STUB = r"""
   const callbacks = new Map();
   const listeners = {};
   let nextId = 1;
+  try {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (t) => { window.__copiedText = String(t); } },
+      configurable: true,
+    });
+  } catch (e) {}
 
   // UI 页面画廊的桩数据：第一页有图，第二页故意没有图（验证兜底占位）
   let uiPages = [
@@ -932,7 +938,8 @@ export default router;`],
         if (!item.analysisReady || !reports[path]) {
           throw new Error("这条视频还没有生成拆解报告：请回到列表点「解析」，会转写语音、读取关键帧并生成视频拆解报告");
         }
-        return { item, markdown: reports[path] };
+        const reportPath = (window.__videoReportPaths || {})[path] || "";
+        return { item, markdown: reports[path], reportPath };
       }
       case "video_history_parse": {
         const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
@@ -1008,10 +1015,14 @@ export default router;`],
           ...src,
         ].join(nl);
         reports[path] = md;
+        window.__videoReportPaths = window.__videoReportPaths || {};
+        window.__videoReportPaths[path] = `${dir}/.forge-reports/v1-${item.name.replace(/\.[^.]+$/, "")}.md`;
         item.analysisReady = true;
+        const reportPath = window.__videoReportPaths[path];
         return new Promise((resolve) => {
-          setTimeout(() => send({ type: "notice", message: "正在本地转写语音（Whisper）…" }), 20);
-          setTimeout(() => resolve({ item, markdown: md }), 220);
+          setTimeout(() => send({ type: "notice", message: "正在本地转写语音（Whisper）…" }), 60);
+          setTimeout(() => send({ type: "notice", message: "正在交给 Claude 分析画面与内容，生成视频拆解报告…" }), 300);
+          setTimeout(() => resolve({ item, markdown: md, reportPath }), 1200);
         });
       }
       case "video_thumbnail": {
@@ -1025,9 +1036,10 @@ export default router;`],
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
           : (raw && raw.id);
-        const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn(ev); };
-        setTimeout(() => send({ type: "progress", index: 1, count: 1, file: "测试视频.mp4", got: 2 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 25 }), 20);
-        setTimeout(() => send({ type: "done", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, index: 1, count: 1 }), 60);
+        let expMsgIdx = 0;
+        const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn({ index: expMsgIdx++, message: ev }); };
+        setTimeout(() => send({ type: "progress", index: 1, count: 1, file: "测试视频.mp4", got: 2 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 25 }), 40);
+        setTimeout(() => send({ type: "done", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, index: 1, count: 1 }), 120);
         const old = window.__videoHistoryFiles || [
           { name: "旧视频.mp4", path: `${dir}/旧视频.mp4`, bytes: 3 * 1024 * 1024, modifiedAt: 1766000000000, kind: "video", ext: "mp4" },
           { name: "图文_01.jpg", path: `${dir}/图文_01.jpg`, bytes: 512 * 1024, modifiedAt: 1765900000000, kind: "image", ext: "jpg" },
@@ -1051,7 +1063,7 @@ export default router;`],
           dir,
           files: [{ path: `${dir}/测试视频.mp4`, name: "测试视频.mp4", bytes: 8 * 1024 * 1024 }],
           totalBytes: 8 * 1024 * 1024,
-        }), 120));
+        }), 450));
       }
       default: return null;
     }
@@ -2945,15 +2957,25 @@ def main():
           const list = document.querySelector('.vt-history-list');
           const tip = document.querySelector('.vt-tip-pop');
           const ts = tip ? getComputedStyle(tip) : null;
+          const top = document.querySelector('.vt-top');
+          const bodyEl = document.querySelector('.vt-page-body');
+          const bcs = getComputedStyle(bodyEl);
           return {
             histBottom: hist.bottom, dockTop: dock.top, dockBottom: dock.bottom, bodyBottom: body.bottom,
             listOverflow: list ? getComputedStyle(list).overflowY : '',
             tipVisibility: ts ? ts.visibility : '', tipOpacity: ts ? Number(ts.opacity) : -1,
             hasGuide: !!document.querySelector('.vt-guide'),
             hasLayout: !!document.querySelector('.vt-layout'),
+            padLeft: bcs.paddingLeft, padRight: bcs.paddingRight,
+            topMax: getComputedStyle(top).maxWidth, dockMax: getComputedStyle(document.getElementById('vtDock')).maxWidth,
+            topWidth: top.getBoundingClientRect().width,
+            bodyInner: bodyEl.clientWidth - parseFloat(bcs.paddingLeft) - parseFloat(bcs.paddingRight),
           };
         }""")
         assert not layout["hasGuide"] and not layout["hasLayout"], f"使用方式应改为 tooltip，旧引导块 / 左右两栏布局应移除: {layout}"
+        assert layout["padLeft"] == "24px" and layout["padRight"] == "24px", f"工具页左右间距应与项目页一致（24px）: {layout}"
+        assert layout["topMax"] == "none" and layout["dockMax"] == "none", f"内容区不应再限制最大宽度导致左右大留白: {layout}"
+        assert abs(layout["topWidth"] - layout["bodyInner"]) <= 2, f"上下区域应撑满主面板内容宽度: {layout}"
         assert layout["histBottom"] <= layout["dockTop"] + 1, f"导出列表应在上方、解析窗口在下方: {layout}"
         assert 0 <= layout["bodyBottom"] - layout["dockBottom"] <= 32, f"解析窗口应默认置底: {layout}"
         assert layout["listOverflow"] == "auto", f"列表区域应可独立滚动: {layout}"
@@ -2968,30 +2990,66 @@ def main():
         assert page.evaluate("() => (window.__videoThumbPaths || []).some(p => p && (p.endsWith('旧视频.mp4') || p.endsWith('图文_01.jpg')))"), "列表应请求视频首帧缩略图"
         page.fill("#vtInput", "7.43 复制打开抖音，看看【测试】https://www.bilibili.com/video/BV1GJ411x7h7/ 复制此链接")
         page.click('[data-act="parse"]')
-        page.wait_for_selector(".vt-result", timeout=3000)
-        assert "测试视频" in page.inner_text(".vt-title")
-        assert "内置解析（B站）" in page.inner_text(".vt-result")
-        assert page.evaluate("() => window.__videoParseInput.includes('BV1GJ411x7h7')")
-        page.click('[data-act="export"]')
-        page.wait_for_selector(".vt-done", timeout=3000)
-        assert "已导出 1 个文件" in page.inner_text(".vt-done")
-        assert "测试视频.mp4" in page.inner_text(".vt-files")
-        assert page.evaluate("() => window.__videoExportArgs.dir") == "/Users/demo/Downloads/ForgeVideos"
+        page.wait_for_function("() => window.__videoParseInput && window.__videoParseInput.includes('BV1GJ411x7h7')", timeout=2000)
+        # 解析链接后自动导出：窗口只显示进度，不再出现结果卡片 / 手动导出按钮 / 已导出结果块
+        page.wait_for_function("() => document.querySelector('#vtProgressText')?.textContent.includes('测试视频.mp4') && document.querySelector('#vtProgressText')?.textContent.includes('%')", timeout=2000)
+        assert page.query_selector(".vt-result") is None and page.query_selector(".vt-done") is None and page.query_selector('[data-act="export"]') is None, "解析链接应自动导出，不再显示结果卡片与手动导出按钮"
+        assert page.evaluate("() => window.__videoExportArgs?.dir") == "/Users/demo/Downloads/ForgeVideos"
+        assert page.evaluate("() => window.__videoExportArgs?.info?.title?.includes('测试视频')"), "应把解析结果直接交给自动导出"
+        page.wait_for_function("() => document.querySelector('.vt-history-item.highlight')?.textContent.includes('测试视频.mp4')", timeout=3000)
+        assert "已自动导出 1 个文件到本地" in page.inner_text(".toast"), page.inner_text(".toast")
+        hl_info = page.evaluate("""() => { const el = document.querySelector('.vt-history-item.highlight'); if (!el) return null; const cs = getComputedStyle(el); return { name: el.querySelector('.vt-history-name')?.textContent.trim() || '', bg: cs.backgroundColor, border: cs.borderColor }; }""")
+        assert hl_info and hl_info["name"] == "测试视频.mp4" and hl_info["bg"] != "rgba(0, 0, 0, 0)", f"导出完成后应高亮对应记录: {hl_info}"
         page.wait_for_function("() => document.querySelector('.vt-history')?.textContent.includes('测试视频.mp4')", timeout=3000)
         page.wait_for_function("() => document.querySelectorAll('.vt-thumb-img.ready').length >= 1", timeout=3000)
         page.wait_for_function("() => (window.__videoThumbPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=3000)
         rows = page.evaluate("""() => Array.from(document.querySelectorAll('.vt-history-item')).map(item => ({ name: item.querySelector('.vt-history-name')?.textContent.trim() || '', buttons: Array.from(item.querySelectorAll('.vt-history-item-actions button')).map(b => b.textContent.trim()) }))""")
-        assert rows and all(len(r["buttons"]) == 2 and r["buttons"][0] == "打开" and r["buttons"][1] in ("解析", "解析报告") for r in rows), f"导出历史每行右侧应有两个按钮: {rows}"
+        assert rows and all(len(r["buttons"]) == 2 and r["buttons"][0] == "打开" and r["buttons"][1] in ("解析", "解析报告", "解析中…") for r in rows), f"导出历史每行右侧应有两个按钮: {rows}"
         row_map = {r["name"]: r["buttons"][1] for r in rows}
         assert row_map.get("测试视频.mp4") == "解析", f"还没生成拆解报告时应显示可点击「解析」: {row_map}"
         assert row_map.get("旧视频.mp4") == "解析", f"未解析文件应显示可点击「解析」: {row_map}"
         page.click('.vt-history-item [data-act="openHistoryFile"]')
         page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=2000)
-        # 点击「解析」：提取关键帧 + 本地转写语音 + Claude 生成视频拆解报告（期间展示进度）
+        test_path = "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
+        old_path = "/Users/demo/Downloads/ForgeVideos/旧视频.mp4"
+        # 点击「解析」：进入解析过程视图（阶段进度）
         page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="parseHistoryFile"]').click()
-        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-history-empty')?.textContent.includes('正在本地转写语音')", timeout=3000)
+        page.wait_for_selector(".vt-history-detail-view .vt-parse-job", timeout=3000)
+        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-parse-steps')?.textContent.includes('正在本地转写语音')", timeout=3000)
+        assert page.evaluate("() => window.__videoHistoryParseArgs?.path") == test_path
+        assert "测试视频.mp4" in page.inner_text(".vt-parse-job-name")
+        shot(page, "27d-解析过程")
+        # 返回上一页：后台继续解析，列表按钮显示 loading
+        page.click('[data-act="closeHistoryDetail"]')
+        page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
+        test_row = page.locator(".vt-history-item", has_text="测试视频.mp4")
+        assert "解析中" in test_row.inner_text(), test_row.inner_text()
+        assert test_row.locator('.vt-history-item-actions button').nth(1).locator(".spinner").count() == 1, "正在解析的按钮应显示 loading"
+        assert test_row.locator('.vt-history-state.parsing').count() == 1
+        # 同时发起另一条解析：互不串，两个按钮都可点击查看各自解析过程
+        page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="parseHistoryFile"]').click()
+        page.wait_for_function("() => window.__videoHistoryParseArgs?.path === '/Users/demo/Downloads/ForgeVideos/旧视频.mp4'", timeout=3000)
+        assert "旧视频.mp4" in page.inner_text(".vt-parse-job-name")
+        page.click('[data-act="closeHistoryDetail"]')
+        page.wait_for_function("() => document.querySelectorAll('.vt-history-item .vt-history-state.parsing').length === 2", timeout=2000)
+        page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="parseHistoryFile"]').click()
+        page.wait_for_selector(".vt-parse-job", timeout=2000)
+        assert "测试视频.mp4" in page.inner_text(".vt-parse-job-name"), "点击 loading 按钮应查看对应视频的解析过程"
+        page.wait_for_function("() => document.querySelector('.vt-parse-steps')?.textContent.includes('Claude')", timeout=3000)
+        page.click('[data-act="closeHistoryDetail"]')
+        # 后台解析完成后：按钮变「解析报告」、状态已解析、弹出通知
+        page.wait_for_function("() => Array.from(document.querySelectorAll('.vt-history-item')).filter(el => el.textContent.includes('已解析')).length >= 2 && !document.querySelector('.vt-history-item .vt-history-state.parsing')", timeout=6000)
+        page.wait_for_function("() => document.querySelector('.toast')?.textContent.includes('视频拆解报告已生成')", timeout=2000)
+        test_row = page.locator(".vt-history-item", has_text="测试视频.mp4")
+        assert test_row.locator('.vt-history-item-actions button').nth(1).inner_text().strip() == "解析报告", "拆解完成后按钮应变为「解析报告」"
+        assert "已解析" in test_row.inner_text()
+        old_row = page.locator(".vt-history-item", has_text="旧视频.mp4")
+        assert old_row.locator('.vt-history-item-actions button').nth(1).inner_text().strip() == "解析报告", "旧文件拆解完成后按钮应变为「解析报告」"
+        assert "已解析" in old_row.inner_text()
+        # 「解析报告」：读取已缓存的本机拆解报告，展示视频拆解五节 + 复制报告路径
+        test_row.locator('[data-act="viewHistoryParse"]').click()
         page.wait_for_selector(".vt-history-detail-view .vt-md .md-h1", timeout=3000)
-        assert page.evaluate("() => window.__videoHistoryParseArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
+        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == test_path
         detail_md = page.inner_text(".vt-md")
         assert "视频拆解｜【官方 MV】测试视频" in detail_md, detail_md
         for sec in ("视频讲了什么", "内容脉络与分段拆解", "技术点与手法", "亮点与可复用结构", "速记与行动清单", "分析依据"):
@@ -2999,34 +3057,28 @@ def main():
         assert len(page.query_selector_all(".vt-md .md-h2")) >= 5, "拆解报告应渲染出多个分节标题"
         assert page.query_selector(".vt-md blockquote") is not None, "拆解报告引用块应美化渲染"
         assert page.query_selector(".vt-md .md-h1") is not None
-        assert "打开文件" in page.inner_text(".vt-hd-actions")
+        actions = page.evaluate("""() => Array.from(document.querySelectorAll('.vt-hd-actions button')).map(b => b.textContent.trim())""")
+        assert len(actions) >= 2 and actions[0] == "打开文件" and actions[1] == "复制路径", f"解析报告应在打开文件右边提供复制路径按钮: {actions}"
+        report_path = page.locator('[data-act="copyReportPath"]').get_attribute("data-path")
+        assert report_path == "/Users/demo/Downloads/ForgeVideos/.forge-reports/v1-测试视频.md", report_path
+        page.click('[data-act="copyReportPath"]')
+        page.wait_for_function("() => window.__copiedText && window.__copiedText.includes('.forge-reports')", timeout=2000)
+        assert page.evaluate("() => window.__copiedText") == report_path
+        assert "已复制报告路径" in page.inner_text(".toast"), page.inner_text(".toast")
         shot(page, "27c-导出历史-视频拆解")
         page.click(".vt-md a")
         page.wait_for_function("() => (window.__forge.opened || []).includes('https://www.bilibili.com/video/BV1GJ411x7h7/')", timeout=2000)
         page.click('[data-act="closeHistoryDetail"]')
         page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
-        test_row = page.locator(".vt-history-item", has_text="测试视频.mp4")
-        assert test_row.locator('.vt-history-item-actions button').nth(1).inner_text().strip() == "解析报告", "拆解完成后按钮应变为「解析报告」"
-        assert "已解析" in test_row.inner_text()
-        # 「解析报告」：读取已缓存的本机拆解报告，不重复分析
-        test_row.locator('[data-act="viewHistoryParse"]').click()
+        # 旧文件报告同样可重看
+        page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="viewHistoryParse"]').click()
         page.wait_for_selector(".vt-history-detail-view .vt-md .md-h1", timeout=3000)
-        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
-        cached_md = page.inner_text(".vt-md")
-        assert "视频讲了什么" in cached_md and "技术点与手法" in cached_md, cached_md
-        page.click('[data-act="closeHistoryDetail"]')
-        page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
-        # 未解析的旧文件：点击「解析」同样生成视频内容拆解报告，完成后按钮变为「解析报告」
-        page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="parseHistoryFile"]').click()
-        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-md')?.textContent.includes('旧视频.mp4')", timeout=3000)
-        assert page.evaluate("() => window.__videoHistoryParseArgs?.path") == "/Users/demo/Downloads/ForgeVideos/旧视频.mp4"
+        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == old_path
         local_md = page.inner_text(".vt-md")
         assert "视频拆解｜旧视频" in local_md and "视频讲了什么" in local_md and "技术点与手法" in local_md and "平台：本地文件" in local_md and "旧视频.mp4" in local_md, local_md
+        assert "复制路径" in page.inner_text(".vt-hd-actions")
         page.click('[data-act="closeHistoryDetail"]')
         page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
-        old_row = page.locator(".vt-history-item", has_text="旧视频.mp4")
-        assert old_row.locator('.vt-history-item-actions button').nth(1).inner_text().strip() == "解析报告", "本地解析完成后按钮应变为「解析报告」"
-        assert "已解析" in old_row.inner_text()
         # 解析服务设置：保存 Key 后状态变为已配置（界面不回显 Key 本身）
         page.click('[data-act="toggleAdv"]')
         page.wait_for_selector("#vtKeyInput", timeout=2000)
@@ -3167,7 +3219,7 @@ def main():
         gp.wait_for_selector(".project-group", timeout=5000)
         assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
         ctx.close()
-        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析、导出、保存 Key 并提示错误；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
+        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
 
         browser.close()
 
