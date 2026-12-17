@@ -4571,6 +4571,22 @@ pub async fn video_history_detail(path: String) -> Result<serde_json::Value, Str
         .map_err(|e| format!("生成视频解析异常: {}", e))?
 }
 
+/// 旧导出视频的本地解析：探测本地文件生成解析元数据并写回清单，返回解析报告。
+#[tauri::command]
+pub async fn video_history_parse(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::parse_local_history(&path))
+        .await
+        .map_err(|e| format!("解析本地视频异常: {}", e))?
+}
+
+/// 导出历史缩略图：视频首帧 / 图片画面，返回 data:image/jpeg;base64。
+#[tauri::command]
+pub async fn video_thumbnail(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::history_thumbnail(&path))
+        .await
+        .map_err(|e| format!("截取视频首帧异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

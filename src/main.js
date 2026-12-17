@@ -12602,6 +12602,7 @@ function videoUiState() {
       historyDetailPath: "",
       historyDetailLoading: false,
       historyDetailError: "",
+      historyDetailMode: "",
     };
   }
   return VT;
@@ -12616,16 +12617,31 @@ function mountVideoToolPage(host) {
   host.dataset.vtSession = String(session);
   const alive = () => host.isConnected && S.toolPage === "video" && host.dataset.vtSession === String(session);
 
+  const dirNow = () => String(st.state?.exportDir || st.state?.defaultExportDir || "~/Downloads/ForgeVideos");
   host.innerHTML = `
     <div class="vt-page" id="vtPage">
       <div class="vt-page-head">
         <button class="toolbox-back" id="vtBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
-          <div class="vt-page-title">${icon("download", 19)}<span>短视频解析导出</span></div>
-          <div class="vt-sub">粘贴分享链接或整段分享文案 → 解析 → 导出到本地。文件固定保存到默认目录，无需选择；右侧「导出历史」通过扫描该目录列出已保存的文件。</div>
+          <div class="vt-page-title">
+            ${icon("download", 19)}<span>短视频解析导出</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>从抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等 App 复制分享链接或整段分享文案，粘贴到最下方解析窗口。</li>
+                  <li>点「解析链接」，确认标题、平台与解析引擎。</li>
+                  <li>点「导出到本地」，文件直接保存到默认导出目录（无需选择）；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
+                  <li>上方列表展示导出文件首帧：点「打开」播放；已解析的点「解析报告」查看视频拆解，未解析的点「解析」按本地文件生成解析报告。</li>
+                </ol>
+                <span class="vt-tip-note">默认导出目录：${esc(dirNow())}。抖音 / B站内置解析免 Key；YouTube / TikTok 等优先本机 yt-dlp；小红书 / 快手 / 视频号可在「解析服务设置」填 Redfox API Key。</span>
+              </span>
+            </span>
+          </div>
         </div>
       </div>
-      <div class="vt-page-body" id="vtBody"></div>
+      <div class="vt-page-body vt-stack" id="vtBody"></div>
     </div>`;
   const bodyEl = host.querySelector("#vtBody");
   host.querySelector("#vtBack").onclick = backToToolbox;
@@ -12691,16 +12707,95 @@ function mountVideoToolPage(host) {
       </div>`;
   };
 
+  // ---- 导出历史缩略图（视频首帧 / 图片画面）：懒加载 + 并发受限 + 内存缓存 ----
+  const thumbCache = new Map();
+  const thumbFailed = new Set();
+  const thumbQueue = [];
+  let thumbActive = 0;
+  let thumbObserver = null;
+
+  const applyThumb = (img, url) => {
+    if (!img || !url) return;
+    img.onload = () => img.classList.add("ready");
+    img.onerror = () => img.removeAttribute("src");
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) img.classList.add("ready");
+  };
+
+  const runThumbQueue = () => {
+    while (thumbActive < 2 && thumbQueue.length) {
+      const job = thumbQueue.shift();
+      if (!job) continue;
+      const { img, path } = job;
+      if (!img.isConnected) continue;
+      if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); continue; }
+      if (thumbFailed.has(path)) continue;
+      thumbActive++;
+      invoke("video_thumbnail", { path })
+        .then((url) => {
+          if (typeof url === "string" && url.startsWith("data:image/")) thumbCache.set(path, url);
+          else thumbFailed.add(path);
+        })
+        .catch(() => { thumbFailed.add(path); })
+        .finally(() => {
+          thumbActive--;
+          if (alive() && img.isConnected) {
+            const cached = thumbCache.get(path);
+            if (cached) applyThumb(img, cached);
+          }
+          runThumbQueue();
+        });
+    }
+  };
+
+  const observeThumbs = () => {
+    if (thumbObserver) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
+    const imgs = Array.from(bodyEl.querySelectorAll(".vt-thumb-img[data-thumb-path]"));
+    if (!imgs.length) return;
+    const enqueue = (img) => {
+      if (!img || img.dataset.thumbQueued) return;
+      const path = img.dataset.thumbPath || "";
+      if (!path) return;
+      img.dataset.thumbQueued = "1";
+      if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); return; }
+      if (thumbFailed.has(path)) return;
+      thumbQueue.push({ img, path });
+      runThumbQueue();
+    };
+    if (typeof IntersectionObserver === "function") {
+      const listEl = bodyEl.querySelector(".vt-history-list");
+      thumbObserver = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          if (thumbObserver) thumbObserver.unobserve(en.target);
+          enqueue(en.target);
+        }
+      }, { root: listEl || null, rootMargin: "80px" });
+      for (const img of imgs) {
+        const path = img.dataset.thumbPath || "";
+        if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); continue; }
+        if (thumbFailed.has(path)) continue;
+        thumbObserver.observe(img);
+      }
+    } else {
+      imgs.forEach(enqueue);
+    }
+  };
+
   const historyDetailHtml = () => {
     const backBtn = `<button class="btn-sm" type="button" data-act="closeHistoryDetail">${icon("arrow-left", 12)} 返回历史</button>`;
     if (st.historyDetailLoading && !st.historyDetail) {
+      const label = st.historyDetailMode === "parse" ? "正在解析本地文件，生成解析报告…" : "正在生成视频拆解…";
       return `
         <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
           <div class="vt-history-head">
             <div class="vt-history-title">${icon("scroll-text", 15)}<span>视频拆解</span></div>
             <div class="vt-history-actions">${backBtn}</div>
           </div>
-          <div class="vt-history-empty"><span class="spinner"></span> 正在生成视频拆解…</div>
+          <div class="vt-history-empty"><span class="spinner"></span> ${esc(label)}</div>
         </section>`;
     }
     if (st.historyDetailError && !st.historyDetail) {
@@ -12736,7 +12831,7 @@ function mountVideoToolPage(host) {
           <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(item.path || "")}">${icon("play", 12)} 打开文件</button>
           ${source ? `<button class="btn-sm" type="button" data-act="openSourceUrl" data-url="${esc(source)}">${icon("globe", 12)} 打开原链接</button>` : ""}
         </div>
-        <div class="vt-hint">拆解内容根据导出时保存的解析信息自动生成；更早导出的文件没有保存解析详情，重新导出一次即可补齐。</div>
+        <div class="vt-hint">拆解内容根据导出时保存的解析信息自动生成；未解析的旧文件可在列表点「解析」按本地文件生成解析报告。</div>
       </section>`;
   };
 
@@ -12753,16 +12848,32 @@ function mountVideoToolPage(host) {
     } else if (files.length) {
       body = `<div class="vt-history-list">${files
         .map((f) => {
-          const ico = f.kind === "image" ? "image" : "play";
+          const hasParse = !!f.parse;
+          const ico = f.kind === "image" ? "image" : f.kind === "audio" ? "disc" : "play";
+          const parseTitle = hasParse && f.parse.title ? ` title="${esc(f.parse.title)}"` : "";
+          const actionBtn = hasParse
+            ? `<button class="btn-sm" type="button" data-act="viewHistoryParse" data-path="${esc(f.path || "")}" title="查看解析报告（Markdown 视频拆解）">${icon("scroll-text", 12)} 解析报告</button>`
+            : `<button class="btn-sm accent" type="button" data-act="parseHistoryFile" data-path="${esc(f.path || "")}" title="解析本地视频，生成解析报告">${icon("wand-sparkles", 12)} 解析</button>`;
           return `<div class="vt-history-item">
-            <span class="vt-history-ico ${esc(f.kind || "video")}">${icon(ico, 15)}</span>
+            <span class="vt-history-thumb ${esc(f.kind || "video")}">
+              <span class="vt-history-ico ${esc(f.kind || "video")}">${icon(ico, 16)}</span>
+              ${f.kind !== "audio" ? `<img class="vt-thumb-img" data-thumb-path="${esc(f.path || "")}" alt="" draggable="false" />` : ""}
+            </span>
             <span class="vt-history-main">
               <span class="vt-history-name" title="${esc(f.path || "")}">${esc(f.name || "")}</span>
               <span class="vt-history-meta">${esc(kindText(f.kind))} · ${esc(fmtBytes(f.bytes || 0))}${f.modifiedAt ? ` · ${esc(fmtTime(f.modifiedAt))}` : ""}</span>
+              <span class="vt-history-sub">
+                ${
+                  hasParse
+                    ? `<span class="vt-history-state parsed">${icon("circle-check", 10)} 已解析</span>`
+                    : `<span class="vt-history-state">未解析</span>`
+                }
+                ${parseTitle ? `<span class="vt-history-mini-title"${parseTitle}>${esc(f.parse.title)}</span>` : ""}
+              </span>
             </span>
             <span class="vt-history-item-actions">
               <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(f.path || "")}" title="用系统默认程序打开">${icon("play", 12)} 打开</button>
-              <button class="btn-sm" type="button" data-act="viewHistoryParse" data-path="${esc(f.path || "")}" title="查看视频拆解（Markdown）">${icon("scroll-text", 12)} 查看视频解析</button>
+              ${actionBtn}
             </span>
           </div>`;
         })
@@ -12780,7 +12891,7 @@ function mountVideoToolPage(host) {
         </div>
         <div class="vt-history-dir" title="${esc(h?.dir || exportDir())}">${icon("folder", 12)}<span>${esc(h?.dir || exportDir() || "")}</span></div>
         ${body}
-        <div class="vt-hint">列表通过扫描默认导出目录得到，不删文件；同名文件导出时会自动另存为 -2、-3。</div>
+        <div class="vt-hint">列表通过扫描默认导出目录得到，不删文件；缩略图取视频首帧 / 图片画面；同名文件导出时会自动另存为 -2、-3。</div>
       </section>`;
   };
 
@@ -12826,17 +12937,6 @@ function mountVideoToolPage(host) {
       </div>`;
   };
 
-  const guideHtml = () => `
-    <div class="vt-guide">
-      <div class="vt-guide-title">${icon("info", 14)} 使用方式</div>
-      <ol>
-        <li>从抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等 App 复制分享链接或整段分享文案，粘贴到上面。</li>
-        <li>点「解析链接」，确认标题、平台与解析引擎。</li>
-        <li>点「导出到本地」，文件会直接保存到默认导出目录（无需选择）；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
-      </ol>
-      <div class="vt-hint">默认导出目录：${esc(exportDir() || "~/Downloads/ForgeVideos")}。右侧「导出历史」会扫描该目录，列出已保存的视频 / 图片，点「打开」即可播放或查看。抖音 / B站走内置解析（免 Key）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。</div>
-    </div>`;
-
   const updateProgressDom = () => {
     if (!alive()) return;
     const bar = bodyEl.querySelector("#vtProgressBar");
@@ -12868,34 +12968,36 @@ function mountVideoToolPage(host) {
     if (!alive()) return;
     const p = st.parsed;
     bodyEl.innerHTML = `
-      <div class="vt-layout">
-        <div class="vt-main-col">
+      <div class="vt-top">${historyHtml()}</div>
+      <section class="vt-dock" id="vtDock">
+        <div class="vt-dock-head">
+          <div class="vt-dock-title">${icon("link", 14)}<span>解析窗口</span></div>
           <div class="vt-engines">${engineHtml()}</div>
+          <span class="vt-actions-spacer"></span>
+          <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
+        </div>
+        <div class="vt-dock-body">
           ${
             st.loadError
               ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取解析引擎状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="reloadState">重试</button></div>`
               : ""
           }
-          <div class="vt-field">
-            <label class="vt-label" for="vtInput">分享链接 / 分享文案</label>
-            <textarea id="vtInput" class="vt-textarea" rows="3" placeholder="粘贴整段分享文案或链接，例如：&#10;7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 复制此链接…&#10;或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
-            <div class="vt-actions">
+          <div class="vt-dock-input">
+            <textarea id="vtInput" class="vt-textarea" rows="2" placeholder="粘贴分享链接或整段分享文案，例如：7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
+            <div class="vt-actions vt-dock-actions">
               <button class="btn btn-primary" type="button" data-act="parse" id="vtParseBtn" ${st.parsing || st.loading || !st.input.trim() ? "disabled" : ""}>${
                 st.parsing ? '<span class="spinner"></span> 解析中…' : `${icon("link", 14)} 解析链接`
               }</button>
               <button class="btn-sm" type="button" data-act="clear" ${st.parsing || st.exporting ? "disabled" : ""}>清空</button>
               <button class="btn-sm" type="button" data-act="toggleAdv" title="在线解析 Key 与 yt-dlp 状态">${icon("settings", 13)} 解析服务设置</button>
-              <span class="vt-actions-spacer"></span>
-              <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
             </div>
           </div>
           ${advHtml()}
           ${st.note ? `<div class="vt-banner info">${icon("info", 14)}<span>${esc(st.note)}</span></div>` : ""}
           ${st.parseError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.parseError)}</span></div>` : ""}
-          ${p ? resultHtml(p) : guideHtml()}
+          ${p ? resultHtml(p) : ""}
         </div>
-        <aside class="vt-side-col">${historyHtml()}</aside>
-      </div>`;
+      </section>`;
     bodyEl.querySelectorAll(".vt-cover").forEach((img) => {
       img.onerror = () => {
         const ph = document.createElement("div");
@@ -12910,6 +13012,7 @@ function mountVideoToolPage(host) {
         if (wrap) wrap.remove();
       };
     });
+    observeThumbs();
     updateProgressDom();
   };
 
@@ -12949,17 +13052,32 @@ function mountVideoToolPage(host) {
     }
   };
 
-  const openHistoryDetail = async (path) => {
+  /**
+   * 打开导出历史的解析报告。
+   * mode = "view"：读取已保存的解析详情（视频拆解 Markdown）；
+   * mode = "parse"：对未解析的旧文件做本地解析（探测时长 / 分辨率并写回隐藏清单），随后展示报告。
+   */
+  const openHistoryDetail = async (path, mode = "view") => {
     if (!path) return;
     st.historyDetail = null;
     st.historyDetailPath = path;
+    st.historyDetailMode = mode;
     st.historyDetailError = "";
     st.historyDetailLoading = true;
     render();
     try {
-      const d = await invoke("video_history_detail", { path });
+      const d = mode === "parse"
+        ? await invoke("video_history_parse", { path })
+        : await invoke("video_history_detail", { path });
       if (!alive() || st.historyDetailPath !== path) return;
       st.historyDetail = d;
+      if (mode === "parse" && d?.item) {
+        const files = st.history?.files;
+        if (Array.isArray(files)) {
+          const idx = files.findIndex((f) => f.path === path);
+          if (idx >= 0) files[idx] = { ...files[idx], ...d.item };
+        }
+      }
     } catch (e) {
       if (!alive() || st.historyDetailPath !== path) return;
       st.historyDetailError = String(e);
@@ -12975,6 +13093,7 @@ function mountVideoToolPage(host) {
     st.historyDetailPath = "";
     st.historyDetailError = "";
     st.historyDetailLoading = false;
+    st.historyDetailMode = "";
     render();
   };
 
@@ -13138,11 +13257,13 @@ function mountVideoToolPage(host) {
       const file = btn.dataset.path || "";
       if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
     } else if (act === "viewHistoryParse") {
-      openHistoryDetail(btn.dataset.path || "");
+      openHistoryDetail(btn.dataset.path || "", "view");
+    } else if (act === "parseHistoryFile") {
+      openHistoryDetail(btn.dataset.path || "", "parse");
     } else if (act === "closeHistoryDetail") {
       closeHistoryDetail();
     } else if (act === "retryHistoryDetail") {
-      openHistoryDetail(st.historyDetailPath);
+      openHistoryDetail(st.historyDetailPath, st.historyDetailMode === "parse" ? "parse" : "view");
     } else if (act === "openSourceUrl") {
       const url = btn.dataset.url || "";
       if (/^https?:\/\//i.test(url)) invoke("open_external", { url }).catch((err) => toast(`打开链接失败：${err}`, "error"));

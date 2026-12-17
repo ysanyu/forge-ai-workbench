@@ -1570,6 +1570,7 @@ pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
     let c = crate::config::load(app);
     let ytdlp = find_ytdlp();
     let ytdlp_version = ytdlp.as_deref().map(ytdlp_version).unwrap_or_default();
+    let ffmpeg = find_ffmpeg();
     let default_dir = default_export_dir();
     serde_json::json!({
         "apiConfigured": c.tool_redfox_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
@@ -1577,6 +1578,9 @@ pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
             "available": ytdlp.is_some(),
             "path": ytdlp.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
             "version": ytdlp_version,
+        },
+        "ffmpeg": {
+            "available": ffmpeg.is_some(),
         },
         "exportDir": default_dir,
         "defaultExportDir": default_dir,
@@ -1727,17 +1731,41 @@ fn save_export_metadata(dir: &Path, info: &VideoInfo, files: &[ExportedFile]) {
             parse: Some(parse.clone()),
         });
     }
+    trim_manifest(&mut manifest);
+    write_manifest(dir, &manifest);
+}
+
+fn trim_manifest(manifest: &mut HistoryManifest) {
     if manifest.records.len() > HISTORY_MAX_RECORDS {
         let drop_n = manifest.records.len() - HISTORY_MAX_RECORDS;
         manifest.records.drain(0..drop_n);
     }
-    let Ok(json) = serde_json::to_string_pretty(&manifest) else {
+}
+
+fn write_manifest(dir: &Path, manifest: &HistoryManifest) {
+    let Ok(json) = serde_json::to_string_pretty(manifest) else {
         return;
     };
     let tmp = dir.join(format!("{}.tmp", HISTORY_MANIFEST));
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join(HISTORY_MANIFEST));
     }
+}
+
+/// 给某条旧导出历史补录本地解析结果（写回隐藏清单，不改动媒体文件）。
+fn save_local_parse(dir: &Path, key: &str, parse: HistoryParse) {
+    let mut manifest = load_manifest(dir);
+    manifest.version = 1;
+    if let Some(rec) = manifest.records.iter_mut().find(|r| r.file == key) {
+        rec.parse = Some(parse);
+    } else {
+        manifest.records.push(ManifestRecord {
+            file: key.to_string(),
+            parse: Some(parse),
+        });
+    }
+    trim_manifest(&mut manifest);
+    write_manifest(dir, &manifest);
 }
 
 fn media_kind(ext: &str) -> Option<&'static str> {
@@ -1960,10 +1988,7 @@ pub fn build_history_markdown(item: &HistoryItem) -> String {
             "- **作者**：{}\n",
             if p.author.trim().is_empty() { "未知" } else { p.author.trim() }
         ));
-        md.push_str(&format!(
-            "- **类型**：{}\n",
-            if p.kind == "images" { "图文" } else { "视频" }
-        ));
+        md.push_str(&format!("- **类型**：{}\n", parse_kind_label(&p.kind)));
         md.push_str(&format!(
             "- **时长**：{}\n",
             if duration.is_empty() { "未知" } else { &duration }
@@ -2024,8 +2049,10 @@ pub fn build_history_markdown(item: &HistoryItem) -> String {
             "- **一句话速览**：{} · {} · {}。\n",
             title,
             if p.author.trim().is_empty() { "未知作者" } else { p.author.trim() },
-            if p.kind == "images" {
+            if p.kind == "images" || p.kind == "image" {
                 "图文作品".to_string()
+            } else if p.kind == "audio" {
+                "音频文件".to_string()
             } else if !duration.is_empty() {
                 format!("时长 {}", duration)
             } else {
@@ -2041,7 +2068,7 @@ pub fn build_history_markdown(item: &HistoryItem) -> String {
             md.push_str(&format!("\n> 解析备注：{}\n", p.note.trim()));
         }
     } else {
-        md.push_str("> 这条导出历史还没有保存解析详情（可能是升级前导出的文件）。重新解析并导出一次后，这里会显示完整的视频拆解。\n\n");
+        md.push_str("> 这条导出历史还没有保存解析详情（可能是升级前导出的文件）。点列表里的「解析」可按本地文件生成解析报告，或重新导出一次补齐原始平台信息。\n\n");
         md.push_str("## 文件信息\n\n");
         md.push_str(&format!("- **文件名**：`{}`\n", item.name));
         md.push_str(&format!(
@@ -2065,6 +2092,15 @@ pub fn build_history_markdown(item: &HistoryItem) -> String {
     md.trim_end().to_string() + "\n"
 }
 
+/// 把解析结果里的 kind 转成中文类型名。
+fn parse_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "images" | "image" => "图文",
+        "audio" => "音频",
+        _ => "视频",
+    }
+}
+
 /// 「查看视频解析」：按导出历史里的文件路径返回视频拆解 Markdown（只允许默认导出目录下的历史文件）。
 pub fn history_detail(path: &str) -> Result<serde_json::Value, String> {
     let dir = PathBuf::from(default_export_dir());
@@ -2078,6 +2114,255 @@ pub fn history_detail(path: &str) -> Result<serde_json::Value, String> {
         .ok_or_else(|| {
             "找不到这条导出历史（文件可能已被移动或删除）；可以点「刷新」重新扫描导出目录".to_string()
         })?;
+    let markdown = build_history_markdown(&item);
+    Ok(serde_json::json!({ "item": item, "markdown": markdown }))
+}
+
+// ---------- 导出历史：首帧缩略图与旧文件本地解析 ----------
+
+const THUMB_DIR: &str = ".forge-thumbs";
+
+fn find_media_bin(name: &str) -> Option<PathBuf> {
+    if let Ok(p) = which::which(name) {
+        return Some(p);
+    }
+    crate::path_ext::candidate_paths(name).into_iter().next()
+}
+
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    find_media_bin("ffmpeg")
+}
+
+pub fn find_ffprobe() -> Option<PathBuf> {
+    find_media_bin("ffprobe")
+}
+
+fn file_modified_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 校验并解析一个导出历史里的媒体文件路径：必须真实存在且位于默认导出目录内。
+fn resolve_history_media(path: &str) -> Result<(PathBuf, PathBuf), String> {
+    let dir = PathBuf::from(default_export_dir());
+    let dir_canon = dir.canonicalize().map_err(|_| {
+        "默认导出目录还不存在，暂时没有可预览的文件".to_string()
+    })?;
+    let raw = PathBuf::from(path.trim());
+    let canon = raw.canonicalize().map_err(|_| {
+        "找不到这个文件，可能已被移动或删除；可以点「刷新」重新扫描导出目录".to_string()
+    })?;
+    if !canon.starts_with(&dir_canon) {
+        return Err("只能预览默认导出目录里的文件".to_string());
+    }
+    Ok((dir, canon))
+}
+
+fn cache_key(path: &Path, modified_ms: u64, bytes: u64) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.to_string_lossy().hash(&mut h);
+    modified_ms.hash(&mut h);
+    bytes.hash(&mut h);
+    format!("v1-{:016x}", h.finish())
+}
+
+/// 导出历史列表缩略图：视频取首帧、图片取画面，返回 data:image/jpeg;base64。
+/// 生成结果缓存到默认目录隐藏子目录 `.forge-thumbs/`（不删用户文件）。
+pub fn history_thumbnail(path: &str) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let target = path.trim();
+    if target.is_empty() {
+        return Err("缺少要预览的导出文件路径".to_string());
+    }
+    let (dir, canon) = resolve_history_media(target)?;
+    let ext = canon
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = media_kind(&ext).ok_or_else(|| "这个文件不是可预览的视频或图片".to_string())?;
+    if kind == "audio" {
+        return Err("音频文件没有画面首帧，直接点「打开」播放即可".to_string());
+    }
+    let ffmpeg = find_ffmpeg().ok_or_else(|| {
+        "本机没有检测到 ffmpeg，无法截取视频首帧；直接点「打开」即可播放".to_string()
+    })?;
+    let meta = std::fs::metadata(&canon).map_err(|e| format!("读取文件信息失败：{}", e))?;
+    let cache_dir = dir.join(THUMB_DIR);
+    let cache_file = cache_dir.join(format!(
+        "{}.jpg",
+        cache_key(&canon, file_modified_ms(&meta), meta.len())
+    ));
+    if let Ok(bytes) = std::fs::read(&cache_file) {
+        if !bytes.is_empty() {
+            return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(&bytes)));
+        }
+    }
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("创建首帧缓存目录失败：{}", e))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = cache_dir.join(format!("{}-{}.tmp.jpg", std::process::id(), stamp));
+    let output = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .arg("-i")
+        .arg(&canon)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=360:-2:force_original_aspect_ratio=decrease",
+            "-q:v",
+            "4",
+        ])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("调用 ffmpeg 截取首帧失败：{}", e))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let raw: String = String::from_utf8_lossy(&output.stderr).chars().take(160).collect();
+        let detail = raw.trim();
+        return Err(format!(
+            "截取视频首帧失败：{}",
+            if detail.is_empty() { "文件可能已损坏或不是有效的媒体文件" } else { detail }
+        ));
+    }
+    let bytes = std::fs::read(&tmp).map_err(|e| format!("读取首帧图片失败：{}", e))?;
+    if bytes.is_empty() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("截取视频首帧失败：ffmpeg 没有输出图片".to_string());
+    }
+    if std::fs::rename(&tmp, &cache_file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(&bytes)))
+}
+
+/// 用 ffprobe 读取本地媒体时长（秒）与分辨率；没有 ffprobe 时返回 None。
+fn probe_local_media(path: &Path) -> Option<(u64, u32, u32)> {
+    let bin = find_ffprobe().or_else(|| {
+        find_ffmpeg().and_then(|f| {
+            let name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+            let sibling = f.with_file_name(name);
+            if sibling.is_file() { Some(sibling) } else { None }
+        })
+    })?;
+    let output = Command::new(bin)
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let num = |x: Option<&serde_json::Value>| -> f64 {
+        match x {
+            Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+            Some(serde_json::Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
+        }
+    };
+    let mut duration = v
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .map(|x| num(Some(x)))
+        .unwrap_or(0.0);
+    let mut width = 0u32;
+    let mut height = 0u32;
+    if let Some(streams) = v.get("streams").and_then(|s| s.as_array()) {
+        for s in streams {
+            let w = s.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let h = s.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            if w > 0 && h > 0 {
+                width = w;
+                height = h;
+                if duration <= 0.0 {
+                    duration = s.get("duration").map(|x| num(Some(x))).unwrap_or(0.0);
+                }
+                break;
+            }
+        }
+    }
+    Some((duration.round().max(0.0) as u64, width, height))
+}
+
+fn stem_title(name: &str) -> String {
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let t = stem.trim();
+    if t.is_empty() { name.to_string() } else { t.to_string() }
+}
+
+/// 旧导出没有保存原始解析信息时，按本地文件生成一份可读的解析报告元数据。
+fn build_local_parse(
+    item: &HistoryItem,
+    key: String,
+    probe: Option<(u64, u32, u32)>,
+) -> HistoryParse {
+    let duration = probe.map(|p| p.0).unwrap_or(0);
+    let width = probe.map(|p| p.1).unwrap_or(0);
+    let height = probe.map(|p| p.2).unwrap_or(0);
+    let mut note_parts: Vec<String> = vec!["本地文件补录解析".to_string()];
+    if duration > 0 {
+        note_parts.push(format!("时长 {}", format_duration(duration)));
+    }
+    if width > 0 && height > 0 {
+        note_parts.push(format!("分辨率 {}×{}", width, height));
+    }
+    if probe.is_none() {
+        note_parts.push("未检测到 ffprobe，未读取媒体时长与分辨率".to_string());
+    }
+    note_parts.push("旧导出没有保存原始平台信息".to_string());
+    HistoryParse {
+        platform: "local".to_string(),
+        platform_label: "本地文件".to_string(),
+        kind: item.kind.clone(),
+        title: stem_title(&item.name),
+        author: String::new(),
+        cover: String::new(),
+        duration,
+        source_url: String::new(),
+        resolved_url: String::new(),
+        engine: "local".to_string(),
+        engine_label: "本地文件解析".to_string(),
+        note: note_parts.join(" · "),
+        exported_at: item.modified_at,
+        files: vec![key],
+    }
+}
+
+/// 未解析的旧导出视频：按本地文件探测时长 / 分辨率并写回隐藏清单，返回解析报告。
+pub fn parse_local_history(path: &str) -> Result<serde_json::Value, String> {
+    let target = path.trim();
+    if target.is_empty() {
+        return Err("缺少要解析的导出文件路径".to_string());
+    }
+    let (dir, canon) = resolve_history_media(target)?;
+    let mut item = list_history(&dir)
+        .into_iter()
+        .find(|i| i.path == target)
+        .ok_or_else(|| {
+            "找不到这条导出历史（文件可能已被移动或删除）；可以点「刷新」重新扫描导出目录".to_string()
+        })?;
+    if item.parse.is_some() {
+        let markdown = build_history_markdown(&item);
+        return Ok(serde_json::json!({ "item": item, "markdown": markdown }));
+    }
+    let probe = probe_local_media(&canon);
+    let key = relative_key(&dir, &item.path);
+    let parse = build_local_parse(&item, key.clone(), probe);
+    item.parse = Some(parse.clone());
+    save_local_parse(&dir, &key, parse);
     let markdown = build_history_markdown(&item);
     Ok(serde_json::json!({ "item": item, "markdown": markdown }))
 }
@@ -2482,6 +2767,61 @@ mod tests {
         assert!(md_old.contains("还没有保存解析详情"), "{}", md_old);
         assert!(md_old.contains("## 文件信息"), "{}", md_old);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn local_parse_builds_readable_breakdown_for_legacy_export() {
+        let item = HistoryItem {
+            name: "旧视频_教程.mp4".into(),
+            path: "/tmp/旧视频_教程.mp4".into(),
+            bytes: 3 * 1024 * 1024,
+            modified_at: 1766000000000,
+            kind: "video".into(),
+            ext: "mp4".into(),
+            parse: None,
+        };
+        let p = build_local_parse(&item, "旧视频_教程.mp4".into(), Some((95, 1920, 1080)));
+        assert_eq!(p.platform_label, "本地文件");
+        assert_eq!(p.title, "旧视频_教程");
+        assert_eq!(p.engine_label, "本地文件解析");
+        let mut updated = item.clone();
+        updated.parse = Some(p);
+        let md = build_history_markdown(&updated);
+        assert!(md.starts_with("# 视频拆解｜旧视频_教程"), "{}", md);
+        assert!(md.contains("**平台**：本地文件"), "{}", md);
+        assert!(md.contains("**解析引擎**：本地文件解析"), "{}", md);
+        assert!(md.contains("时长 1:35"), "{}", md);
+        assert!(md.contains("分辨率 1920×1080"), "{}", md);
+        assert!(md.contains("本地文件补录解析"), "{}", md);
+        assert!(!md.contains("还没有保存解析详情"), "{}", md);
+        // 没有 ffprobe 时仍能生成报告，并明确提示没有读到时长 / 分辨率
+        let p2 = build_local_parse(&item, "旧视频_教程.mp4".into(), None);
+        assert!(p2.note.contains("未检测到 ffprobe"), "{}", p2.note);
+    }
+
+    #[test]
+    fn save_local_parse_updates_manifest_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("forge-vt-local-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("旧视频.mp4"), b"fake").unwrap();
+        let old = list_history(&dir).into_iter().find(|i| i.name == "旧视频.mp4").unwrap();
+        assert!(old.parse.is_none());
+        let parse = build_local_parse(&old, "旧视频.mp4".into(), Some((42, 720, 1280)));
+        save_local_parse(&dir, "旧视频.mp4", parse);
+        save_local_parse(&dir, "旧视频.mp4", build_local_parse(&old, "旧视频.mp4".into(), Some((42, 720, 1280))));
+        let manifest = load_manifest(&dir);
+        assert_eq!(manifest.records.len(), 1, "同一条记录应更新而不是重复追加");
+        let item = list_history(&dir).into_iter().find(|i| i.name == "旧视频.mp4").unwrap();
+        let p = item.parse.expect("本地解析结果应能从隐藏清单还原");
+        assert_eq!(p.engine, "local");
+        assert_eq!(p.duration, 42);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn thumbnail_rejects_files_outside_export_dir() {
+        assert!(history_thumbnail("").is_err());
+        assert!(history_thumbnail("/etc/hosts").is_err());
     }
 
     #[test]
