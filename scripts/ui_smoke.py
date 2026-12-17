@@ -847,6 +847,9 @@ export default router;`],
       case "open_external":
         (window.__forge.opened ||= []).push(args && args.url);
         return null;
+      case "open_path":
+        (window.__forge.openedPaths ||= []).push(args && args.path);
+        return null;
       // 应用内更新：清单走 api.github.com（桩里只给版本号）；
       // 安装时模拟 Rust 侧推进度事件，随后失败，验证「进度条 + 失败提示」都不缺。
       case "prepare_update":
@@ -901,18 +904,41 @@ export default router;`],
           items: [{ url: "https://cdn.example.com/v.mp4", kind: "video", ext: "mp4", referer: "https://www.bilibili.com/", filename: "测试视频.mp4" }],
           ytdlpUrl: "",
         };
+      case "video_history": {
+        const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
+        const files = window.__videoHistoryFiles || [
+          { name: "旧视频.mp4", path: `${dir}/旧视频.mp4`, bytes: 3 * 1024 * 1024, modifiedAt: 1766000000000, kind: "video", ext: "mp4" },
+          { name: "图文_01.jpg", path: `${dir}/图文_01.jpg`, bytes: 512 * 1024, modifiedAt: 1765900000000, kind: "image", ext: "jpg" },
+        ];
+        return {
+          dir,
+          exists: window.__videoHistoryExists !== false,
+          files,
+          totalBytes: files.reduce((s, f) => s + (f.bytes || 0), 0),
+        };
+      }
       case "video_export": {
-        window.__videoExportArgs = args;
+        const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
+        window.__videoExportArgs = { ...args, dir };
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
           : (raw && raw.id);
         const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn(ev); };
         setTimeout(() => send({ type: "progress", index: 1, count: 1, file: "测试视频.mp4", got: 2 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 25 }), 20);
-        setTimeout(() => send({ type: "done", path: `${args.dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, index: 1, count: 1 }), 60);
+        setTimeout(() => send({ type: "done", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, index: 1, count: 1 }), 60);
+        const old = window.__videoHistoryFiles || [
+          { name: "旧视频.mp4", path: `${dir}/旧视频.mp4`, bytes: 3 * 1024 * 1024, modifiedAt: 1766000000000, kind: "video", ext: "mp4" },
+          { name: "图文_01.jpg", path: `${dir}/图文_01.jpg`, bytes: 512 * 1024, modifiedAt: 1765900000000, kind: "image", ext: "jpg" },
+        ];
+        window.__videoHistoryFiles = [
+          { name: "测试视频.mp4", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, modifiedAt: Date.now(), kind: "video", ext: "mp4" },
+          ...old.filter((f) => f.name !== "测试视频.mp4"),
+        ];
+        window.__videoHistoryExists = true;
         return new Promise((resolve) => setTimeout(() => resolve({
-          dir: args.dir,
-          files: [{ path: `${args.dir}/测试视频.mp4`, name: "测试视频.mp4", bytes: 8 * 1024 * 1024 }],
+          dir,
+          files: [{ path: `${dir}/测试视频.mp4`, name: "测试视频.mp4", bytes: 8 * 1024 * 1024 }],
           totalBytes: 8 * 1024 * 1024,
         }), 120));
       }
@@ -2759,6 +2785,8 @@ def main():
           const art = video.querySelector('.toolbox-art').getBoundingClientRect();
           const name = video.querySelector('.toolbox-name').getBoundingClientRect();
           const card = video.getBoundingClientRect();
+          const desc = video.querySelector('.toolbox-desc');
+          const descRect = desc.getBoundingClientRect();
           const topbar = document.querySelector('.main .topbar');
           const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
           return {
@@ -2771,6 +2799,8 @@ def main():
             cards: grid.querySelectorAll('.toolbox-card').length,
             btnActive: document.getElementById('toolLibBtn').classList.contains('active'),
             backText: document.getElementById('toolboxBack')?.textContent.trim() || '',
+            descText: desc.textContent.trim(),
+            descVisible: desc.scrollHeight <= desc.clientHeight + 1 && descRect.bottom <= card.bottom + 1 && descRect.right <= card.right + 1,
           };
         }""")
         assert tbox["topbarHidden"], f"工具库打开后项目顶栏应隐藏: {tbox}"
@@ -2779,14 +2809,23 @@ def main():
         assert 0.94 <= tbox["cardRatio"] <= 1.06, f"工具卡片应为方形: {tbox['cardRatio']}"
         assert tbox["artAboveName"], "工具卡片应上方图片、下方工具名"
         assert tbox["videoName"] == "短视频解析导出", tbox
+        assert "导出到本地" in tbox["descText"], tbox
+        assert tbox["descVisible"], f"工具卡片描述应完整显示、不能被裁剪: {tbox}"
         assert tbox["cards"] >= 2, f"工具箱应有工具卡片和占位卡: {tbox}"
         assert tbox["btnActive"], "工具库按钮应有激活态"
         assert "返回" in tbox["backText"], tbox
         shot(page, "27a-工具箱版面-方形卡片网格")
+        # 点工具卡片：不弹窗，右侧主面板直接展示工具应用页面
         page.click("#toolboxVideo")
-        page.wait_for_selector(".vt-modal", timeout=2000)
+        page.wait_for_selector(".vt-page", timeout=2000)
+        assert page.query_selector(".vt-modal") is None and page.query_selector(".overlay.vt-overlay") is None, "工具应用不应以弹窗形式打开"
+        assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'"), "工具应用页面应占满右侧主面板"
+        assert page.query_selector("#vtBack") is not None, "工具应用页面应有返回上一层按钮"
+        assert page.query_selector("#vtDirInput") is None and page.query_selector('[data-act="pickDir"]') is None, "不应再让用户选择导出目录"
         page.wait_for_function("() => document.querySelector('.vt-engines')?.textContent.includes('yt-dlp')", timeout=2000)
         assert "内置解析 抖音 / B站" in page.inner_text(".vt-engines")
+        page.wait_for_function("() => document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
+        assert "旧视频.mp4" in page.inner_text(".vt-history"), "导出历史应通过扫描默认目录列出已有文件"
         page.fill("#vtInput", "7.43 复制打开抖音，看看【测试】https://www.bilibili.com/video/BV1GJ411x7h7/ 复制此链接")
         page.click('[data-act="parse"]')
         page.wait_for_selector(".vt-result", timeout=3000)
@@ -2798,6 +2837,9 @@ def main():
         assert "已导出 1 个文件" in page.inner_text(".vt-done")
         assert "测试视频.mp4" in page.inner_text(".vt-files")
         assert page.evaluate("() => window.__videoExportArgs.dir") == "/Users/demo/Downloads/ForgeVideos"
+        page.wait_for_function("() => document.querySelector('.vt-history')?.textContent.includes('测试视频.mp4')", timeout=3000)
+        page.click('.vt-history-item [data-act="openHistoryFile"]')
+        page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=2000)
         # 解析服务设置：保存 Key 后状态变为已配置（界面不回显 Key 本身）
         page.click('[data-act="toggleAdv"]')
         page.wait_for_selector("#vtKeyInput", timeout=2000)
@@ -2813,10 +2855,10 @@ def main():
         page.click('[data-act="parse"]')
         page.wait_for_selector(".vt-banner.error", timeout=2000)
         assert "测试失败" in page.inner_text(".vt-banner.error")
-        page.click("#vtClose")
-        page.wait_for_function("() => !document.querySelector('.vt-modal')", timeout=2000)
-        # 关闭视频工具弹窗后仍停留在工具箱版面；点「返回」恢复项目主面板
-        assert page.query_selector(".toolbox-page") is not None, "关闭工具弹窗后应停留在工具箱版面"
+        # 点工具页左上角「返回工具库」回到上一层工具箱，而不是直接回项目
+        page.click("#vtBack")
+        page.wait_for_function("() => !document.querySelector('.vt-page') && !!document.querySelector('.toolbox-page')", timeout=2000)
+        assert page.query_selector(".toolbox-page") is not None, "返回上一层应回到工具箱版面"
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display !== 'none'"), "返回后应恢复项目顶栏"

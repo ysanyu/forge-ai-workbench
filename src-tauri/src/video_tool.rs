@@ -1512,19 +1512,14 @@ fn export_with_ytdlp(
 pub fn export(
     app: &tauri::AppHandle,
     info: &VideoInfo,
-    dir: &str,
     channel: &Channel<VideoEvent>,
 ) -> Result<serde_json::Value, String> {
-    let dir_trim = dir.trim();
-    if dir_trim.is_empty() {
-        return Err("请先选择导出文件夹".to_string());
-    }
-    let dir_path = PathBuf::from(dir_trim);
-    if !dir_path.is_absolute() {
-        return Err("导出文件夹需要是完整的绝对路径".to_string());
-    }
+    // 固定使用默认导出目录（~/Downloads/ForgeVideos），不需要用户每次选择；
+    // 导出历史也通过扫描这个目录得到。
+    let dir_trim = default_export_dir();
+    let dir_path = PathBuf::from(&dir_trim);
     std::fs::create_dir_all(&dir_path)
-        .map_err(|e| format!("创建导出文件夹失败（{}）：{}", dir_trim, e))?;
+        .map_err(|e| format!("创建导出目录失败（{}）：{}", dir_trim, e))?;
 
     let files = if info.engine == "ytdlp" {
         let bin = find_ytdlp().ok_or_else(|| {
@@ -1535,12 +1530,6 @@ pub fn export(
         download_http_items(info, &dir_path, channel)?
     };
 
-    // 记住这次成功使用的导出目录（只存本机配置）
-    let mut c = crate::config::load(app);
-    if c.tool_export_dir.as_deref() != Some(dir_trim) {
-        c.tool_export_dir = Some(dir_trim.to_string());
-        let _ = crate::config::save(app, &c);
-    }
     let logger = app.state::<crate::logger::Logger>();
     logger.log(
         "INFO",
@@ -1578,12 +1567,6 @@ pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
     let ytdlp = find_ytdlp();
     let ytdlp_version = ytdlp.as_deref().map(ytdlp_version).unwrap_or_default();
     let default_dir = default_export_dir();
-    let export_dir = c
-        .tool_export_dir
-        .clone()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_dir.clone());
     serde_json::json!({
         "apiConfigured": c.tool_redfox_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
         "ytdlp": {
@@ -1591,7 +1574,7 @@ pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
             "path": ytdlp.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
             "version": ytdlp_version,
         },
-        "exportDir": export_dir,
+        "exportDir": default_dir,
         "defaultExportDir": default_dir,
     })
 }
@@ -1601,17 +1584,119 @@ pub fn save_config(
     api_key: Option<String>,
     export_dir: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    // export_dir 仅为兼容旧调用保留：导出目录已固定为默认目录，不再接受自定义。
+    let _ = export_dir;
     let mut c = crate::config::load(app);
     if let Some(k) = api_key {
         let t = k.trim();
         c.tool_redfox_key = if t.is_empty() { None } else { Some(t.to_string()) };
     }
-    if let Some(d) = export_dir {
-        let t = d.trim();
-        c.tool_export_dir = if t.is_empty() { None } else { Some(t.to_string()) };
-    }
     crate::config::save(app, &c)?;
     Ok(state(app))
+}
+
+// ---------- 导出历史（扫描默认导出目录） ----------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    /// 修改时间（Unix 毫秒），前端用于显示与排序校验
+    pub modified_at: u64,
+    /// video | image | audio
+    pub kind: String,
+    pub ext: String,
+}
+
+fn media_kind(ext: &str) -> Option<&'static str> {
+    match ext {
+        "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "flv" | "ts" => Some("video"),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => Some("image"),
+        "mp3" | "m4a" | "aac" | "wav" | "ogg" | "flac" => Some("audio"),
+        _ => None,
+    }
+}
+
+fn collect_history(dir: &Path, depth: usize, out: &mut Vec<HistoryItem>, cap: usize) {
+    if out.len() >= cap || depth > 2 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        if out.len() >= cap {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.ends_with(".part") || name.ends_with(".ytdl") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_history(&path, depth + 1, out, cap);
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = match media_kind(&ext) {
+            Some(k) => k,
+            None => continue,
+        };
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(HistoryItem {
+            name,
+            path: path.to_string_lossy().to_string(),
+            bytes: meta.len(),
+            modified_at,
+            kind: kind.to_string(),
+            ext,
+        });
+    }
+}
+
+/// 扫描默认导出目录，列出已经导出到本地的视频 / 图片 / 音频文件（按修改时间倒序）。
+pub fn list_history(dir: &Path) -> Vec<HistoryItem> {
+    let mut items = Vec::new();
+    collect_history(dir, 0, &mut items, 300);
+    items.sort_by(|a, b| {
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    items
+}
+
+pub fn history(app: &tauri::AppHandle) -> serde_json::Value {
+    let dir = default_export_dir();
+    let dir_path = PathBuf::from(&dir);
+    let exists = dir_path.is_dir();
+    let files = if exists { list_history(&dir_path) } else { Vec::new() };
+    let total_bytes: u64 = files.iter().map(|f| f.bytes).sum();
+    let _ = app;
+    serde_json::json!({
+        "dir": dir,
+        "exists": exists,
+        "files": files,
+        "totalBytes": total_bytes,
+    })
 }
 
 pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {
@@ -1911,6 +1996,45 @@ mod tests {
         });
         let err = parse_douyin_value(&data, "https://v.douyin.com/x/", "https://www.iesdouyin.com/share/video/1/").unwrap_err();
         assert!(err.contains("作品已失效"), "{}", err);
+    }
+
+    #[test]
+    fn history_scans_media_files_and_skips_temp_entries() {
+        let dir = std::env::temp_dir().join(format!("forge-vt-history-{}", uuid::Uuid::new_v4()));
+        let sub = dir.join("子目录");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("a.mp4"), b"12345").unwrap();
+        std::fs::write(dir.join("b.PNG"), b"xx").unwrap();
+        std::fs::write(dir.join("c.mp4.part"), b"part").unwrap();
+        std::fs::write(dir.join(".hidden.mp4"), b"h").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"txt").unwrap();
+        std::fs::write(sub.join("d.webm"), b"123").unwrap();
+        let items = list_history(&dir);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert!(names.contains(&"a.mp4"), "{:?}", names);
+        assert!(names.contains(&"b.PNG"), "{:?}", names);
+        assert!(names.contains(&"d.webm"), "{:?}", names);
+        assert!(!names.iter().any(|n| n.contains("part") || n.starts_with('.') || n.ends_with(".txt")), "{:?}", names);
+        assert_eq!(items.len(), 3);
+        let a = items.iter().find(|i| i.name == "a.mp4").unwrap();
+        assert_eq!(a.kind, "video");
+        assert_eq!(a.ext, "mp4");
+        assert_eq!(a.bytes, 5);
+        assert!(a.path.ends_with("a.mp4"));
+        assert!(items.iter().find(|i| i.name == "b.PNG").unwrap().kind == "image");
+        let mut sorted = items.clone();
+        sorted.sort_by(|x, y| y.modified_at.cmp(&x.modified_at).then_with(|| x.name.cmp(&y.name)));
+        assert_eq!(
+            items.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
+            sorted.iter().map(|i| i.name.clone()).collect::<Vec<_>>()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_missing_dir_is_empty() {
+        let dir = std::env::temp_dir().join(format!("forge-vt-missing-{}", uuid::Uuid::new_v4()));
+        assert!(list_history(&dir).is_empty());
     }
 
     #[test]

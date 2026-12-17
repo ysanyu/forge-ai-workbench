@@ -4541,18 +4541,26 @@ pub async fn video_parse(
         .map_err(|e| format!("解析短视频异常: {}", e))?
 }
 
-/// 导出解析结果到本地目录；进度通过 channel 推送。
+/// 导出解析结果到默认导出目录；进度通过 channel 推送。
 #[tauri::command]
 pub async fn video_export(
     app: tauri::AppHandle,
     info: crate::video_tool::VideoInfo,
-    dir: String,
     channel: Channel<crate::video_tool::VideoEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, &dir, &channel))
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, &channel))
         .await
         .map_err(|e| format!("导出短视频异常: {}", e))?
+}
+
+/// 扫描默认导出目录，返回已导出的视频 / 图片 / 音频文件（导出历史）。
+#[tauri::command]
+pub async fn video_history(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::history(&app2))
+        .await
+        .map_err(|e| format!("读取导出历史异常: {}", e))
 }
 
 #[cfg(test)]

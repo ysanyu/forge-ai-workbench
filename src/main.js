@@ -37,6 +37,7 @@ const S = {
   active: null,
   tab: "chat",
   toolsOpen: false, // 右侧主面板切到「工具库」工具箱版面
+  toolPage: "", // 工具箱内的当前工具应用："" = 工具箱首页，"video" = 短视频解析导出
   generating: false,
   closedThinking: new Set(), // 被用户手动折叠的思考块 id（默认全部展开）
   closedAskDates: new Set(), // 被用户收起的提问记录日期（默认全部展开）
@@ -242,6 +243,7 @@ function switchTab(name) {
     return;
   }
   S.toolsOpen = false;
+  S.toolPage = "";
   S.tab = name;
   // 点页签视作「离开当前面板」，下次回来直接看列表/预览而不是停留在子页面
   T.settings = false;
@@ -1261,11 +1263,17 @@ function renderApp() {
   document.getElementById("openGameAssetsBtn")?.addEventListener("click", openGameAssetsModal);
   bindSidebarFooter();
 
-  // 工具库打开时，右侧主面板整体切换成工具箱版面（不渲染项目顶栏 / 业务视图）
+  // 工具库打开时，右侧主面板整体切换成工具箱 / 当前工具应用版面（不渲染项目顶栏 / 业务视图）
   if (S.toolsOpen) {
     const host = document.getElementById("viewContainer");
-    if (host) host.innerHTML = toolboxPageHtml(active);
-    bindToolboxPage();
+    if (host) {
+      if (S.toolPage === "video") {
+        mountVideoToolPage(host);
+      } else {
+        host.innerHTML = toolboxPageHtml(active);
+        bindToolboxPage();
+      }
+    }
     return;
   }
 
@@ -1295,7 +1303,17 @@ function bindSidebarFooter() {
   const toolBtn = document.getElementById("toolLibBtn");
   if (toolBtn) {
     toolBtn.onclick = () => {
-      S.toolsOpen = !S.toolsOpen;
+      if (VT && VT.exporting) {
+        toast("正在导出，请稍候…", "info");
+        return;
+      }
+      if (S.toolsOpen && S.toolPage) {
+        // 在工具应用内再次点「工具库」：回到工具箱首页
+        S.toolPage = "";
+      } else {
+        S.toolsOpen = !S.toolsOpen;
+        S.toolPage = "";
+      }
       renderApp();
     };
   }
@@ -1711,8 +1729,13 @@ function bindProjectRow(row, list) {
 }
 
 async function selectProject(path) {
+  if (VT && VT.exporting) {
+    toast("正在导出，请稍候…", "info");
+    return;
+  }
   const wasTools = S.toolsOpen;
   S.toolsOpen = false;
+  S.toolPage = "";
   if (S.active?.path === path) {
     if (wasTools) renderApp();
     return;
@@ -12073,6 +12096,7 @@ function openGenerator() {
       S.projects = await invoke("list_projects");
       S.boot = { ...S.boot, lastProjectDir: dir };
       S.toolsOpen = false;
+      S.toolPage = "";
       S.active = meta;
       resetChatState(meta.path, false);
       S.pastedImages = [];
@@ -12320,6 +12344,7 @@ async function openImport() {
       });
       S.projects = await invoke("list_projects");
       S.toolsOpen = false;
+      S.toolPage = "";
       S.active = meta;
       S.pastedImages = [];
       resetBugState();
@@ -12517,7 +12542,7 @@ function toolboxPageHtml(active) {
             </svg>
           </span>
           <span class="toolbox-name">短视频解析导出</span>
-          <span class="toolbox-desc">抖音 / B站 / YouTube 等分享链接解析后保存到本地</span>
+          <span class="toolbox-desc">抖音 / B站 / YouTube 等链接，解析导出到本地</span>
         </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
@@ -12530,49 +12555,78 @@ function toolboxPageHtml(active) {
 }
 
 function bindToolboxPage() {
-  const close = () => {
+  const backToProject = () => {
     S.toolsOpen = false;
+    S.toolPage = "";
     renderApp();
   };
-  document.getElementById("toolboxBack")?.addEventListener("click", close);
-  document.getElementById("toolboxVideo")?.addEventListener("click", () => openVideoToolModal());
+  document.getElementById("toolboxBack")?.addEventListener("click", backToProject);
+  document.getElementById("toolboxVideo")?.addEventListener("click", () => {
+    S.toolPage = "video";
+    renderApp();
+  });
 }
 
-function openVideoToolModal() {
-  document.querySelector(".overlay.vt-overlay")?.remove();
-  const overlay = document.createElement("div");
-  overlay.className = "overlay vt-overlay";
-  overlay.innerHTML = `
-    <div class="modal vt-modal" role="dialog" aria-label="短视频解析导出">
-      <div class="modal-head">
-        <div>
-          <h2>${icon("download", 18)} 短视频解析导出</h2>
-          <div class="vt-sub">粘贴分享链接或整段分享文案 → 解析 → 导出到本地（同名文件自动另存，不覆盖）</div>
-        </div>
-        <button class="icon-btn" id="vtClose" type="button" title="关闭">${icon("x", 16)}</button>
-      </div>
-      <div class="modal-body vt-body" id="vtBody"></div>
-    </div>`;
-  document.body.appendChild(overlay);
-  const bodyEl = overlay.querySelector("#vtBody");
-  const st = {
-    state: null,
-    loading: true,
-    loadError: "",
-    input: "",
-    parsing: false,
-    parseError: "",
-    parsed: null,
-    exporting: false,
-    progress: null,
-    exportError: "",
-    exportResult: null,
-    showAdv: false,
-    saving: false,
-    note: "",
-  };
+/** 工具应用内「返回工具库」：只回到上一层工具箱，不退出工具库 */
+function backToToolbox() {
+  if (VT && VT.exporting) {
+    toast("正在导出，请稍候…", "info");
+    return;
+  }
+  S.toolPage = "";
+  renderApp();
+}
 
-  const exportDir = () => String(st.state?.exportDir || "").trim();
+let VT = null;
+function videoUiState() {
+  if (!VT) {
+    VT = {
+      state: null,
+      loading: true,
+      loadError: "",
+      input: "",
+      parsing: false,
+      parseError: "",
+      parsed: null,
+      exporting: false,
+      progress: null,
+      exportError: "",
+      exportResult: null,
+      showAdv: false,
+      saving: false,
+      note: "",
+      history: null,
+      historyLoading: false,
+      historyError: "",
+    };
+  }
+  return VT;
+}
+
+let vtMountSeq = 0;
+
+/** 短视频解析导出：直接作为右侧主面板的应用页面展示（不弹窗），点「返回工具库」回到上一层。 */
+function mountVideoToolPage(host) {
+  const st = videoUiState();
+  const session = ++vtMountSeq;
+  host.dataset.vtSession = String(session);
+  const alive = () => host.isConnected && S.toolPage === "video" && host.dataset.vtSession === String(session);
+
+  host.innerHTML = `
+    <div class="vt-page" id="vtPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="vtBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("download", 19)}<span>短视频解析导出</span></div>
+          <div class="vt-sub">粘贴分享链接或整段分享文案 → 解析 → 导出到本地。文件固定保存到默认目录，无需选择；右侧「导出历史」通过扫描该目录列出已保存的文件。</div>
+        </div>
+      </div>
+      <div class="vt-page-body" id="vtBody"></div>
+    </div>`;
+  const bodyEl = host.querySelector("#vtBody");
+  host.querySelector("#vtBack").onclick = backToToolbox;
+
+  const exportDir = () => String(st.state?.exportDir || st.state?.defaultExportDir || "").trim();
   const apiConfigured = () => !!st.state?.apiConfigured;
 
   const fmtDur = (sec) => {
@@ -12583,6 +12637,15 @@ function openVideoToolModal() {
     const r = Math.floor(s % 60);
     return h ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
   };
+
+  const fmtTime = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const kindText = (k) => (k === "image" ? "图片" : k === "audio" ? "音频" : "视频");
 
   const engineHtml = () => {
     if (st.loading) return `<span class="vt-chip"><span class="spinner"></span> 检查解析引擎…</span>`;
@@ -12604,12 +12667,7 @@ function openVideoToolModal() {
           ${apiConfigured() ? `<button class="btn-sm danger" type="button" data-act="clearKey" ${st.saving ? "disabled" : ""}>清除</button>` : ""}
         </div>
         <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音通过移动端分享页解析无水印直链）；小红书 / 快手 / 视频号需要在线解析服务（方案来自 find-skills 的 video-downloader 技能）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
-        <div class="vt-adv-row">
-          <input class="vt-input-line" id="vtDirInput" type="text" value="${esc(exportDir())}" placeholder="导出目录（绝对路径）" autocomplete="off" spellcheck="false" />
-          <button class="btn-sm" type="button" data-act="pickDir" ${st.exporting ? "disabled" : ""}>选择目录</button>
-          <button class="btn-sm" type="button" data-act="saveDir" ${st.exporting ? "disabled" : ""}>保存</button>
-        </div>
-        <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：抖音、B站（免 Key）。</div>
+        <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：抖音、B站（免 Key）。导出目录固定为默认目录，不需要手动选择。</div>
       </div>`;
   };
 
@@ -12621,12 +12679,52 @@ function openVideoToolModal() {
         <div class="vt-done-head">
           ${icon("circle-check", 15)}<b>已导出 ${files.length} 个文件</b>
           <span class="vt-done-total">${esc(fmtBytes(r.totalBytes || 0))}</span>
-          <button class="btn-sm" type="button" data-act="openDir">${icon("folder-open", 13)} 打开所在目录</button>
+          <button class="btn-sm" type="button" data-act="openExportDir">${icon("folder-open", 13)} 打开所在目录</button>
         </div>
         <div class="vt-files">${files
           .map((f) => `<div class="vt-file" title="${esc(f.path || "")}"><span class="vt-file-name">${esc(f.name || "")}</span><span class="vt-file-meta">${esc(fmtBytes(f.bytes || 0))}</span></div>`)
           .join("")}</div>
       </div>`;
+  };
+
+  const historyHtml = () => {
+    const h = st.history;
+    const files = h?.files || [];
+    const total = files.reduce((s, f) => s + (Number(f.bytes) || 0), 0);
+    let body = "";
+    if (st.historyLoading && !h) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在扫描导出目录…</div>`;
+    } else if (st.historyError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取导出历史失败：${esc(st.historyError)}</span><button class="btn-sm" type="button" data-act="refreshHistory">重试</button></div>`;
+    } else if (files.length) {
+      body = `<div class="vt-history-list">${files
+        .map((f) => {
+          const ico = f.kind === "image" ? "image" : "play";
+          return `<div class="vt-history-item">
+            <span class="vt-history-ico ${esc(f.kind || "video")}">${icon(ico, 15)}</span>
+            <span class="vt-history-main">
+              <span class="vt-history-name" title="${esc(f.path || "")}">${esc(f.name || "")}</span>
+              <span class="vt-history-meta">${esc(kindText(f.kind))} · ${esc(fmtBytes(f.bytes || 0))}${f.modifiedAt ? ` · ${esc(fmtTime(f.modifiedAt))}` : ""}</span>
+            </span>
+            <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(f.path || "")}" title="用系统默认程序打开">${icon("play", 12)} 打开</button>
+          </div>`;
+        })
+        .join("")}</div>`;
+    } else {
+      body = `<div class="vt-history-empty">${h && h.exists === false ? "默认导出目录还没有创建，导出第一个文件后会自动出现。" : "这个目录里还没有解析导出的视频或图片，导出后会显示在这里。"}</div>`;
+    }
+    return `
+      <section class="vt-history" id="vtHistory">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("history", 15)}<span>导出历史</span>${files.length ? `<span class="vt-history-count">${files.length}${files.length >= 300 ? "+" : ""} 个文件 · ${esc(fmtBytes(total))}</span>` : ""}</div>
+          <div class="vt-history-actions">
+            <button class="btn-sm" type="button" data-act="refreshHistory" ${st.historyLoading || st.exporting ? "disabled" : ""} title="重新扫描默认导出目录">${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button>
+          </div>
+        </div>
+        <div class="vt-history-dir" title="${esc(h?.dir || exportDir())}">${icon("folder", 12)}<span>${esc(h?.dir || exportDir() || "")}</span></div>
+        ${body}
+        <div class="vt-hint">列表通过扫描默认导出目录得到，不删文件；同名文件导出时会自动另存为 -2、-3。</div>
+      </section>`;
   };
 
   const resultHtml = (info) => {
@@ -12655,8 +12753,8 @@ function openVideoToolModal() {
           </div>
         </div>
         <div class="vt-export-row">
-          <div class="vt-dir" title="${esc(exportDir())}">${icon("folder", 13)}<span>${esc(exportDir() || "未选择导出目录")}</span></div>
-          <button class="btn-sm" type="button" data-act="pickDir" ${st.exporting ? "disabled" : ""}>更改目录</button>
+          <div class="vt-dir" title="${esc(exportDir())}">${icon("folder", 13)}<span>保存到 ${esc(exportDir() || "默认导出目录")}</span></div>
+          <button class="btn-sm" type="button" data-act="openExportDir" ${st.exporting ? "disabled" : ""}>${icon("folder-open", 13)} 打开目录</button>
           <button class="btn btn-primary" type="button" data-act="export" ${st.exporting || !exportDir() ? "disabled" : ""}>${
             st.exporting ? '<span class="spinner"></span> 导出中…' : `${icon("download", 14)} 导出到本地`
           }</button>
@@ -12677,13 +12775,13 @@ function openVideoToolModal() {
       <ol>
         <li>从抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等 App 复制分享链接或整段分享文案，粘贴到上面。</li>
         <li>点「解析链接」，确认标题、平台与解析引擎。</li>
-        <li>点「导出到本地」，文件会保存到导出目录；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
+        <li>点「导出到本地」，文件会直接保存到默认导出目录（无需选择）；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
       </ol>
-      <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音直接解析移动端分享页拿到无水印直链）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。解析方案来自 find-skills 找到的 video-downloader / laohan-xiazai 技能。</div>
+      <div class="vt-hint">默认导出目录：${esc(exportDir() || "~/Downloads/ForgeVideos")}。右侧「导出历史」会扫描该目录，列出已保存的视频 / 图片，点「打开」即可播放或查看。抖音 / B站走内置解析（免 Key）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。</div>
     </div>`;
 
   const updateProgressDom = () => {
-    if (!overlay.isConnected) return;
+    if (!alive()) return;
     const bar = bodyEl.querySelector("#vtProgressBar");
     const text = bodyEl.querySelector("#vtProgressText");
     if (!bar || !text) return;
@@ -12710,32 +12808,37 @@ function openVideoToolModal() {
   };
 
   const render = () => {
-    if (!overlay.isConnected) return;
+    if (!alive()) return;
     const p = st.parsed;
     bodyEl.innerHTML = `
-      <div class="vt-engines">${engineHtml()}</div>
-      ${
-        st.loadError
-          ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取解析引擎状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="reloadState">重试</button></div>`
-          : ""
-      }
-      <div class="vt-field">
-        <label class="vt-label" for="vtInput">分享链接 / 分享文案</label>
-        <textarea id="vtInput" class="vt-textarea" rows="3" placeholder="粘贴整段分享文案或链接，例如：&#10;7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 复制此链接…&#10;或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
-        <div class="vt-actions">
-          <button class="btn btn-primary" type="button" data-act="parse" id="vtParseBtn" ${st.parsing || st.loading || !st.input.trim() ? "disabled" : ""}>${
-            st.parsing ? '<span class="spinner"></span> 解析中…' : `${icon("link", 14)} 解析链接`
-          }</button>
-          <button class="btn-sm" type="button" data-act="clear" ${st.parsing || st.exporting ? "disabled" : ""}>清空</button>
-          <button class="btn-sm" type="button" data-act="toggleAdv" title="在线解析 Key、yt-dlp 与导出目录">${icon("settings", 13)} 解析服务设置</button>
-          <span class="vt-actions-spacer"></span>
-          <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
+      <div class="vt-layout">
+        <div class="vt-main-col">
+          <div class="vt-engines">${engineHtml()}</div>
+          ${
+            st.loadError
+              ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取解析引擎状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="reloadState">重试</button></div>`
+              : ""
+          }
+          <div class="vt-field">
+            <label class="vt-label" for="vtInput">分享链接 / 分享文案</label>
+            <textarea id="vtInput" class="vt-textarea" rows="3" placeholder="粘贴整段分享文案或链接，例如：&#10;7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 复制此链接…&#10;或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
+            <div class="vt-actions">
+              <button class="btn btn-primary" type="button" data-act="parse" id="vtParseBtn" ${st.parsing || st.loading || !st.input.trim() ? "disabled" : ""}>${
+                st.parsing ? '<span class="spinner"></span> 解析中…' : `${icon("link", 14)} 解析链接`
+              }</button>
+              <button class="btn-sm" type="button" data-act="clear" ${st.parsing || st.exporting ? "disabled" : ""}>清空</button>
+              <button class="btn-sm" type="button" data-act="toggleAdv" title="在线解析 Key 与 yt-dlp 状态">${icon("settings", 13)} 解析服务设置</button>
+              <span class="vt-actions-spacer"></span>
+              <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
+            </div>
+          </div>
+          ${advHtml()}
+          ${st.note ? `<div class="vt-banner info">${icon("info", 14)}<span>${esc(st.note)}</span></div>` : ""}
+          ${st.parseError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.parseError)}</span></div>` : ""}
+          ${p ? resultHtml(p) : guideHtml()}
         </div>
-      </div>
-      ${advHtml()}
-      ${st.note ? `<div class="vt-banner info">${icon("info", 14)}<span>${esc(st.note)}</span></div>` : ""}
-      ${st.parseError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.parseError)}</span></div>` : ""}
-      ${p ? resultHtml(p) : guideHtml()}`;
+        <aside class="vt-side-col">${historyHtml()}</aside>
+      </div>`;
     bodyEl.querySelectorAll(".vt-cover").forEach((img) => {
       img.onerror = () => {
         const ph = document.createElement("div");
@@ -12762,7 +12865,24 @@ function openVideoToolModal() {
       st.loadError = String(e);
     } finally {
       st.loading = false;
-      if (overlay.isConnected) render();
+      if (alive()) render();
+    }
+  };
+
+  const loadHistory = async () => {
+    st.historyLoading = true;
+    st.historyError = "";
+    if (alive()) render();
+    try {
+      const h = await invoke("video_history");
+      if (!alive()) return;
+      st.history = h;
+    } catch (e) {
+      if (!alive()) return;
+      st.historyError = String(e);
+    } finally {
+      st.historyLoading = false;
+      if (alive()) render();
     }
   };
 
@@ -12779,15 +12899,15 @@ function openVideoToolModal() {
     render();
     try {
       const info = await invoke("video_parse", { input: text });
-      if (!overlay.isConnected) return;
+      if (!alive()) return;
       st.parsed = info;
       st.note = `解析完成：${info.platformLabel || ""} · ${info.engineLabel || info.engine || ""}`;
     } catch (e) {
-      if (!overlay.isConnected) return;
+      if (!alive()) return;
       st.parseError = String(e);
     } finally {
       st.parsing = false;
-      if (overlay.isConnected) render();
+      if (alive()) render();
     }
   };
 
@@ -12807,7 +12927,7 @@ function openVideoToolModal() {
       toast(`保存 Key 失败：${e}`, "error");
     } finally {
       st.saving = false;
-      if (overlay.isConnected) render();
+      if (alive()) render();
     }
   };
 
@@ -12823,58 +12943,14 @@ function openVideoToolModal() {
       toast(`清除 Key 失败：${e}`, "error");
     } finally {
       st.saving = false;
-      if (overlay.isConnected) render();
+      if (alive()) render();
     }
-  };
-
-  const pickDir = async () => {
-    if (st.exporting) return;
-    let picked = null;
-    try {
-      picked = await open({
-        directory: true,
-        multiple: false,
-        title: "选择导出文件夹",
-        defaultPath: exportDir() || st.state?.defaultExportDir || undefined,
-      });
-    } catch (e) {
-      toast(`打开文件夹选择失败：${e}`, "error");
-      return;
-    }
-    if (!picked) return;
-    const dir = Array.isArray(picked) ? String(picked[0] || "") : String(picked);
-    if (!dir) return;
-    try {
-      st.state = await invoke("video_tool_save_config", { exportDir: dir });
-      st.note = `导出目录已改为：${dir}`;
-      toast("导出目录已保存", "success");
-    } catch (e) {
-      toast(`保存导出目录失败：${e}`, "error");
-    }
-    if (overlay.isConnected) render();
-  };
-
-  const saveDirFromInput = async () => {
-    const dir = String(bodyEl.querySelector("#vtDirInput")?.value || "").trim();
-    if (!dir) {
-      toast("请填写导出目录，或点「选择目录」", "info");
-      return;
-    }
-    try {
-      st.state = await invoke("video_tool_save_config", { exportDir: dir });
-      st.note = `导出目录已改为：${dir}`;
-      toast("导出目录已保存", "success");
-    } catch (e) {
-      toast(`保存导出目录失败：${e}`, "error");
-    }
-    if (overlay.isConnected) render();
   };
 
   const doExport = async () => {
     if (!st.parsed || st.exporting) return;
-    const dir = exportDir();
-    if (!dir) {
-      toast("请先选择导出文件夹", "error");
+    if (!exportDir()) {
+      toast("默认导出目录尚未就绪，请稍后重试", "error");
       return;
     }
     st.exporting = true;
@@ -12884,7 +12960,7 @@ function openVideoToolModal() {
     render();
     const channel = new Channel();
     channel.onmessage = (e) => {
-      if (!overlay.isConnected) return;
+      if (!alive()) return;
       if (e.type === "progress") {
         st.progress = e;
         updateProgressDom();
@@ -12903,21 +12979,23 @@ function openVideoToolModal() {
         updateProgressDom();
       }
     };
+    let ok = false;
     try {
-      const res = await invoke("video_export", { info: st.parsed, dir, channel });
-      if (!overlay.isConnected) return;
+      const res = await invoke("video_export", { info: st.parsed, channel });
+      if (!alive()) return;
       st.exportResult = res;
-      st.state = { ...(st.state || {}), exportDir: res?.dir || dir };
+      ok = true;
       toast(`已导出 ${res?.files?.length || 0} 个文件到本地`, "success");
     } catch (e) {
-      if (!overlay.isConnected) return;
+      if (!alive()) return;
       st.exportError = String(e);
       toast(`导出失败：${e}`, "error");
     } finally {
       st.exporting = false;
       st.progress = null;
-      if (overlay.isConnected) render();
+      if (alive()) render();
     }
+    if (ok && alive()) loadHistory();
   };
 
   bodyEl.addEventListener("input", (e) => {
@@ -12946,39 +13024,28 @@ function openVideoToolModal() {
       render();
     } else if (act === "saveKey") saveKey();
     else if (act === "clearKey") clearKey();
-    else if (act === "pickDir") pickDir();
-    else if (act === "saveDir") saveDirFromInput();
     else if (act === "export") doExport();
     else if (act === "reloadState") loadState();
-    else if (act === "openDir") {
-      const dir = st.exportResult?.dir;
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    else if (act === "refreshHistory") loadHistory();
+    else if (act === "openExportDir") {
+      const dir = exportDir() || st.history?.dir;
+      if (!dir) return;
+      if (st.history && st.history.exists === false) {
+        toast("默认导出目录还没有文件，导出第一个文件后会自动创建", "info");
+        return;
+      }
+      invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "openHistoryFile") {
+      const file = btn.dataset.path || "";
+      if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
     } else if (act === "openRedfox") {
       invoke("open_external", { url: "https://redfox.hk/settings/api-keys" }).catch((err) => toast(`打开失败：${err}`, "error"));
     }
   });
 
-  const close = () => {
-    if (st.exporting) {
-      toast("正在导出，请稍候…", "info");
-      return;
-    }
-    document.removeEventListener("keydown", onKey, true);
-    overlay.remove();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      close();
-    }
-  };
-  document.addEventListener("keydown", onKey, true);
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close();
-  });
-  overlay.querySelector("#vtClose").onclick = close;
-
-  loadState();
+  if (!st.state) loadState();
+  else render();
+  loadHistory();
 }
 
 function openSettings() {
