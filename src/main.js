@@ -14297,6 +14297,53 @@ function creatorUiState() {
 
 let ctMountSeq = 0;
 
+/** 抖音扫码登录：二维码由 douyin-ingest 打开的有头浏览器/抖音页面展示。 */
+function openCreatorLoginModal(onDone) {
+  document.querySelector(".ct-login-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay ct-login-overlay";
+  overlay.innerHTML = `
+    <div class="modal" style="width:480px">
+      <div class="modal-head">
+        <h2>抖音扫码登录</h2>
+        <button class="icon-btn" type="button" data-close>${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="ct-login-steps">
+          <div><b>1.</b> 点下面的「打开扫码窗口」，Forge 会调用本机 douyin-ingest 打开浏览器。</div>
+          <div><b>2.</b> 在打开的抖音页面里用手机抖音扫码登录。二维码由抖音页面生成，Forge 不保存 Cookie 或令牌。</div>
+          <div><b>3.</b> 登录成功后回到这里点「我已登录，继续」，Forge 会重新读取创作者主页。</div>
+        </div>
+        <div class="ct-login-status" id="ctLoginStatus">等待打开登录窗口…</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-sm" type="button" data-open>${icon("external-link", 12)} 打开扫码窗口</button>
+        <button class="btn btn-primary" type="button" data-done>${icon("circle-check", 13)} 我已登录，继续</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", (ev) => { if (ev.target === overlay || ev.target.closest("[data-close]")) close(); });
+  overlay.querySelector("[data-open]").addEventListener("click", async () => {
+    const status = overlay.querySelector("#ctLoginStatus");
+    status.textContent = "正在打开抖音登录窗口…";
+    try {
+      const msg = await invoke("creator_douyin_login");
+      status.textContent = String(msg || "登录窗口已打开，请在抖音页面扫码。");
+      toast("已打开抖音扫码窗口，请在浏览器中完成登录", "success");
+    } catch (e) {
+      status.textContent = String(e);
+      toast(`打开登录窗口失败：${e}`, "error");
+    }
+  });
+  overlay.querySelector("[data-done]").addEventListener("click", async () => {
+    close();
+    if (typeof onDone === "function") await onDone();
+  });
+}
+
+
+
 /** 同一位 UP 主的多条作品 → 视频拆解 → Claude 归纳风格 / 技能 / 可学习点。 */
 function mountCreatorToolPage(host) {
   const st = creatorUiState();
@@ -14399,7 +14446,7 @@ function mountCreatorToolPage(host) {
             <div class="vt-dock-head">
               <div class="vt-dock-title">${icon("link", 14)}<span>作品链接</span></div>
               <div class="vt-engines">
-                ${st.loading ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>' : `${engine(claudeOk, "Claude CLI")}${engine(!!engines.ytdlp?.available, "yt-dlp")}${engine(!!engines.ffmpeg?.available, "ffmpeg")}${st.state?.douyinCli?.available ? `<span class="vt-chip ok">${icon("circle-check", 12)} 主页解析可用</span>` : ""}`}
+                ${st.loading ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>' : `${engine(claudeOk, "Claude CLI")}${engine(!!engines.ytdlp?.available, "yt-dlp")}${engine(!!engines.ffmpeg?.available, "ffmpeg")}${st.state?.douyinCli?.available ? `<span class="vt-chip ${st.state?.douyinCli?.loggedIn ? "ok" : ""}">${icon(st.state?.douyinCli?.loggedIn ? "circle-check" : "triangle-alert", 12)} ${st.state?.douyinCli?.loggedIn ? "主页解析可用" : "抖音待登录"}</span>` : ""}`}
               </div>
               <span class="vt-actions-spacer"></span>
               <span class="vt-method-tag">${icon("sparkles", 12)} 本地拆解 + AI 归纳</span>
@@ -14411,6 +14458,7 @@ function mountCreatorToolPage(host) {
                 <div class="vt-actions vt-dock-actions">
                   <button class="btn btn-primary" type="button" data-act="ctAnalyze" id="ctAnalyzeBtn" ${st.analyzing || !st.input.trim() ? "disabled" : ""}>${st.analyzing ? '<span class="spinner"></span> 解析中…' : `${icon("wand-sparkles", 14)} 解析并归纳`}</button>
                   <button class="btn-sm" type="button" data-act="ctSample" ${st.analyzing ? "disabled" : ""} title="填入示例链接格式">${icon("sparkles", 13)} 示例</button>
+                  <button class="btn-sm" type="button" data-act="ctLogin" ${st.analyzing ? "disabled" : ""} title="打开 douyin-ingest 的有头浏览器，在抖音页面扫码登录">${icon("scan-line", 13)} 扫码登录</button>
                   <button class="btn-sm" type="button" data-act="ctClear" ${st.analyzing ? "disabled" : ""}>清空</button>
                 </div>
               </div>
@@ -14540,6 +14588,16 @@ function mountCreatorToolPage(host) {
     if (!btn || btn.disabled) return;
     const act = btn.dataset.act;
     if (act === "ctAnalyze") doAnalyze();
+    else if (act === "ctLogin") {
+      openCreatorLoginModal(async () => {
+        try {
+          st.state = await invoke("creator_tool_state");
+        } catch (_) { /* 状态刷新失败不阻断解析 */ }
+        render();
+        if (st.input.trim()) doAnalyze();
+        else toast("登录完成，请粘贴创作者主页链接后再解析", "info");
+      });
+    }
     else if (act === "ctSample") { st.input = sample; st.error = ""; render(); }
     else if (act === "ctClear") { st.input = ""; st.error = ""; st.notices = []; render(); }
     else if (act === "ctReloadState") loadState();

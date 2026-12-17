@@ -119,6 +119,71 @@ fn find_douyin_crawl() -> Option<PathBuf> {
     crate::path_ext::candidate_paths("douyin-crawl").into_iter().next()
 }
 
+fn find_douyin_doctor() -> Option<PathBuf> {
+    if let Ok(p) = which::which("douyin-doctor") {
+        return Some(p);
+    }
+    crate::path_ext::candidate_paths("douyin-doctor").into_iter().next()
+}
+
+/// 用 CLI 自带的 doctor 检查登录状态；只解析 JSON 摘要，不读 storage_state 文件。
+pub fn douyin_login_status() -> serde_json::Value {
+    let crawl = find_douyin_crawl().is_some();
+    let Some(doctor) = find_douyin_doctor() else {
+        return serde_json::json!({ "cli": crawl, "loggedIn": false, "available": false,
+            "message": if crawl { "未找到 douyin-doctor，请更新 douyin-ingest" } else { "未安装 douyin-ingest CLI" } });
+    };
+    let mut cmd = Command::new(doctor);
+    cmd.args(["--profile", "core", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let out = crate::video_tool::run_cmd_with_timeout(
+        &mut cmd, Duration::from_secs(30), "检查抖音登录状态",
+    );
+    let Ok(out) = out else {
+        return serde_json::json!({ "cli": crawl, "loggedIn": false, "available": true, "message": "检查登录状态超时" });
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(v) = first_json_object(&text) else {
+        return serde_json::json!({ "cli": crawl, "loggedIn": false, "available": true, "message": "无法解析登录状态检查输出" });
+    };
+    let logged_in = v.get("checks").and_then(|c| c.as_array()).and_then(|list| {
+        list.iter().find(|x| x.get("id").and_then(|s| s.as_str()) == Some("login_state"))
+            .and_then(|x| x.get("status").and_then(|s| s.as_str()))
+            .map(|s| s == "pass")
+    }).unwrap_or(false);
+    serde_json::json!({
+        "cli": crawl,
+        "loggedIn": logged_in,
+        "available": true,
+        "message": if logged_in { "已登录，主页作品列表可用" } else { "尚未登录，请点「扫码登录」在抖音页面扫码" },
+    })
+}
+
+/// 打开 douyin-ingest 的有头扫码登录窗口。
+/// CLI 会在抖音自己的页面里显示二维码；Forge 不读取、不保存、不回传 Cookie / storage_state。
+/// 这里用一个短链触发一次有头采集：`--force-login` 会强制重新登录并保存 CLI 自己的登录态。
+pub fn open_login_window() -> Result<String, String> {
+    let bin = find_douyin_crawl().ok_or_else(|| {
+        "还没有安装 douyin-ingest CLI。请先执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'，然后执行 douyin-ingest setup --profile core".to_string()
+    })?;
+    let mut cmd = Command::new(bin);
+    cmd.arg("https://www.douyin.com/")
+        .args(["--force-login", "--json", "--limit", "0", "--login-timeout", "180"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for key in [
+        "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_CODE_SSE_PORT",
+        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+    ] {
+        cmd.env_remove(key);
+    }
+    let child = cmd.spawn().map_err(|e| format!("打开抖音登录窗口失败：{}", e))?;
+    Ok(format!("已打开抖音登录窗口（进程 {}）。请在抖音页面扫码登录；完成后回到 Forge 点「登录完成」。", child.id()))
+}
+
 /// 用本机 `douyin-crawl`（douyin-ingest CLI）把创作者主页展开成 Top N 单作品链接。
 /// 这是可选依赖：没装 CLI 时给出明确安装路径；不尝试用 HTTP 硬爬主页（抖音风控拿不到）。
 fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<Vec<String>, String> {
@@ -193,7 +258,7 @@ pub fn state(app: &tauri::AppHandle) -> Value {
             "ffmpeg": video.get("ffmpeg").cloned().unwrap_or(Value::Null),
         },
         "outputDir": default_output_dir(),
-        "douyinCli": { "available": find_douyin_crawl().is_some() },
+        "douyinCli": douyin_login_status(),
         "note": "可粘贴单作品链接，或粘贴抖音创作者主页链接（需本机 douyin-ingest CLI，自动取 Top 6 作品）。",
     })
 }

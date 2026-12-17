@@ -4634,3 +4634,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .bt-live-item { align-items: center; }
 .bt-live-progress { padding: 10px 14px 2px; }
 .bt-live-progress .vt-progress-text { margin-top: 6px; }
+
+.ct-login-steps { display: grid; gap: 10px; line-height: 1.7; color: var(--text-2); }
+.ct-login-steps b { color: var(--accent); }
+.ct-login-status { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--panel-2, rgba(127,127,127,.08)); color: var(--muted-2); font-size: 12px; word-break: break-all; }

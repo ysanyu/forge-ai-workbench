@@ -1182,8 +1182,12 @@ export default router;`],
           claude: { available: true },
           video: { apiConfigured: false, ytdlp: { available: true }, ffmpeg: { available: true } },
           outputDir: "/Users/demo/Downloads/ForgeCreators",
-          douyinCli: { available: true },
+          douyinCli: { available: true, cli: true, loggedIn: true, message: "已登录，主页作品列表可用" },
         };
+      case "creator_douyin_login": {
+        window.__creatorLoginOpened = true;
+        return "已打开抖音登录窗口（进程 4242）。请在抖音页面扫码登录；完成后回到 Forge 点「登录完成」。";
+      }
       case "creator_history": {
         const dir = "/Users/demo/Downloads/ForgeCreators";
         return { dir, reports: window.__creatorReports || [
@@ -3485,6 +3489,13 @@ def main():
         page.wait_for_function("() => document.querySelectorAll('#ctHistory .vt-history-item').length >= 1", timeout=2000)
         assert "Claude CLI" in page.inner_text("#ctDock .vt-engines")
         assert "主页解析可用" in page.inner_text("#ctDock .vt-engines"), "主页解析能力应显示在工具状态里"
+        page.click('[data-act="ctLogin"]')
+        page.wait_for_selector(".ct-login-overlay", timeout=2000)
+        assert "扫码登录" in page.inner_text(".ct-login-overlay")
+        page.click(".ct-login-overlay [data-open]")
+        page.wait_for_function("() => !!window.__creatorLoginOpened && document.querySelector('#ctLoginStatus')?.textContent.includes('已打开抖音登录窗口')", timeout=2000)
+        page.click(".ct-login-overlay [data-close]")
+        page.wait_for_function("() => !document.querySelector('.ct-login-overlay')", timeout=2000)
         page.click('[data-act="ctOpenReport"]')
         page.wait_for_selector("#ctDetail .vt-md", timeout=2000)
         assert "整体定位" in page.inner_text("#ctDetail .vt-md")

@@ -200,6 +200,7 @@ pub fn run() {
             commands::blender_live_artifacts,
             commands::blender_live_image,
             commands::creator_tool_state,
+            commands::creator_douyin_login,
             commands::creator_history,
             commands::creator_analyze,
             commands::creator_report,

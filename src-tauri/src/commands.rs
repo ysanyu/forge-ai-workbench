@@ -4673,6 +4673,14 @@ pub async fn blender_live_image(path: String) -> Result<String, String> {
         .map_err(|e| format!("读取 Blender 产物图片异常: {}", e))?
 }
 
+/// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。
+#[tauri::command]
+pub async fn creator_douyin_login() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(crate::creator_tool::open_login_window)
+        .await
+        .map_err(|e| format!("打开抖音扫码登录异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：检测 Claude / 视频解析引擎 / 输出目录。
 #[tauri::command]
 pub async fn creator_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
