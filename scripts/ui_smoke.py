@@ -917,6 +917,23 @@ export default router;`],
           totalBytes: files.reduce((s, f) => s + (f.bytes || 0), 0),
         };
       }
+      case "video_history_detail": {
+        const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
+        const path = args && args.path;
+        const files = window.__videoHistoryFiles || [
+          { name: "旧视频.mp4", path: `${dir}/旧视频.mp4`, bytes: 3 * 1024 * 1024, modifiedAt: 1766000000000, kind: "video", ext: "mp4" },
+          { name: "图文_01.jpg", path: `${dir}/图文_01.jpg`, bytes: 512 * 1024, modifiedAt: 1765900000000, kind: "image", ext: "jpg" },
+        ];
+        const item = files.find((f) => f.path === path);
+        if (!item) throw new Error("导出目录里找不到这个文件，可能已被移动或删除；点「返回历史」后再点「刷新」重新扫描目录。");
+        window.__videoHistoryDetailArgs = { path };
+        const p = item.parse || null;
+        const stem = String(item.name || "").replace(/\.[^.]+$/, "");
+        const md = p
+          ? `# 视频拆解｜${p.title}\n\n> ${p.platformLabel} · 作者：${p.author}${p.duration ? ` · 时长 ${p.duration}` : ""}\n\n## 一、作品信息\n\n- **平台**：${p.platformLabel}\n- **作者**：${p.author}\n- **来源链接**：[打开原视频](${p.sourceUrl})\n\n## 二、标题与文案\n\n**标题 / 文案**：${p.title}\n\n## 三、本地文件\n\n- **文件名**：\`${item.name}\`\n`
+          : `# 视频拆解｜${stem}\n\n> 旧版本导出的文件没有保存解析详情，下面只列出文件信息；重新导出一次即可生成完整拆解。\n\n## 文件信息\n\n- **文件名**：\`${item.name}\`\n`;
+        return { item, markdown: md };
+      }
       case "video_export": {
         const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
         window.__videoExportArgs = { ...args, dir };
@@ -931,8 +948,18 @@ export default router;`],
           { name: "旧视频.mp4", path: `${dir}/旧视频.mp4`, bytes: 3 * 1024 * 1024, modifiedAt: 1766000000000, kind: "video", ext: "mp4" },
           { name: "图文_01.jpg", path: `${dir}/图文_01.jpg`, bytes: 512 * 1024, modifiedAt: 1765900000000, kind: "image", ext: "jpg" },
         ];
+        const info = args.info || {};
         window.__videoHistoryFiles = [
-          { name: "测试视频.mp4", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, modifiedAt: Date.now(), kind: "video", ext: "mp4" },
+          {
+            name: "测试视频.mp4", path: `${dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, modifiedAt: Date.now(), kind: "video", ext: "mp4",
+            parse: {
+              platform: info.platform || "", platformLabel: info.platformLabel || "", kind: info.kind || "video",
+              title: info.title || "测试视频", author: info.author || "", cover: info.cover || "",
+              duration: info.duration || 0, sourceUrl: info.sourceUrl || "", resolvedUrl: info.resolvedUrl || "",
+              engine: info.engine || "", engineLabel: info.engineLabel || "", note: info.note || "",
+              exportedAt: Date.now(), files: ["测试视频.mp4"],
+            },
+          },
           ...old.filter((f) => f.name !== "测试视频.mp4"),
         ];
         window.__videoHistoryExists = true;
@@ -2838,8 +2865,33 @@ def main():
         assert "测试视频.mp4" in page.inner_text(".vt-files")
         assert page.evaluate("() => window.__videoExportArgs.dir") == "/Users/demo/Downloads/ForgeVideos"
         page.wait_for_function("() => document.querySelector('.vt-history')?.textContent.includes('测试视频.mp4')", timeout=3000)
+        row_buttons = page.evaluate("""() => Array.from(document.querySelectorAll('.vt-history-item')).map(item => Array.from(item.querySelectorAll('.vt-history-item-actions button')).map(b => b.textContent.trim()))""")
+        assert row_buttons and all(len(b) == 2 and b[0] == "打开" and b[1] == "查看视频解析" for b in row_buttons), f"导出历史每行右侧应有两个按钮（打开 / 查看视频解析）: {row_buttons}"
         page.click('.vt-history-item [data-act="openHistoryFile"]')
         page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=2000)
+        # 「查看视频解析」：展示美化后的 Markdown 视频拆解（标题 / 引用 / 列表 / 代码标签 / 链接）
+        page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="viewHistoryParse"]').click()
+        page.wait_for_selector(".vt-history-detail-view .vt-md .md-h1", timeout=3000)
+        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
+        detail_md = page.inner_text(".vt-md")
+        assert "视频拆解｜【官方 MV】测试视频" in detail_md, detail_md
+        assert "作品信息" in detail_md and "本地文件" in detail_md, detail_md
+        assert len(page.query_selector_all(".vt-md .md-h2")) >= 2, "拆解 Markdown 应渲染出分节标题"
+        assert page.query_selector(".vt-md blockquote") is not None, "拆解 Markdown 引用块应美化渲染"
+        assert page.query_selector(".vt-md .md-h1") is not None
+        assert "打开文件" in page.inner_text(".vt-hd-actions")
+        shot(page, "27c-导出历史-视频拆解")
+        page.click(".vt-md a")
+        page.wait_for_function("() => (window.__forge.opened || []).includes('https://www.bilibili.com/video/BV1GJ411x7h7/')", timeout=2000)
+        page.click('[data-act="closeHistoryDetail"]')
+        page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
+        # 旧版本导出的文件没有保存解析元数据：给出兜底说明与文件信息
+        page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="viewHistoryParse"]').click()
+        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-md')?.textContent.includes('文件信息')", timeout=3000)
+        fallback_md = page.inner_text(".vt-md")
+        assert "没有保存解析详情" in fallback_md and "旧视频.mp4" in fallback_md, fallback_md
+        page.click('[data-act="closeHistoryDetail"]')
+        page.wait_for_function("() => !document.querySelector('.vt-history-detail-view')", timeout=2000)
         # 解析服务设置：保存 Key 后状态变为已配置（界面不回显 Key 本身）
         page.click('[data-act="toggleAdv"]')
         page.wait_for_selector("#vtKeyInput", timeout=2000)

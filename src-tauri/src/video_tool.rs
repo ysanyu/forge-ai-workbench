@@ -17,6 +17,7 @@
 //! 导出只写入用户选择的目录；同名文件自动加 `-2`、`-3` 后缀，绝不覆盖或删除用户文件。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -1530,6 +1531,9 @@ pub fn export(
         download_http_items(info, &dir_path, channel)?
     };
 
+    // 把本次解析信息写进默认目录里的隐藏清单，导出历史「查看视频解析」可还原
+    save_export_metadata(&dir_path, info, &files);
+
     let logger = app.state::<crate::logger::Logger>();
     logger.log(
         "INFO",
@@ -1597,7 +1601,43 @@ pub fn save_config(
 
 // ---------- 导出历史（扫描默认导出目录） ----------
 
-#[derive(Serialize, Clone, Debug)]
+/// 与导出文件一起保存在默认目录隐藏清单里的解析信息，供「查看视频解析」还原。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryParse {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub platform_label: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default)]
+    pub duration: u64,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub resolved_url: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub engine_label: String,
+    #[serde(default)]
+    pub note: String,
+    /// 导出时间（Unix 毫秒）
+    #[serde(default)]
+    pub exported_at: u64,
+    /// 同一次导出的全部文件名
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryItem {
     pub name: String,
@@ -1608,6 +1648,96 @@ pub struct HistoryItem {
     /// video | image | audio
     pub kind: String,
     pub ext: String,
+    /// 导出时保存的解析信息；旧版本导出的文件可能为空
+    #[serde(default)]
+    pub parse: Option<HistoryParse>,
+}
+
+const HISTORY_MANIFEST: &str = ".forge-history.json";
+const HISTORY_MAX_RECORDS: usize = 1000;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct ManifestRecord {
+    file: String,
+    #[serde(default)]
+    parse: Option<HistoryParse>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct HistoryManifest {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    records: Vec<ManifestRecord>,
+}
+
+fn load_manifest(dir: &Path) -> HistoryManifest {
+    let path = dir.join(HISTORY_MANIFEST);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HistoryManifest::default();
+    };
+    serde_json::from_str::<HistoryManifest>(&raw).unwrap_or_default()
+}
+
+fn relative_key(dir: &Path, file: &str) -> String {
+    let p = Path::new(file);
+    if p.is_absolute() {
+        if let Ok(rel) = p.strip_prefix(dir) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| file.to_string())
+}
+
+fn save_export_metadata(dir: &Path, info: &VideoInfo, files: &[ExportedFile]) {
+    let keys: Vec<String> = files.iter().map(|f| relative_key(dir, &f.path)).collect();
+    if keys.is_empty() {
+        return;
+    }
+    let exported_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let parse = HistoryParse {
+        platform: info.platform.clone(),
+        platform_label: info.platform_label.clone(),
+        kind: info.kind.clone(),
+        title: info.title.clone(),
+        author: info.author.clone(),
+        cover: info.cover.clone(),
+        duration: info.duration,
+        source_url: info.source_url.clone(),
+        resolved_url: info.resolved_url.clone(),
+        engine: info.engine.clone(),
+        engine_label: info.engine_label.clone(),
+        note: info.note.clone(),
+        exported_at,
+        files: keys.clone(),
+    };
+    let mut manifest = load_manifest(dir);
+    manifest.version = 1;
+    manifest.records.retain(|r| !keys.contains(&r.file));
+    for key in keys {
+        manifest.records.push(ManifestRecord {
+            file: key,
+            parse: Some(parse.clone()),
+        });
+    }
+    if manifest.records.len() > HISTORY_MAX_RECORDS {
+        let drop_n = manifest.records.len() - HISTORY_MAX_RECORDS;
+        manifest.records.drain(0..drop_n);
+    }
+    let Ok(json) = serde_json::to_string_pretty(&manifest) else {
+        return;
+    };
+    let tmp = dir.join(format!("{}.tmp", HISTORY_MANIFEST));
+    if std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(HISTORY_MANIFEST));
+    }
 }
 
 fn media_kind(ext: &str) -> Option<&'static str> {
@@ -1668,14 +1798,33 @@ fn collect_history(dir: &Path, depth: usize, out: &mut Vec<HistoryItem>, cap: us
             modified_at,
             kind: kind.to_string(),
             ext,
+            parse: None,
         });
     }
 }
 
-/// 扫描默认导出目录，列出已经导出到本地的视频 / 图片 / 音频文件（按修改时间倒序）。
+/// 扫描默认导出目录，列出已经导出到本地的视频 / 图片 / 音频文件（按修改时间倒序），
+/// 并从目录隐藏清单 `.forge-history.json` 还原对应的解析信息。
 pub fn list_history(dir: &Path) -> Vec<HistoryItem> {
     let mut items = Vec::new();
     collect_history(dir, 0, &mut items, 300);
+    let manifest = load_manifest(dir);
+    let mut by_file: HashMap<String, HistoryParse> = HashMap::new();
+    for rec in manifest.records {
+        if let Some(p) = rec.parse {
+            by_file.insert(rec.file, p);
+        }
+    }
+    for item in &mut items {
+        let rel = Path::new(&item.path)
+            .strip_prefix(dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| item.name.clone());
+        item.parse = by_file
+            .get(&rel)
+            .or_else(|| by_file.get(&item.name))
+            .cloned();
+    }
     items.sort_by(|a, b| {
         b.modified_at
             .cmp(&a.modified_at)
@@ -1697,6 +1846,240 @@ pub fn history(app: &tauri::AppHandle) -> serde_json::Value {
         "files": files,
         "totalBytes": total_bytes,
     })
+}
+
+fn format_epoch_ms(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    use chrono::{Local, TimeZone};
+    Local
+        .timestamp_millis_opt(ms as i64)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn format_bytes_human(n: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let v = n as f64;
+    if v >= GB {
+        format!("{:.2} GB", v / GB)
+    } else if v >= MB {
+        format!("{:.1} MB", v / MB)
+    } else if v >= KB {
+        format!("{:.1} KB", v / KB)
+    } else {
+        format!("{} B", n)
+    }
+}
+
+/// 从标题 / 文案里提取 `#话题` 标签（按空白与常见中文标点切分），保持出现顺序并去重。
+pub fn extract_hashtags(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '#' {
+            let mut j = i + 1;
+            while j < chars.len()
+                && !chars[j].is_whitespace()
+                && !matches!(
+                    chars[j],
+                    '#' | '，' | ',' | '。' | '；' | ';' | '、' | '！' | '!' | '？' | '?' | '|' | '/' | '\\'
+                )
+            {
+                j += 1;
+            }
+            if j > i + 1 {
+                let tag: String = chars[i..j].iter().collect();
+                if !out.contains(&tag) {
+                    out.push(tag);
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 生成一条导出历史对应的「视频拆解」Markdown（前端用美化样式渲染）。
+pub fn build_history_markdown(item: &HistoryItem) -> String {
+    let mut md = String::new();
+    let parse = item.parse.as_ref();
+    let fallback_title = Path::new(&item.name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| item.name.clone());
+    let title = parse
+        .map(|p| p.title.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback_title.clone());
+    md.push_str(&format!("# 视频拆解｜{}\n\n", title));
+
+    if let Some(p) = parse {
+        let duration = if p.duration > 0 {
+            format_duration(p.duration)
+        } else {
+            String::new()
+        };
+        let platform = if p.platform_label.trim().is_empty() {
+            p.platform.trim()
+        } else {
+            p.platform_label.trim()
+        };
+        let mut header_parts: Vec<String> = Vec::new();
+        if !platform.is_empty() {
+            header_parts.push(platform.to_string());
+        }
+        if !p.author.trim().is_empty() {
+            header_parts.push(format!("作者：{}", p.author.trim()));
+        }
+        if !duration.is_empty() {
+            header_parts.push(format!("时长 {}", duration));
+        }
+        if !p.engine_label.trim().is_empty() {
+            header_parts.push(p.engine_label.trim().to_string());
+        }
+        if !header_parts.is_empty() {
+            md.push_str(&format!("> {}\n\n", header_parts.join(" · ")));
+        }
+
+        md.push_str("## 一、作品信息\n\n");
+        md.push_str(&format!(
+            "- **平台**：{}\n",
+            if platform.is_empty() { "未知" } else { platform }
+        ));
+        md.push_str(&format!(
+            "- **作者**：{}\n",
+            if p.author.trim().is_empty() { "未知" } else { p.author.trim() }
+        ));
+        md.push_str(&format!(
+            "- **类型**：{}\n",
+            if p.kind == "images" { "图文" } else { "视频" }
+        ));
+        md.push_str(&format!(
+            "- **时长**：{}\n",
+            if duration.is_empty() { "未知" } else { &duration }
+        ));
+        md.push_str(&format!(
+            "- **解析引擎**：{}\n",
+            if p.engine_label.trim().is_empty() { p.engine.trim() } else { p.engine_label.trim() }
+        ));
+        if p.exported_at > 0 {
+            md.push_str(&format!("- **导出时间**：{}\n", format_epoch_ms(p.exported_at)));
+        }
+        if p.source_url.starts_with("http://") || p.source_url.starts_with("https://") {
+            let safe_link = !p.source_url.contains(')') && !p.source_url.chars().any(char::is_whitespace);
+            if safe_link {
+                md.push_str(&format!("- **来源链接**：[打开原视频]({})\n", p.source_url));
+            } else {
+                md.push_str(&format!("- **来源链接**：{}\n", p.source_url));
+            }
+        }
+
+        md.push_str("\n## 二、标题与文案\n\n");
+        md.push_str(&format!("**标题 / 文案**：{}\n\n", title));
+        let topic: String = title
+            .split_whitespace()
+            .filter(|w| !w.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !topic.is_empty() && topic != title {
+            md.push_str(&format!("**内容主题**：{}\n\n", topic));
+        }
+        let tags = extract_hashtags(&title);
+        if !tags.is_empty() {
+            md.push_str("**话题标签**：\n\n");
+            for t in &tags {
+                md.push_str(&format!("- `{}`\n", t));
+            }
+            md.push('\n');
+        }
+
+        md.push_str("## 三、本地文件\n\n");
+        md.push_str(&format!("- **文件名**：`{}`\n", item.name));
+        md.push_str(&format!(
+            "- **格式 / 大小**：{} · {}\n",
+            item.ext.to_uppercase(),
+            format_bytes_human(item.bytes)
+        ));
+        if item.modified_at > 0 {
+            md.push_str(&format!("- **保存时间**：{}\n", format_epoch_ms(item.modified_at)));
+        }
+        md.push_str(&format!("- **完整路径**：`{}`\n", item.path));
+        if p.files.len() > 1 {
+            let files: Vec<String> = p.files.iter().map(|f| format!("`{}`", f)).collect();
+            md.push_str(&format!("- **同批导出文件**：{}\n", files.join("、")));
+        }
+
+        md.push_str("\n## 四、拆解速记\n\n");
+        md.push_str(&format!(
+            "- **一句话速览**：{} · {} · {}。\n",
+            title,
+            if p.author.trim().is_empty() { "未知作者" } else { p.author.trim() },
+            if p.kind == "images" {
+                "图文作品".to_string()
+            } else if !duration.is_empty() {
+                format!("时长 {}", duration)
+            } else {
+                "视频作品".to_string()
+            }
+        ));
+        if !tags.is_empty() {
+            let tag_line: Vec<String> = tags.iter().map(|t| format!("`{}`", t)).collect();
+            md.push_str(&format!("- **可复用标签**：{}\n", tag_line.join(" ")));
+        }
+        md.push_str("- **文件复用**：点击「打开」即可播放 / 查看，也可以把文件拖进剪辑工具二次加工。\n");
+        if !p.note.trim().is_empty() {
+            md.push_str(&format!("\n> 解析备注：{}\n", p.note.trim()));
+        }
+    } else {
+        md.push_str("> 这条导出历史还没有保存解析详情（可能是升级前导出的文件）。重新解析并导出一次后，这里会显示完整的视频拆解。\n\n");
+        md.push_str("## 文件信息\n\n");
+        md.push_str(&format!("- **文件名**：`{}`\n", item.name));
+        md.push_str(&format!(
+            "- **类型**：{}\n",
+            match item.kind.as_str() {
+                "image" => "图片",
+                "audio" => "音频",
+                _ => "视频",
+            }
+        ));
+        md.push_str(&format!(
+            "- **格式 / 大小**：{} · {}\n",
+            item.ext.to_uppercase(),
+            format_bytes_human(item.bytes)
+        ));
+        if item.modified_at > 0 {
+            md.push_str(&format!("- **保存时间**：{}\n", format_epoch_ms(item.modified_at)));
+        }
+        md.push_str(&format!("- **完整路径**：`{}`\n", item.path));
+    }
+    md.trim_end().to_string() + "\n"
+}
+
+/// 「查看视频解析」：按导出历史里的文件路径返回视频拆解 Markdown（只允许默认导出目录下的历史文件）。
+pub fn history_detail(path: &str) -> Result<serde_json::Value, String> {
+    let dir = PathBuf::from(default_export_dir());
+    let target = path.trim();
+    if target.is_empty() {
+        return Err("缺少要查看的导出文件路径".to_string());
+    }
+    let item = list_history(&dir)
+        .into_iter()
+        .find(|i| i.path == target)
+        .ok_or_else(|| {
+            "找不到这条导出历史（文件可能已被移动或删除）；可以点「刷新」重新扫描导出目录".to_string()
+        })?;
+    let markdown = build_history_markdown(&item);
+    Ok(serde_json::json!({ "item": item, "markdown": markdown }))
 }
 
 pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {
@@ -2035,6 +2418,70 @@ mod tests {
     fn history_missing_dir_is_empty() {
         let dir = std::env::temp_dir().join(format!("forge-vt-missing-{}", uuid::Uuid::new_v4()));
         assert!(list_history(&dir).is_empty());
+    }
+
+    #[test]
+    fn extracts_hashtags_from_title() {
+        let tags = extract_hashtags("这就叫技术爆发嘛？ #agent #手绘分享 #6.3astra #agent");
+        assert_eq!(tags, vec!["#agent", "#手绘分享", "#6.3astra"]);
+        assert!(extract_hashtags("没有标签").is_empty());
+    }
+
+    #[test]
+    fn export_metadata_roundtrips_into_history_breakdown() {
+        let dir = std::env::temp_dir().join(format!("forge-vt-meta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp4 = dir.join("测试视频.mp4");
+        std::fs::write(&mp4, b"fake-mp4").unwrap();
+        let info = VideoInfo {
+            platform: "douyin".into(),
+            platform_label: "抖音".into(),
+            kind: "video".into(),
+            title: "这就叫技术爆发嘛？ #agent #手绘分享".into(),
+            author: "Johnny.R".into(),
+            cover: "https://example.com/c.jpg".into(),
+            duration: 118,
+            source_url: "https://v.douyin.com/P3gnA3Eq3Dk/".into(),
+            resolved_url: String::new(),
+            engine: "builtin".into(),
+            engine_label: "内置解析（抖音）".into(),
+            note: "抖音移动端分享页解析成功".into(),
+            items: vec![],
+            ytdlp_url: String::new(),
+        };
+        let exported = vec![ExportedFile {
+            path: mp4.to_string_lossy().to_string(),
+            name: "测试视频.mp4".into(),
+            bytes: 8,
+        }];
+        save_export_metadata(&dir, &info, &exported);
+        // 隐藏清单本身不应出现在历史列表里；文件名可对应回解析信息
+        let items = list_history(&dir);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.name, "测试视频.mp4");
+        let p = item.parse.as_ref().expect("应还原解析信息");
+        assert_eq!(p.platform_label, "抖音");
+        assert_eq!(p.author, "Johnny.R");
+        assert_eq!(p.source_url, "https://v.douyin.com/P3gnA3Eq3Dk/");
+        let md = build_history_markdown(item);
+        assert!(md.starts_with("# 视频拆解｜这就叫技术爆发嘛？"), "{}", md);
+        assert!(md.contains("## 一、作品信息"), "{}", md);
+        assert!(md.contains("**作者**：Johnny.R"), "{}", md);
+        assert!(md.contains("`#agent`") && md.contains("`#手绘分享`"), "{}", md);
+        assert!(md.contains("[打开原视频](https://v.douyin.com/P3gnA3Eq3Dk/)"), "{}", md);
+        assert!(md.contains("测试视频.mp4"), "{}", md);
+        // 没有解析信息的旧文件也能生成基础拆解 markdown
+        std::fs::write(dir.join("old.mp4"), b"old").unwrap();
+        let old = list_history(&dir)
+            .into_iter()
+            .find(|i| i.name == "old.mp4")
+            .unwrap();
+        assert!(old.parse.is_none());
+        let md_old = build_history_markdown(&old);
+        assert!(md_old.contains("还没有保存解析详情"), "{}", md_old);
+        assert!(md_old.contains("## 文件信息"), "{}", md_old);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

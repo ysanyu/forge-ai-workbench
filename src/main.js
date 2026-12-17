@@ -12598,6 +12598,10 @@ function videoUiState() {
       history: null,
       historyLoading: false,
       historyError: "",
+      historyDetail: null,
+      historyDetailPath: "",
+      historyDetailLoading: false,
+      historyDetailError: "",
     };
   }
   return VT;
@@ -12687,7 +12691,57 @@ function mountVideoToolPage(host) {
       </div>`;
   };
 
+  const historyDetailHtml = () => {
+    const backBtn = `<button class="btn-sm" type="button" data-act="closeHistoryDetail">${icon("arrow-left", 12)} 返回历史</button>`;
+    if (st.historyDetailLoading && !st.historyDetail) {
+      return `
+        <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
+          <div class="vt-history-head">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>视频拆解</span></div>
+            <div class="vt-history-actions">${backBtn}</div>
+          </div>
+          <div class="vt-history-empty"><span class="spinner"></span> 正在生成视频拆解…</div>
+        </section>`;
+    }
+    if (st.historyDetailError && !st.historyDetail) {
+      return `
+        <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
+          <div class="vt-history-head">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>视频拆解</span></div>
+            <div class="vt-history-actions">${backBtn}</div>
+          </div>
+          <div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取视频拆解失败：${esc(st.historyDetailError)}</span><button class="btn-sm" type="button" data-act="retryHistoryDetail">重试</button></div>
+        </section>`;
+    }
+    const d = st.historyDetail || {};
+    const item = d.item || {};
+    const p = item.parse || {};
+    const md = String(d.markdown || "");
+    const safeUrl = (u) => (/^https?:\/\//i.test(String(u || "").trim()) ? String(u).trim() : "");
+    const cover = safeUrl(p.cover);
+    const source = safeUrl(p.sourceUrl);
+    return `
+      <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("scroll-text", 15)}<span>视频拆解</span></div>
+          <div class="vt-history-actions">${backBtn}</div>
+        </div>
+        ${
+          cover
+            ? `<div class="vt-hd-cover"><img src="${esc(cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></div>`
+            : ""
+        }
+        <div class="vt-md">${renderClueMarkdown(md)}</div>
+        <div class="vt-hd-actions">
+          <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(item.path || "")}">${icon("play", 12)} 打开文件</button>
+          ${source ? `<button class="btn-sm" type="button" data-act="openSourceUrl" data-url="${esc(source)}">${icon("globe", 12)} 打开原链接</button>` : ""}
+        </div>
+        <div class="vt-hint">拆解内容根据导出时保存的解析信息自动生成；更早导出的文件没有保存解析详情，重新导出一次即可补齐。</div>
+      </section>`;
+  };
+
   const historyHtml = () => {
+    if (st.historyDetailLoading || st.historyDetail || st.historyDetailError) return historyDetailHtml();
     const h = st.history;
     const files = h?.files || [];
     const total = files.reduce((s, f) => s + (Number(f.bytes) || 0), 0);
@@ -12706,7 +12760,10 @@ function mountVideoToolPage(host) {
               <span class="vt-history-name" title="${esc(f.path || "")}">${esc(f.name || "")}</span>
               <span class="vt-history-meta">${esc(kindText(f.kind))} · ${esc(fmtBytes(f.bytes || 0))}${f.modifiedAt ? ` · ${esc(fmtTime(f.modifiedAt))}` : ""}</span>
             </span>
-            <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(f.path || "")}" title="用系统默认程序打开">${icon("play", 12)} 打开</button>
+            <span class="vt-history-item-actions">
+              <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(f.path || "")}" title="用系统默认程序打开">${icon("play", 12)} 打开</button>
+              <button class="btn-sm" type="button" data-act="viewHistoryParse" data-path="${esc(f.path || "")}" title="查看视频拆解（Markdown）">${icon("scroll-text", 12)} 查看视频解析</button>
+            </span>
           </div>`;
         })
         .join("")}</div>`;
@@ -12847,6 +12904,12 @@ function mountVideoToolPage(host) {
         img.replaceWith(ph);
       };
     });
+    bodyEl.querySelectorAll(".vt-hd-cover img").forEach((img) => {
+      img.onerror = () => {
+        const wrap = img.closest(".vt-hd-cover");
+        if (wrap) wrap.remove();
+      };
+    });
     updateProgressDom();
   };
 
@@ -12884,6 +12947,35 @@ function mountVideoToolPage(host) {
       st.historyLoading = false;
       if (alive()) render();
     }
+  };
+
+  const openHistoryDetail = async (path) => {
+    if (!path) return;
+    st.historyDetail = null;
+    st.historyDetailPath = path;
+    st.historyDetailError = "";
+    st.historyDetailLoading = true;
+    render();
+    try {
+      const d = await invoke("video_history_detail", { path });
+      if (!alive() || st.historyDetailPath !== path) return;
+      st.historyDetail = d;
+    } catch (e) {
+      if (!alive() || st.historyDetailPath !== path) return;
+      st.historyDetailError = String(e);
+    } finally {
+      if (!alive() || st.historyDetailPath !== path) return;
+      st.historyDetailLoading = false;
+      render();
+    }
+  };
+
+  const closeHistoryDetail = () => {
+    st.historyDetail = null;
+    st.historyDetailPath = "";
+    st.historyDetailError = "";
+    st.historyDetailLoading = false;
+    render();
   };
 
   const doParse = async () => {
@@ -13006,6 +13098,13 @@ function mountVideoToolPage(host) {
   });
 
   bodyEl.addEventListener("click", (e) => {
+    const mdLink = e.target.closest(".vt-md a[href]");
+    if (mdLink) {
+      e.preventDefault();
+      const url = mdLink.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(url)) invoke("open_external", { url }).catch((err) => toast(`打开链接失败：${err}`, "error"));
+      return;
+    }
     const btn = e.target.closest("[data-act]");
     if (!btn || btn.disabled) return;
     const act = btn.dataset.act;
@@ -13038,6 +13137,15 @@ function mountVideoToolPage(host) {
     } else if (act === "openHistoryFile") {
       const file = btn.dataset.path || "";
       if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
+    } else if (act === "viewHistoryParse") {
+      openHistoryDetail(btn.dataset.path || "");
+    } else if (act === "closeHistoryDetail") {
+      closeHistoryDetail();
+    } else if (act === "retryHistoryDetail") {
+      openHistoryDetail(st.historyDetailPath);
+    } else if (act === "openSourceUrl") {
+      const url = btn.dataset.url || "";
+      if (/^https?:\/\//i.test(url)) invoke("open_external", { url }).catch((err) => toast(`打开链接失败：${err}`, "error"));
     } else if (act === "openRedfox") {
       invoke("open_external", { url: "https://redfox.hk/settings/api-keys" }).catch((err) => toast(`打开失败：${err}`, "error"));
     }

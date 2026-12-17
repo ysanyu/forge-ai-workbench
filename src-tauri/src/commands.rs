@@ -4563,6 +4563,14 @@ pub async fn video_history(app: tauri::AppHandle) -> Result<serde_json::Value, S
         .map_err(|e| format!("读取导出历史异常: {}", e))
 }
 
+/// 查看某条导出历史的视频解析（生成 Markdown 视频拆解）。
+#[tauri::command]
+pub async fn video_history_detail(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::history_detail(&path))
+        .await
+        .map_err(|e| format!("生成视频解析异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

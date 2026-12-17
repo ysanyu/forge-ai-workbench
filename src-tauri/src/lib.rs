@@ -187,6 +187,7 @@ pub fn run() {
             commands::video_parse,
             commands::video_export,
             commands::video_history,
+            commands::video_history_detail,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
