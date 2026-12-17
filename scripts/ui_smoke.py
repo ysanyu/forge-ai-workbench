@@ -1104,12 +1104,30 @@ export default router;`],
         let msgIdx = 0;
         const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn({ index: msgIdx++, message: ev }); };
         return new Promise((resolve, reject) => {
-          setTimeout(() => send({ type: "notice", message: "正在让 Claude 编写 Blender 场景脚本…" }), 40);
           if (String(args.prompt || "").includes("fail")) {
-            setTimeout(() => reject(new Error("Blender 建模渲染失败（已自动重试 2 次）：测试错误，请简化描述后重试")), 180);
+            setTimeout(() => send({ type: "notice", message: "正在让 Claude 设计 3D 场景方案（第 1 次）…" }), 40);
+            setTimeout(() => reject(new Error("Blender 建模渲染失败：测试错误，请简化描述后重试")), 180);
             return;
           }
-          setTimeout(() => send({ type: "notice", message: "正在用 Blender 建模并用 Cycles 渲染（CPU · 720×1280 · 32 采样）…" }), 160);
+          const notices = [
+            "正在准备生成任务…",
+            "正在让 Claude 设计 3D 场景方案（第 1 次）…",
+            "Claude 已返回场景方案，正在解析与校验…",
+            "场景方案已就绪：18 个物体、2 盏补光灯，正在生成 Blender 建模脚本…",
+            "正在启动 Blender 后台搭建场景并渲染（Cycles CPU · 1280×720 · 16 采样）…",
+            "Blender 已读取 scene.py，开始程序化搭建天空、地面与 18 个物体…",
+            "场景搭建完成，共创建 31 个网格对象、2 盏补光灯和 1 个相机…",
+            "Cycles CPU 已开始光线追踪渲染（1280×720 · 16 采样 · 降噪开启）…",
+            "正在渲染第 1 帧：采样 25%…",
+            "正在渲染第 1 帧：采样 50%…",
+            "正在渲染第 1 帧：采样 75%…",
+            "正在渲染第 1 帧：采样 100%，正在降噪…",
+            "渲染完成，正在写入 render.png 与 scene.blend…",
+            "正在整理并保存作品到 Forge3D 目录…",
+            "正在写入 scene.py、meta.json 与缩略图…",
+            "作品已保存：3d-test-new（耗时 12.3 秒）",
+          ];
+          notices.forEach((message, i) => setTimeout(() => send({ type: "notice", message }), 40 + i * 45));
           const work = {
             id: "3d-test-new",
             title: String(args.prompt || "测试场景").slice(0, 48),
@@ -1135,7 +1153,7 @@ export default router;`],
             if (!window.__blenderWorks) window.__blenderWorks = [];
             window.__blenderWorks = [work, ...window.__blenderWorks.filter((w) => w.id !== work.id)];
             resolve(work);
-          }, 520);
+          }, 980);
         });
       }
       default: return null;
@@ -3298,11 +3316,54 @@ def main():
         page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt.includes('雪谷小镇清晨')", timeout=2000)
         gen_args = page.evaluate("() => window.__blenderGenerateArgs")
         assert gen_args["aspect"] == "16:9" and gen_args["quality"] == "draft" and gen_args["mode"] == "still", f"生成参数应传给后端: {gen_args}"
-        # 生成过程中：按钮禁用、展示阶段步骤
+        # 生成过程中：按钮禁用、底部进度条 + 上方左右分栏过程面板
         page.wait_for_selector(".bt-progress", timeout=2000)
         page.wait_for_function("() => document.querySelector('.bt-progress')?.textContent.includes('Claude')", timeout=2000)
         assert page.is_disabled("#btGenerateBtn"), "生成中按钮应禁用"
         assert page.is_disabled("#btInput"), "生成中描述输入框应禁用"
+        split_info = page.evaluate("""() => {
+          const main = document.querySelector('.bt-split-main').getBoundingClientRect();
+          const panel = document.getElementById('btProcessPanel').getBoundingClientRect();
+          const title = document.getElementById('btProcessPanel').querySelector('.vt-history-title')?.textContent || '';
+          return { mainW: main.width, panelW: panel.width, title, collapsed: document.getElementById('btProcessPanel').classList.contains('collapsed') };
+        }""")
+        assert abs(split_info["mainW"] - split_info["panelW"]) <= 4, f"作品记录与运行过程应左右等分: {split_info}"
+        assert "运行过程" in split_info["title"] and not split_info["collapsed"], split_info
+        # 过程日志持续追加并自动滚动到最新一条
+        page.wait_for_function("""() => {
+          const el = document.getElementById('btProcessLog');
+          return !!el && el.querySelectorAll('.bt-process-line').length >= 10;
+        }""", timeout=3000)
+        page.wait_for_function("""() => {
+          const el = document.getElementById('btProcessLog');
+          return !!el && el.scrollHeight > el.clientHeight + 40 && el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+        }""", timeout=3000)
+        proc = page.evaluate("""() => {
+          const el = document.getElementById('btProcessLog');
+          const lines = Array.from(el.querySelectorAll('.bt-process-line'));
+          const last = lines[lines.length - 1];
+          return {
+            count: lines.length,
+            scrollTop: el.scrollTop, scrollH: el.scrollHeight, clientH: el.clientHeight,
+            lastText: last ? last.textContent : '',
+            hasTime: lines.every((l) => /\\d{2}:\\d{2}:\\d{2}/.test(l.querySelector('.bt-process-time')?.textContent || '')),
+            hasSpinner: !!(last && last.querySelector('.spinner')),
+          };
+        }""")
+        assert proc["count"] >= 10 and "Claude" in page.inner_text("#btProcessLog"), f"运行过程应显示具体步骤: {proc}"
+        assert proc["hasTime"], f"每条运行过程应带时间戳: {proc}"
+        assert proc["scrollTop"] + proc["clientH"] >= proc["scrollH"] - 4, f"运行过程应自动滚动到最新: {proc}"
+        shot(page, "27c-工具库-Blender运行过程")
+        # 右侧过程面板可向右收起，再展开
+        page.click('#btProcessPanel [data-act="toggleProcess"]')
+        page.wait_for_selector(".bt-process-panel.collapsed", timeout=2000)
+        collapsed_w = page.evaluate("() => document.getElementById('btProcessPanel').getBoundingClientRect().width")
+        assert collapsed_w <= 44, f"运行过程收起后应变为右侧窄条: {collapsed_w}"
+        assert page.query_selector("#btProcessLog") is None, "收起后过程日志应隐藏"
+        page.click('.bt-process-panel.collapsed [data-act="toggleProcess"]')
+        page.wait_for_selector("#btProcessLog", timeout=2000)
+        expanded_w = page.evaluate("() => document.getElementById('btProcessPanel').getBoundingClientRect().width")
+        assert expanded_w > 200, f"运行过程应能重新展开: {expanded_w}"
         # 生成完成后自动打开作品预览
         page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
         assert "雪谷小镇清晨" in page.inner_text("#btPreview"), "生成完成后应自动显示新作品预览"
@@ -3319,6 +3380,7 @@ def main():
         page.wait_for_function("() => document.querySelector('.bt-dock .vt-banner.error')?.textContent.includes('测试错误')", timeout=3000)
         assert page.evaluate("() => !window.__blenderWorks.some(w => String(w.prompt || '').includes('fail 场景'))"), "生成失败不应写入作品记录"
         assert page.is_enabled("#btGenerateBtn"), "失败后生成按钮应恢复可用"
+        assert "生成失败" in page.inner_text("#btProcessLog"), "生成失败时运行过程应保留并标明失败"
         page.click("#btBack")
         page.wait_for_function("() => !document.querySelector('#btPage') && !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")
@@ -3417,7 +3479,7 @@ def main():
         gp.wait_for_selector(".project-group", timeout=5000)
         assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
         ctx.close()
-        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化；第二个工具「Blender 3D 渲染」环境检测 / 作品记录与预览 / 示例与参数切换 / 生成进度与完成预览 / 失败提示正常")
+        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化；第二个工具「Blender 3D 渲染」环境检测 / 作品记录与预览 / 示例与参数切换 / 左右等分运行过程与自动滚动最新 / 向右收起与展开 / 完成预览 / 失败记录与提示正常")
 
         browser.close()
 

@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.23.0** ([旧版 v2.22.1](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.22.1)):
+Direct download for the current release **v2.23.1** ([旧版 v2.23.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.23.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.23.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.0/Forge_2.23.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.23.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.0/Forge_2.23.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.23.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.0/Forge_2.23.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.23.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.0/Forge_2.23.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.23.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.1/Forge_2.23.1_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.23.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.1/Forge_2.23.1_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.23.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.1/Forge_2.23.1_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.23.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.23.1/Forge_2.23.1_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -311,13 +311,17 @@ token is not configured the job is skipped and GitHub Releases keep working.
   and never overwrite existing files),
   and a second productivity tool **Blender 3D Render**: describe a 3D scene in one sentence,
   pick aspect ratio (9:16 / 16:9 / 1:1), quality (draft / standard / high) and mode (still or a
-  2 s / 24-frame animation), and the local Claude CLI writes a Blender 5.3 `bpy` script while the
-  local Blender app builds the scene headlessly and renders it with Cycles CPU (PNG or MP4 via
-  ffmpeg); generated scripts are checked against a module / dangerous-operation whitelist and
-  Blender errors are fed back to Claude for up to two automatic repair retries; progress stages
-  stream into the dock, results open in an in-app preview and every work is saved into a new
-  `~/Downloads/Forge3D/3d-<time>-<slug>/` folder (`render.png` / `render.mp4`, `thumb.png`,
-  `scene.py`, `scene.blend`, `meta.json`) without overwriting existing files,
+  2 s / 24-frame animation). The upper area is split into two equal columns: works history /
+  preview on the left and a live process panel on the right (timestamped steps, current step
+  highlighted, auto-scrolls to the newest line, collapses rightwards to a slim rail and expands
+  again). The local Claude CLI outputs only a compact structured JSON scene spec (Y-up); the app
+  validates and converts it to Blender Z-up coordinates and generates a deterministic Blender 5.3
+  `bpy` script (sky, ground, lights, low-poly objects, emissive / glass materials, camera and
+  short-animation motion), which the local Blender app runs headlessly with Cycles CPU (PNG or
+  MP4 via ffmpeg). Invalid JSON is retried with the error up to three times (240 s per call) and
+  no model-written code is executed; results open in an in-app preview and every work is saved
+  into a new `~/Downloads/Forge3D/3d-<time>-<slug>/` folder (`render.png` / `render.mp4`,
+  `thumb.png`, `scene.py`, `scene.blend`, `meta.json`) without overwriting existing files,
   per-project parse-duration badges, a real quit confirmation (it names the running tasks and
   kills the child processes), AI-generated app icon.
 

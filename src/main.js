@@ -13418,6 +13418,9 @@ function blenderUiState() {
       generating: false,
       progressNotice: "",
       messages: [],
+      processState: "idle",
+      processMeta: "",
+      processCollapsed: false,
       error: "",
       history: null,
       historyLoading: false,
@@ -13482,9 +13485,9 @@ function mountBlenderToolPage(host) {
                 <b>使用方式</b>
                 <ol>
                   <li>在下方输入一句场景描述（主体、环境、光线、镜头），选择画幅、画质和模式（静帧 / 2 秒短动画）。</li>
-                  <li>点「生成 3D 画面」：Claude 会先写出 Blender Python（bpy）建模脚本，再由本机 Blender 在后台建模并用 Cycles（CPU）渲染；脚本报错会自动让 Claude 修复并重试。</li>
-                  <li>渲染完成后上方直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
-                  <li>「作品记录」可随时查看历史作品、打开文件或打开所在目录。</li>
+                  <li>点「生成 3D 画面」：Claude 会先设计结构化 3D 场景方案，本地再生成确定性的 Blender Python（bpy）建模脚本，由本机 Blender 在后台搭建场景并用 Cycles（CPU）渲染。生成期间右侧「运行过程」会实时显示每一步，并自动滚动到最新一条。</li>
+                  <li>渲染完成后左侧直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
+                  <li>「作品记录」与「运行过程」左右等分展示；右侧过程面板可点「收起」向右折叠，再点竖条即可展开。</li>
                 </ol>
                 <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染统一使用 Cycles CPU，稳定可靠。</span>
               </span>
@@ -13504,6 +13507,12 @@ function mountBlenderToolPage(host) {
     return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
   const kindText = (k) => (k === "video" ? "短动画" : "静帧");
+  const fmtClock = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
   const dirNow = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/Forge3D");
 
   const engineHtml = () => {
@@ -13603,7 +13612,7 @@ function mountBlenderToolPage(host) {
         .join("")}</div>`;
     } else {
       body = `<div class="vt-history-empty bt-empty">
-        <span>${h && h.exists === false ? "默认输出目录还没有创建。在下方描述一个场景，生成第一件 3D 作品。" : "还没有 3D 作品。在下方描述一个场景，Claude 会写 Blender 脚本并用 Cycles 渲染出来。"}</span>
+        <span>${h && h.exists === false ? "默认输出目录还没有创建。在下方描述一个场景，生成第一件 3D 作品。" : "还没有 3D 作品。在下方描述一个场景，Claude 会设计场景方案并用 Cycles 渲染出来。"}</span>
         <span class="bt-samples">${samples
           .map((s, i) => `<button class="btn-sm" type="button" data-act="useSample" data-sample="${i}" title="${esc(s)}">${icon("sparkles", 11)} 示例 ${i + 1}</button>`)
           .join("")}</span>
@@ -13625,20 +13634,68 @@ function mountBlenderToolPage(host) {
       </section>`;
   };
 
+  const processHtml = () => {
+    const msgs = Array.isArray(st.messages) ? st.messages : [];
+    const running = st.processState === "running";
+    if (st.processCollapsed) {
+      return `
+        <aside class="vt-history bt-process-panel collapsed" id="btProcessPanel" aria-label="运行过程（已收起）">
+          <button class="bt-process-expand" type="button" data-act="toggleProcess" title="展开运行过程" aria-label="展开运行过程">
+            ${running ? '<span class="spinner"></span>' : icon("panel-right-open", 15)}
+            <span class="bt-process-rail-label">运行过程</span>
+          </button>
+        </aside>`;
+    }
+    const badge = running
+      ? `<span class="vt-chip"><span class="spinner"></span> 运行中</span>`
+      : st.processState === "done"
+        ? `<span class="vt-chip ok">${icon("circle-check", 12)} 已完成</span>`
+        : st.processState === "error"
+          ? `<span class="vt-chip">${icon("triangle-alert", 12)} 已结束</span>`
+          : "";
+    const rows = msgs.length
+      ? msgs
+          .map((m, i) => {
+            const cur = running && i === msgs.length - 1;
+            const failed = st.processState === "error" && i === msgs.length - 1;
+            const ico = cur ? '<span class="spinner"></span>' : failed ? icon("triangle-alert", 13) : icon("circle-check", 13);
+            const cls = cur ? "active" : failed ? "error" : "done";
+            return `<div class="bt-process-line ${cls}">
+              <span class="bt-process-ico">${ico}</span>
+              <span class="bt-process-time">${esc(fmtClock(m.at))}</span>
+              <span class="bt-process-msg">${esc(String(m.text || ""))}</span>
+            </div>`;
+          })
+          .join("")
+      : `<div class="bt-process-empty">${
+          st.processState === "idle"
+            ? "还没有运行记录。点击下方「生成 3D 画面」后，这里会实时显示 Claude 设计场景、Blender 建模、Cycles 渲染、编码和保存的具体过程，并自动滚动到最新一条。"
+            : "正在等待运行过程…"
+        }</div>`;
+    return `
+      <aside class="vt-history bt-process-panel" id="btProcessPanel">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
+          </div>
+          <div class="vt-history-actions">
+            ${badge}
+            <button class="btn-sm" type="button" data-act="toggleProcess" title="向右收起运行过程">收起 ${icon("panel-right-close", 12)}</button>
+          </div>
+        </div>
+        <div class="bt-process-log" id="btProcessLog" role="log" aria-live="polite">${rows}</div>
+        <div class="vt-hint">生成过程中会实时显示每一步的进度并自动滚动到最新一条；点右上角「收起」可把本面板向右折叠。</div>
+      </aside>`;
+  };
+
   const progressHtml = () => {
-    const msgs = Array.isArray(st.messages) && st.messages.length ? st.messages : [st.progressNotice || "正在准备…"];
-    const pct = Math.min(92, 12 + msgs.length * 16);
+    const msgs = Array.isArray(st.messages) && st.messages.length ? st.messages : [];
+    const pct = Math.min(92, 10 + msgs.length * 14);
+    const latest = st.progressNotice || (msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在准备…");
     return `
       <div class="bt-progress">
         <div class="vt-progress-bar"><span style="width:${pct}%"></span></div>
-        <div class="vt-parse-steps">
-          ${msgs
-            .map((m, i) => {
-              const cur = i === msgs.length - 1;
-              return `<div class="vt-parse-step ${cur ? "active" : "done"}">${cur ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(String(m))}</span></div>`;
-            })
-            .join("")}
-        </div>
+        <div class="vt-progress-text" title="${esc(latest)}">${esc(latest)}</div>
       </div>`;
   };
 
@@ -13650,6 +13707,12 @@ function mountBlenderToolPage(host) {
       )
       .join("");
 
+  const scrollProcessEnd = () => {
+    if (!alive()) return;
+    const logEl = bodyEl.querySelector("#btProcessLog");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  };
+
   const render = () => {
     if (!alive()) return;
     const locked = st.generating;
@@ -13658,13 +13721,16 @@ function mountBlenderToolPage(host) {
     const ffmpegOk = !!st.state?.ffmpeg?.available;
     const canGenerate = !st.loading && !st.generating && blenderOk && claudeOk && (st.mode !== "video" || ffmpegOk) && !!st.input.trim();
     bodyEl.innerHTML = `
-      <div class="vt-top">${historyHtml()}</div>
+      <div class="vt-top bt-split ${st.processCollapsed ? "process-collapsed" : ""}" id="btSplit">
+        <div class="bt-split-main">${historyHtml()}</div>
+        ${processHtml()}
+      </div>
       <section class="vt-dock bt-dock" id="btDock">
         <div class="vt-dock-head">
           <div class="vt-dock-title">${icon("box", 14)}<span>3D 场景描述</span></div>
           <div class="vt-engines">${engineHtml()}</div>
           <span class="vt-actions-spacer"></span>
-          <span class="vt-method-tag" title="本机 Blender + Cycles 渲染，脚本由 Claude 生成">${icon("sparkles", 12)} Blender + Cycles</span>
+          <span class="vt-method-tag" title="Claude 设计 3D 场景方案，本地生成 bpy 脚本并由 Blender + Cycles 渲染">${icon("sparkles", 12)} Blender + Cycles</span>
         </div>
         <div class="vt-dock-body">
           ${
@@ -13677,7 +13743,7 @@ function mountBlenderToolPage(host) {
               ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${
                   !blenderOk
                     ? "未检测到 Blender。请先安装 Blender 桌面版（macOS 装到「应用程序」/Applications），装好后点刷新或重新打开本页。"
-                    : "未检测到 Claude CLI。3D 场景脚本由 Claude 生成，请先安装并登录 Claude Code。"
+                    : "未检测到 Claude CLI。3D 场景方案由 Claude 设计，请先安装并登录 Claude Code。"
                 }</span><button class="btn-sm" type="button" data-act="reloadState">重新检测</button></div>`
               : ""
           }
@@ -13708,6 +13774,7 @@ function mountBlenderToolPage(host) {
         </div>
       </section>`;
     observeThumbs();
+    if (st.processState === "running" && !st.processCollapsed) requestAnimationFrame(scrollProcessEnd);
   };
   st.activeRender = render;
 
@@ -13887,7 +13954,17 @@ function mountBlenderToolPage(host) {
     st.generating = true;
     st.error = "";
     st.highlightId = "";
-    st.messages = ["正在准备生成任务…"];
+    st.previewSeq = (st.previewSeq || 0) + 1;
+    st.previewWork = null;
+    st.previewImage = "";
+    st.previewError = "";
+    st.previewLoading = false;
+    const aspectLabel = aspects.find((a) => a.id === st.aspect)?.label || st.aspect;
+    const qualityLabel = qualities.find((q) => q.id === st.quality)?.label || st.quality;
+    st.processMeta = `${aspectLabel} · ${qualityLabel} · ${st.mode === "video" ? "短动画 2s" : "静帧"}`;
+    st.processState = "running";
+    st.processCollapsed = false;
+    st.messages = [{ text: "正在准备生成任务…", at: Date.now() }];
     st.progressNotice = "正在准备生成任务…";
     render();
     const channel = new Channel();
@@ -13895,9 +13972,13 @@ function mountBlenderToolPage(host) {
       if (!e || e.type !== "notice" || !e.message) return;
       const msg = String(e.message);
       st.progressNotice = msg;
-      if (st.messages[st.messages.length - 1] !== msg) st.messages.push(msg);
-      if (st.messages.length > 10) st.messages.shift();
-      if (alive()) render();
+      const last = st.messages[st.messages.length - 1];
+      if (!last || last.text !== msg) st.messages.push({ text: msg, at: Date.now() });
+      if (st.messages.length > 200) st.messages.shift();
+      if (alive()) {
+        render();
+        requestAnimationFrame(scrollProcessEnd);
+      }
     };
     let work = null;
     try {
@@ -13911,12 +13992,18 @@ function mountBlenderToolPage(host) {
       st.highlightId = work?.id || "";
     } catch (e) {
       st.error = String(e);
+      const msg = `生成失败：${String(e).split("\n")[0]}`;
+      const last = st.messages[st.messages.length - 1];
+      if (!last || last.text !== msg) st.messages.push({ text: msg, at: Date.now() });
       toast(`生成失败：${String(e).split("\n")[0]}`, "error");
     } finally {
       st.generating = false;
-      st.messages = [];
+      st.processState = st.error ? "error" : "done";
       st.progressNotice = "";
-      if (alive()) render();
+      if (alive()) {
+        render();
+        requestAnimationFrame(scrollProcessEnd);
+      }
     }
     if (work) {
       toast("3D 作品已渲染完成", "success");
@@ -13989,6 +14076,10 @@ function mountBlenderToolPage(host) {
       closePreview();
     } else if (act === "retryPreview") {
       if (st.previewWork) openPreview(st.previewWork);
+    } else if (act === "toggleProcess") {
+      st.processCollapsed = !st.processCollapsed;
+      render();
+      if (!st.processCollapsed) requestAnimationFrame(scrollProcessEnd);
     }
   });
 
