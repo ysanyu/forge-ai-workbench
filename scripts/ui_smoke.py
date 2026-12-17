@@ -1162,6 +1162,7 @@ export default router;`],
           claude: { available: true },
           video: { apiConfigured: false, ytdlp: { available: true }, ffmpeg: { available: true } },
           outputDir: "/Users/demo/Downloads/ForgeCreators",
+          douyinCli: { available: true },
         };
       case "creator_history": {
         const dir = "/Users/demo/Downloads/ForgeCreators";
@@ -3447,6 +3448,7 @@ def main():
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'")
         page.wait_for_function("() => document.querySelectorAll('#ctHistory .vt-history-item').length >= 1", timeout=2000)
         assert "Claude CLI" in page.inner_text("#ctDock .vt-engines")
+        assert "主页解析可用" in page.inner_text("#ctDock .vt-engines"), "主页解析能力应显示在工具状态里"
         page.click('[data-act="ctOpenReport"]')
         page.wait_for_selector("#ctDetail .vt-md", timeout=2000)
         assert "整体定位" in page.inner_text("#ctDetail .vt-md")

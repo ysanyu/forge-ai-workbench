@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.24.2] - 2026-12-17
+
+### 新增
+- **UP 主作品解析支持抖音创作者主页链接**：粘贴单个创作者主页分享链接（长链或 `v.douyin.com` 短链），若本机装有 `douyin-crawl`（douyin-ingest CLI），Forge 会自动展开该主页 Top 6 作品，再逐条走视频拆解与 Claude 归纳；没有装 CLI 时给出明确安装 / 首次扫码登录指引，不再只是报错。工具状态栏显示「主页解析可用」，输入提示同步说明主页与单作品两种用法。
+
 ## [2.24.1] - 2026-12-17
 
 ### 修复

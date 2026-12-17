@@ -13568,7 +13568,8 @@ function mountBlenderToolPage(host) {
       <span class="vt-chip ${blender.available ? "ok" : ""}">${icon(blender.available ? "circle-check" : "triangle-alert", 12)} ${bLabel}</span>
       <span class="vt-chip ok">${icon("sparkles", 12)} Cycles CPU</span>
       <span class="vt-chip ${claude.available ? "ok" : ""}">${icon(claude.available ? "circle-check" : "terminal", 12)} ${cLabel}</span>
-      ${st.mode === "video" ? `<span class="vt-chip ${ffmpeg.available ? "ok" : ""}">${icon(ffmpeg.available ? "circle-check" : "triangle-alert", 12)} ffmpeg ${ffmpeg.available ? "可用" : "未安装"}</span>` : ""}`;
+      ${st.mode === "video" ? `<span class="vt-chip ${ffmpeg.available ? "ok" : ""}">${icon(ffmpeg.available ? "circle-check" : "triangle-alert", 12)} ffmpeg ${ffmpeg.available ? "可用" : "未安装"}</span>` : ""}
+    </div>`;
   };
 
   const previewHtml = () => {
@@ -14283,7 +14284,7 @@ function mountCreatorToolPage(host) {
             <div class="vt-dock-head">
               <div class="vt-dock-title">${icon("link", 14)}<span>作品链接</span></div>
               <div class="vt-engines">
-                ${st.loading ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>' : `${engine(claudeOk, "Claude CLI")}${engine(!!engines.ytdlp?.available, "yt-dlp")}${engine(!!engines.ffmpeg?.available, "ffmpeg")}`}
+                ${st.loading ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>' : `${engine(claudeOk, "Claude CLI")}${engine(!!engines.ytdlp?.available, "yt-dlp")}${engine(!!engines.ffmpeg?.available, "ffmpeg")}${st.state?.douyinCli?.available ? `<span class="vt-chip ok">${icon("circle-check", 12)} 主页解析可用</span>` : ""}`}
               </div>
               <span class="vt-actions-spacer"></span>
               <span class="vt-method-tag">${icon("sparkles", 12)} 本地拆解 + AI 归纳</span>
@@ -14291,7 +14292,7 @@ function mountCreatorToolPage(host) {
             <div class="vt-dock-body">
               ${st.loadError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取工具状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="ctReloadState">重试</button></div>` : ""}
               <div class="vt-dock-input">
-                <textarea id="ctInput" class="vt-textarea" rows="4" ${st.analyzing ? "disabled" : ""} placeholder="粘贴同一位 UP 主的 3~10 条单作品链接，每行一条（创作者主页链接无法直接拿到作品列表）">${esc(st.input)}</textarea>
+                <textarea id="ctInput" class="vt-textarea" rows="4" ${st.analyzing ? "disabled" : ""} placeholder="粘贴同一位 UP 主的多条单作品链接（每行一条），或粘贴抖音创作者主页链接自动取 Top 6 作品（需本机 douyin-ingest CLI）">${esc(st.input)}</textarea>
                 <div class="vt-actions vt-dock-actions">
                   <button class="btn btn-primary" type="button" data-act="ctAnalyze" id="ctAnalyzeBtn" ${st.analyzing || !st.input.trim() ? "disabled" : ""}>${st.analyzing ? '<span class="spinner"></span> 解析中…' : `${icon("wand-sparkles", 14)} 解析并归纳`}</button>
                   <button class="btn-sm" type="button" data-act="ctSample" ${st.analyzing ? "disabled" : ""} title="填入示例链接格式">${icon("sparkles", 13)} 示例</button>
@@ -14300,7 +14301,7 @@ function mountCreatorToolPage(host) {
               </div>
               ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
               ${st.analyzing ? `<div class="vt-parse-job"><div class="vt-parse-steps">${st.notices.map((m, i) => `<div class="vt-parse-step ${i === st.notices.length - 1 ? "active" : "done"}">${i === st.notices.length - 1 ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(m)}</span></div>`).join("")}</div></div>` : ""}
-              <div class="vt-hint">不使用创作者主页分享链接（抖音 Web 端有风控，读不到作品列表）。逐条视频先下载到 ForgeVideos 并生成拆解报告，再由 Claude 归纳画像；报告写入 ${esc(rootDir())}。</div>
+              <div class="vt-hint">单作品链接走本地解析；抖音主页链接需要本机 douyin-ingest CLI（首次扫码登录），自动取 Top 6 作品并逐条拆解。不会使用创作者主页的 Cookie / 令牌，只调用本机 CLI。报告写入 ${esc(rootDir())}。</div>
             </div>
           </section>
         </div>

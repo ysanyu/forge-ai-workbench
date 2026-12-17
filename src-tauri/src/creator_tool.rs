@@ -18,6 +18,8 @@ use tauri::ipc::Channel;
 const OUTPUT_FOLDER: &str = "ForgeCreators";
 const MAX_INPUTS: usize = 12;
 const MAX_LINK_CHARS: usize = 500;
+const DEFAULT_PROFILE_WORKS: usize = 6;
+const CRAWL_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -78,6 +80,107 @@ pub fn default_output_dir() -> String {
     }
 }
 
+/// 从工具输出里提取第一份 JSON 对象（stdout 只允许一份，stderr 是日志）。
+fn first_json_object(raw: &str) -> Option<serde_json::Value> {
+    let start = raw.find('{')?;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, ch) in raw[start..].char_indices() {
+        if in_str {
+            if escape { escape = false; }
+            else if ch == '\\' { escape = true; }
+            else if ch == '"' { in_str = false; }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = start + i + 1;
+                    if let Ok(v) = serde_json::from_str(&raw[start..end]) {
+                        return Some(v);
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_douyin_crawl() -> Option<PathBuf> {
+    if let Ok(p) = which::which("douyin-crawl") {
+        return Some(p);
+    }
+    crate::path_ext::candidate_paths("douyin-crawl").into_iter().next()
+}
+
+/// 用本机 `douyin-crawl`（douyin-ingest CLI）把创作者主页展开成 Top N 单作品链接。
+/// 这是可选依赖：没装 CLI 时给出明确安装路径；不尝试用 HTTP 硬爬主页（抖音风控拿不到）。
+fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<Vec<String>, String> {
+    let bin = find_douyin_crawl().ok_or_else(|| {
+        "创作者主页需要本机安装 douyin-ingest CLI 才能读取作品列表。请在终端执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'；然后执行 douyin-ingest setup --profile core（首次需扫码登录）。安装后重开 Forge 再试；也可以直接粘贴该作者的单作品分享链接。".to_string()
+    })?;
+    emit(channel, "已检测到 douyin-crawl，正在读取创作者主页作品列表…");
+    let mut cmd = Command::new(&bin);
+    cmd.arg(url)
+        .args(["--json", "--limit", &DEFAULT_PROFILE_WORKS.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for key in [
+        "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_CODE_SSE_PORT",
+        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+    ] {
+        cmd.env_remove(key);
+    }
+    let out = crate::video_tool::run_cmd_with_timeout(
+        &mut cmd,
+        Duration::from_secs(CRAWL_TIMEOUT_SECS),
+        "读取抖音主页作品列表",
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let tail: String = err.chars().rev().take(400).collect::<String>().chars().rev().collect();
+        let hint = if tail.contains("login") || tail.contains("登录") || tail.contains("QR") {
+            "。请先在终端运行一次 douyin-crawl <主页链接> 完成扫码登录，再回到 Forge 重试"
+        } else {
+            ""
+        };
+        return Err(format!("读取抖音主页作品列表失败：{}{}", tail.trim(), hint));
+    }
+    let value = first_json_object(&text).ok_or_else(|| {
+        "douyin-crawl 没有返回 JSON，通常是首次登录未完成或主页触发风控；请先在终端直接运行 douyin-crawl <主页链接> 排查".to_string()
+    })?;
+    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let msg = value.get("error").and_then(|v| v.get("message")).and_then(|v| v.as_str())
+            .unwrap_or("未知错误");
+        let fix = value.get("error").and_then(|v| v.get("fix_command")).and_then(|v| v.as_str())
+            .unwrap_or("");
+        return Err(format!("读取抖音主页作品列表失败：{}{}", msg, if fix.is_empty() { String::new() } else { format!("（可尝试：{}）", fix) }));
+    }
+    let videos = value.get("videos").and_then(|v| v.as_array()).ok_or_else(|| {
+        "douyin-crawl 返回结果里没有 videos 列表，请更新 douyin-ingest 后重试".to_string()
+    })?;
+    let links: Vec<String> = videos.iter().filter_map(|v| {
+        let url = v.get("source_url").and_then(|s| s.as_str())
+            .or_else(|| v.get("url").and_then(|s| s.as_str()))
+            .or_else(|| v.get("aweme_url").and_then(|s| s.as_str()))
+            .unwrap_or("").trim().to_string();
+        if url.is_empty() { None } else { Some(url) }
+    }).collect();
+    if links.is_empty() {
+        return Err("主页作品列表为空或没有可解析的链接；请确认该主页公开可见，或直接粘贴具体作品链接".to_string());
+    }
+    emit(channel, format!("已从主页取得 {} 条作品，开始逐条拆解…", links.len()));
+    Ok(links)
+}
+
 pub fn state(app: &tauri::AppHandle) -> Value {
     let cfg = crate::config::load(app);
     let claude_ok = crate::claude_runner::find_claude(cfg.claude_bin.as_deref()).is_ok();
@@ -90,7 +193,8 @@ pub fn state(app: &tauri::AppHandle) -> Value {
             "ffmpeg": video.get("ffmpeg").cloned().unwrap_or(Value::Null),
         },
         "outputDir": default_output_dir(),
-        "note": "粘贴同一位 UP 主的 3~10 条单作品链接；创作者主页分享链接无法直接拿到作品列表。",
+        "douyinCli": { "available": find_douyin_crawl().is_some() },
+        "note": "可粘贴单作品链接，或粘贴抖音创作者主页链接（需本机 douyin-ingest CLI，自动取 Top 6 作品）。",
     })
 }
 
@@ -219,17 +323,40 @@ pub fn analyze(
     let claude = crate::claude_runner::find_claude(cfg.claude_bin.as_deref())
         .map_err(|e| format!("UP 主作品解析需要 Claude CLI：{}", e))?;
 
+    // 创作者主页不是作品：先用本机 douyin-crawl 展开成 Top N 单作品链接，
+    // 再走后面统一的「解析 → 导出 → 视频拆解 → Claude 归纳」链路。
+    let mut cleaned = cleaned;
+    if cleaned.len() == 1 {
+        let url = crate::video_tool::extract_share_url(&cleaned[0])?;
+        crate::video_tool::validate_user_url(&url)?;
+        if crate::video_tool::douyin_creator_homepage_message(&url).is_some() {
+            cleaned = expand_douyin_profile(&url, channel)?;
+            if cleaned.len() > MAX_INPUTS {
+                cleaned.truncate(MAX_INPUTS);
+            }
+        }
+    }
+
     let mut works: Vec<CreatorWork> = Vec::new();
     let mut label = String::new();
-    for (idx, raw) in cleaned.iter().enumerate() {
+    let mut idx = 0;
+    while idx < cleaned.len() {
+        let raw = cleaned[idx].clone();
         emit(channel, format!("正在解析第 {}/{} 条链接…", idx + 1, cleaned.len()));
-        let url = crate::video_tool::extract_share_url(raw)?;
+        let url = crate::video_tool::extract_share_url(&raw)?;
         crate::video_tool::validate_user_url(&url)?;
-        if let Some(msg) = crate::video_tool::douyin_creator_homepage_message(&url) {
-            return Err(msg);
+        if crate::video_tool::douyin_creator_homepage_message(&url).is_some() {
+            let expanded = expand_douyin_profile(&url, channel)?;
+            for more in expanded {
+                if !cleaned.contains(&more) {
+                    cleaned.push(more);
+                }
+            }
+            idx += 1;
+            continue;
         }
         let info = crate::video_tool::parse_with_key(
-            raw, cfg.tool_redfox_key.as_deref(), crate::video_tool::find_ytdlp().as_deref(),
+            &raw, cfg.tool_redfox_key.as_deref(), crate::video_tool::find_ytdlp().as_deref(),
         )?;
         if label.is_empty() && !info.author.trim().is_empty() {
             label = info.author.trim().to_string();
@@ -251,6 +378,10 @@ pub fn analyze(
             report_path,
             markdown,
         });
+        idx += 1;
+    }
+    if works.is_empty() {
+        return Err("主页展开后没有可分析的作品，请确认该主页公开可见，或改贴该作者的单作品分享链接".to_string());
     }
     if label.is_empty() { label = "未命名 UP 主".to_string(); }
     emit(channel, format!("已拆解 {} 条作品，正在请 Claude 归纳风格与技能…", works.len()));
@@ -338,6 +469,16 @@ mod tests {
         assert!(!crate::video_tool::is_douyin_creator_homepage("https://www.douyin.com/video/7123456789012345678"));
         let msg = crate::video_tool::douyin_creator_homepage_message(long_home).unwrap();
         assert!(msg.contains("请在抖音里打开该作者主页") && msg.contains("作品分享链接"), "{}", msg);
+    }
+
+    #[test]
+    fn crawl_json_is_extracted_from_noisy_stdout() {
+        let raw = "INFO start\n{\"ok\":true,\"videos\":[{\"source_url\":\"https://www.douyin.com/video/7123456789012345678\"}]}\nINFO done";
+        let v = first_json_object(raw).unwrap();
+        assert_eq!(v.get("ok").and_then(|x| x.as_bool()), Some(true));
+        let first = v.get("videos").and_then(|x| x.get(0)).and_then(|x| x.get("source_url")).and_then(|x| x.as_str()).unwrap();
+        assert!(first.contains("/video/"));
+        assert!(first_json_object("no json here").is_none());
     }
 
     #[test]
