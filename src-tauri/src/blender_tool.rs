@@ -19,8 +19,18 @@ const OUTPUT_FOLDER: &str = "Forge3D";
 const THUMB_DIR: &str = ".forge-thumbs";
 const MAX_PROMPT_CHARS: usize = 2000;
 const MAX_ATTEMPTS: usize = 3;
-const VIDEO_FRAMES: u32 = 24;
-const VIDEO_FPS: u32 = 12;
+const DEFAULT_FPS: u32 = 12;
+const MAX_VIDEO_SECONDS: f32 = 60.0;
+const MAX_VIDEO_FRAMES: u32 = 3600;
+/// 生成式 AI 壳通常把整场景压在一个网格里；这种资产必须先重拓扑 / 分件才能绑骨。
+/// 体检硬线：互不相连碎块 ≤ 30、面数 ≤ 30000（见下方 bpy 脚本 connected_components）。
+
+fn clamp_fps(fps: u32) -> u32 {
+    match fps {
+        12 | 24 | 30 | 60 | 120 => fps,
+        _ => DEFAULT_FPS,
+    }
+}
 
 /// 发给前端的过程事件（建模 / 渲染阶段提示）。
 #[derive(Serialize, Clone, Debug)]
@@ -53,6 +63,12 @@ pub struct BlenderWork {
     /// still | video
     #[serde(default)]
     pub kind: String,
+    /// 是否请求自动绑骨（分件 + 体检 + 自动权重 + 简单循环动作）
+    #[serde(default)]
+    pub rig: bool,
+    /// 绑骨/体检结果，未请求时为空
+    #[serde(default)]
+    pub rig_note: String,
     #[serde(default)]
     pub aspect: String,
     #[serde(default)]
@@ -83,6 +99,8 @@ struct RenderPreset {
     frames: u32,
     fps: u32,
     mode: &'static str,
+    /// auto | cpu | gpu — 实际设备由 Blender 运行时探测后回退
+    device: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +109,7 @@ struct RenderRequest {
     aspect: String,
     quality: String,
     preset: RenderPreset,
+    rig: bool,
 }
 
 fn emit(channel: &Channel<BlenderEvent>, message: impl Into<String>) {
@@ -222,11 +241,14 @@ pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
         },
         "claude": { "available": claude_ok },
         "ffmpeg": { "available": ffmpeg_ok },
+        "renderDevices": ["auto", "cpu", "gpu"],
+        "fpsOptions": [12, 24, 30, 60, 120],
+        "maxVideoSeconds": MAX_VIDEO_SECONDS as u32,
         "outputDir": default_output_dir(),
     })
 }
 
-fn preset_for(aspect: &str, quality: &str, mode: &str) -> Result<RenderPreset, String> {
+fn preset_for(aspect: &str, quality: &str, mode: &str, seconds: f32, fps: u32, device: &str) -> Result<RenderPreset, String> {
     let (still, video): ([(u32, u32, u32); 3], [(u32, u32, u32); 3]) = match aspect {
         "9:16" => (
             [(540, 960, 16), (720, 1280, 32), (1080, 1920, 64)],
@@ -253,10 +275,20 @@ fn preset_for(aspect: &str, quality: &str, mode: &str) -> Result<RenderPreset, S
         "high" => table[2],
         _ => return Err("不支持的画质，请选择草稿、标准或精细".to_string()),
     };
+    let fps = if mode == "video" { clamp_fps(fps) } else { 0 };
     let (frames, fps) = if mode == "video" {
-        (VIDEO_FRAMES, VIDEO_FPS)
+        // 时长 2~60 秒，帧率 12/24/30/60/120 可选，总帧数封顶 3600。
+        let secs = if seconds.is_finite() { seconds.clamp(2.0, MAX_VIDEO_SECONDS) } else { 2.0 };
+        let want = (secs * fps as f32).round().max(2.0) as u32;
+        (want.min(MAX_VIDEO_FRAMES), fps)
     } else {
         (1, 0)
+    };
+    let device = match device {
+        "cpu" => "cpu",
+        "gpu" => "gpu",
+        "auto" => "auto",
+        _ => return Err("不支持的渲染设备，请选择自动 / CPU / GPU".to_string()),
     };
     Ok(RenderPreset {
         width,
@@ -265,6 +297,7 @@ fn preset_for(aspect: &str, quality: &str, mode: &str) -> Result<RenderPreset, S
         frames,
         fps,
         mode: if mode == "video" { "video" } else { "still" },
+        device,
     })
 }
 
@@ -628,6 +661,11 @@ fn build_scene_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) -> St
     } else {
         "；静帧。".to_string()
     };
+    let rig_line = if req.rig {
+        "\n额外要求（自动绑骨）：把需要活动的角色/动物拆成独立 object，并留出左右对称的四肢（头/躯干/左右上臂/左右前臂/左右大腿/左右小腿）；不要把所有东西拼成一个壳。对不需要动的背景件保持独立 object。\n"
+    } else {
+        ""
+    };
     let mut p = format!(
         "你是 3D 场景设计师。根据画面描述只输出一个 JSON 对象（不要解释、不要 markdown 代码块）：\n\
 {{\"title\":\"标题\",\"sky\":[\"顶部色\",\"地平线色\"],\"fog\":\"#hex 或空\",\"ground\":{{\"color\":\"#hex\",\"snow\":true}},\"sun\":{{\"dir\":[x,y,z],\"color\":\"#hex\",\"strength\":3}},\"camera\":{{\"pos\":[x,y,z],\"look\":[x,y,z],\"lens\":35}},\"objects\":[{{\"shape\":\"box|sphere|cylinder|cone|house|tree|mountain|window|cup|jar|book|bird|cloud|lamp|rock\",\"pos\":[x,y,z],\"scale\":[sx,sy,sz],\"rot\":[rx,ry,rz],\"color\":\"#hex\",\"glow\":0}}]}}\n\
@@ -641,6 +679,9 @@ fn build_scene_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) -> St
         height = req.preset.height,
         mode_line = mode_line,
     );
+    if req.rig {
+        p.push_str(rig_line);
+    }
     if let Some((raw, err)) = previous {
         p.push_str("\n\n上一次输出不可用：");
         p.push_str(&err.replace('\n', " "));
@@ -732,7 +773,9 @@ fn build_scene_script(spec: &SceneSpec, req: &RenderRequest) -> String {
     s.push_str("import bpy, math, random, json\nfrom mathutils import Vector\n\n");
     s.push_str(&format!("SCENE = json.loads({})\n", spec_literal));
     s.push_str(&format!("IS_VIDEO = {}\n", if is_video { "True" } else { "False" }));
+    s.push_str(&format!("REQUEST_RIG = {}\n", if req.rig { "True" } else { "False" }));
     s.push_str(&format!("FRAMES = {}\n", frames));
+    s.push_str(&format!("DEVICE_PREF = '{}'\n", req.preset.device));
     s.push_str(SCENE_BUILDER_PY);
     s
 }
@@ -1081,6 +1124,119 @@ for idx, o in enumerate(SCENE.get('objects', [])):
     else:
         mesh_part(root, "box_%d" % idx, 'box', (0, 0, 0), (w, d, h), color, glow=glow, roughness=0.58)
 
+# 自动绑骨：只对体检通过的独立角色件建骨架 + Automatic Weights。
+# 判据来自项目手册：单壳（碎块过多/面数过高）不能绑骨，必须分件/重拓扑后来。
+RIG_NOTES = []
+if REQUEST_RIG:
+    def connected_components(mesh):
+        # 顶点并查集：估算互不相连的碎块数量
+        parent = list(range(len(mesh.vertices)))
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        for e in mesh.edges:
+            a, b = find(e.vertices[0]), find(e.vertices[1])
+            if a != b:
+                parent[a] = b
+        return len({find(i) for i in range(len(parent))})
+
+    candidates = []
+    for obj in list(scene.objects):
+        if obj.type != 'MESH' or obj.name.startswith('Forge') or obj.name.startswith('ground'):
+            continue
+        try:
+            comps = connected_components(obj.data)
+            faces = len(obj.data.polygons)
+        except Exception:
+            continue
+        if comps <= 30 and faces <= 30000 and faces > 0:  # 对应 Rust 端体检硬线
+            candidates.append((obj, comps, faces))
+        else:
+            RIG_NOTES.append('%s 未过体检（碎块 %d / 面 %d），跳过绑骨' % (obj.name, comps, faces))
+
+    for obj, comps, faces in candidates[:3]:
+        try:
+            bpy.ops.object.select_all(action='DESELECT')
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+            low = obj.location.copy()
+            dim = obj.dimensions.copy()
+            height = max(0.8, dim.z)
+            width = max(0.4, max(dim.x, dim.y))
+            arm_data = bpy.data.armatures.new(obj.name + "_RigData")
+            arm = bpy.data.objects.new(obj.name + "_Rig", arm_data)
+            scene.collection.objects.link(arm)
+            arm.location = low
+            bpy.ops.object.select_all(action='DESELECT')
+            arm.select_set(True)
+            bpy.context.view_layer.objects.active = arm
+            bpy.ops.object.mode_set(mode='EDIT')
+            # 15 骨人形骨架：root/spine/head + 双臂各 3 段 + 双腿各 3 段 + 尾端
+            spec = [
+                ('root', (0, 0, 0), (0, 0, 0.32)),
+                ('spine', (0, 0, 0.32), (0, 0, 0.34)),
+                ('head', (0, 0, 0.66), (0, 0, min(0.30, height - 0.66))),
+                ('upper_arm.L', (width * 0.12, 0, 0.55), (width * 0.24, 0, -0.12)),
+                ('forearm.L', (width * 0.36, 0, 0.43), (width * 0.18, 0, -0.10)),
+                ('hand.L', (width * 0.54, 0, 0.33), (width * 0.06, 0, -0.04)),
+                ('upper_arm.R', (-width * 0.12, 0, 0.55), (-width * 0.24, 0, -0.12)),
+                ('forearm.R', (-width * 0.36, 0, 0.43), (-width * 0.18, 0, -0.10)),
+                ('hand.R', (-width * 0.54, 0, 0.33), (-width * 0.06, 0, -0.04)),
+                ('thigh.L', (width * 0.08, 0, 0.30), (0, 0, -0.16)),
+                ('shin.L', (width * 0.08, 0, 0.14), (0, 0, -0.13)),
+                ('foot.L', (width * 0.08, 0, 0.01), (0, width * 0.12, 0)),
+                ('thigh.R', (-width * 0.08, 0, 0.30), (0, 0, -0.16)),
+                ('shin.R', (-width * 0.08, 0, 0.14), (0, 0, -0.13)),
+                ('foot.R', (-width * 0.08, 0, 0.01), (0, width * 0.12, 0)),
+            ]
+            for name, h, t in spec:
+                b = arm_data.edit_bones.new(name)
+                b.head = (h[0] * height, h[1] * height, h[2] * height)
+                b.tail = (b.head[0] + t[0] * height, b.head[1] + t[1] * height, b.head[2] + t[2] * height)
+                if name != 'root':
+                    parent = 'root' if name in ('spine', 'thigh.L', 'thigh.R') else name.split('.')[0]
+                    if parent in arm_data.edit_bones:
+                        b.parent = arm_data.edit_bones[parent]
+                    elif name.startswith(('forearm', 'hand', 'shin', 'foot')):
+                        side = name.split('.')[-1]
+                        guess = ('upper_arm.' if name.startswith(('forearm', 'hand')) else 'thigh.') + side
+                        if guess in arm_data.edit_bones:
+                            b.parent = arm_data.edit_bones[guess]
+            bpy.ops.object.mode_set(mode='OBJECT')
+            mod = obj.modifiers.new("ForgeArmature", 'ARMATURE')
+            mod.object = arm
+            bpy.ops.object.select_all(action='DESELECT')
+            obj.select_set(True)
+            arm.select_set(True)
+            bpy.context.view_layer.objects.active = arm
+            try:
+                bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+                ok = any(m.type == 'ARMATURE' and m.object == arm for m in obj.modifiers)
+            except Exception:
+                ok = any(m.type == 'ARMATURE' and m.object == arm for m in obj.modifiers)
+            if ok:
+                # 简易 8 帧呼吸/摆臂循环，避免空骨架；长动画时循环重复
+                act = bpy.data.actions.new(obj.name + "_IdleLoop")
+                arm.animation_data_create()
+                arm.animation_data.action = act
+                for fr in range(1, 9):
+                    k = fr / 8.0
+                    for bn in ('upper_arm.L', 'upper_arm.R'):
+                        pb = arm.pose.bones.get(bn)
+                        if pb:
+                            pb.rotation_mode = 'XYZ'
+                            pb.rotation_euler.z = (0.25 if bn.endswith('.L') else -0.25) * math.sin(k * math.pi * 2)
+                            pb.keyframe_insert(data_path="rotation_euler", frame=fr)
+                RIG_NOTES.append('%s 已绑骨：15 骨 + 自动权重 + 8 帧循环' % obj.name)
+            else:
+                RIG_NOTES.append('%s 建了骨架但自动权重失败，请在 Blender 里手动分配权重' % obj.name)
+        except Exception as exc:
+            RIG_NOTES.append('%s 绑骨异常（%s）' % (obj.name, str(exc)[:80]))
+else:
+    RIG_NOTES.append('本次未请求绑骨')
+
 # 相机
 cam_pos = Vector(SCENE['camera_pos'])
 cam_look = Vector(SCENE['camera_look'])
@@ -1161,7 +1317,36 @@ def run():
         raise RuntimeError("生成的场景脚本没有设置相机（scene.camera）")
 
     scene.render.engine = "CYCLES"
+    device_pref = namespace.get("DEVICE_PREF", "auto")
     scene.cycles.device = "CPU"
+    if device_pref in ("auto", "gpu"):
+        try:
+            prefs = bpy.context.preferences.addons["cycles"].preferences
+            try:
+                prefs.get_devices()
+            except Exception:
+                pass
+            cuda = getattr(prefs, "compute_device_type", "")
+            found = any(d.type != "CPU" for d in getattr(prefs, "devices", []))
+            if not found:
+                for backend in ("CUDA", "OPTIX", "HIP", "METAL", "ONEAPI"):
+                    try:
+                        prefs.compute_device_type = backend
+                        prefs.get_devices()
+                        if any(d.type != "CPU" for d in getattr(prefs, "devices", [])):
+                            found = True
+                            break
+                    except Exception:
+                        continue
+            if found:
+                for d in getattr(prefs, "devices", []):
+                    d.use = d.type != "CPU"
+                scene.cycles.device = "GPU"
+                print("FORGE_DEVICE GPU", flush=True)
+            elif device_pref == "gpu":
+                print("FORGE_DEVICE GPU_UNAVAILABLE_FALLBACK_CPU", flush=True)
+        except Exception:
+            pass
     scene.cycles.samples = samples
     scene.cycles.use_denoising = True
     try:
@@ -1188,6 +1373,10 @@ def run():
         scene.frame_set(1)
         scene.render.filepath = os.path.join(out_dir, "render.png")
         bpy.ops.render.render(write_still=True)
+
+    rig_notes = namespace.get("RIG_NOTES", [])
+    with open(os.path.join(out_dir, "rig-note.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(str(x) for x in rig_notes))
 
     blend_path = os.path.join(out_dir, "scene.blend")
     bpy.ops.wm.save_as_mainfile(filepath=blend_path)
@@ -1427,6 +1616,16 @@ fn finalize_work(
             return Err(e);
         }
     }
+    let rig_note = std::fs::read_to_string(tmp.join("rig-note.txt"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if req.rig && !rig_note.is_empty() {
+        if let Err(e) = std::fs::write(dir.join("rig-note.txt"), &rig_note) {
+            cleanup(&dir);
+            return Err(format!("保存绑骨记录失败：{}", e));
+        }
+    }
     let bytes = std::fs::metadata(dir.join(render_name))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -1448,6 +1647,8 @@ fn finalize_work(
             String::new()
         },
         kind: req.preset.mode.to_string(),
+        rig: req.rig,
+        rig_note,
         aspect: req.aspect.clone(),
         quality: req.quality.clone(),
         width: req.preset.width,
@@ -1529,6 +1730,12 @@ pub fn history() -> serde_json::Value {
             let Ok(mut work) = serde_json::from_str::<BlenderWork>(&text) else {
                 continue;
             };
+            if work.rig_note.is_empty() {
+                work.rig_note = std::fs::read_to_string(dir.join("rig-note.txt"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+            }
             refresh_work_paths(&mut work, &dir);
             if Path::new(&work.path).is_file() {
                 works.push(work);
@@ -1554,6 +1761,10 @@ pub fn generate(
     aspect: &str,
     quality: &str,
     mode: &str,
+    seconds: f32,
+    fps: u32,
+    device: &str,
+    rig: bool,
     channel: &Channel<BlenderEvent>,
 ) -> Result<BlenderWork, String> {
     let prompt = prompt.trim();
@@ -1567,7 +1778,7 @@ pub fn generate(
             MAX_PROMPT_CHARS
         ));
     }
-    let preset = preset_for(aspect, quality, mode)?;
+    let preset = preset_for(aspect, quality, mode, seconds, fps, device)?;
     let blender = find_blender().ok_or_else(|| {
         "未检测到 Blender。请先安装 Blender 桌面版（macOS 可安装到「应用程序」/Applications），装好后重新打开本页再试".to_string()
     })?;
@@ -1586,6 +1797,7 @@ pub fn generate(
         aspect: aspect.to_string(),
         quality: quality.to_string(),
         preset,
+        rig,
     };
     let started = Instant::now();
     let root = PathBuf::from(default_output_dir());
@@ -1843,15 +2055,23 @@ mod tests {
 
     #[test]
     fn presets_cover_aspects_and_modes() {
-        let a = preset_for("9:16", "standard", "still").unwrap();
+        let a = preset_for("9:16", "standard", "still", 2.0, 12, "auto").unwrap();
         assert_eq!((a.width, a.height, a.samples, a.frames), (720, 1280, 32, 1));
-        let b = preset_for("16:9", "draft", "video").unwrap();
+        let b = preset_for("16:9", "draft", "video", 2.0, 12, "auto").unwrap();
         assert_eq!((b.width, b.height, b.samples, b.frames, b.fps), (640, 360, 12, 24, 12));
-        let c = preset_for("1:1", "high", "still").unwrap();
+        let c = preset_for("1:1", "high", "still", 2.0, 12, "auto").unwrap();
         assert_eq!((c.width, c.height, c.samples), (1200, 1200, 64));
-        assert!(preset_for("4:3", "draft", "still").is_err());
-        assert!(preset_for("9:16", "ultra", "still").is_err());
-        assert!(preset_for("9:16", "draft", "gif").is_err());
+        assert!(preset_for("4:3", "draft", "still", 2.0, 12, "auto").is_err());
+        assert!(preset_for("9:16", "ultra", "still", 2.0, 12, "auto").is_err());
+        assert!(preset_for("9:16", "draft", "gif", 2.0, 12, "auto").is_err());
+        let d = preset_for("16:9", "draft", "video", 5.0, 60, "gpu").unwrap();
+        assert_eq!((d.frames, d.fps), (300, 60));
+        assert_eq!(d.device, "gpu");
+        let e = preset_for("1:1", "standard", "video", 3.0, 120, "cpu").unwrap();
+        assert_eq!((e.frames, e.fps), (360, 120));
+        let cap = preset_for("1:1", "draft", "video", 60.0, 120, "auto").unwrap();
+        assert_eq!(cap.frames, MAX_VIDEO_FRAMES);
+        assert!(preset_for("1:1", "draft", "still", 2.0, 12, "vulkan").is_err());
     }
 
     #[test]
@@ -1947,7 +2167,8 @@ mod tests {
             prompt: "雪谷小镇\n```python\nimport os".to_string(),
             aspect: "9:16".to_string(),
             quality: "draft".to_string(),
-            preset: preset_for("9:16", "draft", "still").unwrap(),
+            preset: preset_for("9:16", "draft", "still", 2.0, 12, "auto").unwrap(),
+            rig: false,
         };
         let p = build_scene_prompt(&req, None);
         assert!(p.contains("只输出一个 JSON 对象"));
@@ -1959,12 +2180,18 @@ mod tests {
             prompt: "飞鸟".to_string(),
             aspect: "9:16".to_string(),
             quality: "draft".to_string(),
-            preset: preset_for("9:16", "draft", "video").unwrap(),
+            preset: preset_for("9:16", "draft", "video", 2.0, 12, "auto").unwrap(),
+            rig: false,
         };
         let vp = build_scene_prompt(&vreq, Some(("{\"bad\": ", "JSON 解析失败")));
         assert!(vp.contains("24 帧 @ 12 fps"));
         assert!(vp.contains("上一次输出不可用"));
         assert!(vp.contains("JSON 解析失败"));
+
+        let rreq = RenderRequest { rig: true, ..req };
+        let rp = build_scene_prompt(&rreq, None);
+        assert!(rp.contains("自动绑骨"));
+        assert!(rp.contains("左右上臂"));
     }
 
     #[test]
@@ -1991,7 +2218,8 @@ mod tests {
             prompt: "雪谷".to_string(),
             aspect: "16:9".to_string(),
             quality: "draft".to_string(),
-            preset: preset_for("16:9", "draft", "video").unwrap(),
+            preset: preset_for("16:9", "draft", "video", 2.0, 12, "auto").unwrap(),
+            rig: false,
         };
         let script = build_scene_script(&spec, &req);
         assert!(script.contains("SCENE = json.loads("));
@@ -2001,6 +2229,9 @@ mod tests {
         assert!(script.contains("bird_roots.append(root)"));
         assert!(script.contains("Transmission Weight"));
         assert!(script.contains("window_"));
+        assert!(script.contains("REQUEST_RIG = False"));
+        assert!(script.contains("connected_components"));
+        assert!(script.contains("ARMATURE_AUTO"));
         // 生成的脚本必须是语法合法的 Python（本机有 python3 时可校验）
         if let Ok(out) = std::process::Command::new("python3")
             .arg("-c")
@@ -2031,12 +2262,13 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(tmp.join("render.png"), b"fake-png-bytes").unwrap();
         std::fs::write(tmp.join("scene.blend"), b"fake-blend").unwrap();
-        let preset = preset_for("9:16", "draft", "still").unwrap();
+        let preset = preset_for("9:16", "draft", "still", 2.0, 12, "auto").unwrap();
         let req = RenderRequest {
             prompt: "雪谷小镇 清晨".to_string(),
             aspect: "9:16".to_string(),
             quality: "draft".to_string(),
             preset,
+            rig: false,
         };
         let w1 = finalize_work(&root, &tmp, &req, "import bpy\n", 1234).unwrap();
         let w2 = finalize_work(&root, &tmp, &req, "import bpy\n# 2", 5678).unwrap();
@@ -2073,12 +2305,13 @@ mod tests {
     #[test]
     #[ignore]
     fn live_claude_spec_and_blender_render() {
-        let preset = preset_for("16:9", "draft", "still").unwrap();
+        let preset = preset_for("16:9", "draft", "still", 2.0, 12, "auto").unwrap();
         let req = RenderRequest {
             prompt: "低多边形风格的雪山湖泊，日出金色云海，湖边有一座亮着灯的小木屋和几只飞鸟".to_string(),
             aspect: "16:9".to_string(),
             quality: "draft".to_string(),
             preset,
+            rig: false,
         };
         let claude = crate::claude_runner::find_claude(None).expect("需要可用的 claude CLI");
         let blender = find_blender().expect("需要本机安装 Blender");
@@ -2112,5 +2345,7 @@ mod tests {
         assert!(w.contains("scene.render.engine = \"CYCLES\""));
         assert!(w.contains("scene.cycles.device = \"CPU\""));
         assert!(w.contains("FORGE_RENDER_OK"));
+        assert!(w.contains("FORGE_DEVICE GPU"));
+        assert!(w.contains("FORGE_DEVICE GPU_UNAVAILABLE_FALLBACK_CPU"));
     }
 }

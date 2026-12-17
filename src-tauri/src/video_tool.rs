@@ -1279,7 +1279,7 @@ pub fn parse_with_key(
 // ---------- 导出到本地 ----------
 
 fn emit_progress(
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
     index: usize,
     count: usize,
     file: &str,
@@ -1291,20 +1291,22 @@ fn emit_progress(
     } else {
         0
     };
-    let _ = channel.send(VideoEvent::Progress {
-        index,
-        count,
-        file: file.to_string(),
-        got,
-        total,
-        percent,
-    });
+    if let Some(channel) = channel {
+        let _ = channel.send(VideoEvent::Progress {
+            index,
+            count,
+            file: file.to_string(),
+            got,
+            total,
+            percent,
+        });
+    }
 }
 
 fn download_http_items(
     info: &VideoInfo,
     dir: &Path,
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
 ) -> Result<Vec<ExportedFile>, String> {
     if info.items.is_empty() {
         return Err("解析结果里没有可下载的地址".to_string());
@@ -1395,12 +1397,14 @@ fn download_http_items(
             format!("保存「{}」失败：{}", file_name, e)
         })?;
         emit_progress(channel, index, count, &file_name, got, total.max(got));
-        let _ = channel.send(VideoEvent::Done {
-            path: target.to_string_lossy().to_string(),
-            bytes: got,
-            index,
-            count,
-        });
+        if let Some(channel) = channel {
+            let _ = channel.send(VideoEvent::Done {
+                path: target.to_string_lossy().to_string(),
+                bytes: got,
+                index,
+                count,
+            });
+        }
         exported.push(ExportedFile {
             path: target.to_string_lossy().to_string(),
             name: file_name,
@@ -1424,7 +1428,7 @@ fn export_with_ytdlp(
     bin: &Path,
     info: &VideoInfo,
     dir: &Path,
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
 ) -> Result<Vec<ExportedFile>, String> {
     let url = if info.ytdlp_url.trim().is_empty() {
         info.source_url.trim()
@@ -1433,9 +1437,11 @@ fn export_with_ytdlp(
     };
     validate_public_url(url)?;
     let before = snapshot_dir(dir);
-    let _ = channel.send(VideoEvent::Notice {
-        message: "正在调用本机 yt-dlp 下载…".to_string(),
-    });
+    if let Some(channel) = channel {
+        let _ = channel.send(VideoEvent::Notice {
+            message: "正在调用本机 yt-dlp 下载…".to_string(),
+        });
+    }
     let mut cmd = Command::new(bin);
     cmd.args([
         "--no-playlist",
@@ -1514,7 +1520,7 @@ fn export_with_ytdlp(
 pub fn export(
     app: &tauri::AppHandle,
     info: &VideoInfo,
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
 ) -> Result<serde_json::Value, String> {
     // 固定使用默认导出目录（~/Downloads/ForgeVideos），不需要用户每次选择；
     // 导出历史也通过扫描这个目录得到。
@@ -2940,12 +2946,14 @@ fn analyze_video_content(
     item: &HistoryItem,
     canon: &Path,
     parse: &HistoryParse,
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
 ) -> Result<String, String> {
     let notice = |msg: &str| {
-        let _ = channel.send(VideoEvent::Notice {
-            message: msg.to_string(),
-        });
+        if let Some(channel) = channel {
+            let _ = channel.send(VideoEvent::Notice {
+                message: msg.to_string(),
+            });
+        }
     };
     let cfg = crate::config::load(app);
     let probe = probe_local_media(canon);
@@ -3050,7 +3058,7 @@ fn analyze_video_content(
 pub fn parse_local_history(
     app: &tauri::AppHandle,
     path: &str,
-    channel: &Channel<VideoEvent>,
+    channel: Option<&Channel<VideoEvent>>,
 ) -> Result<serde_json::Value, String> {
     let target = path.trim();
     if target.is_empty() {
@@ -3102,6 +3110,19 @@ pub fn parse_local_history(
         "markdown": markdown,
         "reportPath": report_path.to_string_lossy().to_string(),
     }))
+}
+
+/// 无进度通道版本：供 UP 主作品解析复用单条视频拆解。
+pub fn parse_local_history_for_creator(
+    app: &tauri::AppHandle,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    parse_local_history(app, path, None)
+}
+
+/// 无进度通道版本：供工具库内部编排（UP 主作品解析）复用导出能力。
+pub fn export_silent(app: &tauri::AppHandle, info: &VideoInfo) -> Result<serde_json::Value, String> {
+    export(app, info, None)
 }
 
 pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {

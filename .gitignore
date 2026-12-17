@@ -27,12 +27,14 @@ src-tauri/gen/schemas/
 CLAUDE.md
 .claude/settings.local.json
 
-# ── 系统 / 编辑器 ─────────────────────────────────────
+# ── 本机素材 / 编辑器 ─────────────────────────────────
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
 *.swp
+# 本机录屏素材，不进版本库
+剪辑/
 
 # 升级签名私钥绝不进仓库
 **/forge-updater.key

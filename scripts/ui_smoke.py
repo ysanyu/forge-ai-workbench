@@ -1096,7 +1096,7 @@ export default router;`],
       }
       case "blender_generate": {
         const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
-        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode };
+        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig };
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
@@ -1155,6 +1155,43 @@ export default router;`],
             resolve(work);
           }, 980);
         });
+      }
+      // ---- 工具库 · UP 主作品解析 ----
+      case "creator_tool_state":
+        return {
+          claude: { available: true },
+          video: { apiConfigured: false, ytdlp: { available: true }, ffmpeg: { available: true } },
+          outputDir: "/Users/demo/Downloads/ForgeCreators",
+        };
+      case "creator_history": {
+        const dir = "/Users/demo/Downloads/ForgeCreators";
+        return { dir, reports: window.__creatorReports || [
+          { id: "20261217-120000-demo", label: "示例UP", dir: `${dir}/20261217-120000-demo`, path: `${dir}/20261217-120000-demo/report.md`, markdown: "", works: [{ title: "一条作品" }], createdAt: 1766000100000 },
+        ] };
+      }
+      case "creator_report":
+        (window.__creatorReportPaths ||= []).push(args.path);
+        return "## 一、整体定位\n示例创作者画像，<img src=x onerror=alert(1)> 应被转义。\n\n## 二、技能栈与制作手法\n- 分镜清晰";
+      case "creator_analyze": {
+        const dir = "/Users/demo/Downloads/ForgeCreators";
+        window.__creatorAnalyzeArgs = { inputs: args.inputs };
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw : typeof raw === "string" ? Number(String(raw).split(":").pop()) : (raw && raw.id);
+        const cb = callbacks.get(chId);
+        if (cb) {
+          setTimeout(() => cb({ type: "notice", message: "正在解析第 1/2 条链接…" }), 40);
+          setTimeout(() => cb({ type: "notice", message: "正在拆解关键帧与语音…" }), 120);
+        }
+        return new Promise((resolve) => setTimeout(() => {
+          const r = {
+            id: "20261217-130000-test", label: "测试UP", dir: `${dir}/20261217-130000-test`,
+            path: `${dir}/20261217-130000-test/report.md`,
+            markdown: "## 一、整体定位\n测试创作者，视觉叙事风格。\n\n## 二、技能栈与制作手法\n- 镜头调度",
+            works: [{ title: "作品A" }, { title: "作品B" }], createdAt: Date.now(),
+          };
+          window.__creatorReports = [r, ...(window.__creatorReports || [])];
+          resolve(r);
+        }, 350));
       }
       default: return null;
     }
@@ -3260,7 +3297,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "2 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 2 个工具"
+        assert "3 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 3 个工具"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
         assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"
@@ -3309,7 +3346,7 @@ def main():
         page.click('[data-act="setAspect"][data-val="16:9"]')
         page.click('[data-act="setQuality"][data-val="draft"]')
         page.click('[data-act="setMode"][data-val="video"]')
-        assert "24 帧" in page.inner_text("#btDock") and "短动画" in page.inner_text("#btDock"), "切换到短动画应显示帧数提示"
+        assert "动画" in page.inner_text("#btDock") and "fps" in page.inner_text("#btDock"), "切换到动画应显示时长与帧率选项"
         page.click('[data-act="setMode"][data-val="still"]')
         page.fill("#btInput", "雪谷小镇清晨，阳光照在木屋屋顶上")
         page.click("#btGenerateBtn")
@@ -3381,8 +3418,52 @@ def main():
         assert page.evaluate("() => !window.__blenderWorks.some(w => String(w.prompt || '').includes('fail 场景'))"), "生成失败不应写入作品记录"
         assert page.is_enabled("#btGenerateBtn"), "失败后生成按钮应恢复可用"
         assert "生成失败" in page.inner_text("#btProcessLog"), "生成失败时运行过程应保留并标明失败"
+        # 动画参数：时长 / 帧率 / 设备 / 自动绑骨，必须原样传给后端
+        page.click('[data-act="setMode"][data-val="video"]')
+        page.click('[data-act="setSeconds"][data-val="5"]')
+        page.click('[data-act="setFps"][data-val="60"]')
+        page.click('[data-act="setDevice"][data-val="gpu"]')
+        page.check("#btRig")
+        assert "5s · 300 帧 @ 60fps" in page.inner_text("#btDock"), "动画参数摘要应随选项更新"
+        page.fill("#btInput", "测试动画参数传递")
+        page.click("#btGenerateBtn")
+        page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt === '测试动画参数传递'", timeout=2000)
+        anim_args = page.evaluate("() => window.__blenderGenerateArgs")
+        assert (anim_args["seconds"], anim_args["fps"], anim_args["device"], anim_args["rig"]) == (5, 60, "gpu", True), f"动画参数应传给后端: {anim_args}"
+        page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
+        page.click('#btPreview [data-act="closePreview"]')
         page.click("#btBack")
         page.wait_for_function("() => !document.querySelector('#btPage') && !!document.querySelector('.toolbox-page')", timeout=2000)
+
+        # ---- 第三个工具：UP 主作品解析 ----
+        tbox3 = page.evaluate("""() => {
+          const b = document.getElementById('toolboxCreator');
+          return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim() };
+        }""")
+        assert tbox3["has"] and "UP 主作品解析" in tbox3["name"], tbox3
+        page.click("#toolboxCreator")
+        page.wait_for_selector("#ctPage", timeout=2000)
+        assert page.query_selector(".vt-modal") is None, "UP 主解析不应以弹窗打开"
+        assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'")
+        page.wait_for_function("() => document.querySelectorAll('#ctHistory .vt-history-item').length >= 1", timeout=2000)
+        assert "Claude CLI" in page.inner_text("#ctDock .vt-engines")
+        page.click('[data-act="ctOpenReport"]')
+        page.wait_for_selector("#ctDetail .vt-md", timeout=2000)
+        assert "整体定位" in page.inner_text("#ctDetail .vt-md")
+        assert page.evaluate("() => document.querySelectorAll('#ctDetail .vt-md img').length === 0"), "报告 Markdown 必须转义 HTML"
+        page.click('[data-act="ctBack"]')
+        page.wait_for_selector("#ctHistory", timeout=2000)
+        page.click('[data-act="ctSample"]')
+        sample = page.input_value("#ctInput")
+        assert sample.count("https://") == 3, "示例应填入多条作品链接"
+        page.click("#ctAnalyzeBtn")
+        page.wait_for_function("() => window.__creatorAnalyzeArgs && window.__creatorAnalyzeArgs.inputs.length === 3", timeout=2000)
+        page.wait_for_function("() => !!document.querySelector('#ctDock .vt-parse-steps')", timeout=2000)
+        page.wait_for_selector("#ctDetail .vt-md", timeout=3000)
+        assert "测试创作者" in page.inner_text("#ctDetail .vt-md"), "归纳完成应直接打开创作者画像"
+        shot(page, "27e-工具库-UP主作品解析")
+        page.click("#ctBackBtn")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display !== 'none'"), "返回后应恢复项目顶栏"

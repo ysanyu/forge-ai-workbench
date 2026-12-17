@@ -4549,7 +4549,7 @@ pub async fn video_export(
     channel: Channel<crate::video_tool::VideoEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, &channel))
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, Some(&channel)))
         .await
         .map_err(|e| format!("导出短视频异常: {}", e))?
 }
@@ -4581,7 +4581,7 @@ pub async fn video_history_parse(
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::video_tool::parse_local_history(&app2, &path, &channel)
+        crate::video_tool::parse_local_history(&app2, &path, Some(&channel))
     })
     .await
     .map_err(|e| format!("生成视频拆解报告异常: {}", e))?
@@ -4620,12 +4620,22 @@ pub async fn blender_generate(
     aspect: String,
     quality: String,
     mode: String,
+    seconds: Option<f32>,
+    fps: Option<u32>,
+    device: Option<String>,
+    rig: Option<bool>,
     channel: Channel<crate::blender_tool::BlenderEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
+    let seconds = seconds.unwrap_or(2.0);
+    let fps = fps.unwrap_or(12);
+    let device = device.unwrap_or_else(|| "auto".to_string());
+    let rig = rig.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::blender_tool::generate(&app2, &prompt, &aspect, &quality, &mode, &channel)
-            .map(|w| serde_json::to_value(w).unwrap_or_default())
+        crate::blender_tool::generate(
+            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &channel,
+        )
+        .map(|w| serde_json::to_value(w).unwrap_or_default())
     })
     .await
     .map_err(|e| format!("Blender 生成任务异常: {}", e))?
@@ -4645,6 +4655,44 @@ pub async fn blender_preview(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || crate::blender_tool::preview(&path))
         .await
         .map_err(|e| format!("读取 3D 作品预览异常: {}", e))?
+}
+
+/// 工具库 · UP 主作品解析：检测 Claude / 视频解析引擎 / 输出目录。
+#[tauri::command]
+pub async fn creator_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::creator_tool::state(&app2))
+        .await
+        .map_err(|e| format!("读取 UP 主解析工具状态异常: {}", e))
+}
+
+#[tauri::command]
+pub async fn creator_history() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::creator_tool::history)
+        .await
+        .map_err(|e| format!("读取创作者报告历史异常: {}", e))
+}
+
+#[tauri::command]
+pub async fn creator_analyze(
+    app: tauri::AppHandle,
+    inputs: Vec<String>,
+    channel: Channel<crate::creator_tool::CreatorEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::creator_tool::analyze(&app2, inputs, &channel)
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("UP 主作品解析异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn creator_report(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::creator_tool::report(&path))
+        .await
+        .map_err(|e| format!("读取创作者报告异常: {}", e))?
 }
 
 #[cfg(test)]

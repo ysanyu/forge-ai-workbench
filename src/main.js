@@ -1197,9 +1197,9 @@ function renderApp() {
         <div class="sidebar-foot">
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">2 个工具</span>
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">3 个工具</span>
             </button>
-            <div class="tool-lib-hint">短视频解析导出 · Blender 3D 渲染</div>
+            <div class="tool-lib-hint">短视频解析 · Blender 3D · UP 主作品解析</div>
           </div>
           <div class="side-foot-info">
             <div class="side-foot-meta">
@@ -1271,6 +1271,8 @@ function renderApp() {
         mountVideoToolPage(host);
       } else if (S.toolPage === "blender") {
         mountBlenderToolPage(host);
+      } else if (S.toolPage === "creator") {
+        mountCreatorToolPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -12570,6 +12572,26 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">Blender 3D 渲染</span>
           <span class="toolbox-desc">一句话描述场景，AI 写脚本建模并用 Cycles 渲染</span>
         </button>
+        <button class="toolbox-card" id="toolboxCreator" type="button" data-tool="creator" title="打开 UP 主作品解析（风格 / 技能 / 值得学习的点）">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxCreatorGrad" x1="10" y1="8" x2="110" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#34d399"/><stop offset="1" stop-color="#3b82f6"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxCreatorGrad)"/>
+              <circle cx="43" cy="34" r="13" fill="#fff" fill-opacity=".92"/>
+              <path d="M19 69c2-14 10-21 24-21s22 7 24 21" fill="#fff" fill-opacity=".82"/>
+              <rect x="74" y="24" width="30" height="24" rx="6" fill="rgba(10,14,28,.32)" stroke="#fff" stroke-width="2"/>
+              <path d="M81 39l5-8 5 5 5-9" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <rect x="77" y="56" width="24" height="4" rx="2" fill="#fff" fill-opacity=".55"/>
+              <rect x="77" y="64" width="15" height="4" rx="2" fill="#fff" fill-opacity=".35"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">UP 主作品解析</span>
+          <span class="toolbox-desc">多条作品拆解归纳：风格、技能栈与值得学习的点</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -12595,9 +12617,17 @@ function bindToolboxPage() {
     S.toolPage = "blender";
     renderApp();
   });
+  document.getElementById("toolboxCreator")?.addEventListener("click", () => {
+    S.toolPage = "creator";
+    renderApp();
+  });
 }
 
 /** 工具应用内「返回工具库」：只回到上一层工具箱，不退出工具库 */
+let VT = null;
+let BT = null;
+let CT = null;
+
 function backToToolbox() {
   if (VT && (VT.exporting || VT.parsing)) {
     toast("正在解析或导出，请稍候…", "info");
@@ -12607,11 +12637,14 @@ function backToToolbox() {
     toast("正在生成 3D 作品，请稍候…", "info");
     return;
   }
+  if (CT && CT.analyzing) {
+    toast("正在解析 UP 主作品，请稍候…", "info");
+    return;
+  }
   S.toolPage = "";
   renderApp();
 }
 
-let VT = null;
 function videoUiState() {
   if (!VT) {
     VT = {
@@ -13404,7 +13437,6 @@ function mountVideoToolPage(host) {
 
 // ---------- 工具库：第二个工具 · Blender 建模 + Cycles 渲染 ----------
 
-let BT = null;
 function blenderUiState() {
   if (!BT) {
     BT = {
@@ -13415,6 +13447,10 @@ function blenderUiState() {
       aspect: "9:16",
       quality: "standard",
       mode: "still",
+      seconds: 2,
+      fps: 12,
+      device: "auto",
+      rig: false,
       generating: false,
       progressNotice: "",
       messages: [],
@@ -13469,7 +13505,13 @@ function mountBlenderToolPage(host) {
   ];
   const modes = [
     { id: "still", label: "静帧" },
-    { id: "video", label: "短动画 2s" },
+    { id: "video", label: "动画" },
+  ];
+  const fpsList = [12, 24, 30, 60, 120];
+  const devices = [
+    { id: "auto", label: "自动" },
+    { id: "cpu", label: "CPU" },
+    { id: "gpu", label: "GPU" },
   ];
 
   host.innerHTML = `
@@ -13484,12 +13526,12 @@ function mountBlenderToolPage(host) {
               <span class="vt-tip-pop">
                 <b>使用方式</b>
                 <ol>
-                  <li>在下方输入一句场景描述（主体、环境、光线、镜头），选择画幅、画质和模式（静帧 / 2 秒短动画）。</li>
-                  <li>点「生成 3D 画面」：Claude 会先设计结构化 3D 场景方案，本地再生成确定性的 Blender Python（bpy）建模脚本，由本机 Blender 在后台搭建场景并用 Cycles（CPU）渲染。生成期间右侧「运行过程」会实时显示每一步，并自动滚动到最新一条。</li>
+                  <li>在下方输入一句场景描述（主体、环境、光线、镜头），选择画幅、画质和模式；动画可设 2~60 秒、帧率 12/24/30/60/120（总帧数上限 3600），CPU/GPU 自动探测，GPU 不可用时回退 CPU。勾选「自动绑骨」会先做资产体检（碎块/面数），通过后建 15 骨人形骨架、自动权重和 8 帧循环动作；体检不过会在运行过程里说明原因。</li>
+                  <li>点「生成 3D 画面」：Claude 会先设计结构化 3D 场景方案，本地再生成确定性的 Blender Python（bpy）建模脚本，由本机 Blender 在后台搭建场景并用 Cycles 渲染。生成期间右侧「运行过程」会实时显示每一步，并自动滚动到最新一条。</li>
                   <li>渲染完成后左侧直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
                   <li>「作品记录」与「运行过程」左右等分展示；右侧过程面板可点「收起」向右折叠，再点竖条即可展开。</li>
                 </ol>
-                <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染统一使用 Cycles CPU，稳定可靠。</span>
+                <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染使用 Cycles，设备可选自动 / CPU / GPU（GPU 不可用自动回退 CPU）。</span>
               </span>
             </span>
           </div>
@@ -13561,6 +13603,7 @@ function mountBlenderToolPage(host) {
         <div class="bt-preview-info">
           <div class="bt-preview-title">${esc(w.title || "未命名场景")}</div>
           ${w.prompt ? `<div class="bt-preview-prompt">${esc(w.prompt)}</div>` : ""}
+          ${w.rig_note ? `<div class="bt-preview-prompt">${esc(w.rig_note)}</div>` : ""}
           <div class="vt-hint">${esc(metaBits.join(" · "))}</div>
           <div class="bt-preview-actions">
             ${w.path ? `<button class="btn btn-primary" type="button" data-act="openWork" data-path="${esc(w.path)}">${icon(w.kind === "video" ? "play" : "image", 14)} 打开${w.kind === "video" ? "视频" : "图片"}</button>` : ""}
@@ -13758,6 +13801,12 @@ function mountBlenderToolPage(host) {
               <div class="bt-option-group"><span class="bt-option-label">画幅</span><div class="bt-seg">${segHtml("setAspect", st.aspect, aspects, locked)}</div></div>
               <div class="bt-option-group"><span class="bt-option-label">画质</span><div class="bt-seg">${segHtml("setQuality", st.quality, qualities, locked)}</div></div>
               <div class="bt-option-group"><span class="bt-option-label">模式</span><div class="bt-seg">${segHtml("setMode", st.mode, modes, locked)}</div></div>
+              ${st.mode === "video" ? `<div class="bt-option-group"><span class="bt-option-label">时长</span><div class="bt-seg">${segHtml("setSeconds", String(st.seconds), [2, 5, 10, 30, 60].map((n) => ({ id: String(n), label: `${n}s` })), locked)}</div></div>
+              <div class="bt-option-group"><span class="bt-option-label">帧率</span><div class="bt-seg">${segHtml("setFps", String(st.fps), fpsList.map((n) => ({ id: String(n), label: `${n}fps` })), locked)}</div></div>` : ""}
+              <div class="bt-option-group"><span class="bt-option-label">设备</span><div class="bt-seg">${segHtml("setDevice", st.device, devices, locked)}</div></div>
+              <label class="bt-option-group bt-rig-toggle" title="先做资产体检（碎块 / 面数），通过后自动建 15 骨人形骨架并生成 8 帧循环动作">
+                <input type="checkbox" id="btRig" ${st.rig ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">自动绑骨</span>
+              </label>
             </div>
             <div class="vt-actions vt-dock-actions">
               <button class="btn btn-primary" type="button" data-act="generate" id="btGenerateBtn" ${canGenerate ? "" : "disabled"}>${
@@ -13766,7 +13815,7 @@ function mountBlenderToolPage(host) {
               <button class="btn-sm" type="button" data-act="useSampleNext" ${locked ? "disabled" : ""} title="填入一条示例场景描述">${icon("sparkles", 13)} 试试示例</button>
               <button class="btn-sm" type="button" data-act="clear" ${locked ? "disabled" : ""}>清空</button>
               <span class="vt-actions-spacer"></span>
-              <span class="vt-hint bt-short-hint">${st.mode === "video" ? "24 帧 @ 12fps · 2 秒" : "静态渲染"}</span>
+              <span class="vt-hint bt-short-hint">${st.mode === "video" ? `${st.seconds}s · ${Math.min(Math.round(st.seconds * st.fps), 3600)} 帧 @ ${st.fps}fps` : "静态渲染"}</span>
             </div>
           </div>
           ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
@@ -13987,6 +14036,10 @@ function mountBlenderToolPage(host) {
         aspect: st.aspect,
         quality: st.quality,
         mode: st.mode,
+        seconds: st.seconds,
+        fps: st.fps,
+        device: st.device,
+        rig: st.rig,
         channel,
       });
       st.highlightId = work?.id || "";
@@ -14025,6 +14078,10 @@ function mountBlenderToolPage(host) {
     }
   });
 
+  bodyEl.addEventListener("change", (e) => {
+    if (e.target.id === "btRig") st.rig = !!e.target.checked;
+  });
+
   bodyEl.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-act]");
     if (!btn || btn.disabled) return;
@@ -14044,6 +14101,15 @@ function mountBlenderToolPage(host) {
       render();
     } else if (act === "setMode") {
       st.mode = btn.dataset.val === "video" ? "video" : "still";
+      render();
+    } else if (act === "setSeconds") {
+      st.seconds = Math.max(2, Math.min(60, Number(btn.dataset.val) || 2));
+      render();
+    } else if (act === "setFps") {
+      st.fps = Number(btn.dataset.val) || 12;
+      render();
+    } else if (act === "setDevice") {
+      st.device = ["auto", "cpu", "gpu"].includes(btn.dataset.val) ? btn.dataset.val : "auto";
       render();
     } else if (act === "reloadState") {
       loadState();
@@ -14080,6 +14146,295 @@ function mountBlenderToolPage(host) {
       st.processCollapsed = !st.processCollapsed;
       render();
       if (!st.processCollapsed) requestAnimationFrame(scrollProcessEnd);
+    }
+  });
+
+  if (!st.state) loadState();
+  else render();
+  loadHistory();
+}
+
+// ---------- 工具库：第三个工具 · UP 主作品解析 ----------
+
+function creatorUiState() {
+  if (!CT) {
+    CT = {
+      state: null,
+      loading: true,
+      loadError: "",
+      input: "",
+      analyzing: false,
+      notices: [],
+      error: "",
+      history: null,
+      historyLoading: false,
+      historyError: "",
+      report: null,
+      reportLoading: false,
+      reportError: "",
+      seq: 0,
+      activeRender: null,
+    };
+  }
+  return CT;
+}
+
+let ctMountSeq = 0;
+
+/** 同一位 UP 主的多条作品 → 视频拆解 → Claude 归纳风格 / 技能 / 可学习点。 */
+function mountCreatorToolPage(host) {
+  const st = creatorUiState();
+  const session = ++ctMountSeq;
+  host.dataset.ctSession = String(session);
+  const alive = () => host.isConnected && S.toolPage === "creator" && host.dataset.ctSession === String(session);
+  const repaint = () => { if (typeof st.activeRender === "function") st.activeRender(); };
+  const rootDir = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/ForgeCreators");
+  const backBtn = `<button class="btn-sm" type="button" data-act="ctBack">${icon("arrow-left", 12)} 返回历史</button>`;
+
+  const sample = [
+    "https://v.douyin.com/xxxxxxxxxxxx/",
+    "https://v.douyin.com/yyyyyyyyyyyy/",
+    "https://v.douyin.com/zzzzzzzzzzzz/",
+  ].join("\n");
+
+  const reportHtml = () => {
+    if (st.reportLoading) {
+      return `<section class="vt-history vt-history-detail-view" id="ctDetail">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("scroll-text", 15)}<span>创作者画像</span></div><div class="vt-history-actions">${backBtn}</div></div>
+        <div class="vt-history-empty"><span class="spinner"></span> 正在读取报告…</div>
+      </section>`;
+    }
+    if (st.reportError) {
+      return `<section class="vt-history vt-history-detail-view" id="ctDetail">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("scroll-text", 15)}<span>创作者画像</span></div><div class="vt-history-actions">${backBtn}</div></div>
+        <div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取报告失败：${esc(st.reportError)}</span><button class="btn-sm" type="button" data-act="ctRetryReport">重试</button></div>
+      </section>`;
+    }
+    const r = st.report || {};
+    return `
+      <section class="vt-history vt-history-detail-view" id="ctDetail">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("scroll-text", 15)}<span>创作者画像</span>${r.label ? `<span class="vt-history-count">${esc(r.label)}</span>` : ""}</div>
+          <div class="vt-history-actions">${backBtn}</div>
+        </div>
+        <div class="vt-md">${renderClueMarkdown(String(r.markdown || ""))}</div>
+        <div class="vt-hd-actions">
+          ${r.path ? `<button class="btn-sm" type="button" data-act="ctCopyPath" data-path="${esc(r.path)}">${icon("copy", 12)} 复制报告路径</button>` : ""}
+          ${r.dir ? `<button class="btn-sm" type="button" data-act="ctOpenDir" data-dir="${esc(r.dir)}">${icon("folder-open", 12)} 打开所在目录</button>` : ""}
+        </div>
+        ${(r.works || []).length ? `<div class="vt-hint">分析依据：${r.works.length} 条作品${r.works.some((w) => w.source_url) ? ` · ${esc(r.works.map((w) => w.title || w.author).filter(Boolean).slice(0, 3).join(" / "))}` : ""}</div>` : ""}
+      </section>`;
+  };
+
+  const historyHtml = () => {
+    const reports = st.history?.reports || [];
+    let body = "";
+    if (st.historyLoading && !st.history) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在扫描创作者报告目录…</div>`;
+    } else if (st.historyError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取报告历史失败：${esc(st.historyError)}</span><button class="btn-sm" type="button" data-act="ctRefreshHistory">重试</button></div>`;
+    } else if (reports.length) {
+      body = `<div class="vt-history-list">${reports
+        .map((r) => `<div class="vt-history-item${st.report?.id === r.id ? " highlight" : ""}">
+          <span class="vt-history-thumb">${icon("user", 16)}</span>
+          <span class="vt-history-main">
+            <span class="vt-history-name">${esc(r.label || "未命名 UP 主")}</span>
+            <span class="vt-history-meta">${(r.works || []).length} 条作品${r.createdAt ? ` · ${esc(fmtDate(r.createdAt))}` : ""}</span>
+          </span>
+          <span class="vt-history-item-actions">
+            <button class="btn-sm accent" type="button" data-act="ctOpenReport" data-path="${esc(r.path || "")}">${icon("scroll-text", 12)} 查看画像</button>
+          </span>
+        </div>`)
+        .join("")}</div>`;
+    } else {
+      body = `<div class="vt-history-empty">还没有创作者画像。粘贴同一位 UP 主的几条单作品链接，解析后会显示在这里。</div>`;
+    }
+    return `
+      <section class="vt-history" id="ctHistory">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("history", 15)}<span>报告历史</span>${reports.length ? `<span class="vt-history-count">${reports.length} 份</span>` : ""}</div>
+            <button class="btn-sm" type="button" data-act="ctOpenDir" data-dir="${esc(rootDir())}" title="打开报告目录：${esc(rootDir())}">${icon("folder-open", 12)} 打开目录</button>
+          </div>
+          <div class="vt-history-actions"><button class="btn-sm" type="button" data-act="ctRefreshHistory" ${st.historyLoading ? "disabled" : ""}>${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button></div>
+        </div>
+        ${body}
+        <div class="vt-hint">报告保存在本机 ${esc(rootDir())}，不删文件；历史按生成时间倒序显示。</div>
+      </section>`;
+  };
+
+  const render = () => {
+    if (!alive()) return;
+    const engines = st.state?.video || {};
+    const claudeOk = !!st.state?.claude?.available;
+    const engine = (v, label) => `<span class="vt-chip ${v ? "ok" : ""}">${icon(v ? "circle-check" : "triangle-alert", 12)} ${label}</span>`;
+    host.innerHTML = `
+      <div class="vt-page" id="ctPage">
+        <div class="vt-page-head">
+          <button class="toolbox-back" id="ctBackBtn" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+          <div class="vt-page-titles">
+            <div class="vt-page-title">${icon("user", 19)}<span>UP 主作品解析</span></div>
+            <div class="vt-page-subtitle">多条作品拆解归纳：风格、技能栈与值得学习的点</div>
+          </div>
+        </div>
+        <div class="vt-page-body vt-stack" id="ctBody">
+          ${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}
+          <section class="vt-dock" id="ctDock">
+            <div class="vt-dock-head">
+              <div class="vt-dock-title">${icon("link", 14)}<span>作品链接</span></div>
+              <div class="vt-engines">
+                ${st.loading ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>' : `${engine(claudeOk, "Claude CLI")}${engine(!!engines.ytdlp?.available, "yt-dlp")}${engine(!!engines.ffmpeg?.available, "ffmpeg")}`}
+              </div>
+              <span class="vt-actions-spacer"></span>
+              <span class="vt-method-tag">${icon("sparkles", 12)} 本地拆解 + AI 归纳</span>
+            </div>
+            <div class="vt-dock-body">
+              ${st.loadError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取工具状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="ctReloadState">重试</button></div>` : ""}
+              <div class="vt-dock-input">
+                <textarea id="ctInput" class="vt-textarea" rows="4" ${st.analyzing ? "disabled" : ""} placeholder="粘贴同一位 UP 主的 3~10 条单作品链接，每行一条（创作者主页链接无法直接拿到作品列表）">${esc(st.input)}</textarea>
+                <div class="vt-actions vt-dock-actions">
+                  <button class="btn btn-primary" type="button" data-act="ctAnalyze" id="ctAnalyzeBtn" ${st.analyzing || !st.input.trim() ? "disabled" : ""}>${st.analyzing ? '<span class="spinner"></span> 解析中…' : `${icon("wand-sparkles", 14)} 解析并归纳`}</button>
+                  <button class="btn-sm" type="button" data-act="ctSample" ${st.analyzing ? "disabled" : ""} title="填入示例链接格式">${icon("sparkles", 13)} 示例</button>
+                  <button class="btn-sm" type="button" data-act="ctClear" ${st.analyzing ? "disabled" : ""}>清空</button>
+                </div>
+              </div>
+              ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
+              ${st.analyzing ? `<div class="vt-parse-job"><div class="vt-parse-steps">${st.notices.map((m, i) => `<div class="vt-parse-step ${i === st.notices.length - 1 ? "active" : "done"}">${i === st.notices.length - 1 ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(m)}</span></div>`).join("")}</div></div>` : ""}
+              <div class="vt-hint">不使用创作者主页分享链接（抖音 Web 端有风控，读不到作品列表）。逐条视频先下载到 ForgeVideos 并生成拆解报告，再由 Claude 归纳画像；报告写入 ${esc(rootDir())}。</div>
+            </div>
+          </section>
+        </div>
+      </div>`;
+    host.querySelector("#ctBackBtn").onclick = backToToolbox;
+  };
+  st.activeRender = render;
+  st.seq++;
+
+  const loadState = async () => {
+    st.loading = true;
+    st.loadError = "";
+    if (alive()) render();
+    try {
+      const s = await invoke("creator_tool_state");
+      if (!alive()) return;
+      st.state = s;
+    } catch (e) {
+      if (!alive()) return;
+      st.loadError = String(e);
+    } finally {
+      st.loading = false;
+      if (alive()) render();
+    }
+  };
+
+  const loadHistory = async () => {
+    st.historyLoading = true;
+    st.historyError = "";
+    if (alive()) render();
+    try {
+      const h = await invoke("creator_history");
+      if (!alive()) return;
+      st.history = h;
+    } catch (e) {
+      if (!alive()) return;
+      st.historyError = String(e);
+    } finally {
+      st.historyLoading = false;
+      if (alive()) render();
+    }
+  };
+
+  const openReport = async (path) => {
+    if (!path) return;
+    const seq = st.seq + 1;
+    st.seq = seq;
+    st.report = null;
+    st.reportError = "";
+    st.reportLoading = true;
+    st.reportPath = path;
+    st.reportLabel = (st.history?.reports || []).find((r) => r.path === path)?.label || "";
+    if (alive()) render();
+    try {
+      const md = await invoke("creator_report", { path });
+      if (!alive() || seq !== st.seq) return;
+      st.report = { path, markdown: String(md || ""), label: st.reportLabel || "" };
+    } catch (e) {
+      if (!alive() || seq !== st.seq) return;
+      st.reportError = String(e);
+    } finally {
+      if (alive() && seq === st.seq) {
+        st.reportLoading = false;
+        repaint();
+      }
+    }
+  };
+
+  const doAnalyze = async () => {
+    const input = String(st.input || "").trim();
+    if (!input || st.analyzing) return;
+    st.analyzing = true;
+    st.error = "";
+    st.notices = ["正在准备解析作品链接…"];
+    if (alive()) render();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e?.type !== "notice" || !e.message) return;
+      st.notices.push(String(e.message));
+      if (st.notices.length > 20) st.notices.shift();
+      repaint();
+    };
+    try {
+      const report = await invoke("creator_analyze", {
+        inputs: input.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+        channel,
+      });
+      if (!alive()) return;
+      st.report = report;
+      st.reportLabel = report?.label || "";
+      st.notices = [];
+      toast("创作者画像已生成", "success");
+      await loadHistory();
+    } catch (e) {
+      if (!alive()) return;
+      st.error = String(e);
+      toast(`解析失败：${String(e).split("\n")[0]}`, "error");
+    } finally {
+      st.analyzing = false;
+      if (alive()) render();
+    }
+  };
+
+  host.addEventListener("input", (e) => {
+    if (e.target.id === "ctInput") {
+      st.input = e.target.value;
+      const btn = host.querySelector("#ctAnalyzeBtn");
+      if (btn) btn.disabled = st.analyzing || !st.input.trim();
+    }
+  });
+
+  host.addEventListener("click", (e) => {
+    const link = e.target.closest(".vt-md a[href]");
+    if (link) {
+      e.preventDefault();
+      const url = link.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(url)) invoke("open_external", { url }).catch((err) => toast(`打开链接失败：${err}`, "error"));
+      return;
+    }
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if (act === "ctAnalyze") doAnalyze();
+    else if (act === "ctSample") { st.input = sample; st.error = ""; render(); }
+    else if (act === "ctClear") { st.input = ""; st.error = ""; st.notices = []; render(); }
+    else if (act === "ctReloadState") loadState();
+    else if (act === "ctRefreshHistory") loadHistory();
+    else if (act === "ctOpenReport") openReport(btn.dataset.path || "");
+    else if (act === "ctBack") { st.report = null; st.reportError = ""; st.reportLoading = false; render(); }
+    else if (act === "ctRetryReport") openReport(st.reportPath || "");
+    else if (act === "ctCopyPath") copyCodeText(btn.dataset.path || "", "报告路径");
+    else if (act === "ctOpenDir") {
+      const dir = btn.dataset.dir || rootDir();
+      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
     }
   });
 
