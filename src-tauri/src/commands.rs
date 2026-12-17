@@ -4657,6 +4657,22 @@ pub async fn blender_preview(path: String) -> Result<String, String> {
         .map_err(|e| format!("读取 3D 作品预览异常: {}", e))?
 }
 
+/// 工具库 · Blender：本次生成过程中的临时产物列表。
+#[tauri::command]
+pub async fn blender_live_artifacts(dir: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_tool::live_artifacts(&dir))
+        .await
+        .map_err(|e| format!("读取 Blender 生成产物异常: {}", e))?
+}
+
+/// 工具库 · Blender：读取本次生成临时目录里的图片（帧预览）。
+#[tauri::command]
+pub async fn blender_live_image(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_tool::live_image(&path))
+        .await
+        .map_err(|e| format!("读取 Blender 产物图片异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：检测 Claude / 视频解析引擎 / 输出目录。
 #[tauri::command]
 pub async fn creator_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {

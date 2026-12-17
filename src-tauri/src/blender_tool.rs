@@ -37,6 +37,15 @@ fn clamp_fps(fps: u32) -> u32 {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BlenderEvent {
     Notice { message: String },
+    /// 本次生成的临时产物目录；前端据此轮询实时产物库。
+    Started { dir: String },
+    /// 实时渲染进度：当前帧 / 总帧数、已耗时、百分比。
+    Frame {
+        frame: u32,
+        total: u32,
+        elapsed_secs: f64,
+        percent: f64,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -1360,6 +1369,23 @@ def run():
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
     scene.render.film_transparent = False
+    import time
+    render_started = time.time()
+    progress_state = {"done": 0}
+
+    def forge_progress(_scene=None, _dummy=None):
+        frame = int(getattr(scene, "frame_current", progress_state["done"] + 1))
+        done = max(progress_state["done"], frame - int(scene.frame_start) + 1)
+        progress_state["done"] = done
+        elapsed = max(0.001, time.time() - render_started)
+        if done > 0:
+            print("FORGE_PROGRESS frame=%d total=%d elapsed=%.2f percent=%.2f" % (
+                done, int(scene.frame_end), elapsed, 100.0 * done / max(1, int(scene.frame_end))), flush=True)
+
+    for hook in ("render_write_post", "render_complete"):
+        handlers = getattr(bpy.app.handlers, hook, None)
+        if handlers is not None:
+            handlers.append(forge_progress)
 
     if mode == "video":
         scene.render.fps = max(1, int(fps))
@@ -1368,11 +1394,32 @@ def run():
         frames_dir = os.path.join(out_dir, "frames")
         os.makedirs(frames_dir, exist_ok=True)
         scene.render.filepath = os.path.join(frames_dir, "frame_")
-        bpy.ops.render.render(animation=True)
+        import threading
+        def forge_watch_files():
+            last = 0
+            while not getattr(forge_watch_files, "stop", False):
+                try:
+                    count = len([n for n in os.listdir(frames_dir) if n.startswith("frame_") and n.endswith(".png")])
+                    if count > last:
+                        last = count
+                        elapsed = max(0.001, time.time() - render_started)
+                        print("FORGE_PROGRESS frame=%d total=%d elapsed=%.2f percent=%.2f" % (
+                            last, int(scene.frame_end), elapsed, 100.0 * last / max(1, int(scene.frame_end))), flush=True)
+                except Exception:
+                    pass
+                time.sleep(0.6)
+        watcher = threading.Thread(target=forge_watch_files, daemon=True)
+        watcher.start()
+        try:
+            bpy.ops.render.render(animation=True)
+        finally:
+            forge_watch_files.stop = True
     else:
         scene.frame_set(1)
         scene.render.filepath = os.path.join(out_dir, "render.png")
         bpy.ops.render.render(write_still=True)
+        elapsed = max(0.001, time.time() - render_started)
+        print("FORGE_PROGRESS frame=1 total=1 elapsed=%.2f percent=100.00" % elapsed, flush=True)
 
     rig_notes = namespace.get("RIG_NOTES", [])
     with open(os.path.join(out_dir, "rig-note.txt"), "w", encoding="utf-8") as f:
@@ -1411,12 +1458,111 @@ fn tail_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 解析 wrapper 输出的 `FORGE_PROGRESS frame=N total=M elapsed=S percent=P`。
+fn parse_progress_line(line: &str) -> Option<(u32, u32, f64, f64)> {
+    let line = line.trim();
+    let rest = line.strip_prefix("FORGE_PROGRESS")?;
+    let mut frame = None;
+    let mut total = None;
+    let mut elapsed = None;
+    let mut percent = None;
+    for part in rest.split_whitespace() {
+        let mut kv = part.splitn(2, '=');
+        let key = kv.next()?;
+        let val = kv.next()?;
+        match key {
+            "frame" => frame = val.parse().ok(),
+            "total" => total = val.parse().ok(),
+            "elapsed" => elapsed = val.parse().ok(),
+            "percent" => percent = val.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((frame?, total?, elapsed.unwrap_or(0.0), percent.unwrap_or(0.0)))
+}
+
+/// 流式执行 Blender：stdout/stderr 逐行读取，FORGE_PROGRESS 实时转成 UI 事件。
+fn run_blender_streaming(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+    channel: Option<&Channel<BlenderEvent>>,
+) -> Result<std::process::Output, String> {
+    use std::io::{BufRead, BufReader};
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动{}失败：{}", label, e))?;
+    let pid = child.id();
+    crate::busy::global().add_pid(pid);
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let started = Instant::now();
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut last_frame = 0u32;
+    let mut last_report = Instant::now() - Duration::from_secs(4);
+
+    if let Some(reader) = stdout {
+        for line in BufReader::new(reader).lines() {
+            let line = line.unwrap_or_default();
+            if let Some((frame, total, elapsed, percent)) = parse_progress_line(&line) {
+                // 两个进度源（渲染回调 + 文件轮询）会重复报同一帧，只推新增帧。
+                if frame > last_frame {
+                    last_frame = frame;
+                    if let Some(channel) = channel {
+                        let _ = channel.send(BlenderEvent::Frame { frame, total, elapsed_secs: elapsed, percent });
+                    }
+                    last_report = Instant::now();
+                }
+            }
+            out_buf.extend_from_slice(line.as_bytes());
+            out_buf.push(b'\n');
+            if started.elapsed() > timeout {
+                let _ = child.kill();
+                let _ = child.wait();
+                crate::busy::global().remove_pid(pid);
+                // 读线程结束需要 stdout EOF；kill 后管道会关闭。
+                return Err(format!("{}超时（超过 {} 秒），请减少帧数 / 降低画质后重试", label, timeout.as_secs()));
+            }
+            // 长时间单帧渲染时给一个心跳，说明进程还活着。
+            if last_frame == 0 && last_report.elapsed() >= Duration::from_secs(15) {
+                if let Some(channel) = channel {
+                    let _ = channel.send(BlenderEvent::Notice {
+                        message: format!("{}仍在进行中，已等待 {:.0} 秒（Cycles 正在计算光照，单帧较慢属正常）", label, started.elapsed().as_secs_f64()),
+                    });
+                }
+                last_report = Instant::now();
+            }
+        }
+    }
+    if let Some(reader) = stderr {
+        for line in BufReader::new(reader).lines() {
+            let line = line.unwrap_or_default();
+            err_buf.extend_from_slice(line.as_bytes());
+            err_buf.push(b'\n');
+            if started.elapsed() > timeout {
+                let _ = child.kill();
+                let _ = child.wait();
+                crate::busy::global().remove_pid(pid);
+                return Err(format!("{}超时（超过 {} 秒），请减少帧数 / 降低画质后重试", label, timeout.as_secs()));
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| {
+        crate::busy::global().remove_pid(pid);
+        format!("等待{}失败：{}", label, e)
+    })?;
+    crate::busy::global().remove_pid(pid);
+    Ok(std::process::Output { status, stdout: out_buf, stderr: err_buf })
+}
+
 fn run_blender_render(
     blender: &Path,
     wrapper: &Path,
     scene_script: &Path,
     tmp: &Path,
     req: &RenderRequest,
+    channel: Option<&Channel<BlenderEvent>>,
 ) -> Result<(), String> {
     let mut cmd = Command::new(blender);
     cmd.arg("--background")
@@ -1439,7 +1585,7 @@ fn run_blender_render(
     } else {
         Duration::from_secs(900)
     };
-    let out = crate::video_tool::run_cmd_with_timeout(
+    let out = run_blender_streaming(
         &mut cmd,
         timeout,
         if req.preset.mode == "video" {
@@ -1447,6 +1593,7 @@ fn run_blender_render(
         } else {
             "Blender 建模并渲染"
         },
+        channel,
     )?;
     if out.status.success() {
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1808,6 +1955,9 @@ pub fn generate(
     std::fs::create_dir_all(&tmp_base)
         .map_err(|e| format!("创建临时工作目录失败：{}", e))?;
     let _guard = TempDirGuard(tmp_base.clone());
+    let _ = channel.send(BlenderEvent::Started {
+        dir: tmp_base.to_string_lossy().to_string(),
+    });
     let wrapper = tmp_base.join("render_wrapper.py");
     std::fs::write(&wrapper, wrapper_script())
         .map_err(|e| format!("写入渲染外壳脚本失败：{}", e))?;
@@ -1884,7 +2034,7 @@ pub fn generate(
                 }
             ),
         );
-        match run_blender_render(&blender, &wrapper, &scene_script, &tmp_base, &req) {
+        match run_blender_render(&blender, &wrapper, &scene_script, &tmp_base, &req, Some(channel)) {
             Ok(()) => {
                 if let Some(ffmpeg) = ffmpeg.as_deref() {
                     emit(channel, format!("正在把 {} 帧渲染结果编码成 MP4…", req.preset.frames));
@@ -2039,6 +2189,93 @@ fn image_data_url(path: &str, max_width: u32) -> Result<String, String> {
         return Ok(format!("data:{};base64,{}", mime, STANDARD.encode(&bytes)));
     }
     Err("生成预览失败：本机没有可用的 ffmpeg，且图片过大".to_string())
+}
+
+/// 列出某次正在生成的 Blender 产物（scene.py / scene.blend / render.png / frames/frame_*.png）。
+/// 只允许读取系统临时目录下 `forge-blender-<uuid>` 目录，防止越界读文件。
+pub fn live_artifacts(dir: &str) -> Result<serde_json::Value, String> {
+    let target = dir.trim();
+    if target.is_empty() {
+        return Ok(serde_json::json!({ "dir": "", "items": [] }));
+    }
+    let base = std::fs::canonicalize(target)
+        .map_err(|_| "生成目录已清理或不存在".to_string())?;
+    let tmp = std::fs::canonicalize(std::env::temp_dir())
+        .map_err(|_| "无法读取系统临时目录".to_string())?;
+    if !base.starts_with(&tmp) {
+        return Err("只能读取 Forge 本次生成的临时产物目录".to_string());
+    }
+    let name = base.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if !name.starts_with("forge-blender-") {
+        return Err("只能读取 Forge 本次生成的临时产物目录".to_string());
+    }
+    let mut items = Vec::new();
+    let mut push = |path: &Path, kind: &str, label: &str| {
+        if let (Ok(meta), Some(n)) = (std::fs::metadata(path), path.file_name()) {
+            items.push(serde_json::json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": n.to_string_lossy().to_string(),
+                "kind": kind,
+                "label": label,
+                "bytes": meta.len(),
+                "modifiedAt": meta.modified().ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64).unwrap_or(0),
+            }));
+        }
+    };
+    for (file, kind, label) in [
+        ("scene.py", "script", "建模脚本 scene.py"),
+        ("scene.blend", "blend", "Blender 场景 scene.blend"),
+        ("rig-note.txt", "text", "绑骨体检记录"),
+        ("render.png", "image", "渲染图 render.png"),
+        ("thumb.png", "image", "缩略图 thumb.png"),
+        ("render.mp4", "video", "动画 render.mp4"),
+    ] {
+        let p = base.join(file);
+        if p.is_file() {
+            push(&p, kind, label);
+        }
+    }
+    let frames_dir = base.join("frames");
+    if let Ok(rd) = std::fs::read_dir(&frames_dir) {
+        let mut frames: Vec<PathBuf> = rd.flatten().map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().map(|e| e == "png").unwrap_or(false))
+            .collect();
+        frames.sort();
+        for p in frames.iter().take(24) {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            push(p, "frame", &name);
+        }
+    }
+    items.sort_by(|a, b| {
+        let ka = a.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let kb = b.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        ka.cmp(kb).then_with(|| {
+            a.get("name").and_then(|v| v.as_str()).unwrap_or("")
+                .cmp(b.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+        })
+    });
+    Ok(serde_json::json!({ "dir": base.to_string_lossy().to_string(), "items": items }))
+}
+
+/// 读取本次生成临时目录里的图片（帧 / 静帧），缩小后返回 data URL。
+pub fn live_image(path: &str) -> Result<String, String> {
+    let target = path.trim();
+    if target.is_empty() { return Err("缺少产物路径".to_string()); }
+    let canon = std::fs::canonicalize(target)
+        .map_err(|_| "产物文件不存在或已被清理".to_string())?;
+    let tmp = std::fs::canonicalize(std::env::temp_dir())
+        .map_err(|_| "无法读取系统临时目录".to_string())?;
+    if !canon.starts_with(&tmp) { return Err("只能预览本次生成的产物".to_string()); }
+    let parent = canon.parent().ok_or_else(|| "产物路径无效".to_string())?;
+    let name = parent.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if !name.starts_with("forge-blender-") { return Err("只能预览本次生成的产物".to_string()); }
+    let ext = canon.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") { return Err("这个文件不是图片".to_string()); }
+    let bytes = std::fs::read(&canon).map_err(|e| format!("读取产物图片失败：{}", e))?;
+    let mime = if ext == "png" { "image/png" } else { "image/jpeg" };
+    Ok(format!("data:{};base64,{}", mime, STANDARD.encode(&bytes)))
 }
 
 pub fn history_thumbnail(path: &str) -> Result<String, String> {
@@ -2330,13 +2567,32 @@ mod tests {
         std::fs::write(&wrapper, wrapper_script()).unwrap();
         std::fs::write(&scene_script, &script).unwrap();
         let t1 = Instant::now();
-        run_blender_render(&blender, &wrapper, &scene_script, &base, &req).expect("Blender 渲染失败");
+        run_blender_render(&blender, &wrapper, &scene_script, &base, &req, None).expect("Blender 渲染失败");
         eprintln!("render elapsed={:.1}s", t1.elapsed().as_secs_f32());
         let png = base.join("render.png");
         assert!(png.is_file() && std::fs::metadata(&png).unwrap().len() > 1000);
         let _ = std::fs::copy(&png, "/tmp/forge_live_preview.png");
         let _ = std::fs::copy(&scene_script, "/tmp/forge_live_scene.py");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn live_artifacts_reject_paths_outside_temp_render_dirs() {
+        assert!(live_artifacts("").unwrap()["items"].as_array().unwrap().is_empty());
+        assert!(live_artifacts("/etc/hosts").is_err());
+        let fake = std::env::temp_dir().join("not-forge-dir");
+        std::fs::create_dir_all(&fake).unwrap();
+        assert!(live_artifacts(fake.to_string_lossy().as_ref()).is_err());
+        std::fs::remove_dir(fake).unwrap();
+    }
+
+    #[test]
+    fn progress_marker_parses_frame_events() {
+        assert_eq!(
+            parse_progress_line("FORGE_PROGRESS frame=12 total=300 elapsed=45.50 percent=4.00"),
+            Some((12, 300, 45.5, 4.0))
+        );
+        assert_eq!(parse_progress_line("INFO something else"), None);
     }
 
     #[test]

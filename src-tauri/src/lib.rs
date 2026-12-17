@@ -197,6 +197,8 @@ pub fn run() {
             commands::blender_generate,
             commands::blender_thumbnail,
             commands::blender_preview,
+            commands::blender_live_artifacts,
+            commands::blender_live_image,
             commands::creator_tool_state,
             commands::creator_history,
             commands::creator_analyze,

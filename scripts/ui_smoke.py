@@ -1094,6 +1094,22 @@ export default router;`],
         (window.__blenderPreviewPaths ||= []).push(args && args.path);
         return "data:image/svg+xml;charset=utf-8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='270'><rect width='480' height='270' fill='%23225077'/><text x='24' y='60' fill='white' font-size='22'>Blender Preview</text></svg>");
       }
+      case "blender_live_artifacts": {
+        window.__blenderLiveArtifactDir = args.dir;
+        return {
+          dir: args.dir,
+          items: [
+            { path: `${args.dir}/scene.py`, name: "scene.py", kind: "script", label: "建模脚本 scene.py", bytes: 18234, modifiedAt: Date.now() },
+            { path: `${args.dir}/scene.blend`, name: "scene.blend", kind: "blend", label: "Blender 场景 scene.blend", bytes: 524288, modifiedAt: Date.now() },
+            { path: `${args.dir}/frames/frame_0001.png`, name: "frame_0001.png", kind: "frame", label: "frame_0001.png", bytes: 98211, modifiedAt: Date.now() },
+            { path: `${args.dir}/frames/frame_0002.png`, name: "frame_0002.png", kind: "frame", label: "frame_0002.png", bytes: 100211, modifiedAt: Date.now() },
+          ],
+        };
+      }
+      case "blender_live_image": {
+        (window.__blenderLiveImagePaths ||= []).push(args.path);
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><rect width='320' height='180' fill='%23628bce'/><text x='20' y='50' fill='white' font-size='24'>LIVE FRAME</text></svg>");
+      }
       case "blender_generate": {
         const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
         window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig };
@@ -1103,6 +1119,7 @@ export default router;`],
           : (raw && raw.id);
         let msgIdx = 0;
         const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn({ index: msgIdx++, message: ev }); };
+        setTimeout(() => send({ type: "started", dir: "/var/folders/demo/forge-blender-test" }), 20);
         return new Promise((resolve, reject) => {
           if (String(args.prompt || "").includes("fail")) {
             setTimeout(() => send({ type: "notice", message: "正在让 Claude 设计 3D 场景方案（第 1 次）…" }), 40);
@@ -1128,6 +1145,9 @@ export default router;`],
             "作品已保存：3d-test-new（耗时 12.3 秒）",
           ];
           notices.forEach((message, i) => setTimeout(() => send({ type: "notice", message }), 40 + i * 45));
+          // 模拟后端推来的逐帧进度事件
+          setTimeout(() => send({ type: "frame", frame: 3, total: 24, elapsedSecs: 30, percent: 12.5 }), 300);
+          setTimeout(() => send({ type: "frame", frame: 9, total: 24, elapsedSecs: 90, percent: 37.5 }), 450);
           const work = {
             id: "3d-test-new",
             title: String(args.prompt || "测试场景").slice(0, 48),
@@ -3389,8 +3409,24 @@ def main():
           };
         }""")
         assert proc["count"] >= 10 and "Claude" in page.inner_text("#btProcessLog"), f"运行过程应显示具体步骤: {proc}"
+        page.wait_for_selector("#btLiveArtifacts", timeout=2000)
+        live_info = page.evaluate("""() => ({
+          hiddenHistory: !document.getElementById('btHistory'),
+          items: Array.from(document.querySelectorAll('#btLiveArtifacts .bt-live-item')).map(el => el.textContent.trim()),
+          thumbs: document.querySelectorAll('#btLiveArtifacts img.bt-thumb-img').length,
+          dir: window.__blenderLiveArtifactDir || '',
+          imagePaths: window.__blenderLiveImagePaths || [],
+        })""")
+        assert live_info["hiddenHistory"], "生成过程中左侧应切换为实时产物库"
+        assert any("scene.py" in x for x in live_info["items"]) and any("frame_0001.png" in x for x in live_info["items"]), live_info
+        assert live_info["thumbs"] >= 1 and "forge-blender" in live_info["dir"], live_info
+        assert any("frame_000" in p for p in live_info["imagePaths"]), "应拉取实时帧缩略图"
         assert proc["hasTime"], f"每条运行过程应带时间戳: {proc}"
         assert proc["scrollTop"] + proc["clientH"] >= proc["scrollH"] - 4, f"运行过程应自动滚动到最新: {proc}"
+        page.wait_for_function("() => document.querySelector('#btProcessLog')?.textContent.includes('渲染帧 9/24')", timeout=2000)
+        assert "预计剩余" in page.inner_text("#btProcessLog"), "逐帧日志应显示预计剩余时间"
+        pct = page.evaluate("() => document.querySelector('.bt-progress .vt-progress-bar span')?.style.width")
+        assert pct and float(pct.replace('%','')) >= 37, f"进度条应使用真实帧进度: {pct}"
         shot(page, "27c-工具库-Blender运行过程")
         # 右侧过程面板可向右收起，再展开
         page.click('#btProcessPanel [data-act="toggleProcess"]')

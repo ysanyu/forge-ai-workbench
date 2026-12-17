@@ -13453,6 +13453,11 @@ function blenderUiState() {
       rig: false,
       generating: false,
       progressNotice: "",
+      frame: null,
+      liveDir: "",
+      liveArtifacts: [],
+      liveImages: {},
+      liveSeq: 0,
       messages: [],
       processState: "idle",
       processMeta: "",
@@ -13615,7 +13620,45 @@ function mountBlenderToolPage(host) {
       </section>`;
   };
 
+  const liveArtifactHtml = () => {
+    const items = Array.isArray(st.liveArtifacts) ? st.liveArtifacts : [];
+    const f = st.frame;
+    const pct = f ? f.pct.toFixed(1) : "0.0";
+    let body = "";
+    if (!st.liveDir) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在准备生成目录…</div>`;
+    } else if (!items.length) {
+      body = `<div class="vt-history-empty">${icon("wand-sparkles", 22)}<span>等待 Claude 与 Blender 产出第一批文件…</span></div>`;
+    } else {
+      body = `<div class="bt-live-list">${items.map((a) => {
+        const image = a.kind === "image" || a.kind === "frame";
+        const src = image ? st.liveImages[String(a.path || "")] : "";
+        return `<div class="vt-history-item bt-live-item">
+          <span class="vt-history-thumb bt-history-thumb">${src ? `<img class="vt-thumb-img bt-thumb-img" src="${esc(src)}" alt="" />` : icon(a.kind === "script" ? "code" : a.kind === "blend" ? "box" : a.kind === "video" ? "play" : "file-text", 16)}</span>
+          <span class="vt-history-main">
+            <span class="vt-history-name" title="${esc(a.path || "")}">${esc(a.label || a.name || "产物")}</span>
+            <span class="vt-history-meta">${esc(fmtBytes(Number(a.bytes) || 0))}${a.modifiedAt ? ` · ${esc(fmtClock(a.modifiedAt))}` : ""}</span>
+          </span>
+          ${image ? `<button class="btn-sm" type="button" data-act="btOpenLiveImage" data-path="${esc(a.path || "")}" title="查看大图">${icon("eye", 12)}</button>` : ""}
+        </div>`;
+      }).join("")}</div>`;
+    }
+    return `
+      <section class="vt-history bt-live" id="btLiveArtifacts">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("folder-open", 15)}<span>实时产物库</span>${f ? `<span class="vt-history-count">帧 ${f.frame}/${f.total} · ${pct}%</span>` : ""}</div>
+          </div>
+          <div class="vt-history-actions"><span class="vt-chip"><span class="spinner"></span> 生成中</span></div>
+        </div>
+        <div class="bt-live-progress"><div class="vt-progress-bar"><span style="width:${esc(pct)}%"></span></div><div class="vt-progress-text">${f ? `已用 ${f.elapsed.toFixed(0)}s · 预计剩余 ${f.remain.toFixed(0)}s` : "等待渲染开始…"}</div></div>
+        ${body}
+        <div class="vt-hint">这里展示本次生成的临时产物：Claude 写出的场景脚本、Blender 工程与逐步落盘的渲染帧。结束后会回到作品记录，成品另存到 ${esc(dirNow())}。</div>
+      </section>`;
+  };
+
   const historyHtml = () => {
+    if (st.generating) return liveArtifactHtml();
     if (st.previewWork || st.previewLoading) return previewHtml();
     const h = st.history;
     const works = h?.works || [];
@@ -13734,7 +13777,7 @@ function mountBlenderToolPage(host) {
 
   const progressHtml = () => {
     const msgs = Array.isArray(st.messages) && st.messages.length ? st.messages : [];
-    const pct = Math.min(92, 10 + msgs.length * 14);
+    const pct = st.frame ? Math.max(2, Math.min(100, st.frame.pct)) : Math.min(92, 10 + msgs.length * 14);
     const latest = st.progressNotice || (msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在准备…");
     return `
       <div class="bt-progress">
@@ -13990,6 +14033,46 @@ function mountBlenderToolPage(host) {
     if (ta) ta.focus();
   };
 
+  const openImageModal = (src, title) => {
+    document.querySelector(".bt-live-image-overlay")?.remove();
+    const overlay = document.createElement("div");
+    overlay.className = "overlay bt-live-image-overlay";
+    overlay.innerHTML = `<div class="modal bt-live-image-modal">
+      <div class="modal-head"><h3>${esc(title || "产物预览")}</h3><button type="button" class="btn-sm" data-close>${icon("x", 14)} 关闭</button></div>
+      <div class="bt-live-image-stage"><img src="${esc(src)}" alt="" /></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.addEventListener("click", (ev) => { if (ev.target === overlay || ev.target.closest("[data-close]")) close(); });
+    document.addEventListener("keydown", function onEsc(ev) {
+      if (ev.key !== "Escape") return;
+      close();
+      document.removeEventListener("keydown", onEsc);
+    });
+  };
+
+  const pollLiveArtifacts = async (seq) => {
+    if (!alive() || !st.generating || seq !== st.liveSeq || !st.liveDir) return;
+    try {
+      const data = await invoke("blender_live_artifacts", { dir: st.liveDir });
+      if (!alive() || seq !== st.liveSeq || !st.generating) return;
+      st.liveArtifacts = Array.isArray(data?.items) ? data.items : [];
+      const images = st.liveArtifacts.filter((a) => (a.kind === "frame" || a.kind === "image") && a.path);
+      for (const a of images.slice(-8)) {
+        const key = String(a.path);
+        if (st.liveImages[key]) continue;
+        try {
+          const url = await invoke("blender_live_image", { path: a.path });
+          if (alive() && seq === st.liveSeq && url) st.liveImages[key] = url;
+        } catch (_) { /* 帧可能正在写入，下一轮再试 */ }
+      }
+      if (alive() && seq === st.liveSeq) repaint();
+    } catch (_) { /* 目录可能被清理，下一轮再试 */ }
+    if (alive() && seq === st.liveSeq && st.generating) {
+      setTimeout(() => pollLiveArtifacts(seq), 1500);
+    }
+  };
+
   const doGenerate = async () => {
     const prompt = st.input.trim();
     if (!prompt || st.generating) return;
@@ -14016,11 +14099,14 @@ function mountBlenderToolPage(host) {
     st.processCollapsed = false;
     st.messages = [{ text: "正在准备生成任务…", at: Date.now() }];
     st.progressNotice = "正在准备生成任务…";
+    st.frame = null;
+    st.liveDir = "";
+    st.liveArtifacts = [];
+    st.liveImages = {};
+    st.liveSeq++;
     render();
     const channel = new Channel();
-    channel.onmessage = (e) => {
-      if (!e || e.type !== "notice" || !e.message) return;
-      const msg = String(e.message);
+    const pushProcess = (msg) => {
       st.progressNotice = msg;
       const last = st.messages[st.messages.length - 1];
       if (!last || last.text !== msg) st.messages.push({ text: msg, at: Date.now() });
@@ -14029,6 +14115,29 @@ function mountBlenderToolPage(host) {
         render();
         requestAnimationFrame(scrollProcessEnd);
       }
+    };
+    channel.onmessage = (e) => {
+      if (!e) return;
+      if (e.type === "frame") {
+        const frame = Math.max(0, Number(e.frame) || 0);
+        const total = Math.max(1, Number(e.total) || 1);
+        const elapsed = Math.max(0, Number(e.elapsedSecs) || 0);
+        const pct = Math.max(0, Math.min(100, Number(e.percent) || 0));
+        const remain = pct > 0 ? Math.max(0, elapsed * (100 - pct) / pct) : 0;
+        st.frame = { frame, total, elapsed, pct, remain };
+        pushProcess(`渲染帧 ${frame}/${total} · ${pct.toFixed(1)}% · 已用 ${elapsed.toFixed(0)}s · 预计剩余 ${remain.toFixed(0)}s`);
+        return;
+      }
+      if (e.type === "started" && e.dir) {
+        st.liveDir = String(e.dir);
+        st.liveArtifacts = [];
+        st.liveImages = {};
+        st.liveSeq++;
+        pollLiveArtifacts(st.liveSeq);
+        pushProcess("生成目录已就绪，正在收集实时产物…");
+        return;
+      }
+      if (e.type === "notice" && e.message) pushProcess(String(e.message));
     };
     let work = null;
     try {
@@ -14054,6 +14163,8 @@ function mountBlenderToolPage(host) {
       st.generating = false;
       st.processState = st.error ? "error" : "done";
       st.progressNotice = "";
+      st.liveDir = "";
+      st.liveSeq++;
       if (alive()) {
         render();
         requestAnimationFrame(scrollProcessEnd);
@@ -14147,6 +14258,10 @@ function mountBlenderToolPage(host) {
       st.processCollapsed = !st.processCollapsed;
       render();
       if (!st.processCollapsed) requestAnimationFrame(scrollProcessEnd);
+    } else if (act === "btOpenLiveImage") {
+      const path = btn.dataset.path || "";
+      const src = st.liveImages[path];
+      if (src) openImageModal(src, "产物预览 · " + (path.split(/[\\/]/).pop() || "帧"));
     }
   });
 
