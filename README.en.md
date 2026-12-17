@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.16.0** ([旧版 v2.15.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.15.0)):
+Direct download for the current release **v2.17.0** ([旧版 v2.16.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.16.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.16.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.16.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.16.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.16.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.17.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.17.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.17.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.17.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -288,10 +288,10 @@ token is not configured the job is skipped and GitHub Releases keep working.
   uni-app / minigame) with per-category pinning and drag sorting persisted in localStorage,
   New / Import project buttons on one row at a 3:2 width ratio, and a sidebar footer with a
   Tools library above the app version, GitHub repository link and author,
-  including the first productivity tool **Short-video parse & export** (built-in Bilibili
-  parser, optional Redfox online parser with a locally stored API key, and local `yt-dlp`
-  support for YouTube and others; downloads validate public http(s) URLs and never overwrite
-  existing files),
+  including the first productivity tool **Short-video parse & export** (built-in Douyin
+  share-page parser and Bilibili parser, optional Redfox online parser with a locally stored
+  API key, and local `yt-dlp` support for YouTube and others; downloads validate public http(s)
+  URLs and never overwrite existing files),
   per-project parse-duration badges, a real quit confirmation (it names the running tasks and
   kills the child processes), AI-generated app icon.
 

@@ -36,6 +36,7 @@ const S = {
   projects: [],
   active: null,
   tab: "chat",
+  toolsOpen: false, // 右侧主面板切到「工具库」工具箱版面
   generating: false,
   closedThinking: new Set(), // 被用户手动折叠的思考块 id（默认全部展开）
   closedAskDates: new Set(), // 被用户收起的提问记录日期（默认全部展开）
@@ -240,6 +241,7 @@ function switchTab(name) {
     toast("小游戏请使用「玩法」页的玩法设计卡", "info");
     return;
   }
+  S.toolsOpen = false;
   S.tab = name;
   // 点页签视作「离开当前面板」，下次回来直接看列表/预览而不是停留在子页面
   T.settings = false;
@@ -1192,7 +1194,7 @@ function renderApp() {
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
           <div class="tool-lib">
-            <button class="tool-lib-head" id="toolLibBtn" type="button" title="工具库：提效小工具，不绑定项目随开随用">
+            <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
               ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">1 个工具</span>
             </button>
             <div class="tool-lib-hint">短视频解析导出 · 分享链接保存到本地</div>
@@ -1208,7 +1210,7 @@ function renderApp() {
           </div>
         </div>
       </aside>
-      <main class="main">
+      <main class="main ${S.toolsOpen ? "toolbox-main" : ""}">
         <div class="topbar">
           <div>
             <div class="t-title">${active ? esc(active.name) : "未选择项目"}</div>
@@ -1234,26 +1236,7 @@ function renderApp() {
       </main>
     </div>`;
 
-  // 首次启动引导：Claude CLI 是内核，没它对话/分析全是空转。
-  // 装好或用户主动关掉后不再打扰（localStorage 只存「不再提示」这个意图）。
-  renderSetupBanner();
   renderProjectList();
-  renderView();
-  syncTabBusy();
-
-  // 项目规范徽标：异步补充（扫描很快，失败就当没有）
-  if (active) {
-    invoke("project_specs", { path: active.path })
-      .then((specs) => {
-        const el = document.getElementById("specBadge");
-        if (!el) return;
-        if (specs?.files?.length || specs?.skills) {
-          el.innerHTML = `${icon("file-text", 13)}<span>项目规范：${esc(specs.summary)}</span>`;
-        }
-      })
-      .catch(() => {});
-  }
-
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
   document.getElementById("recordBtn").onclick = toggleProjectRecording;
@@ -1277,6 +1260,33 @@ function renderApp() {
   });
   document.getElementById("openGameAssetsBtn")?.addEventListener("click", openGameAssetsModal);
   bindSidebarFooter();
+
+  // 工具库打开时，右侧主面板整体切换成工具箱版面（不渲染项目顶栏 / 业务视图）
+  if (S.toolsOpen) {
+    const host = document.getElementById("viewContainer");
+    if (host) host.innerHTML = toolboxPageHtml(active);
+    bindToolboxPage();
+    return;
+  }
+
+  // 首次启动引导：Claude CLI 是内核，没它对话/分析全是空转。
+  // 装好或用户主动关掉后不再打扰（localStorage 只存「不再提示」这个意图）。
+  renderSetupBanner();
+  renderView();
+  syncTabBusy();
+
+  // 项目规范徽标：异步补充（扫描很快，失败就当没有）
+  if (active) {
+    invoke("project_specs", { path: active.path })
+      .then((specs) => {
+        const el = document.getElementById("specBadge");
+        if (!el) return;
+        if (specs?.files?.length || specs?.skills) {
+          el.innerHTML = `${icon("file-text", 13)}<span>项目规范：${esc(specs.summary)}</span>`;
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 // ---------- 侧边栏页脚：工具库占位 + 版本号 / GitHub / 作者 ----------
@@ -1284,7 +1294,10 @@ let sideInfoPromise = null;
 function bindSidebarFooter() {
   const toolBtn = document.getElementById("toolLibBtn");
   if (toolBtn) {
-    toolBtn.onclick = () => openToolLibraryModal();
+    toolBtn.onclick = () => {
+      S.toolsOpen = !S.toolsOpen;
+      renderApp();
+    };
   }
   const repoBtn = document.getElementById("sideRepo");
   if (repoBtn) {
@@ -1698,7 +1711,12 @@ function bindProjectRow(row, list) {
 }
 
 async function selectProject(path) {
-  if (S.active?.path === path) return;
+  const wasTools = S.toolsOpen;
+  S.toolsOpen = false;
+  if (S.active?.path === path) {
+    if (wasTools) renderApp();
+    return;
+  }
   await invoke("select_project", { project: path });
   S.active = S.projects.find((p) => p.path === path);
   S.pastedImages = [];
@@ -12054,6 +12072,7 @@ function openGenerator() {
       });
       S.projects = await invoke("list_projects");
       S.boot = { ...S.boot, lastProjectDir: dir };
+      S.toolsOpen = false;
       S.active = meta;
       resetChatState(meta.path, false);
       S.pastedImages = [];
@@ -12300,6 +12319,7 @@ async function openImport() {
         workspaceName: state.tapd?.name || "",
       });
       S.projects = await invoke("list_projects");
+      S.toolsOpen = false;
       S.active = meta;
       S.pastedImages = [];
       resetBugState();
@@ -12466,54 +12486,56 @@ function appendInstallLog(text) {
 
 // ---------- 工具库：提效小工具（第一个：短视频解析导出） ----------
 
-function openToolLibraryModal() {
-  document.querySelector(".overlay.tl-overlay")?.remove();
-  const overlay = document.createElement("div");
-  overlay.className = "overlay tl-overlay";
-  overlay.innerHTML = `
-    <div class="modal tl-modal" role="dialog" aria-label="工具库">
-      <div class="modal-head">
+function toolboxPageHtml(active) {
+  const backLabel = active ? "返回项目" : "返回工作台";
+  return `
+    <div class="toolbox-page">
+      <div class="toolbox-head">
         <div>
-          <h2>${icon("wrench", 18)} 工具库</h2>
-          <div class="tl-sub">提效小工具收纳区 · 不绑定项目，随开随用</div>
+          <div class="toolbox-title">${icon("wrench", 21)}<span>工具库</span></div>
+          <div class="toolbox-sub">提效小工具收纳区 · 不绑定项目，随开随用</div>
         </div>
-        <button class="icon-btn" id="tlClose" type="button" title="关闭">${icon("x", 16)}</button>
+        <button class="toolbox-back" id="toolboxBack" type="button" title="关闭工具箱，返回${active ? "项目" : "工作台"}">${icon("arrow-left", 14)}<span>${backLabel}</span></button>
       </div>
-      <div class="modal-body tl-body">
-        <button class="tl-tool" id="tlVideoTool" type="button" data-tool="video">
-          <span class="tl-tool-ico">${icon("download", 20)}</span>
-          <span class="tl-tool-main">
-            <span class="tl-tool-title">短视频解析导出 <span class="tl-tool-badge">提效</span></span>
-            <span class="tl-tool-desc">粘贴抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等平台分享文案，解析后导出到本地。</span>
-            <span class="tl-tool-tags">
-              <span class="tl-chip">抖音</span><span class="tl-chip">小红书</span><span class="tl-chip">快手</span><span class="tl-chip">视频号</span><span class="tl-chip">B站</span><span class="tl-chip">YouTube</span>
-            </span>
+      <div class="toolbox-grid" id="toolboxGrid">
+        <button class="toolbox-card" id="toolboxVideo" type="button" data-tool="video" title="打开短视频解析导出">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxVideoGrad" x1="10" y1="8" x2="110" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#7c9cff"/><stop offset="1" stop-color="#a06bff"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxVideoGrad)"/>
+              <rect x="16" y="17" width="88" height="50" rx="10" fill="rgba(10,14,28,.30)"/>
+              <circle cx="49" cy="42" r="13" fill="#fff" fill-opacity=".94"/>
+              <path d="M45.2 35.2L57 42L45.2 48.8V35.2Z" fill="#5868ff"/>
+              <circle cx="92" cy="61" r="12" fill="#fff"/>
+              <path d="M92 55.2v8.6m0 0l-3.8-3.8M92 63.8l3.8-3.8M86.8 67h10.4" stroke="#5a6cff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <rect x="23" y="23" width="16" height="4" rx="2" fill="#fff" fill-opacity=".55"/>
+              <rect x="23" y="31" width="10" height="4" rx="2" fill="#fff" fill-opacity=".35"/>
+            </svg>
           </span>
-          <span class="tl-tool-arrow">${icon("chevron-right", 16)}</span>
+          <span class="toolbox-name">短视频解析导出</span>
+          <span class="toolbox-desc">抖音 / B站 / YouTube 等分享链接解析后保存到本地</span>
         </button>
-        <div class="tl-more">${icon("sparkles", 15)}<span>更多提效小工具会陆续收纳在这里</span></div>
+        <div class="toolbox-card toolbox-card-more" aria-hidden="true">
+          <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
+          <span class="toolbox-name">更多工具</span>
+          <span class="toolbox-desc">敬请期待</span>
+        </div>
       </div>
+      <div class="toolbox-foot">${icon("info", 13)}<span>点工具卡片即可打开；再次点击左侧「工具库」或右上角返回按钮回到项目面板。</span></div>
     </div>`;
-  document.body.appendChild(overlay);
+}
+
+function bindToolboxPage() {
   const close = () => {
-    document.removeEventListener("keydown", onKey, true);
-    overlay.remove();
+    S.toolsOpen = false;
+    renderApp();
   };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      close();
-    }
-  };
-  document.addEventListener("keydown", onKey, true);
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close();
-  });
-  overlay.querySelector("#tlClose").onclick = close;
-  overlay.querySelector("#tlVideoTool").onclick = () => {
-    close();
-    openVideoToolModal();
-  };
+  document.getElementById("toolboxBack")?.addEventListener("click", close);
+  document.getElementById("toolboxVideo")?.addEventListener("click", () => openVideoToolModal());
 }
 
 function openVideoToolModal() {
@@ -12566,7 +12588,7 @@ function openVideoToolModal() {
     if (st.loading) return `<span class="vt-chip"><span class="spinner"></span> 检查解析引擎…</span>`;
     const y = st.state?.ytdlp || {};
     return `
-      <span class="vt-chip ok">${icon("circle-check", 12)} 内置解析 B站</span>
+      <span class="vt-chip ok">${icon("circle-check", 12)} 内置解析 抖音 / B站</span>
       <span class="vt-chip ${apiConfigured() ? "ok" : ""}">${icon(apiConfigured() ? "circle-check" : "key-round", 12)} 在线解析 ${apiConfigured() ? "已配置" : "未配置"}</span>
       <span class="vt-chip ${y.available ? "ok" : ""}">${icon(y.available ? "circle-check" : "terminal", 12)} yt-dlp ${y.available ? esc(y.version ? `v${y.version}` : "可用") : "未安装"}</span>`;
   };
@@ -12581,13 +12603,13 @@ function openVideoToolModal() {
           <button class="btn-sm" type="button" data-act="saveKey" ${st.saving ? "disabled" : ""}>${apiConfigured() ? "更新 Key" : "保存 Key"}</button>
           ${apiConfigured() ? `<button class="btn-sm danger" type="button" data-act="clearKey" ${st.saving ? "disabled" : ""}>清除</button>` : ""}
         </div>
-        <div class="vt-hint">抖音 / 小红书 / 快手 / 视频号已关闭免登录 HTTP 直解析，需要在线解析服务（方案来自 find-skills 的 video-downloader 技能）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
+        <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音通过移动端分享页解析无水印直链）；小红书 / 快手 / 视频号需要在线解析服务（方案来自 find-skills 的 video-downloader 技能）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
         <div class="vt-adv-row">
           <input class="vt-input-line" id="vtDirInput" type="text" value="${esc(exportDir())}" placeholder="导出目录（绝对路径）" autocomplete="off" spellcheck="false" />
           <button class="btn-sm" type="button" data-act="pickDir" ${st.exporting ? "disabled" : ""}>选择目录</button>
           <button class="btn-sm" type="button" data-act="saveDir" ${st.exporting ? "disabled" : ""}>保存</button>
         </div>
-        <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：B站（免 Key）。</div>
+        <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：抖音、B站（免 Key）。</div>
       </div>`;
   };
 
@@ -12657,7 +12679,7 @@ function openVideoToolModal() {
         <li>点「解析链接」，确认标题、平台与解析引擎。</li>
         <li>点「导出到本地」，文件会保存到导出目录；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
       </ol>
-      <div class="vt-hint">B站走内置解析（免 Key）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；抖音 / 小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。解析方案来自 find-skills 找到的 video-downloader / laohan-xiazai 技能。</div>
+      <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音直接解析移动端分享页拿到无水印直链）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。解析方案来自 find-skills 找到的 video-downloader / laohan-xiazai 技能。</div>
     </div>`;
 
   const updateProgressDom = () => {

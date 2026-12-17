@@ -2750,14 +2750,43 @@ def main():
         assert "工具库" in side["footText"], side["footText"]
         assert "v1.0.3" in side["footText"] and "作者 ysanyu" in side["footText"], side["footText"]
         assert "github.com/ysanyu/forge-ai-workbench" in side["repoText"], side["repoText"]
+        # 点「工具库」：右侧主面板整体切成工具箱版面；方形卡片上方图、下方工具名，一行多个
         page.click("#toolLibBtn")
-        page.wait_for_selector(".tl-modal", timeout=2000)
-        assert "短视频解析导出" in page.inner_text(".tl-tool-title"), "工具库第一个工具应为短视频解析导出"
-        assert page.query_selector("#tlVideoTool") is not None
-        page.click("#tlVideoTool")
+        page.wait_for_selector(".toolbox-page", timeout=2000)
+        tbox = page.evaluate("""() => {
+          const grid = document.getElementById('toolboxGrid');
+          const video = document.getElementById('toolboxVideo');
+          const art = video.querySelector('.toolbox-art').getBoundingClientRect();
+          const name = video.querySelector('.toolbox-name').getBoundingClientRect();
+          const card = video.getBoundingClientRect();
+          const topbar = document.querySelector('.main .topbar');
+          const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+          return {
+            topbarHidden: topbar ? getComputedStyle(topbar).display === 'none' : false,
+            gridDisplay: getComputedStyle(grid).display,
+            cols,
+            cardRatio: card.width / card.height,
+            artAboveName: art.bottom <= name.top + 1,
+            videoName: video.querySelector('.toolbox-name').textContent.trim(),
+            cards: grid.querySelectorAll('.toolbox-card').length,
+            btnActive: document.getElementById('toolLibBtn').classList.contains('active'),
+            backText: document.getElementById('toolboxBack')?.textContent.trim() || '',
+          };
+        }""")
+        assert tbox["topbarHidden"], f"工具库打开后项目顶栏应隐藏: {tbox}"
+        assert tbox["gridDisplay"] == "grid", f"工具卡片应使用网格排列: {tbox}"
+        assert tbox["cols"] >= 3, f"一屏应一行排多个工具卡片: {tbox}"
+        assert 0.94 <= tbox["cardRatio"] <= 1.06, f"工具卡片应为方形: {tbox['cardRatio']}"
+        assert tbox["artAboveName"], "工具卡片应上方图片、下方工具名"
+        assert tbox["videoName"] == "短视频解析导出", tbox
+        assert tbox["cards"] >= 2, f"工具箱应有工具卡片和占位卡: {tbox}"
+        assert tbox["btnActive"], "工具库按钮应有激活态"
+        assert "返回" in tbox["backText"], tbox
+        shot(page, "27a-工具箱版面-方形卡片网格")
+        page.click("#toolboxVideo")
         page.wait_for_selector(".vt-modal", timeout=2000)
         page.wait_for_function("() => document.querySelector('.vt-engines')?.textContent.includes('yt-dlp')", timeout=2000)
-        assert "内置解析 B站" in page.inner_text(".vt-engines")
+        assert "内置解析 抖音 / B站" in page.inner_text(".vt-engines")
         page.fill("#vtInput", "7.43 复制打开抖音，看看【测试】https://www.bilibili.com/video/BV1GJ411x7h7/ 复制此链接")
         page.click('[data-act="parse"]')
         page.wait_for_selector(".vt-result", timeout=3000)
@@ -2786,6 +2815,11 @@ def main():
         assert "测试失败" in page.inner_text(".vt-banner.error")
         page.click("#vtClose")
         page.wait_for_function("() => !document.querySelector('.vt-modal')", timeout=2000)
+        # 关闭视频工具弹窗后仍停留在工具箱版面；点「返回」恢复项目主面板
+        assert page.query_selector(".toolbox-page") is not None, "关闭工具弹窗后应停留在工具箱版面"
+        page.click("#toolboxBack")
+        page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)
+        assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display !== 'none'"), "返回后应恢复项目顶栏"
         page.click("#sideRepo")
         page.wait_for_function("() => (window.__forge.opened || []).includes('https://github.com/ysanyu/forge-ai-workbench')", timeout=2000)
         shot(page, "27-侧栏-操作行工具库与版本页脚")

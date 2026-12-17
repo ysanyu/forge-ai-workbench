@@ -7,7 +7,10 @@
 //!   抖音纯 HTTP 通道已关闭，必须走在线解析或 yt-dlp；YT 等平台优先本机 yt-dlp。
 //!
 //! 实现上分三条引擎：
-//! 1. 内置 B站解析（`api.bilibili.com` 取标题 / cid / playurl，无需额外程序）；
+//! 1. 内置解析：B站走 `api.bilibili.com`（取标题 / cid / playurl），
+//!    抖音走移动端分享页 SSR（`www.iesdouyin.com/share/video/<id>/` 里的
+//!    `window._ROUTER_DATA`，取 `playwm` 地址后替换成无水印 `play` 直链），
+//!    两者都无需额外程序或 Key；
 //! 2. 在线解析（Redfox，API Key 只存本机 `forge-config.json`，0600，绝不回传前端）；
 //! 3. 本机 `yt-dlp`（存在时用于 YouTube / TikTok / Instagram 等平台）。
 //!
@@ -24,6 +27,9 @@ use tauri::Manager;
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+/// 抖音移动端分享页只在移动 UA 下返回带 `window._ROUTER_DATA` 的 SSR 页面。
+const MOBILE_USER_AGENT: &str =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/121.0.2277.107 Version/17.0 Mobile/15E148 Safari/604.1";
 const REDFOX_API: &str = "https://redfox.hk/story/api/parseWork/parse";
 const MAX_TITLE_CHARS: usize = 80;
 
@@ -412,9 +418,9 @@ fn format_duration(secs: u64) -> String {
     }
 }
 
-fn browser_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+fn client_with_ua(ua: &str, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .user_agent(USER_AGENT)
+        .user_agent(ua)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(reqwest::redirect::Policy::limited(8))
@@ -422,14 +428,22 @@ fn browser_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String
         .map_err(|e| format!("创建网络客户端失败：{}", e))
 }
 
-fn resolve_short_url(url: &str) -> Result<String, String> {
-    let client = browser_client(25)?;
+fn browser_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    client_with_ua(USER_AGENT, timeout_secs)
+}
+
+fn resolve_short_url_with_ua(url: &str, ua: &str) -> Result<String, String> {
+    let client = client_with_ua(ua, 25)?;
     let resp = client
         .get(url)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .send()
         .map_err(|e| format!("展开短链接失败：{}", e))?;
     Ok(resp.url().to_string())
+}
+
+fn resolve_short_url(url: &str) -> Result<String, String> {
+    resolve_short_url_with_ua(url, USER_AGENT)
 }
 
 // ---------- 引擎 1：内置 B站解析 ----------
@@ -613,6 +627,287 @@ fn parse_bilibili(resolved_url: &str, source_url: &str) -> Result<VideoInfo, Str
         ),
         items,
         ytdlp_url: String::new(),
+    })
+}
+
+// ---------- 引擎 1.5：内置抖音解析（移动端分享页 SSR） ----------
+
+/// 从抖音链接里提取作品 ID：`/video/<id>`、`/note/<id>`、`/share/video/<id>` 或 `?modal_id=<id>`。
+pub fn extract_douyin_video_id(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let segs: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segs.iter().enumerate() {
+        if matches!(*seg, "video" | "note" | "slides") {
+            if let Some(next) = segs.get(i + 1) {
+                let digits: String = next.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if digits.len() >= 10 {
+                    return Some(digits);
+                }
+            }
+        }
+    }
+    for (k, v) in parsed.query_pairs() {
+        if matches!(k.as_ref(), "modal_id" | "item_ids" | "vid" | "aweme_id") {
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() >= 10 {
+                return Some(digits);
+            }
+        }
+    }
+    None
+}
+
+/// 解析抖音分享页里的 `window._ROUTER_DATA = {...}` JSON。
+pub fn parse_douyin_router_data(html: &str) -> Result<serde_json::Value, String> {
+    let marker = "window._ROUTER_DATA";
+    let mi = html
+        .find(marker)
+        .ok_or_else(|| "抖音分享页没有返回作品数据（可能触发风控或链接已失效）".to_string())?;
+    let after = &html[mi + marker.len()..];
+    let eq = after
+        .find('=')
+        .ok_or_else(|| "抖音分享页数据结构异常（缺少数据赋值）".to_string())?;
+    let rest = &after[eq + 1..];
+    let end = rest
+        .find("</script>")
+        .ok_or_else(|| "抖音分享页数据不完整（脚本没有结束标记）".to_string())?;
+    let mut raw = rest[..end].trim();
+    if let Some(stripped) = raw.strip_suffix(';') {
+        raw = stripped.trim();
+    }
+    serde_json::from_str::<serde_json::Value>(raw)
+        .map_err(|e| format!("抖音分享页数据不是有效 JSON：{}", e))
+}
+
+fn douyin_first_url(obj: Option<&serde_json::Value>) -> String {
+    obj.and_then(|v| v.get("url_list"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|u| {
+                u.as_str()
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                    .map(str::to_string)
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// 把 `_ROUTER_DATA` 当成纯数据解析，便于单测。
+pub fn parse_douyin_value(
+    data: &serde_json::Value,
+    source_url: &str,
+    resolved_url: &str,
+) -> Result<VideoInfo, String> {
+    let loader = data
+        .get("loaderData")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "抖音分享页里没有 loaderData".to_string())?;
+    let res = loader
+        .values()
+        .find_map(|v| v.get("videoInfoRes"))
+        .ok_or_else(|| "抖音分享页里没有作品信息".to_string())?;
+    let item = res
+        .get("item_list")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| {
+            let detail = res
+                .get("filter_list")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|f| {
+                    f.get("detail_msg")
+                        .or_else(|| f.get("filter_reason"))
+                        .and_then(|s| s.as_str())
+                })
+                .or_else(|| res.get("status_msg").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim();
+            if detail.is_empty() {
+                "抖音分享页没有返回作品（可能已删除、仅好友可见或需要登录）".to_string()
+            } else {
+                format!("抖音分享页没有返回作品：{}", detail)
+            }
+        })?;
+
+    let author = item
+        .get("author")
+        .and_then(|a| a.get("nickname"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let desc = item
+        .get("desc")
+        .or_else(|| item.get("caption"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let title = if desc.is_empty() {
+        "抖音作品".to_string()
+    } else {
+        desc
+    };
+
+    let video = item.get("video");
+    let duration = video
+        .and_then(|v| v.get("duration"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        / 1000;
+    let images_arr = item
+        .get("images")
+        .and_then(|v| v.as_array())
+        .filter(|arr| !arr.is_empty());
+    let cover = video
+        .map(|v| {
+            let c = douyin_first_url(v.get("cover"));
+            if !c.is_empty() {
+                return c;
+            }
+            let o = douyin_first_url(v.get("origin_cover"));
+            if !o.is_empty() {
+                return o;
+            }
+            douyin_first_url(v.get("dynamic_cover"))
+        })
+        .unwrap_or_default();
+
+    let mut items: Vec<VideoItem> = Vec::new();
+    let kind: &str;
+    let note: String;
+    if let Some(images) = images_arr {
+        kind = "images";
+        for (i, img) in images.iter().enumerate() {
+            let url = douyin_first_url(Some(img));
+            if url.is_empty() {
+                continue;
+            }
+            let ext = ext_from_url(&url, "jpg");
+            items.push(VideoItem {
+                url,
+                kind: "image".to_string(),
+                ext: ext.clone(),
+                referer: "https://www.douyin.com/".to_string(),
+                filename: format!("{}_{:02}.{}", title, i + 1, ext),
+            });
+        }
+        if items.is_empty() {
+            return Err("抖音分享页没有返回可下载的图片地址".to_string());
+        }
+        note = format!("抖音移动端分享页解析成功 · 图文 {} 张", items.len());
+    } else {
+        kind = "video";
+        let play = douyin_first_url(video.and_then(|v| v.get("play_addr")));
+        if play.is_empty() {
+            return Err("抖音分享页没有返回视频播放地址".to_string());
+        }
+        // playwm 是带水印版本，换成 play 得到无水印直链（实测桌面/移动 UA 均可下载）
+        let url = play.replacen("/playwm/", "/play/", 1);
+        items.push(VideoItem {
+            url,
+            kind: "video".to_string(),
+            ext: "mp4".to_string(),
+            referer: "https://www.douyin.com/".to_string(),
+            filename: format!("{}.mp4", title),
+        });
+        note = format!(
+            "抖音移动端分享页解析成功 · 无水印直链 · 时长 {}",
+            if duration > 0 { format_duration(duration) } else { "未知".to_string() }
+        );
+    }
+
+    Ok(VideoInfo {
+        platform: "douyin".to_string(),
+        platform_label: "抖音".to_string(),
+        kind: kind.to_string(),
+        title,
+        author,
+        cover: if cover.is_empty() {
+            items.first().map(|i| i.url.clone()).unwrap_or_default()
+        } else {
+            cover
+        },
+        duration,
+        source_url: source_url.to_string(),
+        resolved_url: resolved_url.to_string(),
+        engine: "builtin".to_string(),
+        engine_label: "内置解析（抖音）".to_string(),
+        note,
+        items,
+        ytdlp_url: String::new(),
+    })
+}
+
+fn parse_douyin(resolved_url: &str, source_url: &str) -> Result<VideoInfo, String> {
+    let id = match extract_douyin_video_id(resolved_url)
+        .or_else(|| extract_douyin_video_id(source_url))
+    {
+        Some(id) => id,
+        None => {
+            let expanded = resolve_short_url_with_ua(source_url, MOBILE_USER_AGENT).unwrap_or_default();
+            extract_douyin_video_id(&expanded)
+                .ok_or_else(|| "抖音链接里没有找到作品 ID（请使用作品分享链接）".to_string())?
+        }
+    };
+    let client = client_with_ua(MOBILE_USER_AGENT, 25)?;
+    let prefers_note = resolved_url.contains("/note/") || resolved_url.contains("/slides/");
+    let mut pages = if prefers_note {
+        vec![
+            format!("https://www.iesdouyin.com/share/note/{}/", id),
+            format!("https://www.iesdouyin.com/share/video/{}/", id),
+        ]
+    } else {
+        vec![
+            format!("https://www.iesdouyin.com/share/video/{}/", id),
+            format!("https://www.iesdouyin.com/share/note/{}/", id),
+        ]
+    };
+    pages.dedup();
+    let mut last_err = String::new();
+    for page_url in pages {
+        let resp = match client
+            .get(&page_url)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .header("Referer", "https://www.douyin.com/")
+            .send()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("请求抖音分享页失败：{}", e);
+                continue;
+            }
+        };
+        let status = resp.status();
+        let final_url = resp.url().to_string();
+        if !status.is_success() {
+            last_err = format!("抖音分享页返回 HTTP {}", status);
+            continue;
+        }
+        let html = match resp.text() {
+            Ok(t) => t,
+            Err(e) => {
+                last_err = format!("读取抖音分享页失败：{}", e);
+                continue;
+            }
+        };
+        match parse_douyin_router_data(&html)
+            .and_then(|data| parse_douyin_value(&data, source_url, &final_url))
+        {
+            Ok(info) => return Ok(info),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(if last_err.is_empty() {
+        "抖音内置解析失败".to_string()
+    } else {
+        last_err
     })
 }
 
@@ -885,7 +1180,10 @@ fn parse_ytdlp(bin: &Path, resolved_url: &str) -> Result<VideoInfo, String> {
 
 fn hint_for_platform(platform: &str) -> &'static str {
     match platform {
-        "douyin" | "xiaohongshu" | "kuaishou" | "wechat_channels" => {
+        "douyin" => {
+            "抖音免 Key 的内置分享页解析这次也没成功（可能被风控或作品受限）：稍后重试，或在「解析服务设置」里填写 Redfox API Key / 使用 yt-dlp 作为备用"
+        }
+        "xiaohongshu" | "kuaishou" | "wechat_channels" => {
             "这些平台的免登录 HTTP 直解析已经关闭（find-skills 的 laohan-xiazai 技能也有同样结论）：请在「解析服务设置」里填写 Redfox API Key（来自 find-skills 找到的 video-downloader 技能），或安装 yt-dlp 后重试"
         }
         "bilibili" => {
@@ -921,6 +1219,13 @@ pub fn parse_with_key(
 
     if platform == "bilibili" {
         match parse_bilibili(&resolved, &url) {
+            Ok(info) => return Ok(info),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    if platform == "douyin" {
+        match parse_douyin(&resolved, &url) {
             Ok(info) => return Ok(info),
             Err(e) => errors.push(e),
         }
@@ -1497,7 +1802,127 @@ mod tests {
 
     #[test]
     fn parse_without_any_engine_gives_actionable_hint() {
-        let err = parse_with_key("v.douyin.com/abc123/", None, None).unwrap_err();
+        let err = parse_with_key("https://xhslink.com/o/abc123", None, None).unwrap_err();
         assert!(err.contains("Redfox") || err.contains("API Key"), "{}", err);
+    }
+
+    #[test]
+    fn extracts_douyin_video_id_from_links() {
+        assert_eq!(
+            extract_douyin_video_id("https://www.douyin.com/video/7719862025556832699?x=1").as_deref(),
+            Some("7719862025556832699")
+        );
+        assert_eq!(
+            extract_douyin_video_id("https://www.iesdouyin.com/share/video/7719862025556832699/?region=CN").as_deref(),
+            Some("7719862025556832699")
+        );
+        assert_eq!(
+            extract_douyin_video_id("https://www.douyin.com/discover?modal_id=7719862025556832699").as_deref(),
+            Some("7719862025556832699")
+        );
+        assert_eq!(extract_douyin_video_id("https://v.douyin.com/P3gnA3Eq3Dk/"), None);
+    }
+
+    #[test]
+    fn parses_douyin_router_data_script() {
+        let html = r#"<html><head><script>window._ROUTER_DATA = {"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{"desc":"hi"}]}}}};</script></head></html>"#;
+        let v = parse_douyin_router_data(html).unwrap();
+        let res = v.get("loaderData").unwrap().get("video_(id)/page").unwrap();
+        assert!(res.get("videoInfoRes").is_some());
+        assert!(parse_douyin_router_data("<html>被风控了</html>").is_err());
+    }
+
+    #[test]
+    fn parses_douyin_video_ssr_value() {
+        let data = json!({
+            "loaderData": {
+                "video_(id)/page": {
+                    "videoInfoRes": {
+                        "item_list": [{
+                            "desc": "这就叫技术爆发嘛？ #agent",
+                            "author": {"nickname": "Johnny.R"},
+                            "video": {
+                                "duration": 118167,
+                                "cover": {"url_list": ["https://p3.douyinpic.com/cover.jpg"]},
+                                "play_addr": {"url_list": ["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=abc&ratio=720p&line=0"]}
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let info = parse_douyin_value(
+            &data,
+            "https://v.douyin.com/P3gnA3Eq3Dk/",
+            "https://www.iesdouyin.com/share/video/7719862025556832699/",
+        )
+        .unwrap();
+        assert_eq!(info.platform, "douyin");
+        assert_eq!(info.engine, "builtin");
+        assert_eq!(info.kind, "video");
+        assert_eq!(info.title, "这就叫技术爆发嘛？ #agent");
+        assert_eq!(info.author, "Johnny.R");
+        assert_eq!(info.duration, 118);
+        assert_eq!(info.cover, "https://p3.douyinpic.com/cover.jpg");
+        assert_eq!(info.items.len(), 1);
+        assert_eq!(
+            info.items[0].url,
+            "https://aweme.snssdk.com/aweme/v1/play/?video_id=abc&ratio=720p&line=0"
+        );
+        assert_eq!(info.items[0].filename, "这就叫技术爆发嘛？ #agent.mp4");
+    }
+
+    #[test]
+    fn parses_douyin_photo_ssr_value() {
+        let data = json!({
+            "loaderData": {
+                "note_(id)/page": {
+                    "videoInfoRes": {
+                        "item_list": [{
+                            "desc": "今日穿搭",
+                            "author": {"nickname": "某博主"},
+                            "images": [
+                                {"url_list": ["https://p3.douyinpic.com/a.jpeg?x=1"]},
+                                {"url_list": ["https://p3.douyinpic.com/b.png"]}
+                            ]
+                        }]
+                    }
+                }
+            }
+        });
+        let info = parse_douyin_value(&data, "https://www.douyin.com/note/1", "https://www.iesdouyin.com/share/note/1/").unwrap();
+        assert_eq!(info.kind, "images");
+        assert_eq!(info.items.len(), 2);
+        assert_eq!(info.items[0].filename, "今日穿搭_01.jpeg");
+        assert_eq!(info.items[1].filename, "今日穿搭_02.png");
+    }
+
+    #[test]
+    fn douyin_empty_item_list_reports_detail() {
+        let data = json!({
+            "loaderData": {
+                "video_(id)/page": {
+                    "videoInfoRes": {
+                        "item_list": [],
+                        "filter_list": [{"detail_msg": "作品已失效"}]
+                    }
+                }
+            }
+        });
+        let err = parse_douyin_value(&data, "https://v.douyin.com/x/", "https://www.iesdouyin.com/share/video/1/").unwrap_err();
+        assert!(err.contains("作品已失效"), "{}", err);
+    }
+
+    #[test]
+    #[ignore]
+    fn douyin_parse_e2e() {
+        // 手动联调：cargo test --lib video_tool::tests::douyin_parse_e2e -- --ignored
+        let url = "https://v.douyin.com/P3gnA3Eq3Dk/";
+        let info = parse_with_key(url, None, None).expect("抖音公开视频应能免 Key 解析");
+        assert_eq!(info.engine, "builtin");
+        assert_eq!(info.platform, "douyin");
+        assert!(!info.title.is_empty());
+        assert!(!info.items.is_empty(), "应拿到无水印直链");
+        assert!(info.items[0].url.contains("/play/"), "{}", info.items[0].url);
     }
 }

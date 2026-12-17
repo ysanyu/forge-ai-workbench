@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.16.0** 的直接下载（[旧版 v2.15.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.15.0)）：
+当前版本 **v2.17.0** 的直接下载（[旧版 v2.16.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.16.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.16.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.16.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.16.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.16.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.16.0/Forge_2.16.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.17.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.17.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64.dmg) |
+| Windows（安装向导） | [Forge_2.17.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.17.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.17.0/Forge_2.17.0_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -255,7 +255,7 @@ xattr -cr /Applications/Forge.app
 
 - **项目列表分组与手风琴**：侧栏顶部「新建项目 / 导入项目」同排（宽度 3:2 新建占 3 份）；项目按类型归档为 **PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏** 五类，组头显示项目数与置顶 / 拖拽把手，点击组头展开收起；每个分类可单独置顶（置顶区排在最前）并拖拽调整顺序，偏好保存在本机 `localStorage`；组内仍按项目置顶 / 时间排序，置顶状态写进 `.forge/project.json`
 - 侧栏页脚：版本号上方是「工具库」（收纳提效小工具），下方显示应用版本号、GitHub 仓库地址与作者 `ysanyu`
-- **工具库第一个提效工具「短视频解析导出」**：点开工具库 → 短视频解析导出，粘贴整段分享文案或链接即可解析平台 / 标题 / 作者 / 封面 / 时长并导出到本地。支持抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube / Instagram / X / TikTok / Threads / Facebook / Vimeo（方案来自 `find-skills` 找到的 `video-downloader` / `laohan-xiazai` 技能）：B站走内置解析（免 Key，720P 优先）；YouTube 等优先本机 `yt-dlp`；抖音 / 小红书 / 快手 / 视频号需在「解析服务设置」填 Redfox API Key（只存本机 `forge-config.json`，0600，界面与日志不回显）。导出实时显示进度，图文作品按序号保存全部图片；同名文件自动另存 `-2` / `-3`，绝不覆盖；下载直链会校验公网 http(s) 地址，拒绝本机 / 内网地址。
+- **工具库第一个提效工具「短视频解析导出」**：点击侧栏「工具库」后右侧主面板整体切换为工具箱版面（方形卡片网格：上方封面图、下方工具名，一行自适应多个），点击「短视频解析导出」卡片打开工具，粘贴整段分享文案或链接即可解析平台 / 标题 / 作者 / 封面 / 时长并导出到本地。支持抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube / Instagram / X / TikTok / Threads / Facebook / Vimeo（方案来自 `find-skills` 找到的 `video-downloader` / `laohan-xiazai` 技能）：抖音与 B站走内置解析（免 Key，抖音解析移动端分享页 `_ROUTER_DATA` 并把 `playwm` 换成无水印 `play` 直链；B站 720P 优先）；YouTube 等优先本机 `yt-dlp`；小红书 / 快手 / 视频号需在「解析服务设置」填 Redfox API Key（只存本机 `forge-config.json`，0600，界面与日志不回显）。导出实时显示进度，图文作品按序号保存全部图片；同名文件自动另存 `-2` / `-3`，绝不覆盖；下载直链会校验公网 http(s) 地址，拒绝本机 / 内网地址。
 - **左滑**露出「🗑 移除」，**右滑**露出「★ 置顶」；手势阈值 45%，滑动时超出边界带阻尼，一次只展开一行
 - **右键菜单**：置顶 / 取消置顶、重命名、在访达中打开目录、切换到该项目、从列表移除
 - **置顶项目显示 ★ 并排在最前**（同为止顶时后置顶的更前），置顶状态写进 `.forge/project.json`（`pinned` / `pinnedAt`），换机器、重新导入都还在
@@ -471,9 +471,9 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
 
 ## 已验证
 
-- `cargo build` 通过；`cargo test --lib` **330 个单元测试全过**（另 3 个 ignored e2e；`bad_session_auto_recovers_e2e` 在本机沙箱按已知环境问题跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词、项目验收与分类型质量清单、需求 / 验收卡、小游戏素材导入 / 清单 / 资源校验、角色与动作设计卡模板 / 提示词注入、工具库短视频链接提取 / 平台识别 / Redfox 响应 / yt-dlp 解析 / 公网地址校验 / 文件名去重等）。B站真实解析 e2e 实测可拿到 720P 直链（`cargo test --lib video_tool::tests::bilibili_parse_e2e -- --ignored`），并用 `Referer` 实测直链可下载。
+- `cargo build` 通过；`cargo test --lib` **335 个单元测试全过**（另 5 个 ignored e2e；`bad_session_auto_recovers_e2e` 在本机沙箱按已知环境问题跳过）（覆盖原型来源扫描与三重验收、原型历史版本存档与恢复、UI 三平台 MCP、设计稿重绘校验与图标切图解析、生成器与导入识别、TAPD、画布 schema 迁移与导出、凭证体检与 `mcp_probe` 握手、会话恢复、前端预览 dev server 地址解析、更新版本比较、忙状态登记、按 `kind|project` 的任务 pid 隔离、内置技能安装与提示词约定、对话历史读写与截图还原、项目级日志过滤与倒序、详情页不进 tab 与自动逻辑标签、多状态 UI 提示词、项目验收与分类型质量清单、需求 / 验收卡、小游戏素材导入 / 清单 / 资源校验、角色与动作设计卡模板 / 提示词注入、工具库短视频链接提取 / 平台识别 / 抖音 `/playwm` → `/play` 解析 / Redfox 响应 / yt-dlp 解析 / 公网地址校验 / 文件名去重等）。B站与抖音真实解析 e2e 实测可拿到直链（`cargo test --lib video_tool::tests::bilibili_parse_e2e -- --ignored`、`...::douyin_parse_e2e -- --ignored`），抖音直链实测可完整下载 MP4。
 - 项目验收 / 需求验收卡在真实浏览器里验证（桩掉 Tauri IPC）：代码页「验收」弹窗自动运行并显示通过项，切换到问题报告后显示未通过、待修复问题与「自动修复（Claude）」按钮，点击后流式展示修复进度并刷新为通过；非小游戏项目顶部有「需求/验收」页签，可加载预填内容、左右分屏编辑与实时预览（验收清单复选框可渲染）、按钮等高、编辑保存并回显「已保存」。Rust 单测覆盖小游戏拒绝构建验收、小程序 / uni-app / 移动端视口检查、验收修复提示词约束与质量清单按类型注入、需求卡生成 / 读写 / 长度与空内容拦截。
-- 侧栏职责与项目分类在真实浏览器里验证（桩掉 Tauri IPC）：新建 / 导入按钮同行且宽度比 3:2；页脚工具库在版本号上方，版本号 / 作者 / GitHub 地址正确显示并可打开；工具库弹窗首个工具为「短视频解析导出」，可粘贴分享文案解析出标题 / 平台 / 引擎、导出并显示结果文件、保存解析服务 Key 后状态变为「已配置」且输入不回显、解析失败时显示可读错误；多类型项目按 PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏分组，收起 / 展开、分类独立置顶（置顶区在前）、置顶区与非置顶区拖拽排序均可生效，刷新后 localStorage 偏好保留。
+- 侧栏职责与项目分类在真实浏览器里验证（桩掉 Tauri IPC）：新建 / 导入按钮同行且宽度比 3:2；页脚工具库在版本号上方，版本号 / 作者 / GitHub 地址正确显示并可打开；点击工具库后右侧主面板切换为工具箱版面（项目顶栏隐藏、网格排列的方形卡片、封面上方与工具名下方位置、一行多列、占位卡与返回按钮）；点击「短视频解析导出」卡片可粘贴分享文案解析出标题 / 平台 / 引擎、导出并显示结果文件、保存解析服务 Key 后状态变为「已配置」且输入不回显、解析失败时显示可读错误，关闭弹窗后仍停留在工具箱并可返回项目面板；多类型项目按 PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏分组，收起 / 展开、分类独立置顶（置顶区在前）、置顶区与非置顶区拖拽排序均可生效，刷新后 localStorage 偏好保留。
 - 原型详情页 / 自动逻辑标签 / 多状态 UI 单测与桩浏览器验证：详情页从导航过滤并带返回入口、自动标签解析与按页合并保留人工标签、UI 页面 state / basePage 解析与多状态提示词、UI 画廊卡片与标题栏显示状态标签、自动标签显示「自动提炼」样式。
 - Gitee 镜像更新：`gitee_mirror.mjs` 离线 dry-run 生成清单校验通过（GitHub 标准地址 + `forge_gitee` 映射）；Rust 单测覆盖 Gitee 线路替换平台地址、老版本缺镜像明确报错、清单 raw 地址分支；浏览器桩验证更新弹窗包含 Gitee 线路选项；上传超时按文件大小给预算（4 KB/s 下限）、4 路并发与旧版本清单保护已写入脚本（GitHub Actions 到 Gitee 实测约 17 KB/s，240 秒超时必然失败）。
 - 小游戏引擎 / 方向 / 选型硬门禁在真实浏览器里验证（桩掉 Tauri IPC）：引擎选项 9 个（6 可用 + Cocos / Unity / Talos Engine 置灰待开发，点击只弹「待开发」提示且不改变选择）；Godot / LayaAir 提示文案正确；方向选择标注「横屏（16:9）/ 竖屏（9:16）」并显示逻辑画布尺寸；提交 `plan_architecture` 与 `generate_project` 时带上所选 `kind / frontend / orientation`（描述故意与选型冲突也不影响）；导入弹窗能回显并修改识别出的方向并随导入提交
