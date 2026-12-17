@@ -20,14 +20,14 @@
 | macOS（Intel） | `Forge_<版本>_x64.dmg` | 同上 |
 | Windows | `Forge_<版本>_x64-setup.exe` | 安装向导，无需管理员权限 |
 
-当前版本 **v2.22.0** 的直接下载（[旧版 v2.21.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.21.0)）：
+当前版本 **v2.22.1** 的直接下载（[旧版 v2.22.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.22.0)）：
 
 | 平台 | 直接下载 |
 | --- | --- |
-| macOS（Apple Silicon） | [Forge_2.22.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_aarch64.dmg) |
-| macOS（Intel） | [Forge_2.22.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64.dmg) |
-| Windows（安装向导） | [Forge_2.22.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64-setup.exe) |
-| Windows（MSI） | [Forge_2.22.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64_en-US.msi) |
+| macOS（Apple Silicon） | [Forge_2.22.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_aarch64.dmg) |
+| macOS（Intel） | [Forge_2.22.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64.dmg) |
+| Windows（安装向导） | [Forge_2.22.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64-setup.exe) |
+| Windows（MSI） | [Forge_2.22.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64_en-US.msi) |
 
 > v1.0.5 新增：应用内更新（点「立即更新」直接下载安装并重启）、UI 复刻可按页面勾选范围。
 > v1.0.4 新增：启动自动检查 GitHub 新版本并提示下载（可忽略该版本）；原型预览底部可直接对话改原型，改动只落 `prototype` 目录；UI 复刻输出改为码字机 + 语法高亮，左右两栏独立滚动。
@@ -255,7 +255,7 @@ xattr -cr /Applications/Forge.app
 
 - **项目列表分组与手风琴**：侧栏顶部「新建项目 / 导入项目」同排（宽度 3:2 新建占 3 份）；项目按类型归档为 **PC Web / 移动端 App / 微信小程序 / uni-app / 小游戏** 五类，组头显示项目数与置顶 / 拖拽把手，点击组头展开收起；每个分类可单独置顶（置顶区排在最前）并拖拽调整顺序，偏好保存在本机 `localStorage`；组内仍按项目置顶 / 时间排序，置顶状态写进 `.forge/project.json`
 - 侧栏页脚：版本号上方是「工具库」（收纳提效小工具），下方显示应用版本号、GitHub 仓库地址与作者 `ysanyu`
-- **工具库第一个提效工具「短视频解析导出」**：点击侧栏「工具库」后右侧主面板整体切换为工具箱版面（方形卡片网格：上方封面图、下方工具名与完整描述，一行自适应多个）；点击「短视频解析导出」卡片后，右侧主面板直接切换为该工具的应用页面（不弹窗），左上角「返回工具库」回到上一层工具箱，再点「返回项目」回到项目面板。粘贴整段分享文案或链接即可解析平台 / 标题 / 作者 / 封面 / 时长并导出到本地。支持抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube / Instagram / X / TikTok / Threads / Facebook / Vimeo（方案来自 `find-skills` 找到的 `video-downloader` / `laohan-xiazai` 技能）：抖音与 B站走内置解析（免 Key，抖音解析移动端分享页 `_ROUTER_DATA` 并把 `playwm` 换成无水印 `play` 直链；B站 720P 优先）；YouTube 等优先本机 `yt-dlp`；小红书 / 快手 / 视频号需在「解析服务设置」填 Redfox API Key（只存本机 `forge-config.json`，0600，界面与日志不回显）。导出固定保存到默认目录 `~/Downloads/ForgeVideos`（无需选择目录），实时显示进度，图文作品按序号保存全部图片；同名文件自动另存 `-2` / `-3`，绝不覆盖；下载直链会校验公网 http(s) 地址，拒绝本机 / 内网地址。工具页采用上下结构并撑满主面板（左右内边距 24px，与项目页一致）：上方「导出历史」通过 `video_history` 扫描默认导出目录（递归、过滤媒体扩展名、跳过临时文件），按修改时间倒序列出已导出的视频 / 图片 / 音频文件，列表区域独立滚动，可刷新、打开目录或逐文件用系统默认程序打开，导出成功后自动刷新；每条记录左侧展示 16:9 首帧缩略图（视频取首帧、图片取画面，`video_thumbnail` 用本机 ffmpeg 截帧并缓存到隐藏目录 `.forge-thumbs/`，懒加载）。下方「解析窗口」默认置底，页面内不再展开长篇说明，「使用方式」收进标题旁 tooltip；点击「解析链接」会自动解析并导出到默认目录，窗口只显示解析 / 导出进度（不再显示结果卡片、手动导出按钮与已导出结果块），导出后自动刷新历史并高亮本次导出的记录、弹出自动导出通知。每条导出历史右侧有两个按钮：「打开」与「解析报告 / 解析」：未解析的文件点「解析」会真正分析视频内容——本机 ffmpeg 截取 6–15 张关键帧并抽取音频，本机 Whisper（优先 `mlx_whisper`，可回退 `whisper`）做本地语音转写，再由本机 Claude CLI 逐张 Read 关键帧生成**视频拆解报告**（美化 Markdown 视图，固定包含「视频讲了什么 / 内容脉络与分段拆解 / 技术点与手法 / 亮点与可复用结构 / 速记与行动清单」并附分析依据与作品文件信息；解析过程实时显示阶段进度，报告按文件缓存到隐藏目录 `.forge-reports/`，缺少 Whisper 时降级为只按关键帧画面与标题分析并在报告注明）；支持同时解析多个文件互不串台，正在解析的按钮显示 loading 与「解析中」状态，点击可查看该文件的解析过程，点「返回历史」后继续后台解析，完成后列表自动变为「解析报告 / 已解析」并弹出通知；生成报告后按钮变为「解析报告」，再次点击直接读取缓存报告，报告底部可「打开文件」「复制路径」（复制 `.forge-reports/` 下的报告文件路径）或「打开原链接」。解析详情在导出时写入默认导出目录的隐藏清单 `.forge-history.json`（多任务并发写入加锁），不删改用户媒体文件；重新导出一次可补齐原始平台信息。
+- **工具库第一个提效工具「短视频解析导出」**：点击侧栏「工具库」后右侧主面板整体切换为工具箱版面（方形卡片网格：上方封面图、下方工具名与完整描述，一行自适应多个）；点击「短视频解析导出」卡片后，右侧主面板直接切换为该工具的应用页面（不弹窗），左上角「返回工具库」回到上一层工具箱，再点「返回项目」回到项目面板。粘贴整段分享文案或链接即可解析平台 / 标题 / 作者 / 封面 / 时长并导出到本地。支持抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube / Instagram / X / TikTok / Threads / Facebook / Vimeo（方案来自 `find-skills` 找到的 `video-downloader` / `laohan-xiazai` 技能）：抖音与 B站走内置解析（免 Key，抖音解析移动端分享页 `_ROUTER_DATA` 并把 `playwm` 换成无水印 `play` 直链；B站 720P 优先）；YouTube 等优先本机 `yt-dlp`；小红书 / 快手 / 视频号需在「解析服务设置」填 Redfox API Key（只存本机 `forge-config.json`，0600，界面与日志不回显）。导出固定保存到默认目录 `~/Downloads/ForgeVideos`（无需选择目录），实时显示进度，图文作品按序号保存全部图片；同名文件自动另存 `-2` / `-3`，绝不覆盖；下载直链会校验公网 http(s) 地址，拒绝本机 / 内网地址。工具页采用上下结构并撑满主面板（左右内边距 24px，与项目页一致）：上方「导出历史」通过 `video_history` 扫描默认导出目录（递归、过滤媒体扩展名、跳过临时文件），按修改时间倒序列出已导出的视频 / 图片 / 音频文件，列表区域独立滚动，标题右侧提供「打开目录」按钮（不再单独显示目录路径条），可刷新或逐文件用系统默认程序打开，导出成功后自动刷新；每条记录左侧展示 16:9 首帧缩略图（视频取首帧、图片取画面，`video_thumbnail` 用本机 ffmpeg 截帧并缓存到隐藏目录 `.forge-thumbs/`，懒加载）。下方「解析窗口」默认置底，页面内不再展开长篇说明，「使用方式」收进标题旁 tooltip；点击「解析链接」会自动解析并导出到默认目录，窗口只显示解析 / 导出进度（不再显示结果卡片、手动导出按钮与已导出结果块），导出后自动刷新历史并高亮本次导出的记录、弹出自动导出通知。每条导出历史右侧有两个按钮：「打开」与「解析报告 / 解析」：未解析的文件点「解析」会真正分析视频内容——本机 ffmpeg 截取 6–15 张关键帧并抽取音频，本机 Whisper（优先 `mlx_whisper`，可回退 `whisper`）做本地语音转写，再由本机 Claude CLI 逐张 Read 关键帧生成**视频拆解报告**（美化 Markdown 视图，固定包含「视频讲了什么 / 内容脉络与分段拆解 / 技术点与手法 / 亮点与可复用结构 / 速记与行动清单」并附分析依据与作品文件信息；解析过程实时显示阶段进度，报告按文件缓存到隐藏目录 `.forge-reports/`，缺少 Whisper 时降级为只按关键帧画面与标题分析并在报告注明）；支持同时解析多个文件互不串台，正在解析的按钮显示 loading 与「解析中」状态，点击可查看该文件的解析过程，点「返回历史」后继续后台解析，完成后列表自动变为「解析报告 / 已解析」并弹出通知；生成报告后按钮变为「解析报告」，再次点击直接读取缓存报告，报告底部可「打开文件」「复制路径」（复制 `.forge-reports/` 下的报告文件路径）或「打开原链接」。解析详情在导出时写入默认导出目录的隐藏清单 `.forge-history.json`（多任务并发写入加锁），不删改用户媒体文件；重新导出一次可补齐原始平台信息。
 - **左滑**露出「🗑 移除」，**右滑**露出「★ 置顶」；手势阈值 45%，滑动时超出边界带阻尼，一次只展开一行
 - **右键菜单**：置顶 / 取消置顶、重命名、在访达中打开目录、切换到该项目、从列表移除
 - **置顶项目显示 ★ 并排在最前**（同为止顶时后置顶的更前），置顶状态写进 `.forge/project.json`（`pinned` / `pinnedAt`），换机器、重新导入都还在

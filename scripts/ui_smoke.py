@@ -2949,6 +2949,18 @@ def main():
         assert "内置解析 抖音 / B站" in page.inner_text(".vt-engines")
         page.wait_for_function("() => document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
         assert "旧视频.mp4" in page.inner_text(".vt-history"), "导出历史应通过扫描默认目录列出已有文件"
+        # 目录条移除：标题右边提供「打开目录」按钮，点击调用系统打开导出目录
+        assert page.query_selector(".vt-history-dir") is None, "导出历史标题下方不再显示目录条"
+        dir_pos = page.evaluate("""() => {
+          const title = document.querySelector('.vt-history-title').getBoundingClientRect();
+          const btn = document.querySelector('.vt-history-head [data-act="openExportDir"]');
+          if (!btn) return null;
+          const r = btn.getBoundingClientRect();
+          return { text: btn.textContent.trim(), rightOfTitle: r.left >= title.right - 1 && Math.abs(r.top - title.top) < 24 };
+        }""")
+        assert dir_pos and "打开目录" in dir_pos["text"] and dir_pos["rightOfTitle"], f"导出历史标题右边应有「打开目录」按钮: {dir_pos}"
+        page.click('.vt-history-head [data-act="openExportDir"]')
+        page.wait_for_function("() => (window.__forge.openedPaths || []).includes('/Users/demo/Downloads/ForgeVideos')", timeout=2000)
         # 上下结构：上方导出列表 + 默认置底的解析窗口；使用方式收进 tooltip；列表区域可滚动
         layout = page.evaluate("""() => {
           const hist = document.querySelector('.vt-history').getBoundingClientRect();

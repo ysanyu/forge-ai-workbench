@@ -12941,12 +12941,14 @@ function mountVideoToolPage(host) {
     return `
       <section class="vt-history" id="vtHistory">
         <div class="vt-history-head">
-          <div class="vt-history-title">${icon("history", 15)}<span>导出历史</span>${files.length ? `<span class="vt-history-count">${files.length}${files.length >= 300 ? "+" : ""} 个文件 · ${esc(fmtBytes(total))}</span>` : ""}</div>
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("history", 15)}<span>导出历史</span>${files.length ? `<span class="vt-history-count">${files.length}${files.length >= 300 ? "+" : ""} 个文件 · ${esc(fmtBytes(total))}</span>` : ""}</div>
+            <button class="btn-sm" type="button" data-act="openExportDir" title="打开导出目录：${esc(h?.dir || exportDir() || "")}">${icon("folder-open", 12)} 打开目录</button>
+          </div>
           <div class="vt-history-actions">
             <button class="btn-sm" type="button" data-act="refreshHistory" ${st.historyLoading || st.exporting ? "disabled" : ""} title="重新扫描默认导出目录">${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button>
           </div>
         </div>
-        <div class="vt-history-dir" title="${esc(h?.dir || exportDir())}">${icon("folder", 12)}<span>${esc(h?.dir || exportDir() || "")}</span></div>
         ${body}
         <div class="vt-hint">列表通过扫描默认导出目录得到，不删文件；缩略图取视频首帧 / 图片画面；同名文件导出时会自动另存为 -2、-3。</div>
       </section>`;

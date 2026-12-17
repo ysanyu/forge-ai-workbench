@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.22.0** ([旧版 v2.21.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.21.0)):
+Direct download for the current release **v2.22.1** ([旧版 v2.22.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.22.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.22.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.22.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.22.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.22.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.0/Forge_2.22.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.22.1_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.22.1_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.22.1_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.22.1_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.22.1/Forge_2.22.1_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -292,7 +292,8 @@ token is not configured the job is skipped and GitHub Releases keep working.
   right-hand panel with back navigation, built-in Douyin share-page parser and Bilibili parser,
   optional Redfox online parser with a locally stored API key, local `yt-dlp` support for
   YouTube and others, a fixed default export folder and an export-history list built by scanning
-  that folder in a scrollable top list with first-frame thumbnails, while the parse window is
+  that folder in a scrollable top list with first-frame thumbnails, with an Open folder button
+  beside the section title, while the parse window is
   docked at the bottom and usage tips live in a tooltip — clicking Parse link now parses and
   exports automatically, showing only progress and highlighting the new history row when done,
   and the content area spans the full panel width with 24px side padding; each history row
