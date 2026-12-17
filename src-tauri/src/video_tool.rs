@@ -1,0 +1,1503 @@
+//! 工具库 · 短视频地址解析导出。
+//!
+//! 方法来自 find-skills 找到的两个技能：
+//! - `redfox-data/redfox-community@video-downloader`：redfox.hk 在线解析接口，
+//!   支持抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等，返回无水印直链；
+//! - `hanzhcn/laohan-skills@laohan-xiazai`：按平台走降级链，B站用接口/yt-dlp，
+//!   抖音纯 HTTP 通道已关闭，必须走在线解析或 yt-dlp；YT 等平台优先本机 yt-dlp。
+//!
+//! 实现上分三条引擎：
+//! 1. 内置 B站解析（`api.bilibili.com` 取标题 / cid / playurl，无需额外程序）；
+//! 2. 在线解析（Redfox，API Key 只存本机 `forge-config.json`，0600，绝不回传前端）；
+//! 3. 本机 `yt-dlp`（存在时用于 YouTube / TikTok / Instagram 等平台）。
+//!
+//! 导出只写入用户选择的目录；同名文件自动加 `-2`、`-3` 后缀，绝不覆盖或删除用户文件。
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read};
+use std::net::{IpAddr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use tauri::ipc::Channel;
+use tauri::Manager;
+
+const USER_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const REDFOX_API: &str = "https://redfox.hk/story/api/parseWork/parse";
+const MAX_TITLE_CHARS: usize = 80;
+
+/// 发给前端的导出进度事件。
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum VideoEvent {
+    Notice { message: String },
+    Progress {
+        index: usize,
+        count: usize,
+        file: String,
+        got: u64,
+        total: u64,
+        percent: u32,
+    },
+    Done { path: String, bytes: u64, index: usize, count: usize },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoItem {
+    pub url: String,
+    /// video | image
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub referer: String,
+    /// 为空时由标题 + 扩展名生成
+    #[serde(default)]
+    pub filename: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInfo {
+    pub platform: String,
+    pub platform_label: String,
+    /// video | images
+    pub kind: String,
+    pub title: String,
+    pub author: String,
+    pub cover: String,
+    pub duration: u64,
+    pub source_url: String,
+    pub resolved_url: String,
+    /// builtin | redfox | ytdlp
+    pub engine: String,
+    pub engine_label: String,
+    pub note: String,
+    #[serde(default)]
+    pub items: Vec<VideoItem>,
+    /// yt-dlp 引擎导出时使用
+    #[serde(default)]
+    pub ytdlp_url: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
+// ---------- 纯函数：链接提取 / 平台识别 / 安全校验 ----------
+
+/// 从整段分享文案里提取第一条 http(s) 链接；没有协议头时按已知平台域名补 `https://`。
+pub fn extract_share_url(input: &str) -> Result<String, String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return Err("请先粘贴短视频分享链接或分享文案".to_string());
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut found: Option<String> = None;
+
+    let scheme_pos = lower
+        .find("https://")
+        .map(|i| (i, 8usize))
+        .or_else(|| lower.find("http://").map(|i| (i, 7usize)));
+
+    if let Some((start, _)) = scheme_pos {
+        let rest = &text[start..];
+        let end = rest
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '，' | '。' | '；' | '！' | '？' | '、' | '）' | '】' | '》' | '」' | '』'
+                            | ',' | ';' | ')' | ']' | '}' | '>' | '"' | '\'' | '“' | '”' | '‘' | '’'
+                    )
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        found = Some(rest[..end].to_string());
+    } else {
+        // 常见分享文案会把协议头去掉（例如 “v.douyin.com/abc/ 复制打开抖音”）
+        const BARE_DOMAINS: &[&str] = &[
+            "v.douyin.com/",
+            "www.douyin.com/",
+            "douyin.com/",
+            "xhslink.com/",
+            "xhslink.cn/",
+            "xiaohongshu.com/",
+            "v.kuaishou.com/",
+            "kuaishou.com/",
+            "weixin.qq.com/sph/",
+            "b23.tv/",
+            "bilibili.com/video/",
+            "bilibili.com/",
+            "youtu.be/",
+            "youtube.com/watch",
+            "youtube.com/shorts/",
+            "instagram.com/",
+            "x.com/",
+            "twitter.com/",
+            "tiktok.com/",
+            "threads.net/",
+            "facebook.com/",
+            "fb.com/",
+            "vimeo.com/",
+        ];
+        let mut best: Option<(usize, &str)> = None;
+        for d in BARE_DOMAINS {
+            if let Some(pos) = lower.find(d) {
+                // 左边不能紧贴字母数字（避免在更长的域名里误命中）
+                let boundary_ok = pos == 0
+                    || !text[..pos]
+                        .chars()
+                        .next_back()
+                        .map(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+                        .unwrap_or(false);
+                if boundary_ok && best.map(|(p, _)| pos < p).unwrap_or(true) {
+                    best = Some((pos, d));
+                }
+            }
+        }
+        if let Some((pos, _)) = best {
+            let rest = &text[pos..];
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, '，' | '。' | '；' | '！' | '？' | ',' | ';' | ')' | '）' | ']' | '"' | '\''))
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            found = Some(format!("https://{}", &rest[..end]));
+        }
+    }
+
+    let mut url = found.ok_or_else(|| "没有在输入里找到视频链接：请粘贴像 https://v.douyin.com/xxxx/ 这样的分享链接".to_string())?;
+    while url
+        .chars()
+        .next_back()
+        .map(|c| matches!(c, '.' | ',' | '。' | '，' | ')' | '）' | ']' | '】' | '>' | '"' | '\'' | ';' | '；' | '!' | '！' | '?' | '？'))
+        .unwrap_or(false)
+    {
+        url.pop();
+    }
+    if url.len() <= 8 {
+        return Err("找到的链接不完整，请重新复制分享链接".to_string());
+    }
+    Ok(url)
+}
+
+/// 识别平台，返回 (id, 显示名)。域名来自 find-skills 里 video-downloader 技能的支持清单。
+pub fn detect_platform(url: &str) -> (&'static str, &'static str) {
+    let parsed = match reqwest::Url::parse(url) {
+        Ok(u) => u,
+        Err(_) => return ("unknown", "未知平台"),
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let path = parsed.path().to_ascii_lowercase();
+    match host {
+        "v.douyin.com" | "douyin.com" | "iesdouyin.com" => ("douyin", "抖音"),
+        "xhslink.com" | "xhslink.cn" | "xiaohongshu.com" => ("xiaohongshu", "小红书"),
+        "v.kuaishou.com" | "kuaishou.com" | "chenzhongtech.com" => ("kuaishou", "快手"),
+        "weixin.qq.com" if path.starts_with("/sph/") => ("wechat_channels", "视频号"),
+        "channels.weixin.qq.com" => ("wechat_channels", "视频号"),
+        "b23.tv" | "bilibili.com" | "bili2233.cn" | "bili22.cn" | "bili33.cn" => ("bilibili", "B站"),
+        "youtu.be" | "youtube.com" | "youtube-nocookie.com" => ("youtube", "YouTube"),
+        "instagram.com" | "instagr.am" => ("instagram", "Instagram"),
+        "x.com" | "twitter.com" => ("twitter", "X (Twitter)"),
+        "tiktok.com" | "vm.tiktok.com" | "vt.tiktok.com" => ("tiktok", "TikTok"),
+        "threads.net" | "threads.com" => ("threads", "Threads"),
+        "facebook.com" | "fb.com" | "fb.watch" => ("facebook", "Facebook"),
+        "vimeo.com" => ("vimeo", "Vimeo"),
+        _ => ("unknown", "未知平台"),
+    }
+}
+
+fn short_link_hosts() -> &'static [&'static str] {
+    &[
+        "v.douyin.com",
+        "xhslink.com",
+        "xhslink.cn",
+        "v.kuaishou.com",
+        "b23.tv",
+        "youtu.be",
+        "vm.tiktok.com",
+        "vt.tiktok.com",
+        "fb.watch",
+    ]
+}
+
+fn needs_resolve(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.trim_start_matches("www.");
+    short_link_hosts().contains(&host)
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 CGNAT
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7
+                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10
+        }
+    }
+}
+
+/// 用户自己粘贴的链接：校验 http(s) 与基本域名格式，不做 DNS（测试与离线也稳定）。
+pub fn validate_user_url(url: &str) -> Result<(), String> {
+    let u = reqwest::Url::parse(url.trim()).map_err(|e| format!("地址格式不对：{}", e))?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err("只允许 http / https 地址".to_string());
+    }
+    let host = u.host_str().ok_or_else(|| "地址缺少域名".to_string())?.to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return Err("地址域名不完整".to_string());
+    }
+    Ok(())
+}
+
+/// 外部接口返回的下载地址先验再抓：只允许公网 http(s)，拒绝 file/gopher 与回环/内网地址。
+pub fn validate_public_url(url: &str) -> Result<(), String> {
+    validate_user_url(url)?;
+    let u = reqwest::Url::parse(url.trim()).map_err(|e| format!("地址格式不对：{}", e))?;
+    let host = u.host_str().ok_or_else(|| "地址缺少域名".to_string())?.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return Err("拒绝访问本机或内网地址".to_string());
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if is_private_ip(ip) {
+            return Err("拒绝访问本机或内网地址".to_string());
+        }
+        return Ok(());
+    }
+    if !host.contains('.') {
+        return Err("地址域名不完整".to_string());
+    }
+    let port = u.port_or_known_default().unwrap_or(443);
+    match (host.as_str(), port).to_socket_addrs() {
+        Ok(addrs) => {
+            let ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            if ips.is_empty() {
+                return Err(format!("域名解析不到地址：{}", host));
+            }
+            if ips.iter().any(|ip| is_private_ip(*ip)) {
+                return Err("拒绝访问解析到内网的地址".to_string());
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("域名解析失败（{}）：{}", host, e)),
+    }
+}
+
+/// 文件名清洗：去掉路径分隔符与 Windows 非法字符，保留中文，限制长度。
+pub fn sanitize_filename(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%') {
+            continue;
+        }
+        out.push(c);
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out: String = out.trim().trim_matches('.').chars().take(MAX_TITLE_CHARS).collect();
+    let out = out.trim().trim_matches('.').to_string();
+    if out.is_empty() || out == "." || out == ".." {
+        "video".to_string()
+    } else {
+        out
+    }
+}
+
+fn unique_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, ext) = match filename.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{}", e)),
+        _ => (filename.to_string(), String::new()),
+    };
+    for n in 2..=9999 {
+        let p = dir.join(format!("{}-{}{}", stem, n, ext));
+        if !p.exists() {
+            return p;
+        }
+    }
+    dir.join(format!("{}-{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+}
+
+fn ext_from_url(url: &str, default_ext: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last = path.rsplit('/').next().unwrap_or("");
+    if let Some((_, ext)) = last.rsplit_once('.') {
+        let e = ext.to_ascii_lowercase();
+        if (2..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return e;
+        }
+    }
+    default_ext.to_string()
+}
+
+fn find_bvid(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 12 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 12 {
+        if bytes[i] == b'B' && bytes[i + 1] == b'V' {
+            let rest = &bytes[i + 2..i + 12];
+            if rest.iter().all(|b| b.is_ascii_alphanumeric()) {
+                let mut out = String::from("BV");
+                for b in rest {
+                    out.push(*b as char);
+                }
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+fn find_aid(s: &str) -> Option<u64> {
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'a' && bytes[i + 1] == b'v' && bytes[i + 2].is_ascii_digit() {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if let Ok(n) = lower[start..end].parse::<u64>() {
+                return Some(n);
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn format_duration(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{}:{:02}:{:02}", h, m, s)
+    } else {
+        format!("{}:{:02}", m, s)
+    }
+}
+
+fn browser_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::limited(8))
+        .build()
+        .map_err(|e| format!("创建网络客户端失败：{}", e))
+}
+
+fn resolve_short_url(url: &str) -> Result<String, String> {
+    let client = browser_client(25)?;
+    let resp = client
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .send()
+        .map_err(|e| format!("展开短链接失败：{}", e))?;
+    Ok(resp.url().to_string())
+}
+
+// ---------- 引擎 1：内置 B站解析 ----------
+
+fn parse_bilibili(resolved_url: &str, source_url: &str) -> Result<VideoInfo, String> {
+    let joined = format!("{} {}", resolved_url, source_url);
+    let bvid = find_bvid(&joined);
+    let aid = find_aid(&joined);
+    if bvid.is_none() && aid.is_none() {
+        return Err("B站链接里没有找到 BV / av 号".to_string());
+    }
+    let client = browser_client(25)?;
+    let mut req = client
+        .get("https://api.bilibili.com/x/web-interface/view")
+        .header("Referer", "https://www.bilibili.com/")
+        .header("Origin", "https://www.bilibili.com");
+    if let Some(b) = bvid.as_deref() {
+        req = req.query(&[("bvid", b)]);
+    } else if let Some(a) = aid {
+        req = req.query(&[("aid", a.to_string())]);
+    }
+    let view: serde_json::Value = req
+        .send()
+        .map_err(|e| format!("请求 B站视频信息失败：{}", e))?
+        .json()
+        .map_err(|e| format!("B站视频信息解析失败：{}", e))?;
+    let code = view.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if code != 0 {
+        let msg = view.get("message").and_then(|v| v.as_str()).unwrap_or("接口拒绝");
+        return Err(format!("B站接口返回错误（{}）：{}", code, msg));
+    }
+    let d = view.get("data").ok_or_else(|| "B站没有返回视频信息".to_string())?;
+    let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("B站视频").to_string();
+    let author = d
+        .get("owner")
+        .and_then(|o| o.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let cover = d
+        .get("pic")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replacen("http://", "https://", 1);
+    let duration = d.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    // ?p=N 选分 P，缺省第一 P
+    let page_no = reqwest::Url::parse(resolved_url)
+        .ok()
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "p")
+                .and_then(|(_, v)| v.parse::<usize>().ok())
+        })
+        .unwrap_or(1)
+        .max(1);
+    let mut cid = d.get("cid").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut page_title = String::new();
+    if let Some(pages) = d.get("pages").and_then(|v| v.as_array()) {
+        if let Some(p) = pages.get(page_no - 1) {
+            if let Some(c) = p.get("cid").and_then(|v| v.as_u64()) {
+                cid = c;
+            }
+            page_title = p.get("part").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
+    if cid == 0 {
+        return Err("B站没有返回视频 cid".to_string());
+    }
+    let full_title = if page_title.is_empty() {
+        title.clone()
+    } else {
+        format!("{} - {}", title, page_title)
+    };
+
+    let mut play: Option<serde_json::Value> = None;
+    let mut last_err = String::new();
+    for qn in [64u32, 32, 16] {
+        let mut preq = client
+            .get("https://api.bilibili.com/x/player/playurl")
+            .header("Referer", "https://www.bilibili.com/")
+            .header("Origin", "https://www.bilibili.com")
+            .query(&[
+                ("cid", cid.to_string()),
+                ("qn", qn.to_string()),
+                ("fnval", "0".to_string()),
+                ("platform", "html5".to_string()),
+                ("high_quality", "1".to_string()),
+            ]);
+        if let Some(b) = bvid.as_deref() {
+            preq = preq.query(&[("bvid", b)]);
+        } else if let Some(a) = aid {
+            preq = preq.query(&[("aid", a.to_string())]);
+        }
+        match preq.send().and_then(|r| r.json::<serde_json::Value>()) {
+            Ok(v) => {
+                let ok = v.get("code").and_then(|c| c.as_i64()) == Some(0);
+                let has_durl = v
+                    .get("data")
+                    .and_then(|d| d.get("durl"))
+                    .and_then(|d| d.as_array())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
+                if ok && has_durl {
+                    play = Some(v);
+                    break;
+                }
+                last_err = format!(
+                    "B站 playurl 没有返回可下载流（code={}，quality={}）",
+                    v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1),
+                    v.get("data").and_then(|d| d.get("quality")).and_then(|q| q.as_u64()).unwrap_or(0)
+                );
+            }
+            Err(e) => last_err = format!("请求 B站播放地址失败：{}", e),
+        }
+    }
+    let play = play.ok_or_else(|| {
+        if last_err.is_empty() {
+            "B站没有返回可下载的视频流（可能视频受限或需要登录）".to_string()
+        } else {
+            last_err
+        }
+    })?;
+    let durl = play
+        .get("data")
+        .and_then(|d| d.get("durl"))
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let quality = play
+        .get("data")
+        .and_then(|d| d.get("quality"))
+        .and_then(|q| q.as_u64())
+        .unwrap_or(0);
+    let quality_label = match quality {
+        116 | 112 => "1080P+",
+        80 => "1080P",
+        64 => "720P",
+        32 => "480P",
+        16 => "360P",
+        _ => "标清",
+    };
+    let mut items: Vec<VideoItem> = Vec::new();
+    for (i, seg) in durl.iter().enumerate() {
+        let u = seg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if u.is_empty() {
+            continue;
+        }
+        let filename = if durl.len() > 1 {
+            format!("{} part{}.mp4", full_title, i + 1)
+        } else {
+            format!("{}.mp4", full_title)
+        };
+        items.push(VideoItem {
+            url: u,
+            kind: "video".to_string(),
+            ext: "mp4".to_string(),
+            referer: "https://www.bilibili.com/".to_string(),
+            filename,
+        });
+    }
+    if items.is_empty() {
+        return Err("B站没有返回可下载的视频地址".to_string());
+    }
+    Ok(VideoInfo {
+        platform: "bilibili".to_string(),
+        platform_label: "B站".to_string(),
+        kind: "video".to_string(),
+        title: full_title,
+        author,
+        cover,
+        duration,
+        source_url: source_url.to_string(),
+        resolved_url: resolved_url.to_string(),
+        engine: "builtin".to_string(),
+        engine_label: "内置解析（B站）".to_string(),
+        note: format!(
+            "B站内置接口解析成功 · {} · 时长 {}",
+            quality_label,
+            if duration > 0 { format_duration(duration) } else { "未知".to_string() }
+        ),
+        items,
+        ytdlp_url: String::new(),
+    })
+}
+
+// ---------- 引擎 2：在线解析（Redfox） ----------
+
+fn platform_label_from_redfox(code: &str, fallback: &str) -> String {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "dy" => "抖音".to_string(),
+        "xhs" | "xhsw" => "小红书".to_string(),
+        "ks" => "快手".to_string(),
+        "bili" => "B站".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+/// 把 Redfox `parseWork/parse` 的响应当成纯数据解析，便于单测。
+pub fn parse_redfox_value(
+    v: &serde_json::Value,
+    source_url: &str,
+    detected_platform: &str,
+    detected_label: &str,
+) -> Result<VideoInfo, String> {
+    let raw_code = v.get("code").cloned().unwrap_or(serde_json::Value::Null);
+    let code = match &raw_code {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let msg = v.get("msg").and_then(|m| m.as_str()).unwrap_or("");
+    if !code.starts_with('2') {
+        return Err(match code.as_str() {
+            "3106" => "在线解析服务缺少 API Key，请在工具设置里填写".to_string(),
+            "3107" => "Redfox API Key 无效或已失效，请到 redfox.hk 控制台重新生成".to_string(),
+            "400" => format!("在线解析服务返回参数错误：{}", msg),
+            _ => format!("在线解析服务返回错误（{}）：{}", code, msg),
+        });
+    }
+    let data = v.get("data").filter(|d| !d.is_null()).ok_or_else(|| "在线解析服务返回了空数据".to_string())?;
+    let aweme_type = data.get("awemeType").and_then(|x| x.as_str()).unwrap_or("");
+    let title = data
+        .get("title")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("未命名作品")
+        .to_string();
+    let author = data
+        .get("author")
+        .or_else(|| data.get("nickname"))
+        .or_else(|| data.get("authorName"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let cover = data
+        .get("cover")
+        .or_else(|| data.get("coverUrl"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let duration = data.get("duration").and_then(|x| x.as_u64()).unwrap_or(0);
+    let platform_code = data.get("platform").and_then(|x| x.as_str()).unwrap_or("");
+    let label = platform_label_from_redfox(platform_code, detected_label);
+
+    let mut items: Vec<VideoItem> = Vec::new();
+    let kind;
+    match aweme_type {
+        "video" => {
+            kind = "video".to_string();
+            let video_url = data
+                .get("videoUrl")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if video_url.is_empty() {
+                return Err("在线解析服务没有返回视频地址".to_string());
+            }
+            let ext = ext_from_url(&video_url, "mp4");
+            items.push(VideoItem {
+                url: video_url,
+                kind: "video".to_string(),
+                ext: ext.clone(),
+                referer: String::new(),
+                filename: format!("{}.{}", title, ext),
+            });
+        }
+        "photo" => {
+            kind = "images".to_string();
+            let urls: Vec<String> = data
+                .get("imageUrls")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .filter(|s| !s.trim().is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if urls.is_empty() {
+                return Err("在线解析服务没有返回图片地址".to_string());
+            }
+            let total = urls.len();
+            for (i, u) in urls.into_iter().enumerate() {
+                let ext = ext_from_url(&u, "jpg");
+                items.push(VideoItem {
+                    url: u,
+                    kind: "image".to_string(),
+                    ext: ext.clone(),
+                    referer: String::new(),
+                    filename: format!("{}_{:02}.{}", title, i + 1, ext),
+                });
+            }
+            if total > 0 {
+                // 只为提示文案保留计数
+            }
+        }
+        other => {
+            return Err(format!("在线解析服务返回了暂不支持的内容类型：{}", if other.is_empty() { "未知" } else { other }));
+        }
+    }
+    let kind_label = if kind == "images" { "图文" } else { "视频" };
+    Ok(VideoInfo {
+        platform: detected_platform.to_string(),
+        platform_label: label,
+        kind: kind.clone(),
+        title,
+        author,
+        cover,
+        duration,
+        source_url: source_url.to_string(),
+        resolved_url: source_url.to_string(),
+        engine: "redfox".to_string(),
+        engine_label: "在线解析（Redfox）".to_string(),
+        note: format!(
+            "在线解析返回无水印直链 · {}{}",
+            kind_label,
+            if kind == "images" { format!(" {} 张", items.len()) } else { format!(" · 时长 {}", if duration > 0 { format_duration(duration) } else { "未知".to_string() }) }
+        ),
+        items,
+        ytdlp_url: String::new(),
+    })
+}
+
+fn parse_redfox(
+    url: &str,
+    api_key: &str,
+    detected_platform: &str,
+    detected_label: &str,
+) -> Result<VideoInfo, String> {
+    let client = browser_client(45)?;
+    let resp = client
+        .post(REDFOX_API)
+        .header("Content-Type", "application/json")
+        .header("X-API-KEY", api_key)
+        .json(&serde_json::json!({ "url": url, "source": "Forge 工具库" }))
+        .send()
+        .map_err(|e| format!("连接在线解析服务失败：{}", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("读取在线解析响应失败：{}", e))?;
+    if !status.is_success() {
+        return Err(format!("在线解析服务返回 HTTP {}：{}", status, text.chars().take(120).collect::<String>()));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| format!("在线解析服务返回的不是 JSON：{}", text.chars().take(120).collect::<String>()))?;
+    parse_redfox_value(&v, url, detected_platform, detected_label)
+}
+
+// ---------- 引擎 3：本机 yt-dlp ----------
+
+pub fn find_ytdlp() -> Option<PathBuf> {
+    if let Ok(p) = which::which("yt-dlp") {
+        return Some(p);
+    }
+    let candidates = crate::path_ext::candidate_paths("yt-dlp");
+    if let Some(p) = candidates.into_iter().next() {
+        return Some(p);
+    }
+    // pip --user / pipx 的常见落点
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    for rel in ["Library/Python/3.12/bin/yt-dlp", "Library/Python/3.11/bin/yt-dlp", ".local/bin/yt-dlp", ".local/pipx/venvs/yt-dlp/bin/yt-dlp"] {
+        let p = home.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn ytdlp_version(bin: &Path) -> String {
+    Command::new(bin)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn parse_ytdlp_value(
+    v: &serde_json::Value,
+    source_url: &str,
+    resolved_url: &str,
+    detected_platform: &str,
+    detected_label: &str,
+) -> Result<VideoInfo, String> {
+    let entry = if v.get("entries").and_then(|e| e.as_array()).map(|a| !a.is_empty()).unwrap_or(false) {
+        &v["entries"][0]
+    } else {
+        v
+    };
+    let title = entry
+        .get("title")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("未命名视频")
+        .to_string();
+    let author = entry
+        .get("uploader")
+        .or_else(|| entry.get("channel"))
+        .or_else(|| entry.get("creator"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let cover = entry.get("thumbnail").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let duration = entry
+        .get("duration")
+        .and_then(|x| x.as_f64())
+        .map(|f| f.max(0.0).round() as u64)
+        .unwrap_or(0);
+    Ok(VideoInfo {
+        platform: detected_platform.to_string(),
+        platform_label: detected_label.to_string(),
+        kind: "video".to_string(),
+        title,
+        author,
+        cover,
+        duration,
+        source_url: source_url.to_string(),
+        resolved_url: resolved_url.to_string(),
+        engine: "ytdlp".to_string(),
+        engine_label: "本机 yt-dlp".to_string(),
+        note: format!(
+            "由本机 yt-dlp 解析，导出时调用 yt-dlp 下载最佳画质 · 时长 {}",
+            if duration > 0 { format_duration(duration) } else { "未知".to_string() }
+        ),
+        items: Vec::new(),
+        ytdlp_url: resolved_url.to_string(),
+    })
+}
+
+fn parse_ytdlp(bin: &Path, resolved_url: &str) -> Result<VideoInfo, String> {
+    let output = Command::new(bin)
+        .args(["-J", "--no-playlist", "--no-warnings", "--socket-timeout", "20"])
+        .arg(resolved_url)
+        .output()
+        .map_err(|e| format!("运行 yt-dlp 失败：{}", e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(3).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        let msg = if tail.is_empty() { "未返回错误信息".to_string() } else { tail.join(" / ") };
+        return Err(format!("yt-dlp 解析失败：{}", msg));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("yt-dlp 输出不是有效 JSON：{}", e))?;
+    let (platform, label) = detect_platform(resolved_url);
+    parse_ytdlp_value(&v, resolved_url, resolved_url, platform, label)
+}
+
+// ---------- 解析入口 ----------
+
+fn hint_for_platform(platform: &str) -> &'static str {
+    match platform {
+        "douyin" | "xiaohongshu" | "kuaishou" | "wechat_channels" => {
+            "这些平台的免登录 HTTP 直解析已经关闭（find-skills 的 laohan-xiazai 技能也有同样结论）：请在「解析服务设置」里填写 Redfox API Key（来自 find-skills 找到的 video-downloader 技能），或安装 yt-dlp 后重试"
+        }
+        "bilibili" => {
+            "请确认视频公开可访问；也可以在「解析服务设置」填 Redfox API Key，或安装 yt-dlp 作为备用"
+        }
+        _ => "可以安装 yt-dlp（pip install -U yt-dlp）或在「解析服务设置」填写 Redfox API Key 后重试",
+    }
+}
+
+pub fn parse_with_key(
+    input: &str,
+    redfox_key: Option<&str>,
+    ytdlp_bin: Option<&Path>,
+) -> Result<VideoInfo, String> {
+    let url = extract_share_url(input)?;
+    validate_user_url(&url)?;
+    let (platform, label) = detect_platform(&url);
+    if platform == "unknown" {
+        return Err(format!(
+            "不认识的链接：{}。支持抖音、小红书、快手、视频号、B站、YouTube、Instagram、X、TikTok、Threads、Facebook、Vimeo 的分享链接",
+            url
+        ));
+    }
+    let parsed = reqwest::Url::parse(&url).map_err(|e| format!("链接格式不对：{}", e))?;
+    // 只有 B站短链需要先展开出 BV 号；其它平台把原始分享链交给解析引擎即可
+    let resolved = if platform == "bilibili" && needs_resolve(&parsed) {
+        resolve_short_url(&url).unwrap_or_else(|_| url.clone())
+    } else {
+        url.clone()
+    };
+    let key = redfox_key.map(str::trim).filter(|k| !k.is_empty());
+    let mut errors: Vec<String> = Vec::new();
+
+    if platform == "bilibili" {
+        match parse_bilibili(&resolved, &url) {
+            Ok(info) => return Ok(info),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    let api_first = matches!(platform, "douyin" | "xiaohongshu" | "kuaishou" | "wechat_channels");
+
+    if api_first {
+        if let Some(k) = key {
+            match parse_redfox(&url, k, platform, label) {
+                Ok(info) => return Ok(info),
+                Err(e) => errors.push(e),
+            }
+        }
+        if let Some(bin) = ytdlp_bin {
+            match parse_ytdlp(bin, &resolved) {
+                Ok(info) => return Ok(info),
+                Err(e) => errors.push(e),
+            }
+        }
+    } else if platform == "bilibili" {
+        if let Some(k) = key {
+            match parse_redfox(&url, k, platform, label) {
+                Ok(info) => return Ok(info),
+                Err(e) => errors.push(e),
+            }
+        }
+    } else {
+        if let Some(bin) = ytdlp_bin {
+            match parse_ytdlp(bin, &resolved) {
+                Ok(info) => return Ok(info),
+                Err(e) => errors.push(e),
+            }
+        }
+        if let Some(k) = key {
+            match parse_redfox(&url, k, platform, label) {
+                Ok(info) => return Ok(info),
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        errors.push("没有可用的解析引擎（未配置在线解析 Key，本机也没有 yt-dlp）".to_string());
+    }
+    Err(format!("没能解析这个链接：{}。{}", errors.join("；"), hint_for_platform(platform)))
+}
+
+// ---------- 导出到本地 ----------
+
+fn emit_progress(
+    channel: &Channel<VideoEvent>,
+    index: usize,
+    count: usize,
+    file: &str,
+    got: u64,
+    total: u64,
+) {
+    let percent = if total > 0 {
+        ((got as u128 * 100) / total as u128).min(100) as u32
+    } else {
+        0
+    };
+    let _ = channel.send(VideoEvent::Progress {
+        index,
+        count,
+        file: file.to_string(),
+        got,
+        total,
+        percent,
+    });
+}
+
+fn download_http_items(
+    info: &VideoInfo,
+    dir: &Path,
+    channel: &Channel<VideoEvent>,
+) -> Result<Vec<ExportedFile>, String> {
+    if info.items.is_empty() {
+        return Err("解析结果里没有可下载的地址".to_string());
+    }
+    let client = browser_client(1800)?;
+    let count = info.items.len();
+    let mut exported: Vec<ExportedFile> = Vec::new();
+    for (i, item) in info.items.iter().enumerate() {
+        let index = i + 1;
+        validate_public_url(&item.url)?;
+        let raw_name = if item.filename.trim().is_empty() {
+            let ext = if item.ext.trim().is_empty() { "mp4" } else { item.ext.trim() };
+            format!("{}.{}", info.title, ext)
+        } else {
+            item.filename.clone()
+        };
+        let ext = if item.ext.trim().is_empty() {
+            "mp4"
+        } else {
+            item.ext.trim().trim_start_matches('.')
+        };
+        let mut safe_base = sanitize_filename(&raw_name);
+        if !safe_base
+            .to_ascii_lowercase()
+            .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+        {
+            safe_base = format!("{}.{}", safe_base.trim_end_matches('.'), ext);
+        }
+        let target = unique_path(dir, &safe_base);
+        let file_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| safe_base.clone());
+        let tmp = PathBuf::from(format!("{}.part", target.to_string_lossy()));
+
+        emit_progress(channel, index, count, &file_name, 0, 0);
+        let mut req = client.get(&item.url).header("Accept", "*/*");
+        if !item.referer.trim().is_empty() {
+            req = req.header("Referer", item.referer.trim());
+        }
+        let mut resp = req
+            .send()
+            .map_err(|e| format!("下载「{}」失败：{}", file_name, e))?;
+        if !resp.status().is_success() {
+            return Err(format!("下载「{}」失败：服务器返回 HTTP {}", file_name, resp.status()));
+        }
+        if let Err(e) = validate_public_url(resp.url().as_str()) {
+            return Err(format!("下载「{}」被拦截：{}", file_name, e));
+        }
+        if let Some(ct) = resp.headers().get("content-type").and_then(|v| v.to_str().ok()) {
+            if ct.to_ascii_lowercase().contains("text/html") {
+                return Err(format!("下载「{}」失败：拿到的是网页而不是媒体文件（解析直链可能已过期）", file_name));
+            }
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let mut file = std::fs::File::create(&tmp)
+            .map_err(|e| format!("创建临时文件失败（{}）：{}", tmp.display(), e))?;
+        let mut got: u64 = 0;
+        let mut buf = [0u8; 64 * 1024];
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let result: Result<(), String> = loop {
+            match resp.read(&mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    if let Err(e) = std::io::Write::write_all(&mut file, &buf[..n]) {
+                        break Err(format!("写入「{}」失败：{}", file_name, e));
+                    }
+                    got += n as u64;
+                    if last_emit.elapsed() >= Duration::from_millis(120) {
+                        last_emit = Instant::now();
+                        emit_progress(channel, index, count, &file_name, got, total);
+                    }
+                }
+                Err(e) => break Err(format!("下载「{}」中断：{}", file_name, e)),
+            }
+        };
+        drop(file);
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if got == 0 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("下载「{}」失败：文件是空的", file_name));
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("保存「{}」失败：{}", file_name, e)
+        })?;
+        emit_progress(channel, index, count, &file_name, got, total.max(got));
+        let _ = channel.send(VideoEvent::Done {
+            path: target.to_string_lossy().to_string(),
+            bytes: got,
+            index,
+            count,
+        });
+        exported.push(ExportedFile {
+            path: target.to_string_lossy().to_string(),
+            name: file_name,
+            bytes: got,
+        });
+    }
+    Ok(exported)
+}
+
+fn snapshot_dir(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn export_with_ytdlp(
+    bin: &Path,
+    info: &VideoInfo,
+    dir: &Path,
+    channel: &Channel<VideoEvent>,
+) -> Result<Vec<ExportedFile>, String> {
+    let url = if info.ytdlp_url.trim().is_empty() {
+        info.source_url.trim()
+    } else {
+        info.ytdlp_url.trim()
+    };
+    validate_public_url(url)?;
+    let before = snapshot_dir(dir);
+    let _ = channel.send(VideoEvent::Notice {
+        message: "正在调用本机 yt-dlp 下载…".to_string(),
+    });
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "--no-playlist",
+        "--no-warnings",
+        "--newline",
+        "--no-overwrites",
+        "--merge-output-format",
+        "mp4",
+        "--progress-template",
+        "download:forge-progress:%(progress.downloaded_bytes)s:%(progress.total_bytes)s",
+        "-P",
+    ])
+    .arg(dir)
+    .args(["-o", "%(title).80s [%(id)s].%(ext)s"])
+    .arg(url)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("启动 yt-dlp 失败：{}", e))?;
+    let stdout = child.stdout.take().ok_or_else(|| "无法读取 yt-dlp 输出".to_string())?;
+    let stderr_handle = child.stderr.take().map(|mut se| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = se.read_to_string(&mut s);
+            s
+        })
+    });
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let reader = BufReader::new(stdout);
+    for line in reader.lines().map_while(Result::ok) {
+        if let Some(rest) = line.strip_prefix("forge-progress:") {
+            let mut parts = rest.split(':');
+            let got = parts.next().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+            let total = parts.next().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+            if last_emit.elapsed() >= Duration::from_millis(120) || (total > 0 && got >= total) {
+                last_emit = Instant::now();
+                emit_progress(channel, 1, 1, &info.title, got, total);
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 yt-dlp 结束失败：{}", e))?;
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    if !status.success() {
+        let tail: Vec<&str> = stderr.lines().rev().take(3).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        return Err(format!(
+            "yt-dlp 下载失败：{}",
+            if tail.is_empty() { format!("退出码 {:?}", status.code()) } else { tail.join(" / ") }
+        ));
+    }
+    let mut exported: Vec<ExportedFile> = Vec::new();
+    for name in snapshot_dir(dir) {
+        if before.contains(&name) || name.ends_with(".part") || name.ends_with(".ytdl") {
+            continue;
+        }
+        let p = dir.join(&name);
+        if !p.is_file() {
+            continue;
+        }
+        let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        exported.push(ExportedFile {
+            path: p.to_string_lossy().to_string(),
+            name,
+            bytes,
+        });
+    }
+    exported.sort_by(|a, b| a.name.cmp(&b.name));
+    if exported.is_empty() {
+        return Err("yt-dlp 执行完成但没有产出新文件（可能目标是同名文件、已跳过覆盖）".to_string());
+    }
+    emit_progress(channel, 1, 1, &exported[0].name, exported[0].bytes, exported[0].bytes);
+    Ok(exported)
+}
+
+pub fn export(
+    app: &tauri::AppHandle,
+    info: &VideoInfo,
+    dir: &str,
+    channel: &Channel<VideoEvent>,
+) -> Result<serde_json::Value, String> {
+    let dir_trim = dir.trim();
+    if dir_trim.is_empty() {
+        return Err("请先选择导出文件夹".to_string());
+    }
+    let dir_path = PathBuf::from(dir_trim);
+    if !dir_path.is_absolute() {
+        return Err("导出文件夹需要是完整的绝对路径".to_string());
+    }
+    std::fs::create_dir_all(&dir_path)
+        .map_err(|e| format!("创建导出文件夹失败（{}）：{}", dir_trim, e))?;
+
+    let files = if info.engine == "ytdlp" {
+        let bin = find_ytdlp().ok_or_else(|| {
+            "解析结果来自 yt-dlp，但当前找不到 yt-dlp（请安装：pip install -U yt-dlp 或 brew install yt-dlp）".to_string()
+        })?;
+        export_with_ytdlp(&bin, info, &dir_path, channel)?
+    } else {
+        download_http_items(info, &dir_path, channel)?
+    };
+
+    // 记住这次成功使用的导出目录（只存本机配置）
+    let mut c = crate::config::load(app);
+    if c.tool_export_dir.as_deref() != Some(dir_trim) {
+        c.tool_export_dir = Some(dir_trim.to_string());
+        let _ = crate::config::save(app, &c);
+    }
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log(
+        "INFO",
+        "video_tool",
+        &format!(
+            "导出完成：平台={} 引擎={} 文件={} 目录={}",
+            info.platform_label,
+            info.engine_label,
+            files.len(),
+            dir_trim
+        ),
+    );
+    let total_bytes: u64 = files.iter().map(|f| f.bytes).sum();
+    Ok(serde_json::json!({
+        "dir": dir_trim,
+        "files": files,
+        "totalBytes": total_bytes,
+    }))
+}
+
+// ---------- 状态与配置 ----------
+
+pub fn default_export_dir() -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home {
+        Some(h) => h.join("Downloads").join("ForgeVideos").to_string_lossy().to_string(),
+        None => std::env::temp_dir().join("ForgeVideos").to_string_lossy().to_string(),
+    }
+}
+
+pub fn state(app: &tauri::AppHandle) -> serde_json::Value {
+    let c = crate::config::load(app);
+    let ytdlp = find_ytdlp();
+    let ytdlp_version = ytdlp.as_deref().map(ytdlp_version).unwrap_or_default();
+    let default_dir = default_export_dir();
+    let export_dir = c
+        .tool_export_dir
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_dir.clone());
+    serde_json::json!({
+        "apiConfigured": c.tool_redfox_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "ytdlp": {
+            "available": ytdlp.is_some(),
+            "path": ytdlp.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            "version": ytdlp_version,
+        },
+        "exportDir": export_dir,
+        "defaultExportDir": default_dir,
+    })
+}
+
+pub fn save_config(
+    app: &tauri::AppHandle,
+    api_key: Option<String>,
+    export_dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut c = crate::config::load(app);
+    if let Some(k) = api_key {
+        let t = k.trim();
+        c.tool_redfox_key = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    if let Some(d) = export_dir {
+        let t = d.trim();
+        c.tool_export_dir = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    crate::config::save(app, &c)?;
+    Ok(state(app))
+}
+
+pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {
+    let c = crate::config::load(app);
+    let ytdlp = find_ytdlp();
+    let res = parse_with_key(input, c.tool_redfox_key.as_deref(), ytdlp.as_deref());
+    if let Ok(info) = &res {
+        let logger = app.state::<crate::logger::Logger>();
+        let title: String = info.title.chars().take(40).collect();
+        logger.log(
+            "INFO",
+            "video_tool",
+            &format!("解析成功：平台={} 引擎={} 标题={}", info.platform_label, info.engine_label, title),
+        );
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_url_from_douyin_share_text() {
+        let text = "7.43 复制打开抖音，看看【某某的作品】https://v.douyin.com/iAbCdEf/ 复制此链接，打开Dou音搜索";
+        let url = extract_share_url(text).unwrap();
+        assert_eq!(url, "https://v.douyin.com/iAbCdEf/");
+    }
+
+    #[test]
+    fn extracts_url_with_chinese_trailing_punctuation() {
+        let url = extract_share_url("看这个 https://www.bilibili.com/video/BV1GJ411x7h7/。").unwrap();
+        assert_eq!(url, "https://www.bilibili.com/video/BV1GJ411x7h7/");
+    }
+
+    #[test]
+    fn extracts_bare_domain_without_scheme() {
+        let url = extract_share_url("v.douyin.com/abc123/ 复制打开抖音").unwrap();
+        assert_eq!(url, "https://v.douyin.com/abc123/");
+    }
+
+    #[test]
+    fn rejects_empty_or_no_url_input() {
+        assert!(extract_share_url("   ").is_err());
+        assert!(extract_share_url("这里没有链接").is_err());
+    }
+
+    #[test]
+    fn detects_supported_platforms() {
+        assert_eq!(detect_platform("https://v.douyin.com/x/").0, "douyin");
+        assert_eq!(detect_platform("https://xhslink.com/o/x").0, "xiaohongshu");
+        assert_eq!(detect_platform("https://v.kuaishou.com/x").0, "kuaishou");
+        assert_eq!(detect_platform("https://weixin.qq.com/sph/abc").0, "wechat_channels");
+        assert_eq!(detect_platform("https://b23.tv/abc").0, "bilibili");
+        assert_eq!(detect_platform("https://www.bilibili.com/video/BV1GJ411x7h7").0, "bilibili");
+        assert_eq!(detect_platform("https://youtu.be/abc").0, "youtube");
+        assert_eq!(detect_platform("https://www.tiktok.com/@a/video/1").0, "tiktok");
+        assert_eq!(detect_platform("https://example.com/x").0, "unknown");
+    }
+
+    #[test]
+    fn rejects_non_public_download_urls() {
+        assert!(validate_public_url("file:///etc/passwd").is_err());
+        assert!(validate_public_url("gopher://127.0.0.1:3000/x").is_err());
+        assert!(validate_public_url("http://127.0.0.1/x").is_err());
+        assert!(validate_public_url("http://localhost/x").is_err());
+        assert!(validate_public_url("http://192.168.1.2/x").is_err());
+        assert!(validate_public_url("http://10.0.0.5/x").is_err());
+        assert!(validate_public_url("http://[::1]/x").is_err());
+        assert!(validate_public_url("https://8.8.8.8/video.mp4").is_ok());
+    }
+
+    #[test]
+    fn sanitize_keeps_chinese_and_strips_illegal_chars() {
+        let s = sanitize_filename("  【MV】A/B:C*D?E\"F<G>H|I%.mp4  ");
+        assert!(!s.contains('/') && !s.contains(':') && !s.contains('*') && !s.contains('%'));
+        assert!(s.contains("MV"), "{}", s);
+        assert!(s.len() <= MAX_TITLE_CHARS + 8, "{}", s);
+        assert_eq!(sanitize_filename("   "), "video");
+    }
+
+    #[test]
+    fn unique_path_appends_suffix_instead_of_overwriting() {
+        let dir = std::env::temp_dir().join(format!("forge-vt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_path(&dir, "a.mp4");
+        std::fs::write(&p1, b"x").unwrap();
+        let p2 = unique_path(&dir, "a.mp4");
+        assert_eq!(p2.file_name().unwrap(), "a-2.mp4");
+        std::fs::write(&p2, b"x").unwrap();
+        let p3 = unique_path(&dir, "a.mp4");
+        assert_eq!(p3.file_name().unwrap(), "a-3.mp4");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_bvid_and_aid() {
+        assert_eq!(find_bvid("https://www.bilibili.com/video/BV1GJ411x7h7/?p=1").as_deref(), Some("BV1GJ411x7h7"));
+        assert_eq!(find_bvid("https://b23.tv/abc").is_none(), true);
+        assert_eq!(find_aid("https://www.bilibili.com/video/av80433022"), Some(80433022));
+    }
+
+    #[test]
+    fn parses_redfox_video_response() {
+        let v = json!({
+            "code": 200,
+            "msg": "ok",
+            "data": {
+                "awemeType": "video",
+                "platform": "dy",
+                "title": "测试视频",
+                "author": "作者",
+                "cover": "https://example.com/c.jpg",
+                "duration": 15,
+                "videoUrl": "https://cdn.example.com/v.mp4?x=1"
+            }
+        });
+        let info = parse_redfox_value(&v, "https://v.douyin.com/x/", "douyin", "抖音").unwrap();
+        assert_eq!(info.engine, "redfox");
+        assert_eq!(info.platform_label, "抖音");
+        assert_eq!(info.title, "测试视频");
+        assert_eq!(info.kind, "video");
+        assert_eq!(info.items.len(), 1);
+        assert_eq!(info.items[0].filename, "测试视频.mp4");
+    }
+
+    #[test]
+    fn parses_redfox_photo_response() {
+        let v = json!({
+            "code": "2000",
+            "data": {
+                "awemeType": "photo",
+                "platform": "xhs",
+                "title": "图集",
+                "imageUrls": ["https://cdn.example.com/1.jpg", "https://cdn.example.com/2.png"]
+            }
+        });
+        let info = parse_redfox_value(&v, "https://xhslink.com/x", "xiaohongshu", "小红书").unwrap();
+        assert_eq!(info.kind, "images");
+        assert_eq!(info.items.len(), 2);
+        assert_eq!(info.items[1].filename, "图集_02.png");
+    }
+
+    #[test]
+    fn redfox_error_codes_are_human_readable() {
+        let no_key = json!({"code": 3106, "msg": "缺少API Key"});
+        let err = parse_redfox_value(&no_key, "https://v.douyin.com/x/", "douyin", "抖音").unwrap_err();
+        assert!(err.contains("API Key"), "{}", err);
+        let bad_key = json!({"code": 3107, "msg": "invalid"});
+        let err = parse_redfox_value(&bad_key, "https://v.douyin.com/x/", "douyin", "抖音").unwrap_err();
+        assert!(err.contains("无效") || err.contains("失效"), "{}", err);
+    }
+
+    #[test]
+    fn parses_ytdlp_json() {
+        let v = json!({
+            "title": "YT 测试",
+            "uploader": "某人",
+            "thumbnail": "https://i.ytimg.com/x.jpg",
+            "duration": 65
+        });
+        let info = parse_ytdlp_value(&v, "https://youtu.be/x", "https://www.youtube.com/watch?v=x", "youtube", "YouTube").unwrap();
+        assert_eq!(info.engine, "ytdlp");
+        assert_eq!(info.title, "YT 测试");
+        assert_eq!(info.duration, 65);
+        assert_eq!(info.ytdlp_url, "https://www.youtube.com/watch?v=x");
+    }
+
+    #[test]
+    fn parse_unknown_platform_reports_supported_list() {
+        let err = parse_with_key("https://example.com/abc", None, None).unwrap_err();
+        assert!(err.contains("不支持") || err.contains("不认识"), "{}", err);
+        assert!(err.contains("B站") && err.contains("抖音"), "{}", err);
+    }
+
+    #[test]
+    #[ignore]
+    fn bilibili_parse_e2e() {
+        // 手动联调：cargo test --lib video_tool::tests::bilibili_parse_e2e -- --ignored
+        let url = "https://www.bilibili.com/video/BV1GJ411x7h7/";
+        let info = parse_bilibili(url, url).expect("B站公开视频应能解析");
+        assert_eq!(info.engine, "builtin");
+        assert!(!info.title.is_empty());
+        assert!(!info.items.is_empty(), "应拿到可下载直链");
+        assert!(info.items[0].url.starts_with("https://"), "{}", info.items[0].url);
+    }
+
+    #[test]
+    fn parse_without_any_engine_gives_actionable_hint() {
+        let err = parse_with_key("v.douyin.com/abc123/", None, None).unwrap_err();
+        assert!(err.contains("Redfox") || err.contains("API Key"), "{}", err);
+    }
+}

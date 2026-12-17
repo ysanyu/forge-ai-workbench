@@ -27,6 +27,7 @@ mod terminal;
 mod ui_design;
 mod update;
 mod verify;
+mod video_tool;
 
 use logger::Logger;
 use tauri::Manager;
@@ -181,6 +182,10 @@ pub fn run() {
             commands::prepare_update,
             commands::install_update,
             commands::quit_app,
+            commands::video_tool_state,
+            commands::video_tool_save_config,
+            commands::video_parse,
+            commands::video_export,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

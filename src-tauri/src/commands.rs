@@ -4503,6 +4503,58 @@ pub async fn code_review_report_read(
 }
 
 
+// ---------- 工具库 · 短视频地址解析导出 ----------
+
+/// 工具库状态：在线解析 Key 是否已配置（绝不回传 Key 本身）、yt-dlp 是否可用、导出目录。
+#[tauri::command]
+pub async fn video_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::state(&app2))
+        .await
+        .map_err(|e| format!("读取工具库状态异常: {}", e))
+}
+
+/// 保存工具库设置（API Key / 导出目录）；Key 只写入本机 forge-config.json（0600）。
+#[tauri::command]
+pub async fn video_tool_save_config(
+    app: tauri::AppHandle,
+    api_key: Option<String>,
+    export_dir: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::video_tool::save_config(&app2, api_key, export_dir)
+    })
+    .await
+    .map_err(|e| format!("保存工具库设置异常: {}", e))?
+}
+
+/// 解析短视频分享链接 / 分享文案，返回平台、标题、可下载直链或 yt-dlp 任务。
+#[tauri::command]
+pub async fn video_parse(
+    app: tauri::AppHandle,
+    input: String,
+) -> Result<crate::video_tool::VideoInfo, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::parse(&app2, &input))
+        .await
+        .map_err(|e| format!("解析短视频异常: {}", e))?
+}
+
+/// 导出解析结果到本地目录；进度通过 channel 推送。
+#[tauri::command]
+pub async fn video_export(
+    app: tauri::AppHandle,
+    info: crate::video_tool::VideoInfo,
+    dir: String,
+    channel: Channel<crate::video_tool::VideoEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, &dir, &channel))
+        .await
+        .map_err(|e| format!("导出短视频异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

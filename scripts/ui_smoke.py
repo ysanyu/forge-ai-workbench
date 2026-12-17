@@ -866,6 +866,56 @@ export default router;`],
         return nextId++;
       }
       case "plugin:event|unlisten": return null;
+
+      // ---- 工具库 · 短视频解析导出 ----
+      case "video_tool_state":
+        return {
+          apiConfigured: !!window.__videoApiConfigured,
+          ytdlp: window.__videoYtdlp || { available: true, path: "/opt/homebrew/bin/yt-dlp", version: "2026.12.01" },
+          exportDir: window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos",
+          defaultExportDir: "/Users/demo/Downloads/ForgeVideos",
+        };
+      case "video_tool_save_config": {
+        if (args.apiKey !== undefined) {
+          window.__videoApiKeySaved = args.apiKey;
+          window.__videoApiConfigured = !!(args.apiKey || "").trim();
+        }
+        if (args.exportDir !== undefined) window.__videoExportDir = args.exportDir;
+        return {
+          apiConfigured: !!window.__videoApiConfigured,
+          ytdlp: window.__videoYtdlp || { available: true, path: "/opt/homebrew/bin/yt-dlp", version: "2026.12.01" },
+          exportDir: window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos",
+          defaultExportDir: "/Users/demo/Downloads/ForgeVideos",
+        };
+      }
+      case "video_parse":
+        window.__videoParseInput = args.input;
+        if (String(args.input || "").includes("fail")) throw new Error("没能解析这个链接：测试失败");
+        return {
+          platform: "bilibili", platformLabel: "B站", kind: "video",
+          title: "【官方 MV】测试视频", author: "测试作者", cover: "",
+          duration: 213, sourceUrl: "https://www.bilibili.com/video/BV1GJ411x7h7/",
+          resolvedUrl: "https://www.bilibili.com/video/BV1GJ411x7h7/",
+          engine: "builtin", engineLabel: "内置解析（B站）",
+          note: "B站内置接口解析成功 · 720P · 时长 3:33",
+          items: [{ url: "https://cdn.example.com/v.mp4", kind: "video", ext: "mp4", referer: "https://www.bilibili.com/", filename: "测试视频.mp4" }],
+          ytdlpUrl: "",
+        };
+      case "video_export": {
+        window.__videoExportArgs = args;
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn(ev); };
+        setTimeout(() => send({ type: "progress", index: 1, count: 1, file: "测试视频.mp4", got: 2 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 25 }), 20);
+        setTimeout(() => send({ type: "done", path: `${args.dir}/测试视频.mp4`, bytes: 8 * 1024 * 1024, index: 1, count: 1 }), 60);
+        return new Promise((resolve) => setTimeout(() => resolve({
+          dir: args.dir,
+          files: [{ path: `${args.dir}/测试视频.mp4`, name: "测试视频.mp4", bytes: 8 * 1024 * 1024 }],
+          totalBytes: 8 * 1024 * 1024,
+        }), 120));
+      }
       default: return null;
     }
   }
@@ -2701,7 +2751,41 @@ def main():
         assert "v1.0.3" in side["footText"] and "作者 ysanyu" in side["footText"], side["footText"]
         assert "github.com/ysanyu/forge-ai-workbench" in side["repoText"], side["repoText"]
         page.click("#toolLibBtn")
-        page.wait_for_function("() => document.body.textContent.includes('工具库：后续会加入一些提效小工具')", timeout=2000)
+        page.wait_for_selector(".tl-modal", timeout=2000)
+        assert "短视频解析导出" in page.inner_text(".tl-tool-title"), "工具库第一个工具应为短视频解析导出"
+        assert page.query_selector("#tlVideoTool") is not None
+        page.click("#tlVideoTool")
+        page.wait_for_selector(".vt-modal", timeout=2000)
+        page.wait_for_function("() => document.querySelector('.vt-engines')?.textContent.includes('yt-dlp')", timeout=2000)
+        assert "内置解析 B站" in page.inner_text(".vt-engines")
+        page.fill("#vtInput", "7.43 复制打开抖音，看看【测试】https://www.bilibili.com/video/BV1GJ411x7h7/ 复制此链接")
+        page.click('[data-act="parse"]')
+        page.wait_for_selector(".vt-result", timeout=3000)
+        assert "测试视频" in page.inner_text(".vt-title")
+        assert "内置解析（B站）" in page.inner_text(".vt-result")
+        assert page.evaluate("() => window.__videoParseInput.includes('BV1GJ411x7h7')")
+        page.click('[data-act="export"]')
+        page.wait_for_selector(".vt-done", timeout=3000)
+        assert "已导出 1 个文件" in page.inner_text(".vt-done")
+        assert "测试视频.mp4" in page.inner_text(".vt-files")
+        assert page.evaluate("() => window.__videoExportArgs.dir") == "/Users/demo/Downloads/ForgeVideos"
+        # 解析服务设置：保存 Key 后状态变为已配置（界面不回显 Key 本身）
+        page.click('[data-act="toggleAdv"]')
+        page.wait_for_selector("#vtKeyInput", timeout=2000)
+        page.fill("#vtKeyInput", "ak_test_key")
+        page.click('[data-act="saveKey"]')
+        page.wait_for_function("() => document.querySelector('.vt-engines')?.textContent.includes('已配置')", timeout=2000)
+        assert page.evaluate("() => window.__videoApiKeySaved") == "ak_test_key"
+        assert page.eval_on_selector("#vtKeyInput", "el => el.value") == ""
+        shot(page, "27b-工具库-短视频解析导出")
+        # 断言失败路径会给出可读错误
+        page.click('[data-act="clear"]')
+        page.fill("#vtInput", "fail")
+        page.click('[data-act="parse"]')
+        page.wait_for_selector(".vt-banner.error", timeout=2000)
+        assert "测试失败" in page.inner_text(".vt-banner.error")
+        page.click("#vtClose")
+        page.wait_for_function("() => !document.querySelector('.vt-modal')", timeout=2000)
         page.click("#sideRepo")
         page.wait_for_function("() => (window.__forge.opened || []).includes('https://github.com/ysanyu/forge-ai-workbench')", timeout=2000)
         shot(page, "27-侧栏-操作行工具库与版本页脚")
@@ -2795,7 +2879,7 @@ def main():
         gp.wait_for_selector(".project-group", timeout=5000)
         assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
         ctx.close()
-        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
+        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析、导出、保存 Key 并提示错误；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
 
         browser.close()
 

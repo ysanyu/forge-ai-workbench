@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.16.0] - 2026-12-17
+
+### 新增
+- **工具库第一个提效工具「短视频解析导出」**：侧栏页脚「工具库」不再只是占位，点开可看到提效工具列表并进入短视频解析导出面板。支持粘贴整段分享文案或链接（自动从中文文案里提取 http(s) 链接、补全无协议头的常见域名、去掉中文标点），识别抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube / Instagram / X / TikTok / Threads / Facebook / Vimeo 等平台，解析后展示标题、作者、封面、时长、平台与解析引擎，再导出到本地目录；图文作品按序号导出全部图片。解析方案来自 `find-skills` 找到的 `redfox-data/redfox-community@video-downloader` 与 `hanzhcn/laohan-skills@laohan-xiazai` 技能，内置三条引擎：
+  - **内置 B站解析**（免 Key）：`api.bilibili.com` 取视频信息与 playurl（优先 720P，回退 480P / 360P，支持 `?p=N` 分 P），下载带 `Referer` 请求头；
+  - **在线解析（Redfox）**：`parseWork/parse` 接口返回无水印直链，支持视频与图文；API Key 可在面板「解析服务设置」里保存 / 清除，只写本机 `forge-config.json`（0600），`video_tool_state` 只返回「是否已配置」，界面与日志都不回显；
+  - **本机 yt-dlp**：检测 PATH、Homebrew、`~/.local/bin` 与 pipx 常见落点，解析用 `-J`，导出调用 yt-dlp 下载并合并 mp4，实时回传进度。
+- **导出进度与安全边界**：新增 `video_tool_state` / `video_tool_save_config` / `video_parse` / `video_export` 命令（均为 `async` + `spawn_blocking`），导出通过 Channel 推送进度 / 通知 / 完成事件，失败信息说明原因与下一步能做什么；可选「选择目录」或手填导出目录并记住上次成功位置。同名文件自动另存为 `name-2.ext`、`name-3.ext`，绝不覆盖或删除用户文件；下载地址先校验协议与公网域名（拒绝 `file:` / `gopher:`、回环 / 内网 / CGNAT 地址与解析到内网的域名，重定向后的最终地址也复检），响应为 HTML 时明确提示直链已过期。新增 `video_tool.rs` 与 15 个单元测试（链接提取、平台识别、文件名清洗与去重、BV / av 号提取、Redfox 视频 / 图文 / 错误码、yt-dlp JSON、公网地址校验等）及 B站真实解析 e2e（`#[ignore]`）。
+
+### 修复
+- 侧栏页脚「工具库」点击后不再只弹「敬请期待」toast，改为打开工具库弹窗；页脚标签更新为「1 个工具」并显示短视频解析导出入口。
+
 ## [2.15.0] - 2026-12-16
 
 ### 新增

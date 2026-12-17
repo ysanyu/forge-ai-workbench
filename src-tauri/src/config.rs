@@ -68,6 +68,12 @@ pub struct Config {
     /// HBuilderX 路径（CLI / .app / exe 均可）。只存本机，留空自动探测。
     #[serde(default)]
     pub hbuilderx_path: Option<String>,
+    /// 工具库 · 短视频解析服务（Redfox）API Key。只存本机配置文件，绝不回传前端。
+    #[serde(default)]
+    pub tool_redfox_key: Option<String>,
+    /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
+    #[serde(default)]
+    pub tool_export_dir: Option<String>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {
@@ -289,6 +295,13 @@ mod tests {
     fn old_config_without_theme_loads() {
         let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
         assert!(c.theme.is_none());
+    }
+
+    #[test]
+    fn old_config_without_tool_fields_loads() {
+        let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
+        assert!(c.tool_redfox_key.is_none());
+        assert!(c.tool_export_dir.is_none());
     }
 
     #[test]

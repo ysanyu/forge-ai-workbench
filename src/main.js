@@ -1192,10 +1192,10 @@ function renderApp() {
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
           <div class="tool-lib">
-            <button class="tool-lib-head" id="toolLibBtn" type="button" title="工具库：后续会加入一些提效小工具">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">即将加入</span>
+            <button class="tool-lib-head" id="toolLibBtn" type="button" title="工具库：提效小工具，不绑定项目随开随用">
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">1 个工具</span>
             </button>
-            <div class="tool-lib-hint">提效小工具会收纳在这里</div>
+            <div class="tool-lib-hint">短视频解析导出 · 分享链接保存到本地</div>
           </div>
           <div class="side-foot-info">
             <div class="side-foot-meta">
@@ -1284,7 +1284,7 @@ let sideInfoPromise = null;
 function bindSidebarFooter() {
   const toolBtn = document.getElementById("toolLibBtn");
   if (toolBtn) {
-    toolBtn.onclick = () => toast("工具库：后续会加入一些提效小工具，敬请期待", "info");
+    toolBtn.onclick = () => openToolLibraryModal();
   }
   const repoBtn = document.getElementById("sideRepo");
   if (repoBtn) {
@@ -12461,6 +12461,502 @@ function appendInstallLog(text) {
   // 安装动辄上百行，只留尾部
   const lines = log.textContent.split("\n");
   if (lines.length > 400) log.textContent = lines.slice(-300).join("\n");
+}
+
+
+// ---------- 工具库：提效小工具（第一个：短视频解析导出） ----------
+
+function openToolLibraryModal() {
+  document.querySelector(".overlay.tl-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay tl-overlay";
+  overlay.innerHTML = `
+    <div class="modal tl-modal" role="dialog" aria-label="工具库">
+      <div class="modal-head">
+        <div>
+          <h2>${icon("wrench", 18)} 工具库</h2>
+          <div class="tl-sub">提效小工具收纳区 · 不绑定项目，随开随用</div>
+        </div>
+        <button class="icon-btn" id="tlClose" type="button" title="关闭">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body tl-body">
+        <button class="tl-tool" id="tlVideoTool" type="button" data-tool="video">
+          <span class="tl-tool-ico">${icon("download", 20)}</span>
+          <span class="tl-tool-main">
+            <span class="tl-tool-title">短视频解析导出 <span class="tl-tool-badge">提效</span></span>
+            <span class="tl-tool-desc">粘贴抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等平台分享文案，解析后导出到本地。</span>
+            <span class="tl-tool-tags">
+              <span class="tl-chip">抖音</span><span class="tl-chip">小红书</span><span class="tl-chip">快手</span><span class="tl-chip">视频号</span><span class="tl-chip">B站</span><span class="tl-chip">YouTube</span>
+            </span>
+          </span>
+          <span class="tl-tool-arrow">${icon("chevron-right", 16)}</span>
+        </button>
+        <div class="tl-more">${icon("sparkles", 15)}<span>更多提效小工具会陆续收纳在这里</span></div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#tlClose").onclick = close;
+  overlay.querySelector("#tlVideoTool").onclick = () => {
+    close();
+    openVideoToolModal();
+  };
+}
+
+function openVideoToolModal() {
+  document.querySelector(".overlay.vt-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay vt-overlay";
+  overlay.innerHTML = `
+    <div class="modal vt-modal" role="dialog" aria-label="短视频解析导出">
+      <div class="modal-head">
+        <div>
+          <h2>${icon("download", 18)} 短视频解析导出</h2>
+          <div class="vt-sub">粘贴分享链接或整段分享文案 → 解析 → 导出到本地（同名文件自动另存，不覆盖）</div>
+        </div>
+        <button class="icon-btn" id="vtClose" type="button" title="关闭">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body vt-body" id="vtBody"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const bodyEl = overlay.querySelector("#vtBody");
+  const st = {
+    state: null,
+    loading: true,
+    loadError: "",
+    input: "",
+    parsing: false,
+    parseError: "",
+    parsed: null,
+    exporting: false,
+    progress: null,
+    exportError: "",
+    exportResult: null,
+    showAdv: false,
+    saving: false,
+    note: "",
+  };
+
+  const exportDir = () => String(st.state?.exportDir || "").trim();
+  const apiConfigured = () => !!st.state?.apiConfigured;
+
+  const fmtDur = (sec) => {
+    const s = Math.max(0, Number(sec) || 0);
+    if (!s) return "";
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = Math.floor(s % 60);
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+  };
+
+  const engineHtml = () => {
+    if (st.loading) return `<span class="vt-chip"><span class="spinner"></span> 检查解析引擎…</span>`;
+    const y = st.state?.ytdlp || {};
+    return `
+      <span class="vt-chip ok">${icon("circle-check", 12)} 内置解析 B站</span>
+      <span class="vt-chip ${apiConfigured() ? "ok" : ""}">${icon(apiConfigured() ? "circle-check" : "key-round", 12)} 在线解析 ${apiConfigured() ? "已配置" : "未配置"}</span>
+      <span class="vt-chip ${y.available ? "ok" : ""}">${icon(y.available ? "circle-check" : "terminal", 12)} yt-dlp ${y.available ? esc(y.version ? `v${y.version}` : "可用") : "未安装"}</span>`;
+  };
+
+  const advHtml = () => {
+    const y = st.state?.ytdlp || {};
+    return `
+      <div class="vt-adv" id="vtAdv" ${st.showAdv ? "" : "hidden"}>
+        <div class="vt-adv-title">解析服务设置</div>
+        <div class="vt-adv-row">
+          <input class="vt-input-line" id="vtKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="${apiConfigured() ? "已保存（输入新 Key 可更新）" : "Redfox API Key（ak_...）"}" />
+          <button class="btn-sm" type="button" data-act="saveKey" ${st.saving ? "disabled" : ""}>${apiConfigured() ? "更新 Key" : "保存 Key"}</button>
+          ${apiConfigured() ? `<button class="btn-sm danger" type="button" data-act="clearKey" ${st.saving ? "disabled" : ""}>清除</button>` : ""}
+        </div>
+        <div class="vt-hint">抖音 / 小红书 / 快手 / 视频号已关闭免登录 HTTP 直解析，需要在线解析服务（方案来自 find-skills 的 video-downloader 技能）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
+        <div class="vt-adv-row">
+          <input class="vt-input-line" id="vtDirInput" type="text" value="${esc(exportDir())}" placeholder="导出目录（绝对路径）" autocomplete="off" spellcheck="false" />
+          <button class="btn-sm" type="button" data-act="pickDir" ${st.exporting ? "disabled" : ""}>选择目录</button>
+          <button class="btn-sm" type="button" data-act="saveDir" ${st.exporting ? "disabled" : ""}>保存</button>
+        </div>
+        <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：B站（免 Key）。</div>
+      </div>`;
+  };
+
+  const exportResultHtml = () => {
+    const r = st.exportResult || {};
+    const files = r.files || [];
+    return `
+      <div class="vt-done">
+        <div class="vt-done-head">
+          ${icon("circle-check", 15)}<b>已导出 ${files.length} 个文件</b>
+          <span class="vt-done-total">${esc(fmtBytes(r.totalBytes || 0))}</span>
+          <button class="btn-sm" type="button" data-act="openDir">${icon("folder-open", 13)} 打开所在目录</button>
+        </div>
+        <div class="vt-files">${files
+          .map((f) => `<div class="vt-file" title="${esc(f.path || "")}"><span class="vt-file-name">${esc(f.name || "")}</span><span class="vt-file-meta">${esc(fmtBytes(f.bytes || 0))}</span></div>`)
+          .join("")}</div>
+      </div>`;
+  };
+
+  const resultHtml = (info) => {
+    const count = info.engine === "ytdlp" ? 1 : (info.items || []).length;
+    const kindLabel = info.kind === "images" ? `图文 ${count} 张` : "视频";
+    const dur = fmtDur(info.duration);
+    const cover = /^https?:\/\//i.test(String(info.cover || "")) ? String(info.cover) : "";
+    return `
+      <div class="vt-result">
+        <div class="vt-result-top">
+          ${
+            cover
+              ? `<img class="vt-cover" src="${esc(cover)}" alt="" loading="lazy" />`
+              : `<div class="vt-cover vt-cover-ph">${icon("play", 24)}</div>`
+          }
+          <div class="vt-meta">
+            <div class="vt-title" title="${esc(info.title || "")}">${esc(info.title || "未命名作品")}</div>
+            <div class="vt-badges">
+              <span class="vt-badge accent">${esc(info.platformLabel || info.platform || "")}</span>
+              <span class="vt-badge">${esc(kindLabel)}</span>
+              ${info.author ? `<span class="vt-meta-text">${icon("user", 12)} ${esc(info.author)}</span>` : ""}
+              ${dur ? `<span class="vt-meta-text">${icon("clock", 12)} ${esc(dur)}</span>` : ""}
+              <span class="vt-badge">${esc(info.engineLabel || info.engine || "")}</span>
+            </div>
+            ${info.note ? `<div class="vt-note">${esc(info.note)}</div>` : ""}
+          </div>
+        </div>
+        <div class="vt-export-row">
+          <div class="vt-dir" title="${esc(exportDir())}">${icon("folder", 13)}<span>${esc(exportDir() || "未选择导出目录")}</span></div>
+          <button class="btn-sm" type="button" data-act="pickDir" ${st.exporting ? "disabled" : ""}>更改目录</button>
+          <button class="btn btn-primary" type="button" data-act="export" ${st.exporting || !exportDir() ? "disabled" : ""}>${
+            st.exporting ? '<span class="spinner"></span> 导出中…' : `${icon("download", 14)} 导出到本地`
+          }</button>
+        </div>
+        ${
+          st.exporting
+            ? `<div class="vt-progress"><div class="vt-progress-bar"><span id="vtProgressBar" style="width:0%"></span></div><div class="vt-progress-text" id="vtProgressText">准备下载…</div></div>`
+            : ""
+        }
+        ${st.exportError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.exportError)}</span></div>` : ""}
+        ${st.exportResult ? exportResultHtml() : ""}
+      </div>`;
+  };
+
+  const guideHtml = () => `
+    <div class="vt-guide">
+      <div class="vt-guide-title">${icon("info", 14)} 使用方式</div>
+      <ol>
+        <li>从抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等 App 复制分享链接或整段分享文案，粘贴到上面。</li>
+        <li>点「解析链接」，确认标题、平台与解析引擎。</li>
+        <li>点「导出到本地」，文件会保存到导出目录；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
+      </ol>
+      <div class="vt-hint">B站走内置解析（免 Key）；YouTube / TikTok / Instagram 等优先用本机 yt-dlp；抖音 / 小红书 / 快手 / 视频号需要在线解析服务，可在「解析服务设置」填 Redfox API Key。解析方案来自 find-skills 找到的 video-downloader / laohan-xiazai 技能。</div>
+    </div>`;
+
+  const updateProgressDom = () => {
+    if (!overlay.isConnected) return;
+    const bar = bodyEl.querySelector("#vtProgressBar");
+    const text = bodyEl.querySelector("#vtProgressText");
+    if (!bar || !text) return;
+    const p = st.progress;
+    if (!p) {
+      text.textContent = "准备下载…";
+      return;
+    }
+    if (p.notice) {
+      text.textContent = p.file || "正在处理…";
+      return;
+    }
+    const index = Math.max(1, Number(p.index) || 1);
+    const count = Math.max(1, Number(p.count) || 1);
+    const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+    const total = Number(p.total) || 0;
+    const got = Number(p.got) || 0;
+    const overall = total > 0 || pct > 0
+      ? ((index - 1) + pct / 100) / count * 100
+      : ((index - 1) + 0.05) / count * 100;
+    bar.style.width = `${Math.max(0, Math.min(100, overall))}%`;
+    const size = total > 0 ? `${fmtBytes(got)} / ${fmtBytes(total)}` : fmtBytes(got);
+    text.textContent = `${count > 1 ? `[${index}/${count}] ` : ""}${p.file || "下载中"} · ${pct}% · ${size}`;
+  };
+
+  const render = () => {
+    if (!overlay.isConnected) return;
+    const p = st.parsed;
+    bodyEl.innerHTML = `
+      <div class="vt-engines">${engineHtml()}</div>
+      ${
+        st.loadError
+          ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取解析引擎状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="reloadState">重试</button></div>`
+          : ""
+      }
+      <div class="vt-field">
+        <label class="vt-label" for="vtInput">分享链接 / 分享文案</label>
+        <textarea id="vtInput" class="vt-textarea" rows="3" placeholder="粘贴整段分享文案或链接，例如：&#10;7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 复制此链接…&#10;或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
+        <div class="vt-actions">
+          <button class="btn btn-primary" type="button" data-act="parse" id="vtParseBtn" ${st.parsing || st.loading || !st.input.trim() ? "disabled" : ""}>${
+            st.parsing ? '<span class="spinner"></span> 解析中…' : `${icon("link", 14)} 解析链接`
+          }</button>
+          <button class="btn-sm" type="button" data-act="clear" ${st.parsing || st.exporting ? "disabled" : ""}>清空</button>
+          <button class="btn-sm" type="button" data-act="toggleAdv" title="在线解析 Key、yt-dlp 与导出目录">${icon("settings", 13)} 解析服务设置</button>
+          <span class="vt-actions-spacer"></span>
+          <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
+        </div>
+      </div>
+      ${advHtml()}
+      ${st.note ? `<div class="vt-banner info">${icon("info", 14)}<span>${esc(st.note)}</span></div>` : ""}
+      ${st.parseError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.parseError)}</span></div>` : ""}
+      ${p ? resultHtml(p) : guideHtml()}`;
+    bodyEl.querySelectorAll(".vt-cover").forEach((img) => {
+      img.onerror = () => {
+        const ph = document.createElement("div");
+        ph.className = "vt-cover vt-cover-ph";
+        ph.innerHTML = icon("play", 24);
+        img.replaceWith(ph);
+      };
+    });
+    updateProgressDom();
+  };
+
+  const syncParseButton = () => {
+    const btn = bodyEl.querySelector("#vtParseBtn");
+    if (btn) btn.disabled = st.parsing || st.loading || !st.input.trim();
+  };
+
+  const loadState = async () => {
+    st.loading = true;
+    st.loadError = "";
+    render();
+    try {
+      st.state = await invoke("video_tool_state");
+    } catch (e) {
+      st.loadError = String(e);
+    } finally {
+      st.loading = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const doParse = async () => {
+    const text = st.input.trim();
+    if (!text || st.parsing) return;
+    st.parsing = true;
+    st.parseError = "";
+    st.parsed = null;
+    st.exportError = "";
+    st.exportResult = null;
+    st.progress = null;
+    st.note = "";
+    render();
+    try {
+      const info = await invoke("video_parse", { input: text });
+      if (!overlay.isConnected) return;
+      st.parsed = info;
+      st.note = `解析完成：${info.platformLabel || ""} · ${info.engineLabel || info.engine || ""}`;
+    } catch (e) {
+      if (!overlay.isConnected) return;
+      st.parseError = String(e);
+    } finally {
+      st.parsing = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const saveKey = async () => {
+    const key = String(bodyEl.querySelector("#vtKeyInput")?.value || "").trim();
+    if (!key) {
+      toast(apiConfigured() ? "输入新的 API Key 后再保存；要移除请点「清除」" : "请先填写 Redfox API Key", "info");
+      return;
+    }
+    st.saving = true;
+    render();
+    try {
+      st.state = await invoke("video_tool_save_config", { apiKey: key });
+      st.showAdv = true;
+      toast("解析服务 Key 已保存（仅存本机配置）", "success");
+    } catch (e) {
+      toast(`保存 Key 失败：${e}`, "error");
+    } finally {
+      st.saving = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const clearKey = async () => {
+    if (st.saving) return;
+    st.saving = true;
+    render();
+    try {
+      st.state = await invoke("video_tool_save_config", { apiKey: "" });
+      st.showAdv = true;
+      toast("已清除在线解析 Key", "success");
+    } catch (e) {
+      toast(`清除 Key 失败：${e}`, "error");
+    } finally {
+      st.saving = false;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  const pickDir = async () => {
+    if (st.exporting) return;
+    let picked = null;
+    try {
+      picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择导出文件夹",
+        defaultPath: exportDir() || st.state?.defaultExportDir || undefined,
+      });
+    } catch (e) {
+      toast(`打开文件夹选择失败：${e}`, "error");
+      return;
+    }
+    if (!picked) return;
+    const dir = Array.isArray(picked) ? String(picked[0] || "") : String(picked);
+    if (!dir) return;
+    try {
+      st.state = await invoke("video_tool_save_config", { exportDir: dir });
+      st.note = `导出目录已改为：${dir}`;
+      toast("导出目录已保存", "success");
+    } catch (e) {
+      toast(`保存导出目录失败：${e}`, "error");
+    }
+    if (overlay.isConnected) render();
+  };
+
+  const saveDirFromInput = async () => {
+    const dir = String(bodyEl.querySelector("#vtDirInput")?.value || "").trim();
+    if (!dir) {
+      toast("请填写导出目录，或点「选择目录」", "info");
+      return;
+    }
+    try {
+      st.state = await invoke("video_tool_save_config", { exportDir: dir });
+      st.note = `导出目录已改为：${dir}`;
+      toast("导出目录已保存", "success");
+    } catch (e) {
+      toast(`保存导出目录失败：${e}`, "error");
+    }
+    if (overlay.isConnected) render();
+  };
+
+  const doExport = async () => {
+    if (!st.parsed || st.exporting) return;
+    const dir = exportDir();
+    if (!dir) {
+      toast("请先选择导出文件夹", "error");
+      return;
+    }
+    st.exporting = true;
+    st.exportError = "";
+    st.exportResult = null;
+    st.progress = null;
+    render();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (!overlay.isConnected) return;
+      if (e.type === "progress") {
+        st.progress = e;
+        updateProgressDom();
+      } else if (e.type === "notice") {
+        st.progress = { notice: true, file: String(e.message || "正在处理…") };
+        updateProgressDom();
+      } else if (e.type === "done") {
+        st.progress = {
+          index: e.index || 1,
+          count: e.count || 1,
+          file: e.path ? String(e.path).split(/[\\/]/).pop() : "",
+          percent: 100,
+          got: e.bytes || 0,
+          total: e.bytes || 0,
+        };
+        updateProgressDom();
+      }
+    };
+    try {
+      const res = await invoke("video_export", { info: st.parsed, dir, channel });
+      if (!overlay.isConnected) return;
+      st.exportResult = res;
+      st.state = { ...(st.state || {}), exportDir: res?.dir || dir };
+      toast(`已导出 ${res?.files?.length || 0} 个文件到本地`, "success");
+    } catch (e) {
+      if (!overlay.isConnected) return;
+      st.exportError = String(e);
+      toast(`导出失败：${e}`, "error");
+    } finally {
+      st.exporting = false;
+      st.progress = null;
+      if (overlay.isConnected) render();
+    }
+  };
+
+  bodyEl.addEventListener("input", (e) => {
+    if (e.target.id === "vtInput") {
+      st.input = e.target.value;
+      syncParseButton();
+    }
+  });
+
+  bodyEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if (act === "parse") doParse();
+    else if (act === "clear") {
+      st.input = "";
+      st.parsed = null;
+      st.parseError = "";
+      st.exportError = "";
+      st.exportResult = null;
+      st.progress = null;
+      st.note = "";
+      render();
+    } else if (act === "toggleAdv") {
+      st.showAdv = !st.showAdv;
+      render();
+    } else if (act === "saveKey") saveKey();
+    else if (act === "clearKey") clearKey();
+    else if (act === "pickDir") pickDir();
+    else if (act === "saveDir") saveDirFromInput();
+    else if (act === "export") doExport();
+    else if (act === "reloadState") loadState();
+    else if (act === "openDir") {
+      const dir = st.exportResult?.dir;
+      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "openRedfox") {
+      invoke("open_external", { url: "https://redfox.hk/settings/api-keys" }).catch((err) => toast(`打开失败：${err}`, "error"));
+    }
+  });
+
+  const close = () => {
+    if (st.exporting) {
+      toast("正在导出，请稍候…", "info");
+      return;
+    }
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#vtClose").onclick = close;
+
+  loadState();
 }
 
 function openSettings() {
