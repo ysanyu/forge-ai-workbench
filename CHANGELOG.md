@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.23.0] - 2026-12-17
+
+### 新增
+- **工具库第二个提效工具「Blender 3D 渲染」**：工具箱新增第二张工具卡片，点击后与短视频工具一样直接占满右侧主面板（不弹窗，左上角「返回工具库」）。页面沿用上下结构：上方「作品记录」扫描默认输出目录 `~/Downloads/Forge3D` 下已有作品（缩略图、场景标题、画幅 / 分辨率 / 采样 / 耗时、大小），支持「查看」大图预览、「打开」作品文件、「打开所在目录」与刷新；下方「3D 场景描述」窗口默认置底，输入一句场景描述，可选画幅（9:16 / 16:9 / 1:1）、画质（草稿 / 标准 / 精细）与模式（静帧 / 2 秒短动画 24 帧 @ 12fps），「使用方式」收进标题旁 tooltip，并提供「试试示例」/ 清空。
+- **Claude 写 bpy 脚本 + 本机 Blender 建模 + Cycles 渲染**：点击「生成 3D 画面」后，本机 Claude CLI（禁用工具、跳过 MCP 与持久化会话，纯文本输出）根据场景描述生成 Blender 5.3 Python（bpy）建模脚本，再由本机 Blender（自动检测 PATH / `/Applications/Blender.app` / 常见安装位置）在 `--background --factory-startup` 下执行建模，外层统一设置 Cycles CPU、分辨率、采样数、降噪与输出路径并渲染静帧 PNG 或 24 帧动画（ffmpeg 编码 MP4）；脚本会先过模块白名单与危险操作检查（禁止 os / subprocess / 文件读写 / 网络 / eval 等），Blender 运行报错时自动把脚本与错误回传 Claude 修复重试（最多 2 次）；过程通过 Channel 推送阶段进度（编写脚本 / 建模渲染 / 编码 / 整理输出），完成后弹出通知并自动打开作品预览。
+- **作品保存与安全边界**：每件作品在 `~/Downloads/Forge3D` 下新建 `3d-<时间>-<场景slug>` 子目录（重名自动追加序号），保存 `render.png` / `render.mp4`、`thumb.png`、`scene.py`、`scene.blend` 与 `meta.json`，绝不覆盖已有文件；渲染在系统临时目录完成后才整理进输出目录，失败时自动清理临时产物；缩略图与大图预览通过 `blender_thumbnail` / `blender_preview` 返回 data URL（ffmpeg 缩放并缓存到 `.forge-thumbs/`，并校验路径必须位于 Forge3D 目录内）；缺少 Blender / Claude CLI / ffmpeg 时给出可读错误与下一步建议。新增 `blender_tool.rs` 与 `blender_tool_state` / `blender_history` / `blender_generate` / `blender_thumbnail` / `blender_preview` 命令（均为 `async` + `spawn_blocking`），补充预设 / 脚本提取 / 安全校验 / 提示词防护 / 作品目录不覆盖 / 文案 slug 等单元测试与 UI 冒烟。
+
+### 修复
+- **解析窗口文案与输入框**：「解析窗口」右上角文案由「find-skills 方案」改为「本地方案」；解析输入框改为 3 行高度（最小高度 74px）并缩短占位提示，去掉聚焦时全局 `focus-visible` 外圈描边（仅保留输入框自身边框），不再出现双框与提示文案显示不全。
+- 侧栏工具库计数更新为「2 个工具」并显示短视频解析导出 / Blender 3D 渲染入口。
+
 ## [2.22.1] - 2026-12-17
 
 ### 修复

@@ -4595,6 +4595,58 @@ pub async fn video_thumbnail(path: String) -> Result<String, String> {
         .map_err(|e| format!("截取视频首帧异常: {}", e))?
 }
 
+/// 工具库 · Blender：检测本机 Blender / Claude / 输出目录。
+#[tauri::command]
+pub async fn blender_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::blender_tool::state(&app2))
+        .await
+        .map_err(|e| format!("读取 Blender 工具状态异常: {}", e))
+}
+
+/// 工具库 · Blender：扫描默认输出目录下的渲染作品。
+#[tauri::command]
+pub async fn blender_history() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::blender_tool::history)
+        .await
+        .map_err(|e| format!("读取 3D 作品历史异常: {}", e))
+}
+
+/// 工具库 · Blender：Claude 写 bpy 脚本 → Blender 建模 → Cycles 渲染 → 保存作品。
+#[tauri::command]
+pub async fn blender_generate(
+    app: tauri::AppHandle,
+    prompt: String,
+    aspect: String,
+    quality: String,
+    mode: String,
+    channel: Channel<crate::blender_tool::BlenderEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::blender_tool::generate(&app2, &prompt, &aspect, &quality, &mode, &channel)
+            .map(|w| serde_json::to_value(w).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("Blender 生成任务异常: {}", e))?
+}
+
+/// 工具库 · Blender：作品缩略图（data:image/jpeg;base64）。
+#[tauri::command]
+pub async fn blender_thumbnail(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_tool::history_thumbnail(&path))
+        .await
+        .map_err(|e| format!("读取 3D 作品缩略图异常: {}", e))?
+}
+
+/// 工具库 · Blender：查看作品大图（data:image/jpeg;base64）。
+#[tauri::command]
+pub async fn blender_preview(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_tool::preview(&path))
+        .await
+        .map_err(|e| format!("读取 3D 作品预览异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

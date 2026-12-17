@@ -4323,7 +4323,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   overflow-y: auto; min-height: 0; max-height: min(40vh, 360px); padding-right: 2px;
 }
 .vt-dock-input { display: flex; flex-direction: column; gap: 8px; }
-.vt-dock .vt-textarea { min-height: 54px; }
+.vt-dock .vt-textarea { min-height: 74px; }
 .vt-dock-actions { gap: 8px; }
 @media (max-width: 980px) {
   .vt-dock-body { max-height: 34vh; }
@@ -4354,6 +4354,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   background: var(--panel); border: 1px solid var(--border); color: var(--text); outline: 0;
 }
 .vt-textarea:focus { border-color: var(--accent); }
+.vt-textarea:focus-visible { outline: none; }
 .vt-textarea::placeholder, .vt-input-line::placeholder { color: var(--muted-2); }
 .vt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .vt-actions .btn,
@@ -4478,4 +4479,82 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   .vt-result-top { flex-direction: column; }
   .vt-cover { width: 100%; height: 150px; }
   .vt-export-row { flex-wrap: wrap; }
+}
+
+/* ============ 工具库 · Blender 3D 渲染 ============ */
+.bt-dock .vt-dock-body { max-height: min(52vh, 480px); }
+.bt-textarea:focus-visible { outline: none; }
+.bt-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.bt-option-group { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bt-option-label { flex-shrink: 0; font-size: 11px; color: var(--muted-2); }
+.bt-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: 8px; background: var(--sunken); border: 1px solid var(--border-subtle);
+}
+.bt-seg-btn {
+  height: 24px; padding: 0 9px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 11px; white-space: nowrap; cursor: pointer;
+  transition: color .15s, background .15s, box-shadow .15s;
+}
+.bt-seg-btn:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.bt-seg-btn.on {
+  background: var(--panel); color: var(--accent-text); font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-soft-border);
+}
+.bt-seg-btn:disabled { opacity: .5; cursor: not-allowed; }
+.bt-short-hint { flex-shrink: 0; }
+.bt-history-list {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px;
+  overflow-y: auto; padding-right: 2px;
+}
+.bt-history-thumb { width: 80px; height: 48px; }
+.bt-empty { flex-direction: column; gap: 10px; }
+.bt-samples { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+.bt-samples .btn-sm {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 26px; padding: 0 9px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+  font-family: inherit; font-size: 11px; white-space: nowrap; cursor: pointer;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.bt-samples .btn-sm:hover { color: var(--text); background: var(--hover); border-color: var(--border-strong); }
+.bt-progress {
+  display: flex; flex-direction: column; gap: 9px; padding: 10px 11px;
+  border-radius: 9px; border: 1px solid var(--border-subtle); background: var(--panel-2);
+}
+.bt-progress .vt-parse-steps { gap: 6px; }
+.bt-progress .vt-parse-step { font-size: 11.5px; }
+.bt-preview { overflow-y: auto; }
+.bt-preview-stage {
+  flex: 1; min-height: 180px; display: flex; align-items: center; justify-content: center;
+  padding: 10px; border-radius: 10px; overflow: hidden;
+  background: var(--sunken); border: 1px solid var(--border-subtle);
+}
+.bt-preview-img {
+  max-width: 100%; max-height: min(52vh, 540px); width: auto; height: auto;
+  display: block; object-fit: contain; border-radius: 8px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .28);
+}
+.bt-preview-info { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.bt-preview-title { font-size: 13px; font-weight: 700; color: var(--text); line-height: 1.45; word-break: break-word; }
+.bt-preview-prompt { font-size: 11.5px; color: var(--muted); line-height: 1.65; word-break: break-word; }
+.bt-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.bt-preview-actions .btn,
+.bt-preview-actions .btn-sm {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; box-sizing: border-box; white-space: nowrap; cursor: pointer;
+  font-family: inherit;
+}
+.bt-preview-actions .btn { padding: 0 14px; font-size: 12.5px; }
+.bt-preview-actions .btn-sm {
+  padding: 0 11px; font-size: 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+  transition: color .15s, background .15s, border-color .15s;
+}
+.bt-preview-actions .btn-sm:hover { color: var(--text); background: var(--hover); border-color: var(--border-strong); }
+@media (max-width: 640px) {
+  .bt-options { gap: 6px 10px; }
+  .bt-short-hint { display: none; }
+  .bt-preview-img { max-height: 42vh; }
 }

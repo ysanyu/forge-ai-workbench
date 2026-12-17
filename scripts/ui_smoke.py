@@ -1065,6 +1065,79 @@ export default router;`],
           totalBytes: 8 * 1024 * 1024,
         }), 450));
       }
+      // ---- 工具库 · Blender 3D 渲染 ----
+      case "blender_tool_state": {
+        const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
+        const missing = window.__blenderAvailable === false;
+        return {
+          blender: missing ? { available: false, path: "", version: "" } : { available: true, path: "/Applications/Blender.app/Contents/MacOS/Blender", version: window.__blenderVersion || "Blender 5.3.0" },
+          claude: { available: window.__blenderClaudeAvailable !== false },
+          ffmpeg: { available: window.__blenderFfmpegAvailable !== false },
+          outputDir: dir,
+        };
+      }
+      case "blender_history": {
+        const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
+        if (!window.__blenderWorks) {
+          window.__blenderWorks = [
+            { id: "3d-20261217-101500-snow", title: "隔窗拍下鸟群飞过雪谷的瞬间", prompt: "隔窗拍下鸟群飞过雪谷的瞬间", dir: `${dir}/3d-20261217-101500-snow`, path: `${dir}/3d-20261217-101500-snow/render.png`, thumbPath: `${dir}/3d-20261217-101500-snow/render.png`, scriptPath: `${dir}/3d-20261217-101500-snow/scene.py`, blendPath: `${dir}/3d-20261217-101500-snow/scene.blend`, kind: "still", aspect: "9:16", quality: "standard", width: 720, height: 1280, samples: 32, frames: 1, fps: 0, bytes: 1540000, elapsedMs: 34200, createdAt: 1766000100000 },
+          ];
+        }
+        const works = window.__blenderWorks;
+        return { dir, exists: window.__blenderOutExists !== false, works, count: works.length };
+      }
+      case "blender_thumbnail": {
+        (window.__blenderThumbPaths ||= []).push(args && args.path);
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><rect width='160' height='90' fill='%23335f99'/></svg>");
+      }
+      case "blender_preview": {
+        (window.__blenderPreviewPaths ||= []).push(args && args.path);
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='270'><rect width='480' height='270' fill='%23225077'/><text x='24' y='60' fill='white' font-size='22'>Blender Preview</text></svg>");
+      }
+      case "blender_generate": {
+        const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
+        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode };
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        let msgIdx = 0;
+        const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn({ index: msgIdx++, message: ev }); };
+        return new Promise((resolve, reject) => {
+          setTimeout(() => send({ type: "notice", message: "正在让 Claude 编写 Blender 场景脚本…" }), 40);
+          if (String(args.prompt || "").includes("fail")) {
+            setTimeout(() => reject(new Error("Blender 建模渲染失败（已自动重试 2 次）：测试错误，请简化描述后重试")), 180);
+            return;
+          }
+          setTimeout(() => send({ type: "notice", message: "正在用 Blender 建模并用 Cycles 渲染（CPU · 720×1280 · 32 采样）…" }), 160);
+          const work = {
+            id: "3d-test-new",
+            title: String(args.prompt || "测试场景").slice(0, 48),
+            prompt: String(args.prompt || ""),
+            dir: `${dir}/3d-test-new`,
+            path: `${dir}/3d-test-new/${args.mode === "video" ? "render.mp4" : "render.png"}`,
+            thumbPath: `${dir}/3d-test-new/${args.mode === "video" ? "thumb.png" : "render.png"}`,
+            scriptPath: `${dir}/3d-test-new/scene.py`,
+            blendPath: `${dir}/3d-test-new/scene.blend`,
+            kind: args.mode === "video" ? "video" : "still",
+            aspect: args.aspect || "9:16",
+            quality: args.quality || "standard",
+            width: args.aspect === "16:9" ? 1280 : 720,
+            height: args.aspect === "16:9" ? 720 : 1280,
+            samples: args.quality === "draft" ? 16 : 32,
+            frames: args.mode === "video" ? 24 : 1,
+            fps: args.mode === "video" ? 12 : 0,
+            bytes: 2345678,
+            elapsedMs: 12345,
+            createdAt: Date.now(),
+          };
+          setTimeout(() => {
+            if (!window.__blenderWorks) window.__blenderWorks = [];
+            window.__blenderWorks = [work, ...window.__blenderWorks.filter((w) => w.id !== work.id)];
+            resolve(work);
+          }, 520);
+        });
+      }
       default: return null;
     }
   }
@@ -2992,6 +3065,23 @@ def main():
         assert 0 <= layout["bodyBottom"] - layout["dockBottom"] <= 32, f"解析窗口应默认置底: {layout}"
         assert layout["listOverflow"] == "auto", f"列表区域应可独立滚动: {layout}"
         assert layout["tipVisibility"] == "hidden", f"使用方式 tooltip 默认应隐藏: {layout}"
+        # 解析方案文案改为「本地方案」；输入框只保留单一边框（聚焦不出双框）且高度足够显示完整提示
+        method_text = page.inner_text(".vt-method-tag")
+        assert "本地方案" in method_text and "find-skills" not in method_text, f"解析方案文案应改为「本地方案」: {method_text}"
+        ta_info = page.evaluate("""() => {
+          const ta = document.getElementById('vtInput');
+          ta.focus();
+          const cs = getComputedStyle(ta);
+          return {
+            rows: ta.rows, minHeight: parseFloat(cs.minHeight), height: ta.getBoundingClientRect().height,
+            outlineStyle: cs.outlineStyle, outlineWidth: parseFloat(cs.outlineWidth || '0'),
+            focusVisible: ta.matches(':focus-visible'),
+          };
+        }""")
+        assert ta_info["rows"] >= 3, f"解析输入框应至少 3 行高，避免文案显示不全: {ta_info}"
+        assert ta_info["minHeight"] >= 70 and ta_info["height"] >= 74, f"解析输入框高度应足够显示提示文案: {ta_info}"
+        assert ta_info["outlineStyle"] == "none" or ta_info["outlineWidth"] == 0, f"解析输入框聚焦不应再出现外圈第二层框: {ta_info}"
+        page.mouse.move(4, 4)
         assert page.query_selector(".vt-tip") is not None and "使用方式" in page.inner_text(".vt-tip")
         page.hover(".vt-tip")
         page.wait_for_function("() => { const el = document.querySelector('.vt-tip-pop'); const cs = getComputedStyle(el); return cs.visibility === 'visible' && Number(cs.opacity) > 0.9; }", timeout=2000)
@@ -3135,6 +3225,102 @@ def main():
         page.click("#vtBack")
         page.wait_for_function("() => !document.querySelector('.vt-page') && !!document.querySelector('.toolbox-page')", timeout=2000)
         assert page.query_selector(".toolbox-page") is not None, "返回上一层应回到工具箱版面"
+
+        # ---- 第二个工具：Blender 建模 + Cycles 渲染 ----
+        tbox2 = page.evaluate("""() => {
+          const cards = Array.from(document.querySelectorAll('#toolboxGrid .toolbox-card'));
+          const b = document.getElementById('toolboxBlender');
+          const desc = b ? b.querySelector('.toolbox-desc') : null;
+          return {
+            cards: cards.length,
+            hasBlender: !!b,
+            blenderName: b ? b.querySelector('.toolbox-name').textContent.trim() : '',
+            blenderDesc: desc ? desc.textContent.trim() : '',
+            ids: cards.map((c) => c.id || 'more'),
+          };
+        }""")
+        assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
+        assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
+        assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
+        assert "2 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 2 个工具"
+        page.click("#toolboxBlender")
+        page.wait_for_selector("#btPage", timeout=2000)
+        assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"
+        assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'"), "Blender 工具页应占满右侧主面板"
+        assert page.query_selector("#btBack") is not None, "Blender 工具页应有返回工具库按钮"
+        page.wait_for_function("() => document.querySelector('.bt-dock .vt-engines')?.textContent.includes('Blender 5.3.0')", timeout=2000)
+        engines = page.inner_text(".bt-dock .vt-engines")
+        assert "Cycles CPU" in engines and "Claude CLI 可用" in engines, f"Blender 工具页应显示运行环境: {engines}"
+        assert "Blender + Cycles" in page.inner_text(".bt-dock .vt-method-tag")
+        # 识别「使用方式」tooltip 与上下结构布局（作品记录在上、描述窗口置底）
+        bl_layout = page.evaluate("""() => {
+          const hist = document.querySelector('.vt-history').getBoundingClientRect();
+          const dock = document.getElementById('btDock').getBoundingClientRect();
+          const body = document.querySelector('.vt-page-body').getBoundingClientRect();
+          const bodyEl = document.querySelector('.vt-page-body');
+          const bcs = getComputedStyle(bodyEl);
+          const tip = document.querySelector('.vt-tip-pop');
+          return {
+            histBottom: hist.bottom, dockTop: dock.top, dockBottom: dock.bottom, bodyBottom: body.bottom,
+            padLeft: bcs.paddingLeft, padRight: bcs.paddingRight,
+            tipVisibility: tip ? getComputedStyle(tip).visibility : '',
+            tipText: tip ? tip.textContent : '',
+          };
+        }""")
+        assert bl_layout["padLeft"] == "24px" and bl_layout["padRight"] == "24px", f"Blender 工具页左右间距应为 24px: {bl_layout}"
+        assert bl_layout["histBottom"] <= bl_layout["dockTop"] + 1, f"作品记录应在上方、描述窗口在下方: {bl_layout}"
+        assert 0 <= bl_layout["bodyBottom"] - bl_layout["dockBottom"] <= 32, f"描述窗口应默认置底: {bl_layout}"
+        assert bl_layout["tipVisibility"] == "hidden" and "Cycles" in bl_layout["tipText"], f"使用方式应放在 tooltip: {bl_layout}"
+        page.wait_for_function("() => document.querySelectorAll('.bt-history-list .vt-history-item').length >= 1", timeout=2000)
+        page.wait_for_function("() => document.querySelectorAll('.bt-thumb-img.ready').length >= 1", timeout=3000)
+        assert page.evaluate("() => (window.__blenderThumbPaths || []).some(p => p && p.endsWith('render.png'))"), "作品记录应请求缩略图"
+        assert "隔窗拍下鸟群飞过雪谷的瞬间" in page.inner_text(".bt-history-list")
+        # 查看历史作品：显示大图预览 + 元信息 + 操作按钮
+        page.click('.bt-history-list [data-act="previewWork"]')
+        page.wait_for_selector("#btPreview .bt-preview-img", timeout=2000)
+        assert page.evaluate("() => (window.__blenderPreviewPaths || []).some(p => p && p.endsWith('render.png'))"), "查看作品应请求大图预览"
+        prev_text = page.inner_text("#btPreview")
+        assert "720×1280" in prev_text and "Cycles CPU" in prev_text and "打开图片" in prev_text and "打开所在目录" in prev_text, prev_text
+        page.click('#btPreview [data-act="openWork"]')
+        page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p.endsWith('/3d-20261217-101500-snow/render.png'))", timeout=2000)
+        page.click('#btPreview [data-act="closePreview"]')
+        page.wait_for_selector(".bt-history-list", timeout=2000)
+        # 示例、画幅 / 画质 / 模式切换
+        page.click('[data-act="useSampleNext"]')
+        assert "雪谷" in page.input_value("#btInput") or "雨夜" in page.input_value("#btInput"), "「试试示例」应填入示例场景描述"
+        page.click('[data-act="setAspect"][data-val="16:9"]')
+        page.click('[data-act="setQuality"][data-val="draft"]')
+        page.click('[data-act="setMode"][data-val="video"]')
+        assert "24 帧" in page.inner_text("#btDock") and "短动画" in page.inner_text("#btDock"), "切换到短动画应显示帧数提示"
+        page.click('[data-act="setMode"][data-val="still"]')
+        page.fill("#btInput", "雪谷小镇清晨，阳光照在木屋屋顶上")
+        page.click("#btGenerateBtn")
+        page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt.includes('雪谷小镇清晨')", timeout=2000)
+        gen_args = page.evaluate("() => window.__blenderGenerateArgs")
+        assert gen_args["aspect"] == "16:9" and gen_args["quality"] == "draft" and gen_args["mode"] == "still", f"生成参数应传给后端: {gen_args}"
+        # 生成过程中：按钮禁用、展示阶段步骤
+        page.wait_for_selector(".bt-progress", timeout=2000)
+        page.wait_for_function("() => document.querySelector('.bt-progress')?.textContent.includes('Claude')", timeout=2000)
+        assert page.is_disabled("#btGenerateBtn"), "生成中按钮应禁用"
+        assert page.is_disabled("#btInput"), "生成中描述输入框应禁用"
+        # 生成完成后自动打开作品预览
+        page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
+        assert "雪谷小镇清晨" in page.inner_text("#btPreview"), "生成完成后应自动显示新作品预览"
+        assert page.evaluate("() => (window.__forge.openedPaths || []).every(p => !p.includes('3d-test-new'))"), "生成完成不应自动打开外部文件"
+        shot(page, "27b-工具库-Blender渲染预览")
+        page.click('#btPreview [data-act="closePreview"]')
+        page.wait_for_function("() => document.querySelectorAll('.bt-history-list .vt-history-item').length >= 2", timeout=2000)
+        first_row = page.inner_text(".bt-history-list .vt-history-item")
+        assert "雪谷小镇清晨" in first_row, f"新作品应排在作品记录最前: {first_row}"
+        assert page.query_selector(".bt-history-list .vt-history-item.highlight") is not None, "新作品对应记录应高亮"
+        # 生成失败：错误信息可读，且页面不崩
+        page.fill("#btInput", "fail 场景")
+        page.click("#btGenerateBtn")
+        page.wait_for_function("() => document.querySelector('.bt-dock .vt-banner.error')?.textContent.includes('测试错误')", timeout=3000)
+        assert page.evaluate("() => !window.__blenderWorks.some(w => String(w.prompt || '').includes('fail 场景'))"), "生成失败不应写入作品记录"
+        assert page.is_enabled("#btGenerateBtn"), "失败后生成按钮应恢复可用"
+        page.click("#btBack")
+        page.wait_for_function("() => !document.querySelector('#btPage') && !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display !== 'none'"), "返回后应恢复项目顶栏"
@@ -3231,7 +3417,7 @@ def main():
         gp.wait_for_selector(".project-group", timeout=5000)
         assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
         ctx.close()
-        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化")
+        print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化；第二个工具「Blender 3D 渲染」环境检测 / 作品记录与预览 / 示例与参数切换 / 生成进度与完成预览 / 失败提示正常")
 
         browser.close()
 

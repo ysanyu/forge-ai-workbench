@@ -1,4 +1,5 @@
 mod architect;
+mod blender_tool;
 mod builtin_skills;
 mod busy;
 mod canvas;
@@ -190,6 +191,11 @@ pub fn run() {
             commands::video_history_detail,
             commands::video_history_parse,
             commands::video_thumbnail,
+            commands::blender_tool_state,
+            commands::blender_history,
+            commands::blender_generate,
+            commands::blender_thumbnail,
+            commands::blender_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

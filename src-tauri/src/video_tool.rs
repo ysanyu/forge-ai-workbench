@@ -2398,7 +2398,7 @@ fn build_local_parse(
 }
 
 /// 给子进程加超时并登记 pid，避免卡死或退出应用后留下孤儿进程。
-fn run_cmd_with_timeout(
+pub(crate) fn run_cmd_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
     label: &str,
@@ -2436,7 +2436,7 @@ fn run_cmd_with_timeout(
                     let _ = out_thread.join();
                     let _ = err_thread.join();
                     return Err(format!(
-                        "{}超时（超过 {} 秒），可以稍后重试或换更短的视频",
+                        "{}超时（超过 {} 秒），可以稍后重试或简化任务后重试",
                         label,
                         timeout.as_secs()
                     ));

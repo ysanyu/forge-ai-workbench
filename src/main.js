@@ -1197,9 +1197,9 @@ function renderApp() {
         <div class="sidebar-foot">
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">1 个工具</span>
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">2 个工具</span>
             </button>
-            <div class="tool-lib-hint">短视频解析导出 · 分享链接保存到本地</div>
+            <div class="tool-lib-hint">短视频解析导出 · Blender 3D 渲染</div>
           </div>
           <div class="side-foot-info">
             <div class="side-foot-meta">
@@ -1269,6 +1269,8 @@ function renderApp() {
     if (host) {
       if (S.toolPage === "video") {
         mountVideoToolPage(host);
+      } else if (S.toolPage === "blender") {
+        mountBlenderToolPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -1305,6 +1307,10 @@ function bindSidebarFooter() {
     toolBtn.onclick = () => {
       if (VT && VT.exporting) {
         toast("正在导出，请稍候…", "info");
+        return;
+      }
+      if (BT && BT.generating) {
+        toast("正在生成 3D 作品，请稍候…", "info");
         return;
       }
       if (S.toolsOpen && S.toolPage) {
@@ -12544,6 +12550,26 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">短视频解析导出</span>
           <span class="toolbox-desc">抖音 / B站 / YouTube 等链接，解析导出到本地</span>
         </button>
+        <button class="toolbox-card" id="toolboxBlender" type="button" data-tool="blender" title="打开 Blender 建模与 Cycles 渲染">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxBlenderGrad" x1="10" y1="8" x2="110" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#ff9d5c"/><stop offset="1" stop-color="#5b78ff"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxBlenderGrad)"/>
+              <circle cx="89" cy="25" r="11" fill="#fff" fill-opacity=".9"/>
+              <path d="M12 66L40 43L61 59L79 47L108 67V77H12V66Z" fill="rgba(10,14,28,.34)"/>
+              <path d="M37 25L57 35V56L37 66L17 56V35L37 25Z" fill="rgba(10,14,28,.35)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M17 35L37 45L57 35M37 45V66" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M76 46L86 41L96 46V57L86 62L76 57V46Z" fill="#fff" fill-opacity=".92"/>
+              <path d="M76 46L86 51L96 46M86 51V62" stroke="#6478ff" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">Blender 3D 渲染</span>
+          <span class="toolbox-desc">一句话描述场景，AI 写脚本建模并用 Cycles 渲染</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -12565,12 +12591,20 @@ function bindToolboxPage() {
     S.toolPage = "video";
     renderApp();
   });
+  document.getElementById("toolboxBlender")?.addEventListener("click", () => {
+    S.toolPage = "blender";
+    renderApp();
+  });
 }
 
 /** 工具应用内「返回工具库」：只回到上一层工具箱，不退出工具库 */
 function backToToolbox() {
   if (VT && (VT.exporting || VT.parsing)) {
     toast("正在解析或导出，请稍候…", "info");
+    return;
+  }
+  if (BT && BT.generating) {
+    toast("正在生成 3D 作品，请稍候…", "info");
     return;
   }
   S.toolPage = "";
@@ -12692,7 +12726,7 @@ function mountVideoToolPage(host) {
           <button class="btn-sm" type="button" data-act="saveKey" ${st.saving ? "disabled" : ""}>${apiConfigured() ? "更新 Key" : "保存 Key"}</button>
           ${apiConfigured() ? `<button class="btn-sm danger" type="button" data-act="clearKey" ${st.saving ? "disabled" : ""}>清除</button>` : ""}
         </div>
-        <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音通过移动端分享页解析无水印直链）；小红书 / 快手 / 视频号需要在线解析服务（方案来自 find-skills 的 video-downloader 技能）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
+        <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音通过移动端分享页解析无水印直链）；小红书 / 快手 / 视频号需要在线解析服务（Redfox 在线解析，本地方案）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
         <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：抖音、B站（免 Key）。导出目录固定为默认目录，不需要手动选择。</div>
       </div>`;
   };
@@ -12992,7 +13026,7 @@ function mountVideoToolPage(host) {
           <div class="vt-dock-title">${icon("link", 14)}<span>解析窗口</span></div>
           <div class="vt-engines">${engineHtml()}</div>
           <span class="vt-actions-spacer"></span>
-          <span class="vt-method-tag" title="解析方案来自 find-skills">${icon("sparkles", 12)} find-skills 方案</span>
+          <span class="vt-method-tag" title="本机内置解析方案，不依赖外部技能">${icon("sparkles", 12)} 本地方案</span>
         </div>
         <div class="vt-dock-body">
           ${
@@ -13001,7 +13035,7 @@ function mountVideoToolPage(host) {
               : ""
           }
           <div class="vt-dock-input">
-            <textarea id="vtInput" class="vt-textarea" rows="2" placeholder="粘贴分享链接或整段分享文案，例如：7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/ 或 https://www.bilibili.com/video/BV...">${esc(st.input)}</textarea>
+            <textarea id="vtInput" class="vt-textarea" rows="3" placeholder="粘贴分享链接或整段分享文案，例如：7.43 复制打开抖音，看看【…】 https://v.douyin.com/xxxx/">${esc(st.input)}</textarea>
             <div class="vt-actions vt-dock-actions">
               <button class="btn btn-primary" type="button" data-act="parse" id="vtParseBtn" ${showProgress || st.loading || !st.input.trim() ? "disabled" : ""}>${
                 showProgress
@@ -13360,6 +13394,601 @@ function mountVideoToolPage(host) {
       if (/^https?:\/\//i.test(url)) invoke("open_external", { url }).catch((err) => toast(`打开链接失败：${err}`, "error"));
     } else if (act === "openRedfox") {
       invoke("open_external", { url: "https://redfox.hk/settings/api-keys" }).catch((err) => toast(`打开失败：${err}`, "error"));
+    }
+  });
+
+  if (!st.state) loadState();
+  else render();
+  loadHistory();
+}
+
+// ---------- 工具库：第二个工具 · Blender 建模 + Cycles 渲染 ----------
+
+let BT = null;
+function blenderUiState() {
+  if (!BT) {
+    BT = {
+      state: null,
+      loading: true,
+      loadError: "",
+      input: "",
+      aspect: "9:16",
+      quality: "standard",
+      mode: "still",
+      generating: false,
+      progressNotice: "",
+      messages: [],
+      error: "",
+      history: null,
+      historyLoading: false,
+      historyError: "",
+      previewWork: null,
+      previewImage: "",
+      previewLoading: false,
+      previewError: "",
+      previewSeq: 0,
+      highlightId: "",
+      activeRender: null,
+      sampleIdx: 0,
+    };
+  }
+  return BT;
+}
+
+let btMountSeq = 0;
+
+/** Blender 3D 渲染：Claude 生成 bpy 脚本 → 本机 Blender 建模 → Cycles 渲染 → 固定目录存作品。 */
+function mountBlenderToolPage(host) {
+  const st = blenderUiState();
+  const session = ++btMountSeq;
+  host.dataset.btSession = String(session);
+  const alive = () => host.isConnected && S.toolPage === "blender" && host.dataset.btSession === String(session);
+  const repaint = () => {
+    const fn = st.activeRender;
+    if (typeof fn === "function") fn();
+  };
+
+  const outputDirNow = () => String(st.state?.outputDir || "~/Downloads/Forge3D");
+  const samples = [
+    "隔窗拍下鸟群飞过雪谷的瞬间：前景是窗台上的咖啡杯和玻璃罐，窗外是雪谷里 80 栋小木屋、蜿蜒公路和一座桥，冷蓝晨雾与暖黄窗灯对比",
+    "雨夜的霓虹街道，一辆复古电车缓缓驶过湿润的路面，路灯和招牌在水洼里倒映，电影感低机位",
+    "低多边形风格的雪山湖泊，日出金色云海，湖边有一座亮着灯的小木屋和几只飞鸟",
+  ];
+  const aspects = [
+    { id: "9:16", label: "竖屏 9:16" },
+    { id: "16:9", label: "横屏 16:9" },
+    { id: "1:1", label: "方形 1:1" },
+  ];
+  const qualities = [
+    { id: "draft", label: "草稿" },
+    { id: "standard", label: "标准" },
+    { id: "high", label: "精细" },
+  ];
+  const modes = [
+    { id: "still", label: "静帧" },
+    { id: "video", label: "短动画 2s" },
+  ];
+
+  host.innerHTML = `
+    <div class="vt-page" id="btPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="btBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">
+            ${icon("box", 19)}<span>Blender 3D 渲染</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>在下方输入一句场景描述（主体、环境、光线、镜头），选择画幅、画质和模式（静帧 / 2 秒短动画）。</li>
+                  <li>点「生成 3D 画面」：Claude 会先写出 Blender Python（bpy）建模脚本，再由本机 Blender 在后台建模并用 Cycles（CPU）渲染；脚本报错会自动让 Claude 修复并重试。</li>
+                  <li>渲染完成后上方直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
+                  <li>「作品记录」可随时查看历史作品、打开文件或打开所在目录。</li>
+                </ol>
+                <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染统一使用 Cycles CPU，稳定可靠。</span>
+              </span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="btBody"></div>
+    </div>`;
+  const bodyEl = host.querySelector("#btBody");
+  host.querySelector("#btBack").onclick = backToToolbox;
+
+  const fmtTime = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const kindText = (k) => (k === "video" ? "短动画" : "静帧");
+  const dirNow = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/Forge3D");
+
+  const engineHtml = () => {
+    if (st.loading) return `<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>`;
+    const blender = st.state?.blender || {};
+    const claude = st.state?.claude || {};
+    const ffmpeg = st.state?.ffmpeg || {};
+    const bLabel = blender.available ? (blender.version ? esc(blender.version) : "Blender 可用") : "未检测到 Blender";
+    const cLabel = claude.available ? "Claude CLI 可用" : "未检测到 Claude CLI";
+    return `
+      <span class="vt-chip ${blender.available ? "ok" : ""}">${icon(blender.available ? "circle-check" : "triangle-alert", 12)} ${bLabel}</span>
+      <span class="vt-chip ok">${icon("sparkles", 12)} Cycles CPU</span>
+      <span class="vt-chip ${claude.available ? "ok" : ""}">${icon(claude.available ? "circle-check" : "terminal", 12)} ${cLabel}</span>
+      ${st.mode === "video" ? `<span class="vt-chip ${ffmpeg.available ? "ok" : ""}">${icon(ffmpeg.available ? "circle-check" : "triangle-alert", 12)} ffmpeg ${ffmpeg.available ? "可用" : "未安装"}</span>` : ""}`;
+  };
+
+  const previewHtml = () => {
+    const w = st.previewWork || {};
+    const backBtn = `<button class="btn-sm" type="button" data-act="closePreview">${icon("arrow-left", 12)} 返回记录</button>`;
+    let inner = "";
+    if (st.previewLoading) {
+      inner = `<div class="vt-history-empty"><span class="spinner"></span> 正在加载作品预览…</div>`;
+    } else if (st.previewError) {
+      inner = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取作品预览失败：${esc(st.previewError)}</span><button class="btn-sm" type="button" data-act="retryPreview">重试</button></div>`;
+    } else if (st.previewImage) {
+      inner = `<div class="bt-preview-stage"><img class="bt-preview-img" src="${esc(st.previewImage)}" alt="${esc(w.title || "渲染作品")}" draggable="false" /></div>`;
+    }
+    const metaBits = [
+      kindText(w.kind),
+      w.aspect,
+      w.width && w.height ? `${w.width}×${w.height}` : "",
+      w.samples ? `${w.samples} 采样` : "",
+      "Cycles CPU",
+      w.kind === "video" && w.frames ? `${w.frames} 帧 @ ${w.fps}fps` : "",
+      w.bytes ? fmtBytes(w.bytes) : "",
+      w.elapsedMs ? `耗时 ${(w.elapsedMs / 1000).toFixed(1)}s` : "",
+      w.createdAt ? fmtTime(w.createdAt) : "",
+    ].filter(Boolean);
+    return `
+      <section class="vt-history bt-preview" id="btPreview">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("box", 15)}<span>渲染预览</span>${w.id ? `<span class="vt-history-count">${esc(w.id)}</span>` : ""}</div>
+          <div class="vt-history-actions">${backBtn}</div>
+        </div>
+        ${inner}
+        <div class="bt-preview-info">
+          <div class="bt-preview-title">${esc(w.title || "未命名场景")}</div>
+          ${w.prompt ? `<div class="bt-preview-prompt">${esc(w.prompt)}</div>` : ""}
+          <div class="vt-hint">${esc(metaBits.join(" · "))}</div>
+          <div class="bt-preview-actions">
+            ${w.path ? `<button class="btn btn-primary" type="button" data-act="openWork" data-path="${esc(w.path)}">${icon(w.kind === "video" ? "play" : "image", 14)} 打开${w.kind === "video" ? "视频" : "图片"}</button>` : ""}
+            ${w.dir ? `<button class="btn-sm" type="button" data-act="openWorkDir" data-dir="${esc(w.dir)}">${icon("folder-open", 12)} 打开所在目录</button>` : ""}
+            ${w.scriptPath ? `<button class="btn-sm" type="button" data-act="copyScriptPath" data-path="${esc(w.scriptPath)}">${icon("copy", 12)} 复制脚本路径</button>` : ""}
+          </div>
+        </div>
+      </section>`;
+  };
+
+  const historyHtml = () => {
+    if (st.previewWork || st.previewLoading) return previewHtml();
+    const h = st.history;
+    const works = h?.works || [];
+    const total = works.reduce((s, w) => s + (Number(w.bytes) || 0), 0);
+    let body = "";
+    if (st.historyLoading && !h) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在扫描 3D 作品目录…</div>`;
+    } else if (st.historyError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取作品记录失败：${esc(st.historyError)}</span><button class="btn-sm" type="button" data-act="refreshHistory">重试</button></div>`;
+    } else if (works.length) {
+      body = `<div class="bt-history-list">${works
+        .map((w) => {
+          const highlighted = st.highlightId && (w.id === st.highlightId || w.path === st.highlightId);
+          const thumb = String(w.thumbPath || w.path || "");
+          return `<div class="vt-history-item${highlighted ? " highlight" : ""}" data-work-id="${esc(w.id || "")}">
+            <span class="vt-history-thumb bt-history-thumb">
+              <span class="vt-history-ico">${icon(w.kind === "video" ? "play" : "image", 16)}</span>
+              ${thumb ? `<img class="vt-thumb-img bt-thumb-img" data-bt-thumb-path="${esc(thumb)}" alt="" draggable="false" />` : ""}
+            </span>
+            <span class="vt-history-main">
+              <span class="vt-history-name" title="${esc(w.prompt || w.title || "")}">${esc(w.title || "未命名场景")}</span>
+              <span class="vt-history-meta">${esc(kindText(w.kind))} · ${esc(w.aspect || "")} · ${w.width || 0}×${w.height || 0} · ${w.samples || 0} 采样 · ${esc(fmtBytes(w.bytes || 0))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
+              <span class="vt-history-sub">
+                <span class="vt-history-state parsed">${icon("circle-check", 10)} Cycles</span>
+                <span class="vt-history-mini-title">${esc(
+                  [w.elapsedMs ? `耗时 ${(w.elapsedMs / 1000).toFixed(1)}s` : "", w.kind === "video" ? `${w.frames} 帧 @ ${w.fps}fps` : ""]
+                    .filter(Boolean)
+                    .join(" · ")
+                )}</span>
+              </span>
+            </span>
+            <span class="vt-history-item-actions">
+              <button class="btn-sm" type="button" data-act="openWork" data-path="${esc(w.path || "")}" title="用系统默认程序打开">${icon(w.kind === "video" ? "play" : "image", 12)} 打开</button>
+              <button class="btn-sm accent" type="button" data-act="previewWork" data-id="${esc(w.id || "")}" title="查看渲染作品">${icon("eye", 12)} 查看</button>
+            </span>
+          </div>`;
+        })
+        .join("")}</div>`;
+    } else {
+      body = `<div class="vt-history-empty bt-empty">
+        <span>${h && h.exists === false ? "默认输出目录还没有创建。在下方描述一个场景，生成第一件 3D 作品。" : "还没有 3D 作品。在下方描述一个场景，Claude 会写 Blender 脚本并用 Cycles 渲染出来。"}</span>
+        <span class="bt-samples">${samples
+          .map((s, i) => `<button class="btn-sm" type="button" data-act="useSample" data-sample="${i}" title="${esc(s)}">${icon("sparkles", 11)} 示例 ${i + 1}</button>`)
+          .join("")}</span>
+      </div>`;
+    }
+    return `
+      <section class="vt-history" id="btHistory">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("history", 15)}<span>作品记录</span>${works.length ? `<span class="vt-history-count">${works.length}${works.length >= 300 ? "+" : ""} 件 · ${esc(fmtBytes(total))}</span>` : ""}</div>
+            <button class="btn-sm" type="button" data-act="openOutputDir" title="打开输出目录：${esc(dirNow())}">${icon("folder-open", 12)} 打开目录</button>
+          </div>
+          <div class="vt-history-actions">
+            <button class="btn-sm" type="button" data-act="refreshHistory" ${st.historyLoading || st.generating ? "disabled" : ""} title="重新扫描 3D 输出目录">${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button>
+          </div>
+        </div>
+        ${body}
+        <div class="vt-hint">作品通过扫描默认输出目录得到，不删除文件；每件作品包含渲染图 / 视频、场景脚本 scene.py、工程文件 scene.blend 和 meta.json，同名时自动另建子目录。</div>
+      </section>`;
+  };
+
+  const progressHtml = () => {
+    const msgs = Array.isArray(st.messages) && st.messages.length ? st.messages : [st.progressNotice || "正在准备…"];
+    const pct = Math.min(92, 12 + msgs.length * 16);
+    return `
+      <div class="bt-progress">
+        <div class="vt-progress-bar"><span style="width:${pct}%"></span></div>
+        <div class="vt-parse-steps">
+          ${msgs
+            .map((m, i) => {
+              const cur = i === msgs.length - 1;
+              return `<div class="vt-parse-step ${cur ? "active" : "done"}">${cur ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(String(m))}</span></div>`;
+            })
+            .join("")}
+        </div>
+      </div>`;
+  };
+
+  const segHtml = (act, current, list, disabled) =>
+    list
+      .map(
+        (it) =>
+          `<button class="bt-seg-btn ${it.id === current ? "on" : ""}" type="button" data-act="${act}" data-val="${esc(it.id)}" ${disabled ? "disabled" : ""} aria-pressed="${it.id === current ? "true" : "false"}">${esc(it.label)}</button>`
+      )
+      .join("");
+
+  const render = () => {
+    if (!alive()) return;
+    const locked = st.generating;
+    const blenderOk = !!st.state?.blender?.available;
+    const claudeOk = !!st.state?.claude?.available;
+    const ffmpegOk = !!st.state?.ffmpeg?.available;
+    const canGenerate = !st.loading && !st.generating && blenderOk && claudeOk && (st.mode !== "video" || ffmpegOk) && !!st.input.trim();
+    bodyEl.innerHTML = `
+      <div class="vt-top">${historyHtml()}</div>
+      <section class="vt-dock bt-dock" id="btDock">
+        <div class="vt-dock-head">
+          <div class="vt-dock-title">${icon("box", 14)}<span>3D 场景描述</span></div>
+          <div class="vt-engines">${engineHtml()}</div>
+          <span class="vt-actions-spacer"></span>
+          <span class="vt-method-tag" title="本机 Blender + Cycles 渲染，脚本由 Claude 生成">${icon("sparkles", 12)} Blender + Cycles</span>
+        </div>
+        <div class="vt-dock-body">
+          ${
+            st.loadError
+              ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取运行环境失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="reloadState">重试</button></div>`
+              : ""
+          }
+          ${
+            !st.loading && (!blenderOk || !claudeOk)
+              ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${
+                  !blenderOk
+                    ? "未检测到 Blender。请先安装 Blender 桌面版（macOS 装到「应用程序」/Applications），装好后点刷新或重新打开本页。"
+                    : "未检测到 Claude CLI。3D 场景脚本由 Claude 生成，请先安装并登录 Claude Code。"
+                }</span><button class="btn-sm" type="button" data-act="reloadState">重新检测</button></div>`
+              : ""
+          }
+          ${
+            !st.loading && st.mode === "video" && !ffmpegOk
+              ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>短动画需要 ffmpeg 编码 MP4，请先安装 ffmpeg 或切换为「静帧」。</span></div>`
+              : ""
+          }
+          <div class="vt-dock-input">
+            <textarea id="btInput" class="vt-textarea bt-textarea" rows="3" ${locked ? "disabled" : ""} placeholder="描述你想生成的 3D 场景：主体、环境、光线、镜头……例如：隔窗拍下鸟群飞过雪谷的瞬间，前景窗台有咖啡杯和玻璃罐，窗外是雪谷小镇的暖黄窗灯">${esc(st.input)}</textarea>
+            <div class="bt-options">
+              <div class="bt-option-group"><span class="bt-option-label">画幅</span><div class="bt-seg">${segHtml("setAspect", st.aspect, aspects, locked)}</div></div>
+              <div class="bt-option-group"><span class="bt-option-label">画质</span><div class="bt-seg">${segHtml("setQuality", st.quality, qualities, locked)}</div></div>
+              <div class="bt-option-group"><span class="bt-option-label">模式</span><div class="bt-seg">${segHtml("setMode", st.mode, modes, locked)}</div></div>
+            </div>
+            <div class="vt-actions vt-dock-actions">
+              <button class="btn btn-primary" type="button" data-act="generate" id="btGenerateBtn" ${canGenerate ? "" : "disabled"}>${
+                st.generating ? `<span class="spinner"></span> 生成中…` : `${icon("wand-sparkles", 14)} 生成 3D 画面`
+              }</button>
+              <button class="btn-sm" type="button" data-act="useSampleNext" ${locked ? "disabled" : ""} title="填入一条示例场景描述">${icon("sparkles", 13)} 试试示例</button>
+              <button class="btn-sm" type="button" data-act="clear" ${locked ? "disabled" : ""}>清空</button>
+              <span class="vt-actions-spacer"></span>
+              <span class="vt-hint bt-short-hint">${st.mode === "video" ? "24 帧 @ 12fps · 2 秒" : "静态渲染"}</span>
+            </div>
+          </div>
+          ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
+          ${locked ? progressHtml() : ""}
+        </div>
+      </section>`;
+    observeThumbs();
+  };
+  st.activeRender = render;
+
+  // ---- 作品缩略图：懒加载 + 并发受限 + 内存缓存 ----
+  const thumbCache = new Map();
+  const thumbFailed = new Set();
+  const thumbQueue = [];
+  let thumbActive = 0;
+  let thumbObserver = null;
+
+  const applyThumb = (img, url) => {
+    if (!img || !url) return;
+    img.onload = () => img.classList.add("ready");
+    img.onerror = () => img.removeAttribute("src");
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) img.classList.add("ready");
+  };
+
+  const runThumbQueue = () => {
+    while (thumbActive < 2 && thumbQueue.length) {
+      const job = thumbQueue.shift();
+      if (!job) continue;
+      const { img, path } = job;
+      if (!img.isConnected) continue;
+      if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); continue; }
+      if (thumbFailed.has(path)) continue;
+      thumbActive++;
+      invoke("blender_thumbnail", { path })
+        .then((url) => {
+          if (typeof url === "string" && url.startsWith("data:image/")) thumbCache.set(path, url);
+          else thumbFailed.add(path);
+        })
+        .catch(() => { thumbFailed.add(path); })
+        .finally(() => {
+          thumbActive--;
+          if (alive() && img.isConnected) {
+            const cached = thumbCache.get(path);
+            if (cached) applyThumb(img, cached);
+          }
+          runThumbQueue();
+        });
+    }
+  };
+
+  const observeThumbs = () => {
+    if (thumbObserver) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
+    const imgs = Array.from(bodyEl.querySelectorAll(".bt-thumb-img[data-bt-thumb-path]"));
+    if (!imgs.length) return;
+    const enqueue = (img) => {
+      if (!img || img.dataset.thumbQueued) return;
+      const path = img.dataset.btThumbPath || "";
+      if (!path) return;
+      img.dataset.thumbQueued = "1";
+      if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); return; }
+      if (thumbFailed.has(path)) return;
+      thumbQueue.push({ img, path });
+      runThumbQueue();
+    };
+    if (typeof IntersectionObserver === "function") {
+      const listEl = bodyEl.querySelector(".bt-history-list");
+      thumbObserver = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          if (thumbObserver) thumbObserver.unobserve(en.target);
+          enqueue(en.target);
+        }
+      }, { root: listEl || null, rootMargin: "80px" });
+      for (const img of imgs) {
+        const path = img.dataset.btThumbPath || "";
+        if (thumbCache.has(path)) { applyThumb(img, thumbCache.get(path)); continue; }
+        if (thumbFailed.has(path)) continue;
+        thumbObserver.observe(img);
+      }
+    } else {
+      imgs.forEach(enqueue);
+    }
+  };
+
+  const loadState = async () => {
+    st.loading = true;
+    st.loadError = "";
+    render();
+    try {
+      st.state = await invoke("blender_tool_state");
+    } catch (e) {
+      st.loadError = String(e);
+    } finally {
+      st.loading = false;
+      if (alive()) render();
+    }
+  };
+
+  const scrollHighlight = () => {
+    if (!alive()) return;
+    const first = bodyEl.querySelector(".vt-history-item.highlight");
+    if (first) first.scrollIntoView({ block: "nearest" });
+  };
+
+  const loadHistory = async () => {
+    st.historyLoading = true;
+    st.historyError = "";
+    if (alive()) render();
+    try {
+      const h = await invoke("blender_history");
+      if (!alive()) return;
+      st.history = h;
+    } catch (e) {
+      if (!alive()) return;
+      st.historyError = String(e);
+    } finally {
+      st.historyLoading = false;
+      if (alive()) {
+        render();
+        if (st.highlightId) requestAnimationFrame(scrollHighlight);
+      }
+    }
+  };
+
+  const openPreview = async (work) => {
+    if (!work) return;
+    const seq = (st.previewSeq || 0) + 1;
+    st.previewSeq = seq;
+    st.previewWork = work;
+    st.previewImage = "";
+    st.previewError = "";
+    st.previewLoading = true;
+    render();
+    try {
+      const img = await invoke("blender_preview", { path: work.thumbPath || work.path });
+      if (st.previewSeq !== seq || st.previewWork?.id !== work.id) return;
+      st.previewImage = String(img || "");
+      if (!st.previewImage) throw new Error("后端没有返回预览图片");
+    } catch (e) {
+      if (st.previewSeq !== seq || st.previewWork?.id !== work.id) return;
+      st.previewError = String(e);
+    } finally {
+      if (st.previewSeq !== seq || st.previewWork?.id !== work.id) return;
+      st.previewLoading = false;
+      repaint();
+    }
+  };
+
+  const closePreview = () => {
+    st.previewSeq = (st.previewSeq || 0) + 1;
+    st.previewWork = null;
+    st.previewImage = "";
+    st.previewError = "";
+    st.previewLoading = false;
+    render();
+  };
+
+  const useSample = (idx) => {
+    const i = Number.isInteger(idx) ? ((idx % samples.length) + samples.length) % samples.length : (st.sampleIdx || 0) % samples.length;
+    const next = Number.isInteger(idx) ? i : (st.sampleIdx || 0) % samples.length;
+    st.input = samples[next];
+    st.sampleIdx = (next + 1) % samples.length;
+    st.error = "";
+    render();
+    const ta = bodyEl.querySelector("#btInput");
+    if (ta) ta.focus();
+  };
+
+  const doGenerate = async () => {
+    const prompt = st.input.trim();
+    if (!prompt || st.generating) return;
+    if (!st.state?.blender?.available) {
+      toast("未检测到 Blender，无法生成 3D 画面", "error");
+      return;
+    }
+    if (!st.state?.claude?.available) {
+      toast("未检测到 Claude CLI，无法生成场景脚本", "error");
+      return;
+    }
+    st.generating = true;
+    st.error = "";
+    st.highlightId = "";
+    st.messages = ["正在准备生成任务…"];
+    st.progressNotice = "正在准备生成任务…";
+    render();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (!e || e.type !== "notice" || !e.message) return;
+      const msg = String(e.message);
+      st.progressNotice = msg;
+      if (st.messages[st.messages.length - 1] !== msg) st.messages.push(msg);
+      if (st.messages.length > 10) st.messages.shift();
+      if (alive()) render();
+    };
+    let work = null;
+    try {
+      work = await invoke("blender_generate", {
+        prompt,
+        aspect: st.aspect,
+        quality: st.quality,
+        mode: st.mode,
+        channel,
+      });
+      st.highlightId = work?.id || "";
+    } catch (e) {
+      st.error = String(e);
+      toast(`生成失败：${String(e).split("\n")[0]}`, "error");
+    } finally {
+      st.generating = false;
+      st.messages = [];
+      st.progressNotice = "";
+      if (alive()) render();
+    }
+    if (work) {
+      toast("3D 作品已渲染完成", "success");
+      await loadHistory();
+      if (alive()) openPreview(work);
+    }
+  };
+
+  bodyEl.addEventListener("input", (e) => {
+    if (e.target.id === "btInput") {
+      st.input = e.target.value;
+      const btn = bodyEl.querySelector("#btGenerateBtn");
+      if (btn) {
+        const blenderOk = !!st.state?.blender?.available;
+        const claudeOk = !!st.state?.claude?.available;
+        const ffmpegOk = !!st.state?.ffmpeg?.available;
+        btn.disabled = !(blenderOk && claudeOk && (st.mode !== "video" || ffmpegOk) && !!st.input.trim());
+      }
+    }
+  });
+
+  bodyEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if (act === "generate") doGenerate();
+    else if (act === "clear") {
+      st.input = "";
+      st.error = "";
+      render();
+    } else if (act === "useSample" || act === "useSampleNext") {
+      useSample(act === "useSample" ? Number(btn.dataset.sample) : undefined);
+    } else if (act === "setAspect") {
+      st.aspect = btn.dataset.val || "9:16";
+      render();
+    } else if (act === "setQuality") {
+      st.quality = btn.dataset.val || "standard";
+      render();
+    } else if (act === "setMode") {
+      st.mode = btn.dataset.val === "video" ? "video" : "still";
+      render();
+    } else if (act === "reloadState") {
+      loadState();
+      loadHistory();
+    } else if (act === "refreshHistory") {
+      loadHistory();
+    } else if (act === "openOutputDir") {
+      const dir = dirNow();
+      if (!dir) return;
+      if (st.history && st.history.exists === false) {
+        toast("输出目录还没有作品，生成第一件作品后会自动创建", "info");
+        return;
+      }
+      invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "openWork") {
+      const file = btn.dataset.path || "";
+      if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
+    } else if (act === "openWorkDir") {
+      const dir = btn.dataset.dir || "";
+      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "copyScriptPath") {
+      const file = btn.dataset.path || "";
+      if (file) copyCodeText(file, "脚本路径");
+    } else if (act === "previewWork") {
+      const id = btn.dataset.id || "";
+      const works = st.history?.works || [];
+      const w = works.find((x) => x.id === id) || (st.previewWork?.id === id ? st.previewWork : null);
+      if (w) openPreview(w);
+    } else if (act === "closePreview") {
+      closePreview();
+    } else if (act === "retryPreview") {
+      if (st.previewWork) openPreview(st.previewWork);
     }
   });
 
