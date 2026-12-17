@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.20.0** ([旧版 v2.19.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.19.0)):
+Direct download for the current release **v2.21.0** ([旧版 v2.20.0](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.20.0)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.20.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.20.0/Forge_2.20.0_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.20.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.20.0/Forge_2.20.0_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.20.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.20.0/Forge_2.20.0_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.20.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.20.0/Forge_2.20.0_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.21.0_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.21.0/Forge_2.21.0_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.21.0_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.21.0/Forge_2.21.0_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.21.0_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.21.0/Forge_2.21.0_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.21.0_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.21.0/Forge_2.21.0_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.
@@ -293,9 +293,14 @@ token is not configured the job is skipped and GitHub Releases keep working.
   optional Redfox online parser with a locally stored API key, local `yt-dlp` support for
   YouTube and others, a fixed default export folder and an export-history list built by scanning
   that folder in a scrollable top list with first-frame thumbnails, while the parse window is
-  docked at the bottom and usage tips live in a tooltip; each history row has Open and Parse /
-  Report buttons — unparsed legacy files can be parsed locally into a report, and the report is
-  a beautified Markdown view of the saved parse metadata; downloads validate public http(s) URLs
+  docked at the bottom and usage tips live in a tooltip; each history row has Open and Parse / Report buttons — clicking Parse on an unparsed file
+  runs the full video breakdown pipeline: ffmpeg grabs 6–15 keyframes and extracts audio,
+  local Whisper (`mlx_whisper` first, `whisper` fallback) transcribes speech, then the local
+  Claude CLI reads the keyframes and writes a Markdown video breakdown report (what the video
+  covers, content flow, technical points and techniques, reusable structure, takeaways and
+  action list, plus analysis basis and file metadata); stage progress is streamed to the UI
+  and reports are cached under `.forge-reports/`, and once a report exists the button becomes
+  Report and opens the cached breakdown; downloads validate public http(s) URLs
   and never overwrite existing files),
   per-project parse-duration badges, a real quit confirmation (it names the running tasks and
   kills the child processes), AI-generated app icon.

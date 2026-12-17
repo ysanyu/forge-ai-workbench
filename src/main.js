@@ -12603,6 +12603,7 @@ function videoUiState() {
       historyDetailLoading: false,
       historyDetailError: "",
       historyDetailMode: "",
+      historyDetailProgress: "",
     };
   }
   return VT;
@@ -12633,7 +12634,7 @@ function mountVideoToolPage(host) {
                   <li>从抖音 / 小红书 / 快手 / 视频号 / B站 / YouTube 等 App 复制分享链接或整段分享文案，粘贴到最下方解析窗口。</li>
                   <li>点「解析链接」，确认标题、平台与解析引擎。</li>
                   <li>点「导出到本地」，文件直接保存到默认导出目录（无需选择）；同名文件自动加 -2、-3 后缀，绝不覆盖。</li>
-                  <li>上方列表展示导出文件首帧：点「打开」播放；已解析的点「解析报告」查看视频拆解，未解析的点「解析」按本地文件生成解析报告。</li>
+                  <li>上方列表展示导出文件首帧：点「打开」播放；未生成报告的点「解析」——会提取关键帧、本地转写语音并交给 Claude 生成视频拆解报告（视频讲了什么 / 技术点与手法）；生成后按钮变为「解析报告」，可随时重看。</li>
                 </ol>
                 <span class="vt-tip-note">默认导出目录：${esc(dirNow())}。抖音 / B站内置解析免 Key；YouTube / TikTok 等优先本机 yt-dlp；小红书 / 快手 / 视频号可在「解析服务设置」填 Redfox API Key。</span>
               </span>
@@ -12788,7 +12789,9 @@ function mountVideoToolPage(host) {
   const historyDetailHtml = () => {
     const backBtn = `<button class="btn-sm" type="button" data-act="closeHistoryDetail">${icon("arrow-left", 12)} 返回历史</button>`;
     if (st.historyDetailLoading && !st.historyDetail) {
-      const label = st.historyDetailMode === "parse" ? "正在解析本地文件，生成解析报告…" : "正在生成视频拆解…";
+      const label = st.historyDetailMode === "parse"
+        ? (st.historyDetailProgress || "正在解析视频内容，生成视频拆解报告…")
+        : "正在读取视频拆解报告…";
       return `
         <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
           <div class="vt-history-head">
@@ -12799,13 +12802,14 @@ function mountVideoToolPage(host) {
         </section>`;
     }
     if (st.historyDetailError && !st.historyDetail) {
+      const errPrefix = st.historyDetailMode === "parse" ? "生成视频拆解报告失败：" : "读取视频拆解失败：";
       return `
         <section class="vt-history vt-history-detail-view" id="vtHistoryDetail">
           <div class="vt-history-head">
             <div class="vt-history-title">${icon("scroll-text", 15)}<span>视频拆解</span></div>
             <div class="vt-history-actions">${backBtn}</div>
           </div>
-          <div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取视频拆解失败：${esc(st.historyDetailError)}</span><button class="btn-sm" type="button" data-act="retryHistoryDetail">重试</button></div>
+          <div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(errPrefix)}${esc(st.historyDetailError)}</span><button class="btn-sm" type="button" data-act="retryHistoryDetail">重试</button></div>
         </section>`;
     }
     const d = st.historyDetail || {};
@@ -12831,7 +12835,7 @@ function mountVideoToolPage(host) {
           <button class="btn-sm" type="button" data-act="openHistoryFile" data-path="${esc(item.path || "")}">${icon("play", 12)} 打开文件</button>
           ${source ? `<button class="btn-sm" type="button" data-act="openSourceUrl" data-url="${esc(source)}">${icon("globe", 12)} 打开原链接</button>` : ""}
         </div>
-        <div class="vt-hint">拆解内容根据导出时保存的解析信息自动生成；未解析的旧文件可在列表点「解析」按本地文件生成解析报告。</div>
+        <div class="vt-hint">拆解报告会先提取关键帧、本地转写语音，再由 Claude 分析「视频讲了什么 / 技术点与手法」，结果缓存本机可重复查看。</div>
       </section>`;
   };
 
@@ -12848,12 +12852,13 @@ function mountVideoToolPage(host) {
     } else if (files.length) {
       body = `<div class="vt-history-list">${files
         .map((f) => {
+          const hasReport = !!f.analysisReady;
           const hasParse = !!f.parse;
           const ico = f.kind === "image" ? "image" : f.kind === "audio" ? "disc" : "play";
           const parseTitle = hasParse && f.parse.title ? ` title="${esc(f.parse.title)}"` : "";
-          const actionBtn = hasParse
-            ? `<button class="btn-sm" type="button" data-act="viewHistoryParse" data-path="${esc(f.path || "")}" title="查看解析报告（Markdown 视频拆解）">${icon("scroll-text", 12)} 解析报告</button>`
-            : `<button class="btn-sm accent" type="button" data-act="parseHistoryFile" data-path="${esc(f.path || "")}" title="解析本地视频，生成解析报告">${icon("wand-sparkles", 12)} 解析</button>`;
+          const actionBtn = hasReport
+            ? `<button class="btn-sm" type="button" data-act="viewHistoryParse" data-path="${esc(f.path || "")}" title="查看视频拆解报告（视频讲了什么 / 技术点与手法）">${icon("scroll-text", 12)} 解析报告</button>`
+            : `<button class="btn-sm accent" type="button" data-act="parseHistoryFile" data-path="${esc(f.path || "")}" title="解析视频内容：转写语音 + 读取关键帧 + AI 生成视频拆解报告">${icon("wand-sparkles", 12)} 解析</button>`;
           return `<div class="vt-history-item">
             <span class="vt-history-thumb ${esc(f.kind || "video")}">
               <span class="vt-history-ico ${esc(f.kind || "video")}">${icon(ico, 16)}</span>
@@ -12864,7 +12869,7 @@ function mountVideoToolPage(host) {
               <span class="vt-history-meta">${esc(kindText(f.kind))} · ${esc(fmtBytes(f.bytes || 0))}${f.modifiedAt ? ` · ${esc(fmtTime(f.modifiedAt))}` : ""}</span>
               <span class="vt-history-sub">
                 ${
-                  hasParse
+                  hasReport
                     ? `<span class="vt-history-state parsed">${icon("circle-check", 10)} 已解析</span>`
                     : `<span class="vt-history-state">未解析</span>`
                 }
@@ -13063,11 +13068,23 @@ function mountVideoToolPage(host) {
     st.historyDetailPath = path;
     st.historyDetailMode = mode;
     st.historyDetailError = "";
+    st.historyDetailProgress = "";
     st.historyDetailLoading = true;
     render();
+    let channel = null;
+    if (mode === "parse") {
+      channel = new Channel();
+      channel.onmessage = (e) => {
+        if (!alive() || st.historyDetailPath !== path) return;
+        if (e && e.type === "notice" && e.message) {
+          st.historyDetailProgress = String(e.message);
+          if (st.historyDetailLoading) render();
+        }
+      };
+    }
     try {
       const d = mode === "parse"
-        ? await invoke("video_history_parse", { path })
+        ? await invoke("video_history_parse", { path, channel })
         : await invoke("video_history_detail", { path });
       if (!alive() || st.historyDetailPath !== path) return;
       st.historyDetail = d;
@@ -13084,6 +13101,7 @@ function mountVideoToolPage(host) {
     } finally {
       if (!alive() || st.historyDetailPath !== path) return;
       st.historyDetailLoading = false;
+      st.historyDetailProgress = "";
       render();
     }
   };
@@ -13094,6 +13112,7 @@ function mountVideoToolPage(host) {
     st.historyDetailError = "";
     st.historyDetailLoading = false;
     st.historyDetailMode = "";
+    st.historyDetailProgress = "";
     render();
   };
 

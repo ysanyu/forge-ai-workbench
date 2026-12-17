@@ -4571,12 +4571,20 @@ pub async fn video_history_detail(path: String) -> Result<serde_json::Value, Str
         .map_err(|e| format!("生成视频解析异常: {}", e))?
 }
 
-/// 旧导出视频的本地解析：探测本地文件生成解析元数据并写回清单，返回解析报告。
+/// 旧导出 / 未拆解视频的点击「解析」：提取关键帧 + 本地语音转写 + Claude 分析，
+/// 生成「视频讲了什么 / 技术点与手法」的 Markdown 视频拆解报告并缓存。
 #[tauri::command]
-pub async fn video_history_parse(path: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::video_tool::parse_local_history(&path))
-        .await
-        .map_err(|e| format!("解析本地视频异常: {}", e))?
+pub async fn video_history_parse(
+    app: tauri::AppHandle,
+    path: String,
+    channel: Channel<crate::video_tool::VideoEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::video_tool::parse_local_history(&app2, &path, &channel)
+    })
+    .await
+    .map_err(|e| format!("生成视频拆解报告异常: {}", e))?
 }
 
 /// 导出历史缩略图：视频首帧 / 图片画面，返回 data:image/jpeg;base64。

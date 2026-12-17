@@ -928,12 +928,11 @@ export default router;`],
         const item = files.find((f) => f.path === path);
         if (!item) throw new Error("导出目录里找不到这个文件，可能已被移动或删除；点「返回历史」后再点「刷新」重新扫描目录。");
         window.__videoHistoryDetailArgs = { path };
-        const p = item.parse || null;
-        const stem = String(item.name || "").replace(/\.[^.]+$/, "");
-        const md = p
-          ? `# 视频拆解｜${p.title}\n\n> ${p.platformLabel} · 作者：${p.author}${p.duration ? ` · 时长 ${p.duration}` : ""}\n\n## 一、作品信息\n\n- **平台**：${p.platformLabel}\n- **作者**：${p.author}\n- **来源链接**：[打开原视频](${p.sourceUrl})\n\n## 二、标题与文案\n\n**标题 / 文案**：${p.title}\n\n## 三、本地文件\n\n- **文件名**：\`${item.name}\`\n`
-          : `# 视频拆解｜${stem}\n\n> 旧版本导出的文件没有保存解析详情，下面只列出文件信息；重新导出一次即可生成完整拆解。\n\n## 文件信息\n\n- **文件名**：\`${item.name}\`\n`;
-        return { item, markdown: md };
+        const reports = window.__videoReports || {};
+        if (!item.analysisReady || !reports[path]) {
+          throw new Error("这条视频还没有生成拆解报告：请回到列表点「解析」，会转写语音、读取关键帧并生成视频拆解报告");
+        }
+        return { item, markdown: reports[path] };
       }
       case "video_history_parse": {
         const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";
@@ -945,6 +944,14 @@ export default router;`],
         const item = files.find((f) => f.path === path);
         if (!item) throw new Error("找不到这条导出历史（测试桩）");
         window.__videoHistoryParseArgs = { path };
+        const reports = window.__videoReports || (window.__videoReports = {});
+        if (item.analysisReady && reports[path]) return { item, markdown: reports[path] };
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        let noticeIdx = 0;
+        const send = (ev) => { const fn = callbacks.get(chId); if (fn) fn({ index: noticeIdx++, message: ev }); };
         if (!item.parse) {
           const stem = String(item.name || "").replace(/\.[^.]+$/, "");
           item.parse = {
@@ -957,23 +964,55 @@ export default router;`],
           window.__videoHistoryFiles = files;
         }
         const nl = String.fromCharCode(10);
+        const p = item.parse;
+        const src = p.sourceUrl
+          ? [`- **来源链接**：[打开原视频](${p.sourceUrl})`, ""]
+          : [];
         const md = [
-          `# 视频拆解｜${item.parse.title}`,
+          `# 视频拆解｜${p.title}`,
           "",
-          `> ${item.parse.platformLabel} · ${item.parse.engineLabel}`,
+          `> ${p.platformLabel}${p.author ? ` · 作者：${p.author}` : ""}${p.duration ? ` · 时长 ${p.duration}` : ""}`,
           "",
-          "## 一、作品信息",
+          "> 分析依据：语音转写约 128 字 · 6 张关键帧",
           "",
-          `- **平台**：${item.parse.platformLabel}`,
-          `- **解析引擎**：${item.parse.engineLabel}`,
-          `- **解析备注**：${item.parse.note}`,
+          "## 一、视频讲了什么",
           "",
-          "## 三、本地文件",
+          `这条视频围绕「${p.title}」展开：先用开场钩子抛出问题，中段演示核心做法，最后给出可直接套用的总结。`,
           "",
-          `- **文件名**：${item.name}`,
+          "## 二、内容脉络与分段拆解",
           "",
+          "- **00:00 - 00:10 开场钩子**：一句话点明主题，快速抓住注意力。",
+          "- **00:10 - 00:35 核心演示**：逐步展示做法与关键细节。",
+          "- **00:35 - 00:42 收尾总结**：回顾重点并给出下一步行动。",
+          "",
+          "## 三、技术点与手法",
+          "",
+          "1. **三秒钩子**：开头先给结论或冲突，降低划走率。",
+          "2. **节奏卡点**：画面切换与口播重点对齐，信息密度高。",
+          "3. **可视化拆解**：把抽象概念落到具体画面和步骤上。",
+          "",
+          "## 四、亮点与可复用结构",
+          "",
+          "- 钩子 → 演示 → 总结的三段式结构可以直接复用。",
+          "- 关键信息用字幕强化，静音观看也能看懂。",
+          "",
+          "## 五、速记与行动清单",
+          "",
+          "- 记录开场钩子的写法，下次拍视频直接套用。",
+          "- 把中段演示步骤整理成自己的模板。",
+          "",
+          "## 附：作品与文件信息",
+          "",
+          `- **平台**：${p.platformLabel}`,
+          `- **文件名**：\`${item.name}\``,
+          ...src,
         ].join(nl);
-        return { item, markdown: md };
+        reports[path] = md;
+        item.analysisReady = true;
+        return new Promise((resolve) => {
+          setTimeout(() => send({ type: "notice", message: "正在本地转写语音（Whisper）…" }), 20);
+          setTimeout(() => resolve({ item, markdown: md }), 220);
+        });
       }
       case "video_thumbnail": {
         (window.__videoThumbPaths ||= []).push(args && args.path);
@@ -2944,19 +2983,21 @@ def main():
         rows = page.evaluate("""() => Array.from(document.querySelectorAll('.vt-history-item')).map(item => ({ name: item.querySelector('.vt-history-name')?.textContent.trim() || '', buttons: Array.from(item.querySelectorAll('.vt-history-item-actions button')).map(b => b.textContent.trim()) }))""")
         assert rows and all(len(r["buttons"]) == 2 and r["buttons"][0] == "打开" and r["buttons"][1] in ("解析", "解析报告") for r in rows), f"导出历史每行右侧应有两个按钮: {rows}"
         row_map = {r["name"]: r["buttons"][1] for r in rows}
-        assert row_map.get("测试视频.mp4") == "解析报告", f"已解析文件应显示「解析报告」: {row_map}"
+        assert row_map.get("测试视频.mp4") == "解析", f"还没生成拆解报告时应显示可点击「解析」: {row_map}"
         assert row_map.get("旧视频.mp4") == "解析", f"未解析文件应显示可点击「解析」: {row_map}"
         page.click('.vt-history-item [data-act="openHistoryFile"]')
         page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=2000)
-        # 「查看视频解析」：展示美化后的 Markdown 视频拆解（标题 / 引用 / 列表 / 代码标签 / 链接）
-        page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="viewHistoryParse"]').click()
+        # 点击「解析」：提取关键帧 + 本地转写语音 + Claude 生成视频拆解报告（期间展示进度）
+        page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="parseHistoryFile"]').click()
+        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-history-empty')?.textContent.includes('正在本地转写语音')", timeout=3000)
         page.wait_for_selector(".vt-history-detail-view .vt-md .md-h1", timeout=3000)
-        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
+        assert page.evaluate("() => window.__videoHistoryParseArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
         detail_md = page.inner_text(".vt-md")
         assert "视频拆解｜【官方 MV】测试视频" in detail_md, detail_md
-        assert "作品信息" in detail_md and "本地文件" in detail_md, detail_md
-        assert len(page.query_selector_all(".vt-md .md-h2")) >= 2, "拆解 Markdown 应渲染出分节标题"
-        assert page.query_selector(".vt-md blockquote") is not None, "拆解 Markdown 引用块应美化渲染"
+        for sec in ("视频讲了什么", "内容脉络与分段拆解", "技术点与手法", "亮点与可复用结构", "速记与行动清单", "分析依据"):
+            assert sec in detail_md, f"视频拆解报告应包含「{sec}」: {detail_md}"
+        assert len(page.query_selector_all(".vt-md .md-h2")) >= 5, "拆解报告应渲染出多个分节标题"
+        assert page.query_selector(".vt-md blockquote") is not None, "拆解报告引用块应美化渲染"
         assert page.query_selector(".vt-md .md-h1") is not None
         assert "打开文件" in page.inner_text(".vt-hd-actions")
         shot(page, "27c-导出历史-视频拆解")
@@ -2964,12 +3005,23 @@ def main():
         page.wait_for_function("() => (window.__forge.opened || []).includes('https://www.bilibili.com/video/BV1GJ411x7h7/')", timeout=2000)
         page.click('[data-act="closeHistoryDetail"]')
         page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
-        # 未解析的旧文件：点击「解析」按本地文件生成解析报告，完成后按钮变为「解析报告」
+        test_row = page.locator(".vt-history-item", has_text="测试视频.mp4")
+        assert test_row.locator('.vt-history-item-actions button').nth(1).inner_text().strip() == "解析报告", "拆解完成后按钮应变为「解析报告」"
+        assert "已解析" in test_row.inner_text()
+        # 「解析报告」：读取已缓存的本机拆解报告，不重复分析
+        test_row.locator('[data-act="viewHistoryParse"]').click()
+        page.wait_for_selector(".vt-history-detail-view .vt-md .md-h1", timeout=3000)
+        assert page.evaluate("() => window.__videoHistoryDetailArgs?.path") == "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
+        cached_md = page.inner_text(".vt-md")
+        assert "视频讲了什么" in cached_md and "技术点与手法" in cached_md, cached_md
+        page.click('[data-act="closeHistoryDetail"]')
+        page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
+        # 未解析的旧文件：点击「解析」同样生成视频内容拆解报告，完成后按钮变为「解析报告」
         page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="parseHistoryFile"]').click()
-        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-md')?.textContent.includes('本地文件解析')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('.vt-history-detail-view .vt-md')?.textContent.includes('旧视频.mp4')", timeout=3000)
         assert page.evaluate("() => window.__videoHistoryParseArgs?.path") == "/Users/demo/Downloads/ForgeVideos/旧视频.mp4"
         local_md = page.inner_text(".vt-md")
-        assert "视频拆解｜旧视频" in local_md and "平台：本地文件" in local_md and "旧视频.mp4" in local_md, local_md
+        assert "视频拆解｜旧视频" in local_md and "视频讲了什么" in local_md and "技术点与手法" in local_md and "平台：本地文件" in local_md and "旧视频.mp4" in local_md, local_md
         page.click('[data-act="closeHistoryDetail"]')
         page.wait_for_function("() => !document.querySelector('.vt-history-detail-view') && document.querySelectorAll('.vt-history-item').length >= 2", timeout=2000)
         old_row = page.locator(".vt-history-item", has_text="旧视频.mp4")
