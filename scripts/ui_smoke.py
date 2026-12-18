@@ -3489,6 +3489,7 @@ def main():
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
         assert "5 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 5 个工具"
+        assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
         assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"

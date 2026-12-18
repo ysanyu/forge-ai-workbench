@@ -1195,9 +1195,8 @@ function renderApp() {
           </div>
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">5 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">5 个工具</span>
             </button>
-            <div class="tool-lib-hint">短视频解析 · Blender 3D · UP 主作品解析 · Sculta 3D</div>
           </div>
           <div class="side-foot-info">
             <div class="side-foot-meta">
