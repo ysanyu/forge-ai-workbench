@@ -1607,6 +1607,61 @@ export default router;`],
       case "local_record_bug":
         (window.__localBugs ||= []).push(args);
         return null;
+      // ---- 自升级新增能力：任务中心 / 对话验收 / 上下文预算 / 速览卡 / 审查 / 设计预设 ----
+      case "task_list": return window.__taskList || [];
+      case "task_clear_history": return null;
+      case "task_cancel": {
+        const t = (window.__taskList || []).find((x) => x.id === args.id);
+        if (t) t.status = "cancelled";
+        return t || null;
+      }
+      case "task_diagnostic": return "任务诊断：\ncode=missing_dependency\n建议：检查依赖";
+      case "run_verification":
+        return window.__verifyReport || {
+          ok: true, projectType: "node", projectTypeLabel: "Node / Vite",
+          passed: 2, failed: 0, skipped: 1, durationMs: 840, ranAt: "2026-12-18 17:30",
+          summary: "2 项通过，0 项失败，1 项跳过",
+          checks: [
+            { id: "build", label: "npm run build", status: "pass", command: "npm run build", exitCode: 0, durationMs: 620, output: "built in 0.6s", hint: "" },
+            { id: "test", label: "单元测试", status: "pass", command: "npm test", exitCode: 0, durationMs: 180, output: "all pass", hint: "" },
+            { id: "lint", label: "ESLint", status: "skip", command: "eslint .", exitCode: null, durationMs: 40, output: "", hint: "项目未配置 lint" },
+          ],
+        };
+      case "estimate_context":
+        return window.__ctxEstimate || { usedTokens: 12345, budget: 200000, percent: 6.2, thresholdPercent: 70, overThreshold: false, messageCount: 3, suggestion: "上下文用量正常。" };
+      case "project_brief_read":
+        return window.__brief || {
+          exists: true, path: "/Users/demo/Projects/shop/.forge/project-brief.md", updatedAt: "2026-12-18 17:30",
+          markdown: "# 项目速览卡\n\n## 技术栈\n- React 18\n- Vite 6\n- TypeScript\n\n## 入口文件\n- frontend/src/main.tsx\n\n## 运行 / 构建命令\n- npm run dev\n- npm run build\n",
+        };
+      case "generate_project_brief": {
+        const md = "# 项目速览卡\n\n## 技术栈\n- React 18\n- Vite 6\n\n## 入口文件\n- frontend/src/main.tsx\n";
+        window.__brief = { exists: true, path: "/Users/demo/Projects/shop/.forge/project-brief.md", updatedAt: "2026-12-18 17:30", markdown: md };
+        return { ...window.__brief, generatedAt: "2026-12-18 17:30" };
+      }
+      case "project_brief_save": return { path: "/Users/demo/Projects/shop/.forge/project-brief.md", updatedAt: "2026-12-18 17:31" };
+      case "project_brief_clear": window.__brief = { exists: false, path: "", updatedAt: "", markdown: "" }; return null;
+      case "generate_context_summary": return { summary: "## 已压缩摘要\n- 已完成首页布局与接口联调", droppedCount: 2 };
+      case "context_summary_save": return null;
+      case "context_summary_clear": return null;
+      case "design_presets_list":
+        return {
+          presets: [
+            { id: "editorial", name: "编辑部极简", description: "克制的文字层级与留白", custom: false },
+            { id: "data-dense", name: "高密度工作台", description: "紧凑间距、等宽数字", custom: false },
+          ],
+          rules: {},
+        };
+      case "design_preset_prompt": return "【设计规范预设：编辑部极简】\n字号 12/14/16/20/25/31px，间距 4/8/12/16/24/32px，单一主色。\n";
+      case "design_presets_save_custom": return { presets: [] };
+      case "design_presets_delete_custom": return { presets: [] };
+      case "check_design_presets":
+        return window.__designReport || {
+          ok: false, presetId: "editorial",
+          issues: [{ id: "spacing-off-scale", severity: "warn", title: "间距未落在刻度上", detail: "有 1 个间距值不在预设刻度上。", suggestion: "优先使用刻度 4/8/12/16/24/32px。", evidence: ["27px"] }],
+          stats: { fontSizes: [12, 14, 16], colorCount: 4, spacingOffScale: [27], transitionRules: 0 },
+        };
+      case "ui_audit_fix_prompt": return "【UI 审查修复清单】\n- 对比度不足：.meta 文本对比度 2.8:1，建议加深颜色。";
       default: return null;
     }
   }
@@ -2780,6 +2835,9 @@ def main():
         page.click("#uiLeaderToggle")
         page.wait_for_timeout(150)
         assert page.eval_on_selector("#uiLeaderToggle", "el => el.classList.contains('active')"), "开启牵引线后按钮应高亮"
+        # UI 任务完成后会自动弹出设计检查面板；它浮在预览右侧，先关掉再悬停预览里的元素
+        page.evaluate("""() => document.querySelector('#uiDesignCheckHost [data-dc-act="close"]')?.click()""")
+        page.wait_for_function("() => !document.querySelector('#uiDesignCheckHost')?.classList.contains('open')", timeout=2000)
         fl.locator(".card").first.hover()
         page.wait_for_timeout(200)
         leader_panel = fl.locator("[data-forge-leader] > div:last-child").text_content()
@@ -4350,6 +4408,115 @@ def main():
         assert group_kinds() == ["pc", "uniapp", "minigame", "mobile", "miniprogram"], f"刷新后分类偏好应保留: {group_kinds()}"
         ctx.close()
         print("  · 侧栏: 新建/导入同行 3:2、工具库与版本/GitHub/作者页脚；工具库首个提效工具「短视频解析导出」可解析并自动导出、仅显示进度、导出记录高亮、保存 Key 并提示错误；多任务解析 loading / 后台继续 / 各自过程视图 / 完成通知、报告复制路径；项目列表按类型分类手风琴，分类独立置顶与拖拽排序并持久化；第二个工具「Blender 3D 渲染」环境检测 / 作品记录与预览 / 示例与参数切换 / 左右等分运行过程与自动滚动最新 / 向右收起与展开 / 完成预览 / 失败记录与提示正常")
+
+        # 自升级新增能力 UI：任务中心可打开、对话头部 / 验收卡片 / 速览卡 / 设计预设 / 审查面板样式完整
+        np = extra_page()
+        np.evaluate("""() => {
+          window.__taskList = [
+            { id: "t-run", seq: 3, kind: "blender", label: "渲染台灯白模对比", project: "", status: "running", stage: "正在渲染第 2/4 帧", progress: 42, startedAt: Date.now() - 8000, updatedAt: Date.now(), progressLabel: "渲染中" },
+            { id: "t-fail", seq: 2, kind: "sculta", label: "Sculta 建模", project: "", status: "failed", stage: "失败", startedAt: Date.now() - 30000, durationMs: 21000, error: { code: "missing_dependency", title: "缺少依赖", message: "未检测到 Sculta CLI", suggestion: "点「打开工具」安装 Sculta 引擎后再重试", retryable: true }, retry: { command: "sculta_generate", args: { prompt: "台灯" } } },
+            { id: "t-done", seq: 1, kind: "video", label: "短视频解析导出", project: "", status: "done", stage: "已完成", summary: "导出 1 个视频到 Downloads/ForgeVideos", startedAt: Date.now() - 60000, durationMs: 12000 },
+          ];
+        }""")
+        np.click(".project-item")
+        np.wait_for_selector("#chatHead", timeout=4000)
+        np.wait_for_timeout(500)
+        chat_style = np.evaluate("""() => {
+          const head = document.querySelector('#chatHead');
+          const cs = head ? getComputedStyle(head) : null;
+          const r = head?.getBoundingClientRect();
+          const actions = document.querySelector('.chat-head-actions');
+          const brief = document.querySelector('#ctxBriefMini');
+          return {
+            display: cs?.display, height: r?.height || 0,
+            actions: actions ? actions.children.length : 0,
+            budget: !!document.querySelector('#ctxBudget .ctxbar-track'),
+            briefShown: brief ? !brief.hidden : false,
+            briefDisplay: brief ? getComputedStyle(brief).display : '',
+            overflowX: head ? head.scrollWidth > head.clientWidth + 1 : false,
+          };
+        }""")
+        assert chat_style["display"] == "flex" and chat_style["actions"] >= 3 and chat_style["budget"], f"对话头部应样式化且包含预算与操作按钮: {chat_style}"
+        assert chat_style["briefShown"] and chat_style["briefDisplay"] in ("flex", "block"), f"项目速览条应显示: {chat_style}"
+        assert not chat_style["overflowX"], f"对话头部不应横向溢出: {chat_style}"
+        # 验收卡片：样式化 + 可展开，不挤爆布局
+        np.click("#chatVerifyBtn")
+        np.wait_for_selector(".chat-verify-card .acc-card", timeout=3000)
+        acc_style = np.evaluate("""() => {
+          const card = document.querySelector('.acc-card');
+          const verdict = document.querySelector('.acc-verdict');
+          const r = card.getBoundingClientRect();
+          return { w: r.width, h: r.height, border: getComputedStyle(card).borderRadius, verdictOk: !!verdict && verdict.classList.contains('pass'), checks: document.querySelectorAll('.acc-check').length };
+        }""")
+        assert acc_style["checks"] == 3 and acc_style["verdictOk"], f"验收卡片应展示三项结果: {acc_style}"
+        assert acc_style["w"] > 300 and acc_style["border"] != "0px", f"验收卡片应有样式宽度与圆角: {acc_style}"
+        shot(np, "30-对话-预算与验收卡片")
+        # 速览卡弹窗
+        np.click("#" + "chatBriefBtn")
+        np.wait_for_selector(".brief-overlay .brief-toolbar", timeout=3000)
+        brief_style = np.evaluate("""() => {
+          const ed = document.querySelector('#briefEditor');
+          const r = ed.getBoundingClientRect();
+          return { w: r.width, h: r.height, bg: getComputedStyle(ed).backgroundColor, toolbar: !!document.querySelector('.brief-toolbar') };
+        }""")
+        assert brief_style["w"] > 400 and brief_style["h"] >= 200 and brief_style["toolbar"], f"速览卡弹窗应有完整样式: {brief_style}"
+        np.wait_for_timeout(250)
+        shot(np, "31-项目速览卡")
+        np.click("#briefCancel")
+        np.wait_for_function("() => !document.querySelector('.brief-overlay')", timeout=2000)
+        # 任务中心抽屉：点击可打开、可见、样式正常，关闭正常
+        np.click("#taskCenterBtn")
+        np.wait_for_selector("#taskDrawer.open", timeout=3000)
+        np.wait_for_timeout(350)
+        task_style = np.evaluate("""() => {
+          const d = document.querySelector('#taskDrawer');
+          const r = d.getBoundingClientRect();
+          const m = document.querySelector('#taskMask');
+          return {
+            right: Math.round(r.right), width: Math.round(r.width), left: Math.round(r.left),
+            viewport: window.innerWidth,
+            pos: getComputedStyle(d).position,
+            maskOpen: m?.classList.contains('open'),
+            items: document.querySelectorAll('#taskDrawer .task-item').length,
+            text: d.innerText.slice(0, 200),
+          };
+        }""")
+        assert task_style["pos"] == "fixed" and task_style["right"] == task_style["viewport"] and task_style["width"] >= 380, f"任务中心应以右侧抽屉形式打开: {task_style}"
+        assert task_style["maskOpen"] and task_style["items"] == 3, f"任务中心应显示任务列表与遮罩: {task_style}"
+        assert "渲染台灯白模对比" in task_style["text"] and "缺少依赖" in task_style["text"], task_style["text"]
+        np.wait_for_timeout(200)
+        shot(np, "32-任务中心")
+        np.click("#taskCloseBtn")
+        np.wait_for_function("() => !document.querySelector('#taskDrawer')?.classList.contains('open')", timeout=2000)
+        # 原型页：设计规范预设选择器与 UI 审查面板样式
+        np.click('.tab[data-tab="proto"]')
+        np.wait_for_timeout(700)
+        np.wait_for_selector("#protoPresetSel", timeout=4000)
+        preset_style = np.evaluate("""() => {
+          const sel = document.querySelector('#protoPresetSel');
+          const row = document.querySelector('.peb-preset-row');
+          const r = sel.getBoundingClientRect();
+          return { display: getComputedStyle(row).display, h: r.height, w: r.width, opts: sel.options.length };
+        }""")
+        assert preset_style["h"] >= 28 and preset_style["opts"] >= 2 and preset_style["display"] == "flex", f"设计规范预设选择器样式异常: {preset_style}"
+        # 模拟 UI 审查结果 → 面板应作为浮层展示且样式完整
+        np.click("#protoAuditBtn")
+        np.wait_for_timeout(250)
+        np.evaluate("""() => {
+          window.dispatchEvent(new MessageEvent('message', { data: { type: 'forge-ui-audit-result', issues: [{ rule: 'contrast', severity: 'warn', title: '对比度不足', message: '.meta 文本对比度 2.8:1', selector: '.meta', suggestion: '加深文字颜色', rect: { width: 80, height: 16 } }], total: 1, counts: { contrast: 1 } } }));
+        }""")
+        np.wait_for_selector(".ui-audit-panel", timeout=3000)
+        audit_style = np.evaluate("""() => {
+          const panel = document.querySelector('.ui-audit-panel');
+          const host = document.querySelector('#protoAuditHost');
+          const r = panel.getBoundingClientRect();
+          return { pos: getComputedStyle(host).position, w: r.width, h: r.height, issues: document.querySelectorAll('.uap-issue').length, text: panel.innerText.slice(0, 180) };
+        }""")
+        assert audit_style["pos"] == "absolute" and audit_style["w"] >= 300 and audit_style["issues"] == 1, f"UI 审查面板应有完整浮层样式: {audit_style}"
+        assert "对比度不足" in audit_style["text"], audit_style["text"]
+        shot(np, "33-UI审查面板")
+        np.close()
+        print("  · 新增 UI: 任务中心可正常打开、对话预算/验收卡片/速览卡/设计规范预设/UI 审查面板样式完整")
 
         browser.close()
 
