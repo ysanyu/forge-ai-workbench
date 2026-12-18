@@ -3845,6 +3845,12 @@ def main():
         page.click('#rdDetail [data-act="rdBackHistory"]')
         page.wait_for_function("() => document.querySelectorAll('#rdHistory .vt-history-item').length === 1", timeout=2000)
         assert "PDF 处理" in page.inner_text("#rdHistory .vt-history-item")
+        # 历史列表点「查看报告」应重新读取并展示报告（此前 report_path 字段名写错导致无反应）
+        page.click('#rdHistory [data-act="rdOpenReportItem"]')
+        page.wait_for_selector("#rdDetail .vt-md", timeout=2000)
+        assert "示例结论" in page.inner_text("#rdDetail .vt-md"), "嗅探历史查看报告应正常打开"
+        page.click('#rdDetail [data-act="rdBackHistory"]')
+        page.wait_for_selector("#rdHistory", timeout=2000)
         page.click("#rdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")

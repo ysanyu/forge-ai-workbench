@@ -157,11 +157,16 @@ fn version_of(bin: &Path) -> String {
             } else {
                 String::from_utf8_lossy(&out.stdout).to_string()
             };
-            text.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(|l| truncate_chars(l, 60))
-                .unwrap_or_default()
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            if line.is_empty()
+                || line.starts_with("ERR")
+                || line.to_lowercase().contains("unknown command")
+                || line.to_lowercase().contains("error")
+            {
+                String::new()
+            } else {
+                truncate_chars(line, 60)
+            }
         }
         Err(_) => String::new(),
     }
@@ -1106,12 +1111,13 @@ fn build_sculta_prompt(prompt: &str, spec: &str, style: &str, previous: Option<(
     };
     let mut p = format!(
         "你是 3D 建模工程师。请根据用户描述，只输出一段可直接运行的 Sculta-Pipe 脚本（不要 markdown 代码块、不要任何解释文字）。\n\
+重要范围：Sculta 是零件 / 道具 / 机械装配的无头建模引擎，不是整幅场景渲染器。如果用户描述是完整场景（人物、街道、多栋建筑、天气氛围），请收敛为 1 个可辨识的主体道具 + 2~4 个简单环境 / 框景部件（底座、门框、树枝、窗台等），不要试图还原整条街道或多人角色。\n\
 要求：\n\
 - 用命名 part 组织模型（例如 base、lid、bolt），每个顶层赋值的 part 都会导出到 scene；不要只写一个匿名 result。\n\
 - 默认单位用米，整体尺寸约 0.2~2 米；Z 轴向上，模型底部尽量落在 z=0 附近（用 z0=0 或 align_z0(0)）。\n\
 - 每个 part 配一个 mat(\"name\", color=(r,g,b), metallic=..., roughness=...) 材质，颜色用 0~1 浮点。\n\
 - 尽量做出细节：倒角 bevel、抽壳 shell、打孔 cut、阵列 array/radial、齿轮 gear、螺纹 thread 等，并保证水密（strict 模式）。\n\
-- 脚本尽量控制在 120 行内，用 def / 列表推导复用重复部件，避免冗长重复代码（模型一次生成太长容易超时）。\n\
+- 脚本尽量控制在 80 行内，用 def / 列表推导复用重复部件，避免冗长重复代码（模型一次生成太长容易超时）。\n\
 - 不要使用 load() 读外部文件，不要写任何文件或 shell 命令，只输出几何建模脚本。\n\
 Sculta-Pipe 语言参考：\n{}\n\n用户描述：{}\n",
         truncate_chars(spec.trim(), 12000),

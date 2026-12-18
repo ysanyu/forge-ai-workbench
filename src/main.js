@@ -15791,7 +15791,7 @@ function mountRadarToolPage(host) {
             <span class="vt-history-meta">${esc(r.query || "")}${r.createdAt ? ` · ${esc(fmtDate(r.createdAt))}` : ""}${r.elapsedMs ? ` · ${(r.elapsedMs / 1000).toFixed(1)}s` : ""}</span>
           </span>
           <span class="vt-history-item-actions">
-            <button class="btn-sm accent" type="button" data-act="rdOpenReportItem" data-path="${esc(r.report_path || "")}" data-title="${esc(r.title || r.query || "")}" data-dir="${esc(r.dir || "")}">${icon("scroll-text", 12)} 查看报告</button>
+            <button class="btn-sm accent" type="button" data-act="rdOpenReportItem" data-path="${esc(r.reportPath || "")}" data-title="${esc(r.title || r.query || "")}" data-dir="${esc(r.dir || "")}">${icon("scroll-text", 12)} 查看报告</button>
           </span>
         </div>`)
         .join("")}</div>`;
