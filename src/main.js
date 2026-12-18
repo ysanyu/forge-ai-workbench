@@ -266,6 +266,7 @@ async function handleMenuAction(id) {
   }
   if (id === "new-project") return openGenerator();
   if (id === "import-project") return openImport();
+  if (id === "record-toggle") return toggleRecording();
   if (id === "settings") return openSettings();
   if (id === "about") return openAbout();
   if (id === "check-update") return checkUpdateManually();
@@ -317,7 +318,6 @@ function syncTabBusy() {
  */
 async function notifyDone(title, body) {
   try {
-    if (!document.hidden && document.hasFocus()) return;
     const { isPermissionGranted, requestPermission, sendNotification } = await import(
       "@tauri-apps/plugin-notification"
     );
@@ -880,9 +880,9 @@ function stackLine(p) {
   return parts.join(" · ");
 }
 
-// ---------- 高清录制本项目操作（录到项目 .forge/recordings/，停止后选保存位置） ----------
+// ---------- 全局高清录制（不绑定项目，侧栏小部件 + 菜单开关） ----------
 const SCREEN_PERMISSION_MARKER = "SCREEN_PERMISSION_REQUIRED:";
-const recordingByPath = new Map();
+const REC = { active: false, busy: false, startedAt: 0, timer: null, tempPath: "" };
 let recPermissionGuideOpen = false;
 let recordingPermissionPrompted = false;
 
@@ -946,7 +946,7 @@ function openRecordingPermissionGuide(onGranted) {
     <div class="modal" style="width:500px">
       <div class="modal-head"><h2>需要屏幕录制权限</h2><button class="icon-btn" id="rpClose">${icon("x", 16)}</button></div>
       <div class="modal-body">
-        <div class="rec-perm-lead">Forge 需要系统的「屏幕录制」权限才能高清录制项目操作。</div>
+        <div class="rec-perm-lead">Forge 需要系统的「屏幕录制」权限才能高清录制屏幕。</div>
         <ol class="rec-perm-steps">
           <li>点击下方「打开系统设置」</li>
           <li>在「隐私与安全性 → 屏幕录制」里勾选 <b>Forge</b></li>
@@ -1018,155 +1018,145 @@ function openRecordingPermissionGuide(onGranted) {
   };
 }
 
-async function beginRecordingStart(path, st) {
-  if (st.busy) return;
-  st.busy = true;
-  syncRecordBtn();
-  try {
-    // 每个应用进程只触发一次系统授权弹窗；授权后再点录制不会重复弹窗
-    const perm = await invoke("recording_permission", { request: !recordingPermissionPrompted });
-    if (!perm?.granted) {
-      recordingPermissionPrompted = true;
-      st.busy = false;
-      syncRecordBtn();
-      openRecordingPermissionGuide(() => beginRecordingStart(path, st));
-      return;
-    }
-    const go = await runRecordCountdown();
-    if (!go) {
-      st.busy = false;
-      syncRecordBtn();
-      toast("已取消录制", "info");
-      return;
-    }
-    const tempPath = await invoke("recording_start", { project: path });
-    st.active = true;
-    st.busy = false;
-    st.startedAt = Date.now();
-    st.tempPath = tempPath || "";
-    if (st.timer) clearInterval(st.timer);
-    st.timer = setInterval(() => syncRecordBtn(), 1000);
-    syncRecordBtn();
-    toast(`开始高清录制「${projectName(path)}」，再点一次录制图标停止（切换项目不影响录制）`, "success");
-  } catch (e) {
-    st.busy = false;
-    syncRecordBtn();
-    if (isScreenPermissionError(e)) {
-      openRecordingPermissionGuide(() => beginRecordingStart(path, st));
-      return;
-    }
-    toast(`开始录制失败: ${e}`, "error");
-  }
-}
-function recState(path) {
-  if (!recordingByPath.has(path)) {
-    recordingByPath.set(path, { active: false, busy: false, startedAt: 0, timer: null, tempPath: "" });
-  }
-  return recordingByPath.get(path);
-}
-/** 录制是应用级状态：同一时间最多一个，切换项目不丢高亮。 */
-function activeRecording() {
-  for (const [path, st] of recordingByPath) {
-    if (st.active || st.busy) return { path, st };
-  }
-  return null;
-}
 function recElapsed(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   const mm = String(Math.floor(total / 60)).padStart(2, "0");
   const ss = String(total % 60).padStart(2, "0");
   return `${mm}:${ss}`;
 }
-/** 按全局录制状态同步侧栏录制图标：空闲（录制圆点）/ 录制中（停止方块 + 计时）。 */
+
+/** 按全局录制状态同步侧栏录制小部件：空闲（录制屏幕）/ 录制中（计时 + 点击停止）。 */
 function syncRecordBtn() {
-  const btn = document.getElementById("recordBtn");
-  if (!btn) return;
-  const rec = activeRecording();
-  const st = rec?.st;
-  const active = !!(st && st.active);
-  btn.classList.toggle("active", active);
-  btn.disabled = !!(st && st.busy);
-  const state = active ? "on" : "off";
-  if (btn.dataset.state !== state) {
-    btn.innerHTML = icon(active ? "circle-stop" : "disc", 18);
-    btn.dataset.state = state;
-  }
-  const elapsed = active ? ` ${recElapsed(Date.now() - st.startedAt)}` : "";
-  if (st?.busy) {
-    btn.title = active ? "正在停止录制…" : "正在准备录制…";
-  } else if (active) {
-    const where = S.active?.path === rec.path ? "本项目" : `「${projectName(rec.path)}」`;
-    btn.title = `正在录制${where}${elapsed}（切换项目不影响录制；点击停止并选择保存位置）`;
-  } else {
-    btn.title = S.active ? "高清录制本项目所有操作" : "请先选择项目再录制";
+  const widget = document.getElementById("recWidget");
+  const btn = document.getElementById("recToggleBtn");
+  if (!widget || !btn) return;
+  const label = document.getElementById("recToggleLabel");
+  const timeEl = document.getElementById("recToggleTime");
+  const tag = document.getElementById("recToggleTag");
+  widget.classList.toggle("active", REC.active);
+  widget.classList.toggle("busy", REC.busy);
+  btn.disabled = REC.busy;
+  const state = REC.active ? "on" : "off";
+  widget.dataset.state = state;
+  const labelEl = document.getElementById("recToggleLabel");
+  const timeNow = document.getElementById("recToggleTime");
+  const tagEl = document.getElementById("recToggleTag");
+  if (labelEl) labelEl.textContent = REC.busy ? (REC.active ? "正在停止…" : "准备录制…") : (REC.active ? "录制中" : "录制屏幕");
+  if (timeNow) timeNow.textContent = REC.active ? recElapsed(Date.now() - REC.startedAt) : "";
+  if (tagEl) tagEl.textContent = REC.active ? "点击停止" : "高清";
+  btn.title = REC.busy
+    ? "请稍候…"
+    : REC.active
+      ? `正在录制屏幕 ${recElapsed(Date.now() - REC.startedAt)}，点击停止并选择保存位置`
+      : "开始高清录制屏幕（不绑定项目；菜单「文件 → 开始 / 停止录制」也可切换）";
+}
+
+async function beginRecordingStart() {
+  if (REC.busy || REC.active) return;
+  REC.busy = true;
+  syncRecordBtn();
+  try {
+    // 每个应用进程只触发一次系统授权弹窗；授权后再点录制不会重复弹窗
+    const perm = await invoke("recording_permission", { request: !recordingPermissionPrompted });
+    if (!perm?.granted) {
+      recordingPermissionPrompted = true;
+      REC.busy = false;
+      syncRecordBtn();
+      openRecordingPermissionGuide(() => beginRecordingStart());
+      return;
+    }
+    const go = await runRecordCountdown();
+    if (!go) {
+      REC.busy = false;
+      syncRecordBtn();
+      toast("已取消录制", "info");
+      return;
+    }
+    const tempPath = await invoke("recording_start");
+    REC.active = true;
+    REC.busy = false;
+    REC.startedAt = Date.now();
+    REC.tempPath = tempPath || "";
+    if (REC.timer) clearInterval(REC.timer);
+    REC.timer = setInterval(() => syncRecordBtn(), 1000);
+    syncRecordBtn();
+    toast("开始高清录制屏幕，再点录制小组件或菜单项停止", "success");
+  } catch (e) {
+    REC.busy = false;
+    syncRecordBtn();
+    if (isScreenPermissionError(e)) {
+      openRecordingPermissionGuide(() => beginRecordingStart());
+      return;
+    }
+    toast(`开始录制失败: ${e}`, "error");
   }
 }
 
-async function stopProjectRecording(path, st) {
-  // 停止录制 → 弹保存位置选择；用录制所属项目保存，跟当前打开的项目无关
-  st.busy = true;
+async function stopRecording() {
+  if (REC.busy || !REC.active) return;
+  REC.busy = true;
   syncRecordBtn();
   try {
-    const stopped = await invoke("recording_stop", { project: path });
-    st.active = false;
-    st.busy = false;
-    if (st.timer) clearInterval(st.timer);
-    st.timer = null;
+    const stopped = await invoke("recording_stop");
+    REC.active = false;
+    REC.busy = false;
+    if (REC.timer) clearInterval(REC.timer);
+    REC.timer = null;
     syncRecordBtn();
-    const tempPath = stopped?.path || st.tempPath;
+    const tempPath = stopped?.path || REC.tempPath;
+    REC.tempPath = "";
     if (!tempPath) {
       toast("录制已停止，但没有拿到录制文件", "error");
       return;
     }
-    const sep = tempPath.includes("\\") || path.includes("\\") ? "\\" : "/";
     const base = tempPath.split(/[\\/]/).pop() || "forge-recording";
     const ext = (base.split(".").pop() || "mov").toLowerCase();
     const d = new Date();
     const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
+    let defaultDir = "";
+    try {
+      defaultDir = String(await invoke("recording_default_dir") || "");
+    } catch (_) {
+      defaultDir = "";
+    }
+    const sep = tempPath.includes("\\") ? "\\" : "/";
+    const suggested = defaultDir
+      ? `${defaultDir.replace(/[\\/]+$/, "")}${sep}forge-录制-${stamp}.${ext}`
+      : `forge-录制-${stamp}.${ext}`;
     let target = null;
     try {
       target = await save({
         title: "保存录制视频",
-        defaultPath: `${path.replace(/[\\/]+$/, "")}${sep}forge-录制-${stamp}.${ext}`,
+        defaultPath: suggested,
         filters: [{ name: ext === "mp4" ? "MP4 视频" : "QuickTime 视频", extensions: [ext] }],
       });
     } catch (e) {
       target = null;
     }
     if (!target) {
-      toast(`未选择保存位置，录制已暂存到 .forge/recordings/${base}`, "info");
+      toast(`未选择保存位置，录制已暂存到 ${tempPath}`, "info");
       return;
     }
     try {
-      const savedTo = await invoke("recording_save", { project: path, src: tempPath, target });
+      const savedTo = await invoke("recording_save", { src: tempPath, target });
       toast(`录制已保存: ${savedTo}`, "success");
     } catch (e) {
-      toast(`保存录制失败（可到 .forge/recordings/${base} 手动取）: ${e}`, "error");
+      toast(`保存录制失败（临时文件在 ${tempPath}）: ${e}`, "error");
     }
   } catch (e) {
-    st.active = false;
-    st.busy = false;
-    if (st.timer) clearInterval(st.timer);
-    st.timer = null;
+    REC.active = false;
+    REC.busy = false;
+    if (REC.timer) clearInterval(REC.timer);
+    REC.timer = null;
     syncRecordBtn();
     toast(`停止录制失败: ${e}`, "error");
   }
 }
 
-async function toggleProjectRecording() {
-  const rec = activeRecording();
-  if (rec?.st.busy) return;
-  // 已有录制在跑：无论当前切到哪个项目，点击都是停止那一个
-  if (rec?.st.active) {
-    await stopProjectRecording(rec.path, rec.st);
-    return;
-  }
-  const project = S.active;
-  if (!project) {
-    toast("请先选择项目，再开始录制", "error");
-    return;
-  }
-  await beginRecordingStart(project.path, recState(project.path));
+async function toggleRecording() {
+  if (REC.busy) return;
+  if (REC.active) await stopRecording();
+  else await beginRecordingStart();
 }
 
 function renderApp() {
@@ -1177,14 +1167,13 @@ function renderApp() {
   // 「玩法」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
-  const recOn = !!activeRecording()?.st.active;
+  const recOn = !!REC.active;
   app.innerHTML = `
     <div class="app">
       <aside class="sidebar">
         <div class="sidebar-head">
           <div class="brand"><img class="logo" src="${appIcon}" alt="Forge" /> Forge</div>
           <div class="head-actions">
-            <button class="icon-btn rec-btn ${recOn ? "active" : ""}" id="recordBtn" data-state="${recOn ? "on" : "off"}" title="${recOn ? "正在录制本项目操作，点击停止并选择保存位置" : (active ? "高清录制本项目所有操作" : "请先选择项目再录制")}">${icon(recOn ? "circle-stop" : "disc", 18)}</button>
             <button class="icon-btn" id="themeBtn" title="主题：${THEME_LABEL[themeMode]}（点击切换）">${themeBtnIcon()}</button>
             <button class="icon-btn" id="settingsBtn" title="设置">${icon("settings", 18)}</button>
           </div>
@@ -1196,9 +1185,17 @@ function renderApp() {
         <div class="project-label">项目列表</div>
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
+          <div class="rec-widget ${recOn ? "active" : ""}" id="recWidget" data-state="${recOn ? "on" : "off"}">
+            <button class="rec-widget-btn" id="recToggleBtn" type="button" title="开始高清录制屏幕（不绑定项目）" ${REC.busy ? "disabled" : ""}>
+              <span class="rec-widget-dot"></span>
+              <span class="rec-widget-label" id="recToggleLabel">${recOn ? "录制中" : "录制屏幕"}</span>
+              <span class="rec-widget-time" id="recToggleTime">${recOn ? recElapsed(Date.now() - REC.startedAt) : ""}</span>
+              <span class="rec-widget-tag" id="recToggleTag">${recOn ? "点击停止" : "高清"}</span>
+            </button>
+          </div>
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">4 个工具</span>
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">5 个工具</span>
             </button>
             <div class="tool-lib-hint">短视频解析 · Blender 3D · UP 主作品解析 · Sculta 3D</div>
           </div>
@@ -1242,7 +1239,7 @@ function renderApp() {
   renderProjectList();
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
-  document.getElementById("recordBtn").onclick = toggleProjectRecording;
+  document.getElementById("recToggleBtn").onclick = toggleRecording;
   syncRecordBtn();
   document.getElementById("settingsBtn").onclick = openSettings;
   document.getElementById("themeBtn").onclick = () => {
@@ -1274,6 +1271,8 @@ function renderApp() {
         mountBlenderToolPage(host);
       } else if (S.toolPage === "sculta") {
         mountScultaToolPage(host);
+      } else if (S.toolPage === "radar") {
+        mountRadarToolPage(host);
       } else if (S.toolPage === "creator") {
         mountCreatorToolPage(host);
       } else {
@@ -2670,6 +2669,7 @@ function resetProtoImport(p) {
   p.pickType = "file";
   p.filePath = "";
   p.url = "";
+  p.brief = "";
   p.progress = "";
   p.thinking = "";
   p.tools = [];
@@ -3738,6 +3738,7 @@ async function doImportPrototype(container) {
     updateProtoProgress(p);
     syncTabBusy();
     toast(`${projectLabel} 原型解析失败: ${e}`, "error");
+    notifyDone("原型解析失败", `${projectLabel}：${String(e).split("\n")[0]}`);
   }
 }
 
@@ -5679,6 +5680,7 @@ async function doUIAnalyze(container) {
     u.analyzing = false;
     u.view = "work";
     u.analysisText = "";
+    u.link = "";
     // 分析可能产出了新的页面清单和预览图，重新拉一次
     u.pages = await invoke("ui_pages", { project: path }).catch(() => []);
     u.selected = null;
@@ -7009,6 +7011,7 @@ async function doUIPageTask(container, mode) {
     u.state = state;
     u.pageWorking = false;
     u.pageMode = "";
+    u.pageInstruction = "";
     if (u.pagePastes) delete u.pagePastes[page.name];
     u.pages = await invoke("ui_pages", { project: path }).catch(() => u.pages);
     if (mode === "modify") u.pageDesigns = {};
@@ -8085,6 +8088,8 @@ async function fixBug(bugId) {
     });
     if (T.console) T.console.pending = false;
     updateFixConsole();
+    toast(`缺陷 ${bugId} 修复完成`, "success");
+    notifyDone("TAPD 缺陷修复完成", `${projectName(S.active.path)}：缺陷 ${bugId} 已修复`);
     // 修复后状态改了，刷新列表
     T.loadingBugs = false;
     try {
@@ -8097,6 +8102,7 @@ async function fixBug(bugId) {
     }
     updateFixConsole();
     toast(String(e), "error");
+    notifyDone("TAPD 缺陷修复失败", String(e).split("\n")[0]);
   } finally {
     T.fixingId = "";
     renderView();
@@ -10809,6 +10815,7 @@ async function startCodeReview(container, { forPush = false, recheck = false } =
     if (!st.reviewPassed) {
       st.reviewNotices.push(`${recheck ? "复查" : "审查"}不合格：已阻止提交代码，请修复后重新发起`);
       toast(recheck ? "代码复查未通过，已阻止提交" : "代码审查未通过，已阻止提交", "error");
+      notifyDone(recheck ? "代码复查未通过" : "代码审查未通过", `${projectName(path)}：已阻止提交，请修复后重试`);
       if (st._reviewTimer) {
         clearTimeout(st._reviewTimer);
         st._reviewTimer = 0;
@@ -10833,6 +10840,7 @@ async function startCodeReview(container, { forPush = false, recheck = false } =
           : "代码审查合格",
       "success"
     );
+    notifyDone(recheck ? "代码复查完成" : "代码审查完成", `${projectName(path)}：审查合格`);
     if (forPush || st.reviewWaitPush) {
       st.reviewWaitPush = false;
       st.reviewForPush = false;
@@ -10857,6 +10865,9 @@ async function startCodeReview(container, { forPush = false, recheck = false } =
       /停止|已取消|aborted|cancel/i.test(msg) ? "已停止代码审查" : `代码审查失败：${msg}`,
       "error"
     );
+    if (!/停止|已取消|aborted|cancel/i.test(msg)) {
+      notifyDone("代码审查失败", `${projectName(path)}：${msg.split("\n")[0]}`);
+    }
   } finally {
     if (st === C) syncTabBusy();
   }
@@ -11138,12 +11149,18 @@ async function runProjectVerify() {
   try {
     const report = await invoke("verify_project", { project: path });
     v.report = report;
-    if (report?.ok) toast("项目验收通过", "success");
-    else toast(`项目验收未通过：${(report?.issues || []).length} 项问题`, "error");
+    if (report?.ok) {
+      toast("项目验收通过", "success");
+      notifyDone("项目验收完成", `${projectName(path)}：验收通过`);
+    } else {
+      toast(`项目验收未通过：${(report?.issues || []).length} 项问题`, "error");
+      notifyDone("项目验收完成", `${projectName(path)}：未通过，${(report?.issues || []).length} 项问题`);
+    }
   } catch (e) {
     const msg = String(e);
     v.error = msg;
     toast(`项目验收失败：${msg}`, "error");
+    notifyDone("项目验收失败", `${projectName(path)}：${msg.split("\n")[0]}`);
   } finally {
     v.busy = false;
     v.fixing = false;
@@ -11189,8 +11206,13 @@ async function runProjectVerifyFix() {
     if (res?.report) v.report = res.report;
     v.summary = res?.summary || "";
     v.rounds = Number(res?.rounds || 0);
-    if (v.report?.ok) toast(`自动修复完成，验收通过（${v.rounds} 轮）`, "success");
-    else toast(`自动修复完成，但仍有 ${(v.report?.issues || []).length} 项问题`, "error");
+    if (v.report?.ok) {
+      toast(`自动修复完成，验收通过（${v.rounds} 轮）`, "success");
+      notifyDone("项目验收修复完成", `${projectName(path)}：验收通过（${v.rounds} 轮）`);
+    } else {
+      toast(`自动修复完成，但仍有 ${(v.report?.issues || []).length} 项问题`, "error");
+      notifyDone("项目验收修复完成", `${projectName(path)}：仍有 ${(v.report?.issues || []).length} 项问题`);
+    }
     if (path === S.active?.path) {
       const st = codeState(path);
       await reloadCodeAfterFix(path, st).catch(() => {});
@@ -11203,6 +11225,7 @@ async function runProjectVerifyFix() {
     } else {
       v.error = msg;
       toast(`自动修复失败：${msg}`, "error");
+      notifyDone("项目验收修复失败", `${projectName(path)}：${msg.split("\n")[0]}`);
     }
   } finally {
     v.busy = false;
@@ -12101,6 +12124,8 @@ function openGenerator() {
       S.pastedImages = [];
       // 新项目属于新的上下文，缺陷列表要清
       resetBugState();
+      $("gName").value = "";
+      $("gBrief").value = "";
       close();
       // 新项目直接落到原型页：首版骨架在后台生成，用户能立刻看到进度和结果，
       // 不用先停在对话页再手动切 tab 才发现原型已经好了。
@@ -12116,15 +12141,19 @@ function openGenerator() {
           `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡已生成，可在「玩法」页调整" : ""}`,
           "success"
         );
+        notifyDone("项目已生成", `「${name}」已创建（${pages} 页），正在生成首版骨架`);
         // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
         void generateSkeletonForProject(meta.path, brief, plan);
       } else if (state.kind === "minigame") {
         toast(`项目「${name}」已生成 · 先到「玩法」页补全设计卡，再去「玩法原型」`, "success");
+        notifyDone("项目已生成", `「${name}」已创建`);
       } else {
         toast(`项目「${name}」已生成 · 未填写原型骨架，可在原型页补充`, "success");
+        notifyDone("项目已生成", `「${name}」已创建`);
       }
     } catch (e) {
       toast(`生成失败: ${e}`, "error");
+      notifyDone("项目生成失败", String(e).split("\n")[0]);
     } finally {
       S.generating = false;
       syncTabBusy();
@@ -12353,8 +12382,10 @@ async function openImport() {
       await loadChatHistory(meta.path);
       resumeChatTypewriter(meta.path);
       toast(`已导入「${meta.name}」`, "success");
+      notifyDone("项目导入完成", `已导入「${meta.name}」`);
     } catch (e) {
       toast(`导入失败: ${e}`, "error");
+      notifyDone("项目导入失败", String(e).split("\n")[0]);
       btn.disabled = false;
       btn.textContent = "导入";
     }
@@ -12602,6 +12633,28 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">UP 主作品解析</span>
           <span class="toolbox-desc">多条作品拆解归纳：风格、技能栈与值得学习的点</span>
         </button>
+        <button class="toolbox-card" id="toolboxRadar" type="button" data-tool="radar" title="打开技能 / 工具嗅探：用 find-skills 搜索社区技能与工具，补充 Forge 工具卡或技术帖选题">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxRadarGrad" x1="10" y1="8" x2="110" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#6366f1"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxRadarGrad)"/>
+              <circle cx="60" cy="42" r="23" fill="none" stroke="#fff" stroke-width="2.4" stroke-opacity=".75"/>
+              <circle cx="60" cy="42" r="14" fill="none" stroke="#fff" stroke-width="2.2" stroke-opacity=".55"/>
+              <circle cx="60" cy="42" r="4.5" fill="#fff"/>
+              <path d="M60 42L78 27" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+              <circle cx="80" cy="25" r="4" fill="#fff" fill-opacity=".95"/>
+              <path d="M42 60l-9 9" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="52" cy="29" r="2.4" fill="#fff" fill-opacity=".75"/>
+              <circle cx="39" cy="43" r="2" fill="#fff" fill-opacity=".55"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">技能 / 工具嗅探</span>
+          <span class="toolbox-desc">find-skills 搜社区技能与工具，补充 Forge 工具卡 / 技术帖选题</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -12635,6 +12688,10 @@ function bindToolboxPage() {
     S.toolPage = "creator";
     renderApp();
   });
+  document.getElementById("toolboxRadar")?.addEventListener("click", () => {
+    S.toolPage = "radar";
+    renderApp();
+  });
 }
 
 /** 工具应用内「返回工具库」：只回到上一层工具箱，不退出工具库 */
@@ -12642,6 +12699,7 @@ let VT = null;
 let BT = null;
 let CT = null;
 let SC = null;
+let RD = null;
 
 function backToToolbox() {
   // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。
@@ -13232,6 +13290,7 @@ function mountVideoToolPage(host) {
         }
         const name = d?.item?.name || path.split(/[\\/]/).pop() || "视频";
         toast(`「${name}」视频拆解报告已生成`, "success");
+        notifyDone("视频拆解报告已生成", `「${name}」的视频拆解报告已生成`);
         repaint();
       })
       .catch((e) => {
@@ -13239,6 +13298,7 @@ function mountVideoToolPage(host) {
         job.error = String(e);
         const name = path.split(/[\\/]/).pop() || "视频";
         toast(`「${name}」视频拆解失败：${e}`, "error");
+        notifyDone("视频拆解失败", `「${name}」：${String(e).split("\n")[0]}`);
         repaint();
       });
   };
@@ -13270,6 +13330,7 @@ function mountVideoToolPage(host) {
       st.progress = null;
       st.parseError = String(e);
       toast(`解析失败：${e}`, "error");
+      notifyDone("短视频解析失败", String(e).split("\n")[0]);
       repaint();
       return;
     }
@@ -13315,11 +13376,14 @@ function mountVideoToolPage(host) {
       const res = await invoke("video_export", { info, channel });
       ok = true;
       const files = res?.files || [];
+      st.input = "";
       st.highlightPaths = files.map((f) => String(f?.path || "")).filter(Boolean);
       toast(`已自动导出 ${files.length} 个文件到本地`, "success");
+      notifyDone("短视频导出完成", `已自动导出 ${files.length} 个文件到本地`);
     } catch (e) {
       st.exportError = String(e);
       toast(`自动导出失败：${e}`, "error");
+      notifyDone("短视频导出失败", String(e).split("\n")[0]);
     } finally {
       st.parsing = false;
       st.exporting = false;
@@ -14149,6 +14213,7 @@ function mountBlenderToolPage(host) {
       const last = st.messages[st.messages.length - 1];
       if (!last || last.text !== msg) st.messages.push({ text: msg, at: Date.now() });
       toast(`生成失败：${String(e).split("\n")[0]}`, "error");
+      notifyDone("Blender 3D 渲染失败", msg);
     } finally {
       st.generating = false;
       st.processState = st.error ? "error" : "done";
@@ -14159,7 +14224,9 @@ function mountBlenderToolPage(host) {
       requestAnimationFrame(scrollProcessEnd);
     }
     if (work) {
+      st.input = "";
       toast("3D 作品已渲染完成", "success");
+      notifyDone("Blender 3D 渲染完成", `${work.title || "3D 作品"} 已渲染完成，可以查看预览了`);
       await loadHistory();
       openPreview(work);
     }
@@ -14269,6 +14336,9 @@ function creatorUiState() {
       input: "",
       analyzing: false,
       notices: [],
+      processMessages: [],
+      processState: "idle",
+      processMeta: "",
       error: "",
       history: null,
       historyLoading: false,
@@ -14448,6 +14518,42 @@ function mountCreatorToolPage(host) {
   const alive = () => host.isConnected && S.toolPage === "creator" && host.dataset.ctSession === String(session);
   const repaint = () => { if (typeof st.activeRender === "function") st.activeRender(); };
   const rootDir = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/ForgeCreators");
+  const fmtClock = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  const processRowsHtml = (msgs, running) => {
+    if (!msgs.length) {
+      return `<div class="bt-process-empty">还没有运行记录。点击下方「解析并归纳」后，这里会实时显示读取主页、逐条拆解、Claude 归纳与保存的过程。</div>`;
+    }
+    const last = msgs.length - 1;
+    return msgs
+      .map((m, i) => {
+        const cur = running && i === last;
+        const failed = st.processState === "error" && i === last;
+        const ico = cur ? '<span class="spinner"></span>' : failed ? icon("triangle-alert", 13) : icon("circle-check", 13);
+        const cls = cur ? "active" : failed ? "error" : "done";
+        return `<div class="bt-process-line ${cls}">
+          <span class="bt-process-ico">${ico}</span>
+          <span class="bt-process-time">${esc(fmtClock(m.at))}</span>
+          <span class="bt-process-msg">${esc(String(m.text || ""))}</span>
+        </div>`;
+      })
+      .join("");
+  };
+  const addMsg = (text) => {
+    const t = String(text || "").trim();
+    if (!t) return;
+    st.processMessages.push({ at: Date.now(), text: t });
+    if (st.processMessages.length > 200) st.processMessages = st.processMessages.slice(-160);
+    const logEl = document.querySelector("#ctProcessLog");
+    if (logEl) {
+      logEl.innerHTML = processRowsHtml(st.processMessages, st.analyzing);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  };
   const backBtn = `<button class="btn-sm" type="button" data-act="ctBack">${icon("arrow-left", 12)} 返回历史</button>`;
 
   const sample = [
@@ -14522,6 +14628,28 @@ function mountCreatorToolPage(host) {
       </section>`;
   };
 
+  const processHtml = () => {
+    const running = !!st.analyzing;
+    const badge = running
+      ? `<span class="vt-chip"><span class="spinner"></span> 生成中</span>`
+      : st.processState === "done"
+        ? `<span class="vt-chip ok">${icon("circle-check", 12)} 已完成</span>`
+        : st.processState === "error"
+          ? `<span class="vt-chip">${icon("triangle-alert", 12)} 已结束</span>`
+          : "";
+    return `
+      <aside class="vt-history bt-process-panel" id="ctProcessPanel">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
+          </div>
+          <div class="vt-history-actions">${badge}</div>
+        </div>
+        <div class="bt-process-log" id="ctProcessLog" role="log" aria-live="polite">${processRowsHtml(st.processMessages || [], running)}</div>
+        <div class="vt-hint">读取主页、逐条拆解与 Claude 归纳的每一步会实时显示在这里；切到其他页面后任务仍会在后台继续，可从右下角浮窗点回来。</div>
+      </aside>`;
+  };
+
   const render = () => {
     if (!alive()) return;
     const engines = st.state?.video || {};
@@ -14538,7 +14666,10 @@ function mountCreatorToolPage(host) {
           </div>
         </div>
         <div class="vt-page-body vt-stack" id="ctBody">
-          ${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}
+          <div class="vt-top bt-split" id="ctSplit">
+            <div class="bt-split-main">${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}</div>
+            ${processHtml()}
+          </div>
           <section class="vt-dock" id="ctDock">
             <div class="vt-dock-head">
               <div class="vt-dock-title">${icon("link", 14)}<span>作品链接</span></div>
@@ -14560,13 +14691,16 @@ function mountCreatorToolPage(host) {
                 </div>
               </div>
               ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
-              ${st.analyzing ? `<div class="vt-parse-job"><div class="vt-parse-steps">${st.notices.map((m, i) => `<div class="vt-parse-step ${i === st.notices.length - 1 ? "active" : "done"}">${i === st.notices.length - 1 ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(m)}</span></div>`).join("")}</div></div>` : ""}
               <div class="vt-hint">单作品链接走本地解析；抖音主页链接需要本机 douyin-ingest CLI（首次扫码登录），自动取 Top 6 作品并逐条拆解。没装 CLI 可点「扫码登录」在弹窗里一键安装。不会使用创作者主页的 Cookie / 令牌，只调用本机 CLI。报告写入 ${esc(rootDir())}。</div>
             </div>
           </section>
         </div>
       </div>`;
     host.querySelector("#ctBackBtn").onclick = backToToolbox;
+    if (st.analyzing) requestAnimationFrame(() => {
+      const logEl = host.querySelector("#ctProcessLog");
+      if (logEl) logEl.scrollTop = logEl.scrollHeight;
+    });
   };
   st.activeRender = render;
   st.seq++;
@@ -14629,14 +14763,16 @@ function mountCreatorToolPage(host) {
     if (!input || st.analyzing) return;
     st.analyzing = true;
     st.error = "";
-    st.notices = ["正在准备解析作品链接…"];
+    st.processState = "running";
+    st.processMeta = "生成中";
+    st.processMessages = [];
+    st.notices = [];
     repaint();
+    addMsg("正在准备解析作品链接…");
     const channel = new Channel();
     channel.onmessage = (e) => {
       if (e?.type !== "notice" || !e.message) return;
-      st.notices.push(String(e.message));
-      if (st.notices.length > 20) st.notices.shift();
-      repaint();
+      addMsg(String(e.message));
     };
     try {
       const report = await invoke("creator_analyze", {
@@ -14645,12 +14781,19 @@ function mountCreatorToolPage(host) {
       });
       st.report = report;
       st.reportLabel = report?.label || "";
+      st.input = "";
       st.notices = [];
+      st.processState = "done";
+      addMsg("✓ 创作者画像已生成");
       toast("创作者画像已生成", "success");
+      notifyDone("UP 主作品解析完成", `${report?.label || "创作者画像"} 已生成，可以查看报告了`);
       await loadHistory();
     } catch (e) {
       st.error = String(e);
+      st.processState = "error";
+      addMsg(`✕ ${String(e)}`);
       toast(`解析失败：${String(e).split("\n")[0]}`, "error");
+      notifyDone("UP 主作品解析失败", String(e).split("\n")[0]);
     } finally {
       st.analyzing = false;
       repaint();
@@ -15291,15 +15434,18 @@ function mountScultaToolPage(host) {
         channel,
       });
       created = work || null;
+      if (created) st.input = "";
       addMsg("✓ 生成完成");
       st.processState = "done";
       toast("Sculta 3D 作品已生成", "success");
+      notifyDone("Sculta 3D 工坊生成完成", `${work?.title || prompt} 已生成，可以查看预览了`);
       await loadHistory();
     } catch (e) {
       addMsg(`✕ ${String(e)}`);
       st.error = String(e);
       st.processState = "error";
       toast("生成失败，详见运行过程", "error");
+      notifyDone("Sculta 3D 工坊生成失败", String(e).split("\n")[0]);
     } finally {
       st.generating = false;
       repaint();
@@ -15376,6 +15522,418 @@ function mountScultaToolPage(host) {
         const ok = canGenerateNow();
         btn.disabled = !ok;
         btn.title = ok ? "" : disabledReason();
+      }
+    }
+  });
+
+  if (!st.state) loadState();
+  else render();
+  loadHistory();
+}
+
+// ---------- 工具库：第五个工具 · 技能 / 工具嗅探（技术雷达） ----------
+
+function radarUiState() {
+  if (!RD) {
+    RD = {
+      state: null,
+      loading: true,
+      loadError: "",
+      input: "",
+      running: false,
+      processMessages: [],
+      processState: "idle",
+      processMeta: "",
+      error: "",
+      history: null,
+      historyLoading: false,
+      historyError: "",
+      report: null,
+      reportLoading: false,
+      reportError: "",
+      reportPath: "",
+      seq: 0,
+      sampleIdx: 0,
+      activeRender: null,
+    };
+  }
+  return RD;
+}
+
+let rdMountSeq = 0;
+
+/** 技能 / 工具嗅探：Claude 借助 find-skills 搜索社区技能，生成可补充 Forge 的工具 / 技术帖选题报告。 */
+function mountRadarToolPage(host) {
+  const st = radarUiState();
+  const session = ++rdMountSeq;
+  host.dataset.rdSession = String(session);
+  const alive = () => host.isConnected && S.toolPage === "radar" && host.dataset.rdSession === String(session);
+  const repaint = () => { if (typeof st.activeRender === "function") st.activeRender(); };
+  const rootDir = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/ForgeRadar");
+  const samples = [
+    "视频剪辑 / 字幕 / 转码自动化",
+    "PDF 处理与文档解析（PDF、Word、Excel）",
+    "3D 建模 / 打印与材质生成",
+    "TAPD / 飞书 / 钉钉等研发协作自动化",
+  ];
+  const fmtClock = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
+  const processRowsHtml = (msgs, running) => {
+    if (!msgs.length) {
+      return `<div class="bt-process-empty">还没有运行记录。输入想嗅探的技术方向后点「开始嗅探」，这里会实时显示 Claude 调用 find-skills 搜索的过程。</div>`;
+    }
+    const last = msgs.length - 1;
+    return msgs
+      .map((m, i) => {
+        const cur = running && i === last;
+        const failed = st.processState === "error" && i === last;
+        const ico = cur ? '<span class="spinner"></span>' : failed ? icon("triangle-alert", 13) : icon("circle-check", 13);
+        const cls = cur ? "active" : failed ? "error" : "done";
+        return `<div class="bt-process-line ${cls}">
+          <span class="bt-process-ico">${ico}</span>
+          <span class="bt-process-time">${esc(fmtClock(m.at))}</span>
+          <span class="bt-process-msg">${esc(String(m.text || ""))}</span>
+        </div>`;
+      })
+      .join("");
+  };
+  const addMsg = (text) => {
+    const t = String(text || "").trim();
+    if (!t) return;
+    st.processMessages.push({ at: Date.now(), text: t });
+    if (st.processMessages.length > 200) st.processMessages = st.processMessages.slice(-160);
+    const logEl = document.querySelector("#rdProcessLog");
+    if (logEl) {
+      logEl.innerHTML = processRowsHtml(st.processMessages, st.running);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  };
+
+  host.innerHTML = `
+    <div class="vt-page" id="rdPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="rdBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">
+            ${icon("search", 19)}<span>技能 / 工具嗅探</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>输入你想嗅探的技术方向或能力关键词，例如「PDF 处理」「视频剪辑自动化」。</li>
+                  <li>点「开始嗅探」：Claude 会按内置 find-skills 技能说明运行 <code>npx skills find</code> 搜索社区技能，再整理成一份中文技术雷达报告。</li>
+                  <li>报告包含：发现的技能 / 工具（来源、可信度、安装命令、能做什么）、可补充 Forge 的工具卡或技术帖子选题、建议与风险。</li>
+                  <li>报告保存到默认目录，不写系统、不自动安装技能；需要安装时按报告里的命令手动执行即可。</li>
+                </ol>
+                <span class="vt-tip-note">需要本机 Claude CLI 与 Node.js / npx。输出目录：${esc(rootDir())}。</span>
+              </span>
+            </span>
+          </div>
+          <div class="vt-page-subtitle">用 find-skills 嗅探社区技能与工具，补充 Forge 工具卡或技术帖选题</div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="rdBody"></div>
+    </div>`;
+  const bodyEl = host.querySelector("#rdBody");
+  host.querySelector("#rdBack").onclick = backToToolbox;
+
+  const backBtn = `<button class="btn-sm" type="button" data-act="rdBackHistory">${icon("arrow-left", 12)} 返回历史</button>`;
+
+  const processHtml = () => {
+    const running = !!st.running;
+    const badge = running
+      ? `<span class="vt-chip"><span class="spinner"></span> 嗅探中</span>`
+      : st.processState === "done"
+        ? `<span class="vt-chip ok">${icon("circle-check", 12)} 已完成</span>`
+        : st.processState === "error"
+          ? `<span class="vt-chip">${icon("triangle-alert", 12)} 已结束</span>`
+          : "";
+    return `
+      <aside class="vt-history bt-process-panel" id="rdProcessPanel">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
+          </div>
+          <div class="vt-history-actions">${badge}</div>
+        </div>
+        <div class="bt-process-log" id="rdProcessLog" role="log" aria-live="polite">${processRowsHtml(st.processMessages || [], running)}</div>
+        <div class="vt-hint">Claude 调用 find-skills 搜索技能的过程会实时显示在这里；切到其他页面后任务仍会在后台继续，可从右下角浮窗点回来。</div>
+      </aside>`;
+  };
+
+  const reportHtml = () => {
+    if (st.reportLoading) {
+      return `<section class="vt-history vt-history-detail-view" id="rdDetail">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("scroll-text", 15)}<span>嗅探报告</span></div><div class="vt-history-actions">${backBtn}</div></div>
+        <div class="vt-history-empty"><span class="spinner"></span> 正在读取报告…</div>
+      </section>`;
+    }
+    if (st.reportError) {
+      return `<section class="vt-history vt-history-detail-view" id="rdDetail">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("scroll-text", 15)}<span>嗅探报告</span></div><div class="vt-history-actions">${backBtn}</div></div>
+        <div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取报告失败：${esc(st.reportError)}</span><button class="btn-sm" type="button" data-act="rdRetryReport">重试</button></div>
+      </section>`;
+    }
+    const r = st.report || {};
+    return `
+      <section class="vt-history vt-history-detail-view" id="rdDetail">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("scroll-text", 15)}<span>技术雷达</span>${r.label ? `<span class="vt-history-count">${esc(r.label)}</span>` : ""}</div>
+          <div class="vt-history-actions">${backBtn}</div>
+        </div>
+        <div class="vt-md">${renderClueMarkdown(String(r.markdown || ""))}</div>
+        <div class="vt-hd-actions">
+          ${r.path ? `<button class="btn-sm" type="button" data-act="rdOpenReport" data-path="${esc(r.path)}">${icon("file-text", 12)} 打开报告文件</button>` : ""}
+          ${r.dir ? `<button class="btn-sm" type="button" data-act="rdOpenDir" data-dir="${esc(r.dir)}">${icon("folder-open", 12)} 打开所在目录</button>` : ""}
+          ${r.path ? `<button class="btn-sm" type="button" data-act="rdCopyPath" data-path="${esc(r.path)}">${icon("copy", 12)} 复制报告路径</button>` : ""}
+        </div>
+        <div class="vt-hint">报告由 Claude + find-skills 生成，仅保存到本机；安装任何技能前请按报告里的来源 / 安装量自行判断。</div>
+      </section>`;
+  };
+
+  const historyHtml = () => {
+    const reports = st.history?.reports || [];
+    let body = "";
+    if (st.historyLoading && !st.history) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在扫描雷达报告目录…</div>`;
+    } else if (st.historyError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取报告历史失败：${esc(st.historyError)}</span><button class="btn-sm" type="button" data-act="rdRefreshHistory">重试</button></div>`;
+    } else if (reports.length) {
+      body = `<div class="vt-history-list">${reports
+        .map((r) => `<div class="vt-history-item${st.report?.id === r.id ? " highlight" : ""}">
+          <span class="vt-history-thumb">${icon("search", 16)}</span>
+          <span class="vt-history-main">
+            <span class="vt-history-name">${esc(r.title || r.query || "未命名主题")}</span>
+            <span class="vt-history-meta">${esc(r.query || "")}${r.createdAt ? ` · ${esc(fmtDate(r.createdAt))}` : ""}${r.elapsedMs ? ` · ${(r.elapsedMs / 1000).toFixed(1)}s` : ""}</span>
+          </span>
+          <span class="vt-history-item-actions">
+            <button class="btn-sm accent" type="button" data-act="rdOpenReportItem" data-path="${esc(r.report_path || "")}" data-title="${esc(r.title || r.query || "")}" data-dir="${esc(r.dir || "")}">${icon("scroll-text", 12)} 查看报告</button>
+          </span>
+        </div>`)
+        .join("")}</div>`;
+    } else {
+      body = `<div class="vt-history-empty bt-empty">
+        <span>${st.history && st.history.exists === false ? "默认输出目录还没有创建。输入一个技术方向，生成第一份雷达报告。" : "还没有嗅探报告。输入一个技术方向 / 关键词，Claude 会用 find-skills 搜索社区技能与工具。"}</span>
+        <span class="bt-samples">${samples.map((sp, i) => `<button class="btn-sm" type="button" data-act="rdSample" data-sample="${i}" title="${esc(sp)}">${icon("sparkles", 11)} 示例 ${i + 1}</button>`).join("")}</span>
+      </div>`;
+    }
+    return `
+      <section class="vt-history" id="rdHistory">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("history", 15)}<span>嗅探历史</span>${reports.length ? `<span class="vt-history-count">${reports.length} 份</span>` : ""}</div>
+            <button class="btn-sm" type="button" data-act="rdOpenDir" data-dir="${esc(rootDir())}" title="打开报告目录：${esc(rootDir())}">${icon("folder-open", 12)} 打开目录</button>
+          </div>
+          <div class="vt-history-actions"><button class="btn-sm" type="button" data-act="rdRefreshHistory" ${st.historyLoading || st.running ? "disabled" : ""}>${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button></div>
+        </div>
+        ${body}
+        <div class="vt-hint">报告保存在本机 ${esc(rootDir())}，不删文件；历史按生成时间倒序显示。</div>
+      </section>`;
+  };
+
+  const render = () => {
+    if (!alive()) return;
+    const claudeOk = !!st.state?.claude?.available;
+    const npxOk = !!st.state?.npx?.available;
+    const locked = !!st.running;
+    const missing = !st.loading && (!claudeOk || !npxOk);
+    const canRun = !st.loading && !st.running && claudeOk && npxOk && !!st.input.trim();
+    bodyEl.innerHTML = `
+      <div class="vt-top bt-split" id="rdSplit">
+        <div class="bt-split-main">${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}</div>
+        ${processHtml()}
+      </div>
+      <section class="vt-dock bt-dock" id="rdDock">
+        <div class="vt-dock-head">
+          <div class="vt-dock-title">${icon("search", 14)}<span>嗅探主题</span></div>
+          <div class="vt-engines">
+            ${st.loading
+              ? '<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>'
+              : `<span class="vt-chip ${claudeOk ? "ok" : ""}">${icon(claudeOk ? "circle-check" : "triangle-alert", 12)} Claude CLI</span>
+                 <span class="vt-chip ${npxOk ? "ok" : ""}">${icon(npxOk ? "circle-check" : "triangle-alert", 12)} npx / Node</span>`}
+          </div>
+          <span class="vt-actions-spacer"></span>
+          <span class="vt-method-tag">${icon("sparkles", 12)} find-skills 技能搜索</span>
+        </div>
+        <div class="vt-dock-body">
+          ${st.loadError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取运行环境失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="rdReloadState">重试</button></div>` : ""}
+          ${missing ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${!claudeOk ? "未检测到 Claude CLI，技能嗅探需要它来调用 find-skills 并整理报告。" : "未检测到 Node.js / npx，无法运行 `npx skills find`；请安装 Node.js 18+ 后重试。"}</span><button class="btn-sm" type="button" data-act="rdReloadState">重新检测</button></div>` : ""}
+          <div class="vt-dock-input">
+            <textarea id="rdInput" class="vt-textarea bt-textarea" rows="3" ${locked ? "disabled" : ""} placeholder="想嗅探什么方向？例如：PDF 处理与文档解析、视频剪辑自动化、3D 建模 / 3D 打印、测试自动化……">${esc(st.input)}</textarea>
+            <div class="vt-actions vt-dock-actions">
+              <button class="btn btn-primary" type="button" data-act="rdRun" id="rdRunBtn" ${canRun ? "" : "disabled"}>${st.running ? '<span class="spinner"></span> 嗅探中…' : `${icon("search", 14)} 开始嗅探`}</button>
+              <button class="btn-sm" type="button" data-act="rdSample" ${locked ? "disabled" : ""} title="填入一条示例主题">${icon("sparkles", 13)} 试试示例</button>
+              <button class="btn-sm" type="button" data-act="rdClear" ${locked ? "disabled" : ""}>清空</button>
+              <span class="vt-actions-spacer"></span>
+              <span class="vt-hint bt-short-hint">Claude 用 find-skills 搜索 → 输出技能 / 工具 + Forge 工具卡 / 技术帖选题</span>
+            </div>
+          </div>
+          ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
+        </div>
+      </section>`;
+    if (st.running && st.processMessages.length) {
+      const logEl = bodyEl.querySelector("#rdProcessLog");
+      if (logEl) requestAnimationFrame(() => { logEl.scrollTop = logEl.scrollHeight; });
+    }
+  };
+  st.activeRender = render;
+
+  const loadState = async () => {
+    st.loading = true;
+    st.loadError = "";
+    repaint();
+    try {
+      st.state = await invoke("radar_tool_state");
+    } catch (e) {
+      st.loadError = String(e);
+    } finally {
+      st.loading = false;
+      repaint();
+    }
+  };
+
+  const loadHistory = async () => {
+    st.historyLoading = true;
+    st.historyError = "";
+    repaint();
+    try {
+      st.history = await invoke("radar_history");
+    } catch (e) {
+      st.historyError = String(e);
+    } finally {
+      st.historyLoading = false;
+      repaint();
+    }
+  };
+
+  const openReport = async (path, title, dir) => {
+    if (!path) return;
+    const seq = ++st.seq;
+    st.reportPath = path;
+    st.report = { id: path, path, dir: dir || "", label: title || "" };
+    st.reportError = "";
+    st.reportLoading = true;
+    repaint();
+    try {
+      const md = await invoke("radar_report", { path });
+      if (seq !== st.seq) return;
+      st.report = { ...(st.report || {}), path, markdown: String(md || "") };
+    } catch (e) {
+      if (seq !== st.seq) return;
+      st.reportError = String(e);
+    } finally {
+      if (seq === st.seq) {
+        st.reportLoading = false;
+        repaint();
+      }
+    }
+  };
+
+  const doSearch = async () => {
+    if (st.running) return;
+    const query = String(st.input || "").trim();
+    if (!query) return;
+    st.running = true;
+    st.error = "";
+    st.processState = "running";
+    st.processMeta = "嗅探中";
+    st.processMessages = [];
+    st.report = null;
+    st.reportLoading = false;
+    st.reportError = "";
+    repaint();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (!e) return;
+      if (e.type === "notice" && e.message) addMsg(e.message);
+      else if (e.type === "tool") addMsg(`调用工具：${e.name || "tool"}`);
+      else if (e.type === "error" && e.message) addMsg(`⚠️ ${e.message}`);
+    };
+    try {
+      const work = await invoke("radar_search", { query, channel });
+      st.running = false;
+      st.input = "";
+      st.processState = "done";
+      addMsg("✓ 技术雷达报告已生成");
+      if (work) {
+        st.report = {
+          id: work.id || work.reportPath,
+          path: work.reportPath || "",
+          dir: work.dir || "",
+          label: work.title || query,
+          markdown: work.markdown || "",
+        };
+        st.reportError = "";
+        st.reportLoading = false;
+      }
+      toast("技能工具嗅探完成", "success");
+      notifyDone("技能 / 工具嗅探完成", `「${query}」的雷达报告已生成，可以查看结果了`);
+      await loadHistory();
+    } catch (e) {
+      st.running = false;
+      st.error = String(e);
+      st.processState = "error";
+      addMsg(`✕ ${String(e)}`);
+      toast(`嗅探失败：${String(e).split("\n")[0]}`, "error");
+      notifyDone("技能 / 工具嗅探失败", String(e).split("\n")[0]);
+    } finally {
+      st.running = false;
+      repaint();
+    }
+  };
+
+  host.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if (act === "rdRun") doSearch();
+    else if (act === "rdSample") {
+      const hasIdx = btn.dataset.sample !== undefined && btn.dataset.sample !== "";
+      const idx = hasIdx ? Number(btn.dataset.sample) || 0 : (st.sampleIdx = (st.sampleIdx + 1) % samples.length);
+      st.input = samples[idx];
+      st.error = "";
+      render();
+    } else if (act === "rdClear") {
+      st.input = "";
+      st.error = "";
+      render();
+    } else if (act === "rdReloadState") loadState();
+    else if (act === "rdRefreshHistory") loadHistory();
+    else if (act === "rdOpenDir") {
+      const dir = btn.dataset.dir || rootDir();
+      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "rdOpenReport") {
+      const p = btn.dataset.path || "";
+      if (p) invoke("open_path", { path: p }).catch((err) => toast(`打开报告失败：${err}`, "error"));
+    } else if (act === "rdCopyPath") {
+      copyCodeText(btn.dataset.path || "", "报告路径");
+    } else if (act === "rdOpenReportItem") {
+      openReport(btn.dataset.path || "", btn.dataset.title || "", btn.dataset.dir || "");
+    } else if (act === "rdBackHistory") {
+      st.report = null;
+      st.reportError = "";
+      st.reportLoading = false;
+      st.seq++;
+      render();
+    } else if (act === "rdRetryReport") {
+      if (st.reportPath) openReport(st.reportPath, st.report?.label || "", st.report?.dir || "");
+    }
+  });
+
+  host.addEventListener("input", (e) => {
+    if (e.target.id === "rdInput") {
+      st.input = e.target.value;
+      const btn = host.querySelector("#rdRunBtn");
+      if (btn) {
+        const claudeOk = !!st.state?.claude?.available;
+        const npxOk = !!st.state?.npx?.available;
+        btn.disabled = st.running || st.loading || !claudeOk || !npxOk || !st.input.trim();
       }
     }
   });
@@ -15728,6 +16286,16 @@ function bgToolTasks() {
       tool: "sculta",
       title: "Sculta 3D 工坊",
       detail: msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在生成 3D 作品…",
+    });
+  }
+  if (RD?.running) {
+    const msgs = Array.isArray(RD.processMessages) ? RD.processMessages : [];
+    tasks.push({
+      key: "tool:radar",
+      source: "tool",
+      tool: "radar",
+      title: "技能 / 工具嗅探",
+      detail: msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在嗅探社区技能与工具…",
     });
   }
   for (const t of tasks) {

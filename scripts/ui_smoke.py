@@ -512,24 +512,26 @@ export default function StatusBar() {
           command: 'cd "backend" && npm install && cd .. && cd "frontend" && npm install && npm run dev',
           note: "未检测到 frontend 依赖，先自动安装依赖再启动。 检测到 backend/ 后端工程，会先安装后端依赖；本按钮先启动前端开发服务。",
         };
+      case "recording_default_dir":
+        return "/Users/demo/Downloads";
       case "recording_start":
         window.__recordingActive = true;
-        window.__recordingStartProject = args.project;
-        window.__recordingTempPath = "/Users/demo/Projects/shop/.forge/recordings/rec-20261215-140000.mov";
+        window.__recordingStartArgs = args;
+        window.__recordingTempPath = "/Users/demo/Library/Application Support/com.forge.workbench/recordings/rec-20261215-140000.mov";
         return window.__recordingTempPath;
       case "recording_stop":
         window.__recordingActive = false;
         window.__recordingStopCount = (window.__recordingStopCount || 0) + 1;
         return {
-          path: window.__recordingTempPath || "/Users/demo/Projects/shop/.forge/recordings/rec-20261215-140000.mov",
+          path: window.__recordingTempPath || "/Users/demo/Library/Application Support/com.forge.workbench/recordings/rec-20261215-140000.mov",
           size: 2048000, durationMs: 4200,
         };
       case "recording_save":
-        window.__recordingSaved = { project: args.project, src: args.src, target: args.target };
+        window.__recordingSaved = { src: args.src, target: args.target };
         return args.target;
       case "plugin:dialog|save":
         window.__saveDialogArgs = args;
-        return window.__savePath === undefined ? "/Users/demo/Projects/shop/forge-录制-测试.mov" : window.__savePath;
+        return window.__savePath === undefined ? "/Users/demo/Downloads/forge-录制-测试.mov" : window.__savePath;
       case "code_git_info":
         return {
           isRepo: true,
@@ -1314,6 +1316,46 @@ export default router;`],
       }
       case "sculta_preview":
         return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+      case "radar_tool_state":
+        return {
+          claude: { available: true },
+          npx: { available: true, path: "/usr/local/bin/npx", node: "/usr/local/bin/node" },
+          outputDir: "/Users/demo/Downloads/ForgeRadar",
+        };
+      case "radar_history": {
+        const reports = window.__radarReports || [];
+        return { dir: "/Users/demo/Downloads/ForgeRadar", exists: true, reports, count: reports.length };
+      }
+      case "radar_search": {
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        send(0, { type: "notice", message: "正在调用 Claude + find-skills 搜索社区技能与工具…" });
+        send(1, { type: "tool", name: "Skill", input: JSON.stringify({ skill: "find-skills" }) });
+        send(2, { type: "tool", name: "Bash", input: "npx skills find pdf" });
+        const dir = "/Users/demo/Downloads/ForgeRadar/20261218-120000-pdf";
+        const markdown = "# 技术雷达｜PDF 处理\n\n## 一、嗅探结论\n示例结论：找到 2 个 PDF 技能。\n\n## 三、可补充 Forge 的工具 / 技术帖子选题\n- PDF 合并工具卡";
+        const work = {
+          id: "20261218-120000-pdf",
+          title: args.query || "PDF 处理",
+          query: args.query || "",
+          dir,
+          reportPath: `${dir}/report.md`,
+          elapsedMs: 1234,
+          createdAt: 1766000100000,
+          markdown,
+        };
+        window.__radarSearchArgs = args;
+        window.__radarReports = [{ ...work, markdown: "" }];
+        return work;
+      }
+      case "radar_report":
+        return "# 技术雷达｜PDF 处理\n\n## 一、嗅探结论\n示例结论：找到 2 个 PDF 技能。\n\n## 三、可补充 Forge 的工具 / 技术帖子选题\n- PDF 合并工具卡";
       case "creator_history": {
         const dir = "/Users/demo/Downloads/ForgeCreators";
         return { dir, reports: window.__creatorReports || [
@@ -2780,16 +2822,19 @@ def main():
         page.wait_for_function("() => !document.querySelector('.code-tree-row.file[data-code-file=\"frontend/src/Renamed.vue\"]')", timeout=4000)
         print("  · 代码页: 一键启动拉起终端、命令写入与右键菜单重命名/删除正常")
 
-        # 侧栏高清录制：红框位置在主题 / 设置左侧；空闲 / 录制中两种图标；再点停止并弹保存位置
+        # 侧栏全局录制小部件：不绑定项目，空闲 / 录制中两种状态；再点停止并弹保存位置
+        rec_head = page.evaluate("""() => [...document.querySelectorAll('.head-actions .icon-btn')].map((b) => b.id)""")
+        assert rec_head == ["themeBtn", "settingsBtn"], f"顶部不再放项目录制图标: {rec_head}"
         rec_pos = page.evaluate("""() => {
-          const ids = [...document.querySelectorAll('.head-actions .icon-btn')].map((b) => b.id);
-          return { ids, html: document.getElementById('recordBtn')?.innerHTML || '' };
+          const w = document.getElementById('recWidget');
+          const foot = document.querySelector('.sidebar-foot');
+          return { inFoot: !!w && foot?.contains(w), state: w?.dataset.state || '', html: w?.innerHTML || '', label: document.getElementById('recToggleLabel')?.textContent || '' };
         }""")
-        assert rec_pos["ids"] == ["recordBtn", "themeBtn", "settingsBtn"], f"录制图标应在主题/设置左侧: {rec_pos['ids']}"
+        assert rec_pos["inFoot"] and rec_pos["state"] == "off", f"录制应作为侧栏全局小组件: {rec_pos}"
+        assert "录制屏幕" in rec_pos["label"], rec_pos
         idle_html = rec_pos["html"]
-        assert page.eval_on_selector("#recordBtn", "el => el.dataset.state") == "off", "默认应为空闲状态图标"
         # 授权时先全屏 3 → 2 → 1 倒计时，倒计时结束前不能开始录制；Esc 可取消
-        page.click("#recordBtn")
+        page.click("#recToggleBtn")
         page.wait_for_selector(".record-countdown-overlay", timeout=3000)
         assert page.eval_on_selector("#rcNum", "el => el.textContent.trim()") == "3", "倒计时应从 3 开始"
         page.wait_for_function("() => document.getElementById('rcNum')?.textContent.trim() === '2'", timeout=2500)
@@ -2800,7 +2845,7 @@ def main():
         assert page.evaluate("window.__recordingActive === true") is False, "Esc 取消后不应开始录制"
         # 第一次未授权：弹出授权引导，可打开系统设置 / 重启重试
         page.evaluate("window.__recordingPermissionGranted = false")
-        page.click("#recordBtn")
+        page.click("#recToggleBtn")
         page.wait_for_selector(".rec-perm-overlay", timeout=3000)
         perm_text = page.eval_on_selector(".rec-perm-overlay", "el => el.textContent")
         assert "屏幕录制" in perm_text and "打开系统设置" in perm_text and "我已授权" in perm_text, perm_text
@@ -2815,16 +2860,19 @@ def main():
         page.wait_for_function("window.__recordingActive === true", timeout=8000)
         page.wait_for_timeout(150)
         rec_on = page.evaluate("""() => ({
-          state: document.getElementById('recordBtn').dataset.state,
-          active: document.getElementById('recordBtn').classList.contains('active'),
-          html: document.getElementById('recordBtn').innerHTML,
-          title: document.getElementById('recordBtn').title,
+          state: document.getElementById('recWidget').dataset.state,
+          active: document.getElementById('recWidget').classList.contains('active'),
+          label: document.getElementById('recToggleLabel').textContent,
+          time: document.getElementById('recToggleTime').textContent,
+          title: document.getElementById('recToggleBtn').title,
+          args: window.__recordingStartArgs || {},
         })""")
         assert rec_on["state"] == "on" and rec_on["active"], "录制中应切换为激活状态"
-        assert rec_on["html"] != idle_html, "录制中图标应与空闲图标不同（两个状态）"
-        assert "正在录制" in rec_on["title"], rec_on["title"]
+        assert rec_on["label"] == "录制中" and "00:0" in rec_on["time"], rec_on
+        assert "正在录制屏幕" in rec_on["title"], rec_on["title"]
+        assert "project" not in rec_on["args"] or not rec_on["args"].get("project"), f"全局录制不应传项目路径: {rec_on['args']}"
         shot(page, "26-侧栏-高清录制中")
-        # 录制是全局状态：切到别的项目仍保持高亮并标明正在录哪个项目
+        # 录制是全局状态：切到别的项目仍保持录制中，且不绑定任何项目
         page.click('.project-row[data-path="/Users/demo/Projects/tool"] .project-item')
         page.wait_for_function(
             """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/tool"] .project-item.active')""",
@@ -2832,44 +2880,36 @@ def main():
         )
         page.wait_for_timeout(150)
         rec_other = page.evaluate("""() => ({
-          state: document.getElementById('recordBtn').dataset.state,
-          active: document.getElementById('recordBtn').classList.contains('active'),
-          title: document.getElementById('recordBtn').title,
+          state: document.getElementById('recWidget').dataset.state,
+          active: document.getElementById('recWidget').classList.contains('active'),
+          title: document.getElementById('recToggleBtn').title,
         })""")
-        assert rec_other["state"] == "on" and rec_other["active"], f"切换项目后录制高亮不应丢失: {rec_other}"
-        assert "示例商城" in rec_other["title"], f"切到别的项目后标题应说明录制所属项目: {rec_other}"
+        assert rec_other["state"] == "on" and rec_other["active"], f"切换项目后录制状态不应丢失: {rec_other}"
+        assert "正在录制屏幕" in rec_other["title"] and "示例商城" not in rec_other["title"], f"录制不应绑定项目: {rec_other}"
         shot(page, "26b-侧栏-切换项目录制仍高亮")
-        # 切回原项目仍保持同一录制状态，点击停止仍按录制所属项目保存
+        page.click("#recToggleBtn")
+        page.wait_for_function("window.__recordingSaved && window.__recordingSaved.target", timeout=5000)
+        page.wait_for_timeout(200)
+        saved_rec = page.evaluate("window.__recordingSaved")
+        assert saved_rec["src"].endswith(".mov"), saved_rec
+        assert saved_rec["target"] == "/Users/demo/Downloads/forge-录制-测试.mov", saved_rec
+        assert "project" not in saved_rec, f"保存录制不应依赖项目: {saved_rec}"
+        dlg = page.evaluate("window.__saveDialogArgs || null")
+        assert dlg and "forge-录制-" in dlg["options"]["defaultPath"] and "Downloads" in dlg["options"]["defaultPath"], f"默认保存到 Downloads 并给默认文件名: {dlg}"
+        rec_off = page.evaluate("""() => ({
+          state: document.getElementById('recWidget').dataset.state,
+          active: document.getElementById('recWidget').classList.contains('active'),
+          label: document.getElementById('recToggleLabel').textContent,
+        })""")
+        assert rec_off["state"] == "off" and not rec_off["active"] and rec_off["label"] == "录制屏幕", "停止后应回到空闲状态"
+        assert page.evaluate("() => !!document.getElementById('recWidget')"), "录制小组件应常驻侧栏"
+        # 切回原项目继续后续测试
         page.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
         page.wait_for_function(
             """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/shop"] .project-item.active')""",
             timeout=4000,
         )
-        page.wait_for_timeout(150)
-        rec_back = page.evaluate("""() => ({
-          state: document.getElementById('recordBtn').dataset.state,
-          active: document.getElementById('recordBtn').classList.contains('active'),
-          title: document.getElementById('recordBtn').title,
-        })""")
-        assert rec_back["state"] == "on" and rec_back["active"], f"切回项目后应保持同一录制高亮: {rec_back}"
-        assert "本项目" in rec_back["title"], rec_back["title"]
-        page.click("#recordBtn")
-        page.wait_for_function("window.__recordingSaved && window.__recordingSaved.target", timeout=5000)
-        page.wait_for_timeout(200)
-        saved_rec = page.evaluate("window.__recordingSaved")
-        assert saved_rec["src"].endswith(".mov"), saved_rec
-        assert saved_rec["target"] == "/Users/demo/Projects/shop/forge-录制-测试.mov", saved_rec
-        assert saved_rec["project"] == "/Users/demo/Projects/shop", saved_rec
-        dlg = page.evaluate("window.__saveDialogArgs || null")
-        assert dlg and "forge-录制-" in dlg["options"]["defaultPath"], f"应弹保存位置选择并给默认文件名: {dlg}"
-        rec_off = page.evaluate("""() => ({
-          state: document.getElementById('recordBtn').dataset.state,
-          active: document.getElementById('recordBtn').classList.contains('active'),
-          html: document.getElementById('recordBtn').innerHTML,
-        })""")
-        assert rec_off["state"] == "off" and not rec_off["active"], "停止后应回到空闲状态"
-        assert rec_off["html"] == idle_html, "停止后应恢复空闲图标"
-        print("  · 侧栏录制: 3-2-1 倒计时/取消、授权引导、开始/停止、保存位置弹窗正常")
+        print("  · 侧栏录制: 全局小组件 3-2-1 倒计时/取消、授权引导、开始/停止、保存位置弹窗正常")
 
         # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽
         page.click('.tab[data-tab="logs"]')
@@ -3448,7 +3488,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "4 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 4 个工具"
+        assert "5 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 5 个工具"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
         assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"
@@ -3647,7 +3687,7 @@ def main():
         assert sample.count("https://") == 3, "示例应填入多条作品链接"
         page.click("#ctAnalyzeBtn")
         page.wait_for_function("() => window.__creatorAnalyzeArgs && window.__creatorAnalyzeArgs.inputs.length === 3", timeout=2000)
-        page.wait_for_function("() => !!document.querySelector('#ctDock .vt-parse-steps')", timeout=2000)
+        page.wait_for_function("() => !!document.querySelector('#ctProcessLog .bt-process-line') && !!document.querySelector('#ctSplit .bt-process-panel')", timeout=2000)
         page.wait_for_selector("#ctDetail .vt-md", timeout=3000)
         assert "测试创作者" in page.inner_text("#ctDetail .vt-md"), "归纳完成应直接打开创作者画像"
         shot(page, "27e-工具库-UP主作品解析")
@@ -3715,6 +3755,7 @@ def main():
         page.wait_for_function("() => !document.querySelector('#bgDock')?.classList.contains('show')", timeout=2000)
         page.evaluate("() => { window.__scultaRelease(); }")
         page.wait_for_selector("#scDetail .bt-preview-img", timeout=3000)
+        assert page.input_value("#scInput") == "", "生成完成后输入框应清空"
         gen_args = page.evaluate("() => window.__scultaGenerateArgs")
         assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
         assert "阶段 1/3" in page.inner_text("#scProcessLog") and "Jolteon 渲染完成" in page.inner_text("#scProcessLog")
@@ -3726,6 +3767,33 @@ def main():
         page.wait_for_function("() => document.querySelectorAll('#scHistory .vt-history-item').length === 1", timeout=2000)
         assert "带安装孔的法兰盘" in page.inner_text("#scHistory .vt-history-item")
         page.click("#scBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
+        # ---- 第五个工具：技能 / 工具嗅探 ----
+        tbox5 = page.evaluate("""() => {
+          const b = document.getElementById('toolboxRadar');
+          return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim() };
+        }""")
+        assert tbox5["has"] and "嗅探" in tbox5["name"], tbox5
+        assert "find-skills" in tbox5["desc"], tbox5
+        page.click("#toolboxRadar")
+        page.wait_for_selector("#rdPage", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#rdDock .vt-engines')?.textContent.includes('npx') && !document.querySelector('#rdDock .vt-engines .spinner')", timeout=2000)
+        assert page.is_disabled("#rdRunBtn"), "未输入主题时嗅探按钮应禁用"
+        page.fill("#rdInput", "PDF 处理")
+        assert page.is_enabled("#rdRunBtn")
+        page.click("#rdRunBtn")
+        page.wait_for_selector("#rdDetail .vt-md", timeout=3000)
+        assert "示例结论" in page.inner_text("#rdDetail .vt-md"), "嗅探完成后应展示报告"
+        assert "find-skills" in page.inner_text("#rdProcessLog") and "调用工具" in page.inner_text("#rdProcessLog")
+        assert page.input_value("#rdInput") == "", "嗅探完成后主题输入框应清空"
+        rd_args = page.evaluate("() => window.__radarSearchArgs")
+        assert rd_args["query"] == "PDF 处理", rd_args
+        shot(page, "27g-工具库-技能工具嗅探")
+        page.click('#rdDetail [data-act="rdBackHistory"]')
+        page.wait_for_function("() => document.querySelectorAll('#rdHistory .vt-history-item').length === 1", timeout=2000)
+        assert "PDF 处理" in page.inner_text("#rdHistory .vt-history-item")
+        page.click("#rdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)

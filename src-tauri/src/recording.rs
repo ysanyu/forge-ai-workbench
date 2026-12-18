@@ -141,27 +141,35 @@ fn find_ffmpeg() -> Result<PathBuf, String> {
         })
 }
 
-/// 开始录制本项目操作。返回临时录制文件路径（界面记在状态里，停止后用于保存）。
+/// 开始录制到指定项目目录（兼容旧调用：录到项目 `.forge/recordings/`）。
 pub fn start(dir: &Path) -> Result<String, String> {
     if !dir.is_dir() {
         return Err("项目目录不存在，无法开始录制".to_string());
     }
-    let key = key_of(dir);
+    let out_dir = recordings_dir(dir);
+    fs::create_dir_all(&out_dir).map_err(|e| format!("创建录制目录失败: {}", e))?;
+    // 录制文件放在 .forge 下，确保不进版本库
+    crate::generator::ensure_forge_ignored(dir);
+    start_in(&out_dir, key_of(dir))
+}
+
+/// 全局录制（不绑定项目）：临时文件直接放到应用数据目录的录制目录里。
+pub fn start_global(out_dir: &Path) -> Result<String, String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("创建录制目录失败: {}", e))?;
+    start_in(out_dir, key_of(out_dir))
+}
+
+fn start_in(out_dir: &Path, key: String) -> Result<String, String> {
     if sessions()
         .lock()
         .map(|g| g.contains_key(&key))
         .unwrap_or(false)
     {
-        return Err("这个项目正在录制中，再点一次录制图标即可停止".to_string());
+        return Err("已经在录制中，再点一次录制按钮即可停止".to_string());
     }
     if !screen_permission_granted() {
         return Err(permission_error_message());
     }
-
-    let out_dir = recordings_dir(dir);
-    fs::create_dir_all(&out_dir).map_err(|e| format!("创建录制目录失败: {}", e))?;
-    // 录制文件放在 .forge 下，确保不进版本库
-    crate::generator::ensure_forge_ignored(dir);
 
     let now = chrono::Local::now();
     let mut file = out_dir.join(format!("rec-{}.{}", now.format("%Y%m%d-%H%M%S"), file_ext()));
@@ -241,10 +249,18 @@ pub fn start(dir: &Path) -> Result<String, String> {
 
 /// 停止录制并收尾文件，返回临时录制文件信息；随后前端弹保存位置选择。
 pub fn stop(dir: &Path) -> Result<RecordingStopped, String> {
-    let key = key_of(dir);
-    let active = sessions().lock().ok().and_then(|mut g| g.remove(&key));
+    stop_by_key(&key_of(dir))
+}
+
+/// 停止全局录制。
+pub fn stop_global(out_dir: &Path) -> Result<RecordingStopped, String> {
+    stop_by_key(&key_of(out_dir))
+}
+
+fn stop_by_key(key: &str) -> Result<RecordingStopped, String> {
+    let active = sessions().lock().ok().and_then(|mut g| g.remove(key));
     let Some(mut a) = active else {
-        return Err("当前项目没有正在进行的录制".to_string());
+        return Err("当前没有正在进行的录制".to_string());
     };
 
     #[cfg(target_os = "windows")]
@@ -295,6 +311,15 @@ pub fn stop(dir: &Path) -> Result<RecordingStopped, String> {
 
 /// 把录制临时文件移动到用户选择的保存位置。
 pub fn save_file(dir: &Path, src: &str, target: &str) -> Result<String, String> {
+    save_file_in(&recordings_dir(dir), src, target, "录制源文件不在项目录制目录内，拒绝移动")
+}
+
+/// 把全局录制临时文件保存到用户选择的位置。
+pub fn save_file_global(out_dir: &Path, src: &str, target: &str) -> Result<String, String> {
+    save_file_in(out_dir, src, target, "录制源文件不在录制目录内，拒绝移动")
+}
+
+fn save_file_in(allowed_dir: &Path, src: &str, target: &str, outside_msg: &str) -> Result<String, String> {
     let target = target.trim();
     if target.is_empty() {
         return Err("请选择录制视频的保存位置".to_string());
@@ -306,9 +331,9 @@ pub fn save_file(dir: &Path, src: &str, target: &str) -> Result<String, String> 
     let src_path = PathBuf::from(src);
     let src_canon = fs::canonicalize(&src_path)
         .map_err(|_| "找不到录制临时文件（可能已被移走）".to_string())?;
-    let rec_dir = fs::canonicalize(recordings_dir(dir)).unwrap_or_else(|_| recordings_dir(dir));
+    let rec_dir = fs::canonicalize(allowed_dir).unwrap_or_else(|_| allowed_dir.to_path_buf());
     if !src_canon.starts_with(&rec_dir) {
-        return Err("录制源文件不在项目录制目录内，拒绝移动".to_string());
+        return Err(outside_msg.to_string());
     }
     if src_canon == target_path {
         return Ok(target.to_string());
@@ -331,8 +356,17 @@ pub fn stop_all() {
         .map(|g| g.keys().cloned().collect())
         .unwrap_or_default();
     for k in keys {
-        let _ = stop(&PathBuf::from(k));
+        let _ = stop_by_key(&k);
     }
+}
+
+/// 全局录制临时目录（不绑定项目）。
+pub fn global_recordings_dir(app: &tauri::AppHandle) -> PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map(|d| d.join("recordings"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("forge-recordings"))
 }
 
 #[cfg(test)]

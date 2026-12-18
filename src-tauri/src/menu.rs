@@ -47,6 +47,8 @@ pub fn install(app: &AppHandle<Wry>) -> tauri::Result<()> {
             &item(app, "new-project", "新建项目", Some("CmdOrCtrl+N"))?,
             &item(app, "import-project", "导入已有项目", Some("CmdOrCtrl+Shift+O"))?,
             &PredefinedMenuItem::separator(app)?,
+            &item(app, "record-toggle", "开始 / 停止录制", Some("CmdOrCtrl+Shift+R"))?,
+            &PredefinedMenuItem::separator(app)?,
             &item(app, "close-window", "关闭窗口", Some("CmdOrCtrl+W"))?,
         ],
     )?;

@@ -1,6 +1,7 @@
 mod architect;
 mod blender_tool;
 mod sculta_tool;
+mod radar_tool;
 mod creator_tool;
 mod builtin_skills;
 mod busy;
@@ -149,6 +150,7 @@ pub fn run() {
             commands::launch_developer_tools,
             commands::recording_permission,
             commands::open_screen_recording_settings,
+            commands::recording_default_dir,
             commands::recording_start,
             commands::recording_stop,
             commands::recording_save,
@@ -205,6 +207,10 @@ pub fn run() {
             commands::sculta_history,
             commands::sculta_generate,
             commands::sculta_preview,
+            commands::radar_tool_state,
+            commands::radar_search,
+            commands::radar_history,
+            commands::radar_report,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,

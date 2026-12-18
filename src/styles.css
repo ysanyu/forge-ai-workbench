@@ -4727,3 +4727,45 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .bg-dock-item.done .bg-dock-item-time { color: var(--success-text, var(--green)); font-weight: 600; }
 .bg-dock-item.done .bg-dock-item-open { color: var(--success-text, var(--green)); }
 .bg-dock-pill.has-done { border-color: rgba(62, 207, 142, .45); }
+
+/* 侧栏工具库入口：去掉长提示后把按钮做高一点 */
+.tool-lib { gap: 0; }
+.tool-lib-head {
+  height: 40px; padding: 0 12px; gap: 8px; border-radius: 10px;
+  font-size: 13px; font-weight: 650;
+}
+.tool-lib-tag { padding: 2px 7px; font-size: 10.5px; }
+
+/* ============ 全局录制小部件（侧栏，不绑定项目） ============ */
+.rec-widget { display: flex; }
+.rec-widget-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 38px;
+  padding: 0 11px; border-radius: 10px;
+  border: 1px solid var(--border-subtle); background: var(--panel-2); color: var(--muted);
+  font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.rec-widget-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--border); color: var(--text); }
+.rec-widget-btn:disabled { opacity: .6; cursor: default; }
+.rec-widget-dot {
+  width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
+  background: var(--muted-2); border: 2px solid var(--panel-2);
+  box-shadow: 0 0 0 1px var(--muted-2);
+}
+.rec-widget.active .rec-widget-dot {
+  background: var(--red, #ff5c5c); box-shadow: 0 0 0 3px rgba(255, 92, 92, .18);
+  animation: recWidgetPulse 1.2s ease-in-out infinite;
+}
+@keyframes recWidgetPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+.rec-widget-label { flex-shrink: 0; }
+.rec-widget-time {
+  flex: 1; text-align: left; font-variant-numeric: tabular-nums;
+  font-family: "SF Mono", Menlo, monospace; font-size: 12px; color: var(--text);
+}
+.rec-widget.active .rec-widget-btn { border-color: rgba(255, 92, 92, .45); background: rgba(255, 92, 92, .07); color: var(--text); }
+.rec-widget.active .rec-widget-label { color: var(--red, #ff5c5c); }
+.rec-widget-tag {
+  flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 500;
+  color: var(--muted-2); border: 1px solid var(--border-subtle); background: var(--sunken);
+}
+.rec-widget.active .rec-widget-tag { color: var(--red, #ff5c5c); border-color: rgba(255, 92, 92, .3); background: transparent; }

@@ -4197,37 +4197,40 @@ pub fn open_screen_recording_settings() -> Result<(), String> {
     }
 }
 
-/// 开始高清录制本项目操作（录到项目 `.forge/recordings/`，停止后再选保存位置）
+/// 全局录制默认保存目录（用户取消选择时临时文件留在应用录制目录）。
 #[tauri::command]
-pub async fn recording_start(
-    app: tauri::AppHandle,
-    project: String,
-) -> Result<String, String> {
+pub fn recording_default_dir() -> String {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .map(|h| h.join("Downloads").to_string_lossy().to_string())
+        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().to_string())
+}
+
+/// 开始高清录制屏幕（全局，不绑定项目；停止后再选保存位置）
+#[tauri::command]
+pub async fn recording_start(app: tauri::AppHandle) -> Result<String, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = project_dir(&app2, &project)?;
-        let path = crate::recording::start(&dir)?;
+        let dir = crate::recording::global_recordings_dir(&app2);
+        let path = crate::recording::start_global(&dir)?;
         let logger = app2.state::<crate::logger::Logger>();
-        logger.log_for(&dir, "INFO", "recording", &format!("开始录制项目操作 → {}", dir.display()));
+        logger.log("INFO", "recording", "开始录制屏幕（全局）");
         Ok(path)
     })
     .await
     .map_err(|e| format!("开始录制异常: {}", e))?
 }
 
-/// 停止录制并收尾文件，返回临时文件信息
+/// 停止全局录制并收尾文件，返回临时文件信息
 #[tauri::command]
-pub async fn recording_stop(
-    app: tauri::AppHandle,
-    project: String,
-) -> Result<crate::recording::RecordingStopped, String> {
+pub async fn recording_stop(app: tauri::AppHandle) -> Result<crate::recording::RecordingStopped, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = project_dir(&app2, &project)?;
-        let stopped = crate::recording::stop(&dir)?;
+        let dir = crate::recording::global_recordings_dir(&app2);
+        let stopped = crate::recording::stop_global(&dir)?;
         let logger = app2.state::<crate::logger::Logger>();
-        logger.log_for(
-            &dir,
+        logger.log(
             "INFO",
             "recording",
             &format!("停止录制（{} 字节，{} ms）", stopped.size, stopped.duration_ms),
@@ -4242,16 +4245,15 @@ pub async fn recording_stop(
 #[tauri::command]
 pub async fn recording_save(
     app: tauri::AppHandle,
-    project: String,
     src: String,
     target: String,
 ) -> Result<String, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = project_dir(&app2, &project)?;
-        let saved = crate::recording::save_file(&dir, &src, &target)?;
+        let dir = crate::recording::global_recordings_dir(&app2);
+        let saved = crate::recording::save_file_global(&dir, &src, &target)?;
         let logger = app2.state::<crate::logger::Logger>();
-        logger.log_for(&dir, "INFO", "recording", &format!("录制保存到: {}", target));
+        logger.log("INFO", "recording", &format!("录制保存到: {}", target));
         Ok(saved)
     })
     .await
@@ -4738,6 +4740,47 @@ pub async fn sculta_preview(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || crate::sculta_tool::preview(&path))
         .await
         .map_err(|e| format!("读取 Sculta 预览异常: {}", e))?
+}
+
+/// 工具库 · 技能 / 工具嗅探：检测 Claude CLI / Node npx / 输出目录。
+#[tauri::command]
+pub async fn radar_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::radar_tool::state(&app2))
+        .await
+        .map_err(|e| format!("读取技能雷达状态异常: {}", e))
+}
+
+/// 工具库 · 技能 / 工具嗅探：Claude + find-skills 搜索技能并生成技术雷达报告。
+#[tauri::command]
+pub async fn radar_search(
+    app: tauri::AppHandle,
+    query: String,
+    channel: Channel<StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::radar_tool::search(&app2, &query, &channel)
+            .map(|w| serde_json::to_value(w).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("技能嗅探任务异常: {}", e))?
+}
+
+/// 工具库 · 技能 / 工具嗅探：扫描历史雷达报告。
+#[tauri::command]
+pub async fn radar_history() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::radar_tool::history)
+        .await
+        .map_err(|e| format!("读取雷达历史异常: {}", e))
+}
+
+/// 工具库 · 技能 / 工具嗅探：读取某份报告 Markdown。
+#[tauri::command]
+pub async fn radar_report(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::radar_tool::report(&path))
+        .await
+        .map_err(|e| format!("读取雷达报告异常: {}", e))?
 }
 
 /// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。

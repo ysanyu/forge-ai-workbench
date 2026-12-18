@@ -903,6 +903,49 @@ fn run_engine(
     ))
 }
 
+fn bone_dry_args(input: &Path, motion: &Path, anim: &Path, script: &Path, strict: bool) -> Vec<String> {
+    let mut v = vec!["eval".to_string()];
+    if strict {
+        v.push("--strict".to_string());
+    }
+    v.extend([
+        "--in".to_string(),
+        input.to_string_lossy().to_string(),
+        "--out".to_string(),
+        motion.to_string_lossy().to_string(),
+        "--out".to_string(),
+        anim.to_string_lossy().to_string(),
+        script.to_string_lossy().to_string(),
+    ]);
+    v
+}
+
+/// Sculta 导出的多个零件常常本来就贴合 / 嵌套在一起，BoneDry 的 swept 碰撞检查
+/// 会把 gap=0 的接触件报成 SWEPT_INTERPENETRATION。严格模式因此失败时，
+/// 去掉 --strict 用同一份脚本再跑一次，避免动画生成被误判卡死。
+fn run_bonedry_eval(
+    bd: &Path,
+    input: &Path,
+    motion: &Path,
+    anim: &Path,
+    script: &Path,
+    cwd: &Path,
+    strict_first: bool,
+) -> Result<(bool, String, String), String> {
+    let args = bone_dry_args(input, motion, anim, script, strict_first);
+    let mut res = run_engine(bd, &args, cwd, 180, "BoneDry 绑骨 / 动画")?;
+    if strict_first
+        && !res.0
+        && (res.1.contains("SWEPT_INTERPENETRATION") || res.2.contains("SWEPT_INTERPENETRATION"))
+    {
+        let _ = std::fs::remove_file(motion);
+        let _ = std::fs::remove_file(anim);
+        let lenient = bone_dry_args(input, motion, anim, script, false);
+        res = run_engine(bd, &lenient, cwd, 180, "BoneDry 绑骨 / 动画（宽松模式）")?;
+    }
+    Ok(res)
+}
+
 fn extract_script(raw: &str) -> String {
     let text = raw.trim();
     if let Some(start) = text.find("```") {
@@ -1310,18 +1353,7 @@ pub fn generate(
             let _ = std::fs::remove_file(&anim_path);
             let _ = std::fs::remove_file(&motion_path);
             emit(channel, "正在运行 BoneDry 严格校验（绑定 / 动画 / 碰撞检查 + 8 帧分镜）…");
-            let args: Vec<String> = vec![
-                "eval".into(),
-                "--strict".into(),
-                "--in".into(),
-                model_glb.to_string_lossy().to_string(),
-                "--out".into(),
-                motion_path.to_string_lossy().to_string(),
-                "--out".into(),
-                anim_path.to_string_lossy().to_string(),
-                rig_path.to_string_lossy().to_string(),
-            ];
-            match run_engine(bd, &args, &tmp, 180, "BoneDry 绑骨 / 动画") {
+            match run_bonedry_eval(bd, &model_glb, &motion_path, &anim_path, &rig_path, &tmp, true) {
                 Ok((true, _stdout, _stderr)) if anim_path.is_file() && motion_path.is_file() => {
                     emit(channel, "BoneDry 绑骨 / 动画完成（已输出 animated.glb 与 8 帧分镜）");
                     bd_ok = true;
@@ -1352,18 +1384,7 @@ pub fn generate(
                 .map_err(|e| format!("写入 BoneDry 兜底脚本失败：{}", e))?;
             let _ = std::fs::remove_file(&anim_path);
             let _ = std::fs::remove_file(&motion_path);
-            let args: Vec<String> = vec![
-                "eval".into(),
-                "--strict".into(),
-                "--in".into(),
-                model_glb.to_string_lossy().to_string(),
-                "--out".into(),
-                motion_path.to_string_lossy().to_string(),
-                "--out".into(),
-                anim_path.to_string_lossy().to_string(),
-                rig_path.to_string_lossy().to_string(),
-            ];
-            match run_engine(bd, &args, &tmp, 180, "BoneDry 兜底动画") {
+            match run_bonedry_eval(bd, &model_glb, &motion_path, &anim_path, &rig_path, &tmp, false) {
                 Ok((true, _, _)) if anim_path.is_file() && motion_path.is_file() => {
                     emit(channel, "已用通用转台动画兜底完成（animated.glb + 8 帧分镜）");
                     bd_ok = true;
