@@ -169,7 +169,7 @@ pub fn status(explicit: Option<&str>) -> ClaudeStatus {
 }
 
 /// 跑一条命令，边跑边把输出喂给 `emit`。返回 (是否成功, 合并输出)。
-fn run_streaming(
+pub(crate) fn run_streaming(
     program: &str,
     args: &[String],
     emit: &dyn Fn(String),

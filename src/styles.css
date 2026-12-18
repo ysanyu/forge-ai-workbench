@@ -4638,3 +4638,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .ct-login-steps { display: grid; gap: 10px; line-height: 1.7; color: var(--text-2); }
 .ct-login-steps b { color: var(--accent); }
 .ct-login-status { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--panel-2, rgba(127,127,127,.08)); color: var(--muted-2); font-size: 12px; word-break: break-all; }
+.ct-login-install { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.ct-login-install[hidden] { display: none; }
+.ct-login-install-hint { color: var(--muted-2); font-size: 11px; line-height: 1.5; flex: 1; min-width: 180px; }
+.ct-login-overlay .modal-foot .btn { flex: 0 0 150px; width: 150px; }

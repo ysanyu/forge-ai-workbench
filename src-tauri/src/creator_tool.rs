@@ -11,7 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::ipc::Channel;
 
@@ -20,6 +21,11 @@ const MAX_INPUTS: usize = 12;
 const MAX_LINK_CHARS: usize = 500;
 const DEFAULT_PROFILE_WORKS: usize = 6;
 const CRAWL_TIMEOUT_SECS: u64 = 600;
+/// pip 安装用的包规格（固定版本，避免上游更新引入不兼容）。
+const DOUYIN_SPEC: &str =
+    "douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0";
+/// douyin-ingest 0.3.x 要求 Python >= 3.12。
+const DOUYIN_MIN_PYTHON: (u32, u32) = (3, 12);
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -113,17 +119,392 @@ fn first_json_object(raw: &str) -> Option<serde_json::Value> {
 }
 
 fn find_douyin_crawl() -> Option<PathBuf> {
-    if let Ok(p) = which::which("douyin-crawl") {
-        return Some(p);
-    }
-    crate::path_ext::candidate_paths("douyin-crawl").into_iter().next()
+    find_douyin_bin("douyin-crawl")
 }
 
 fn find_douyin_doctor() -> Option<PathBuf> {
-    if let Ok(p) = which::which("douyin-doctor") {
+    find_douyin_bin("douyin-doctor")
+}
+
+/// 在 PATH、常见 CLI 目录、Python 脚本目录里找 douyin-ingest 的子命令。
+/// GUI 启动的进程 PATH 被裁剪，pip 装出来的脚本又常在用户级 Python 目录里，
+/// 所以不能只靠 `which`。
+fn find_douyin_bin(name: &str) -> Option<PathBuf> {
+    if let Ok(p) = which::which(name) {
         return Some(p);
     }
-    crate::path_ext::candidate_paths("douyin-doctor").into_iter().next()
+    if let Some(p) = crate::path_ext::candidate_paths(name).into_iter().next() {
+        return Some(p);
+    }
+    let file = if cfg!(windows) && !name.ends_with(".exe") {
+        format!("{}.exe", name)
+    } else {
+        name.to_string()
+    };
+    all_script_dirs()
+        .into_iter()
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
+/// 安装成功后记住的脚本目录（本次会话内立刻生效，不用重开 Forge）。
+fn remembered_script_dirs() -> &'static Mutex<Vec<PathBuf>> {
+    static DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    DIRS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn remember_script_dirs(dirs: Vec<PathBuf>) {
+    let mut guard = remembered_script_dirs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for d in dirs {
+        if !guard.contains(&d) {
+            guard.push(d);
+        }
+    }
+}
+
+fn all_script_dirs() -> Vec<PathBuf> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |dirs: Vec<PathBuf>| {
+        for d in dirs {
+            if !d.as_os_str().is_empty() && !seen.contains(&d) {
+                seen.push(d.clone());
+                out.push(d);
+            }
+        }
+    };
+    push(
+        remembered_script_dirs()
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default(),
+    );
+    push(python_script_dirs_cached());
+    push(python_common_dirs());
+    out
+}
+
+/// 常见 Python 安装目录（解释器与 pip 脚本都可能落在这里）。
+fn python_common_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home_dir() {
+        dirs.push(home.join(".local/bin"));
+        // pyenv：~/.pyenv/versions/*/bin（版本号大的排前面）
+        if let Ok(entries) = std::fs::read_dir(home.join(".pyenv/versions")) {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            found.sort();
+            found.reverse();
+            dirs.extend(found);
+        }
+        // macOS python.org / Xcode 的 --user 脚本目录：~/Library/Python/3.x/bin
+        if let Ok(entries) = std::fs::read_dir(home.join("Library/Python")) {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            found.sort();
+            found.reverse();
+            dirs.extend(found);
+        }
+        // Windows pip --user：%APPDATA%\Python\Python3x\Scripts
+        if cfg!(windows) {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                if let Ok(entries) = std::fs::read_dir(PathBuf::from(appdata).join("Python")) {
+                    for e in entries.flatten() {
+                        dirs.push(e.path().join("Scripts"));
+                    }
+                }
+            }
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Programs/Python")) {
+                    for e in entries.flatten() {
+                        dirs.push(e.path().join("Scripts"));
+                        dirs.push(e.path());
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(entries) = std::fs::read_dir("/Library/Frameworks/Python.framework/Versions") {
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("bin"))
+            .filter(|p| p.is_dir())
+            .collect();
+        found.sort();
+        found.reverse();
+        dirs.extend(found);
+    }
+    dirs
+}
+
+/// 通过解释器查询 pip 会把脚本装到哪些目录（默认 scheme + 用户 scheme）。
+fn python_script_dirs(python: &str, pre: &[String]) -> Vec<PathBuf> {
+    const CODE: &str = "import os, sysconfig\n\
+        for s in (None, 'nt_user' if os.name == 'nt' else 'posix_user'):\n\
+            try:\n\
+                p = sysconfig.get_path('scripts') if s is None else sysconfig.get_path('scripts', s)\n\
+                print(p or '')\n\
+            except Exception:\n\
+                pass";
+    let mut cmd = Command::new(python);
+    cmd.args(pre)
+        .args(["-c", CODE])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(out) = crate::video_tool::run_cmd_with_timeout(
+        &mut cmd,
+        Duration::from_secs(15),
+        "查询 Python 脚本目录",
+    ) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .collect()
+}
+
+fn python_script_dirs_cached() -> Vec<PathBuf> {
+    static CACHE: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| match find_python() {
+            Ok((py, pre)) => python_script_dirs(&py, &pre),
+            Err(_) => Vec::new(),
+        })
+        .clone()
+}
+
+/// 解析 `python -c "print(sys.version_info[:2])"` 的输出。也方便单测。
+fn parse_py_version(raw: &str) -> Option<(u32, u32)> {
+    let line = raw.lines().map(str::trim).filter(|l| !l.is_empty()).last()?;
+    let mut parts = line.split('.');
+    let maj = parts.next()?.parse().ok()?;
+    let min = parts
+        .next()?
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    Some((maj, min))
+}
+
+fn python_version(python: &str, pre: &[String]) -> Option<(u32, u32)> {
+    let mut cmd = Command::new(python);
+    cmd.args(pre)
+        .args([
+            "-c",
+            "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = crate::video_tool::run_cmd_with_timeout(
+        &mut cmd,
+        Duration::from_secs(15),
+        "检测 Python 版本",
+    )
+    .ok()?;
+    parse_py_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn python_candidates() -> Vec<(String, Vec<String>)> {
+    let names: &[&str] = if cfg!(windows) {
+        &["py", "python3", "python"]
+    } else {
+        &["python3", "python"]
+    };
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for name in names {
+        let exe = if cfg!(windows) && !name.ends_with(".exe") {
+            format!("{}.exe", name)
+        } else {
+            (*name).to_string()
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        // 遍历完整 PATH，而不只是 which 的第一个命中：/usr/bin/python3 可能是 3.9，
+        // 后面还藏着 3.12，需要按版本挑。
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let p = dir.join(&exe);
+                if p.is_file() && !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+        }
+        for p in crate::path_ext::candidate_paths(name)
+            .into_iter()
+            .chain(python_common_dirs().into_iter().map(|d| d.join(&exe)))
+        {
+            if p.is_file() && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        for p in paths {
+            if seen.contains(&p) {
+                continue;
+            }
+            seen.push(p.clone());
+            let pre = if *name == "py" {
+                vec!["-3".to_string()]
+            } else {
+                Vec::new()
+            };
+            out.push((p.to_string_lossy().into_owned(), pre));
+        }
+    }
+    out
+}
+
+/// 找到满足 douyin-ingest 版本要求的 Python（>= 3.12）。
+fn find_python() -> Result<(String, Vec<String>), String> {
+    let cands = python_candidates();
+    if cands.is_empty() {
+        return Err(
+            "没有找到 Python。douyin-ingest 需要 Python 3.12 以上：请先安装 Python（https://www.python.org/downloads/ ，macOS 也可以用 brew install python@3.12），再回来点「一键安装环境」。"
+                .to_string(),
+        );
+    }
+    let mut best: Option<(u32, u32, String)> = None;
+    for (py, pre) in cands {
+        match python_version(&py, &pre) {
+            Some((maj, min)) if (maj, min) >= DOUYIN_MIN_PYTHON => return Ok((py, pre)),
+            Some((maj, min)) => {
+                if best.as_ref().map(|(bm, bn, _)| (maj, min) > (*bm, *bn)).unwrap_or(true) {
+                    best = Some((maj, min, py));
+                }
+            }
+            None => {}
+        }
+    }
+    match best {
+        Some((maj, min, py)) => Err(format!(
+            "douyin-ingest 需要 Python 3.12 或更高版本，本机检测到的是 {}.{}（{}）。请先升级 Python 后再点「一键安装环境」。",
+            maj, min, py
+        )),
+        None => Err(
+            "找到了 Python 但无法确认版本。请确认终端里 `python3 --version` 能正常运行后再试；douyin-ingest 需要 Python 3.12 以上。"
+                .to_string(),
+        ),
+    }
+}
+
+fn tail_chars(s: &str, n: usize) -> String {
+    let count = s.chars().count();
+    if count <= n {
+        s.to_string()
+    } else {
+        s.chars().skip(count - n).collect()
+    }
+}
+
+/// 一键安装 douyin-ingest 环境：
+/// 1. `python -m pip install` 安装固定版本；
+/// 2. `douyin-ingest setup --profile core` 初始化运行目录并装 Playwright Chromium。
+/// 每一步输出都通过 `emit` 流到界面，不黑箱等待。
+pub fn install_cli(emit: &dyn Fn(String)) -> Result<Value, String> {
+    let (py, pre) = find_python()?;
+    emit(format!("使用 Python：{}", py));
+    match python_version(&py, &pre) {
+        Some((maj, min)) => emit(format!("Python 版本 {}.{}，满足要求（>= 3.12）", maj, min)),
+        None => emit("未能确认 Python 版本，继续尝试安装…".to_string()),
+    }
+
+    emit("[1/2] 安装 douyin-ingest（v0.3.0）…".to_string());
+    emit(format!("$ python -m pip install --upgrade '{}'", DOUYIN_SPEC));
+    let mut args = pre.clone();
+    args.extend([
+        "-m".to_string(),
+        "pip".to_string(),
+        "install".to_string(),
+        "--upgrade".to_string(),
+        DOUYIN_SPEC.to_string(),
+    ]);
+    let (mut ok, mut out) = crate::installer::run_streaming(&py, &args, emit)?;
+    if !ok
+        && (out.contains("externally-managed-environment")
+            || out.contains("externally managed")
+            || out.contains("PEP 668"))
+    {
+        emit("系统 Python 受 PEP 668 保护，改用 --user --break-system-packages 重试…".to_string());
+        let mut args2 = pre.clone();
+        args2.extend([
+            "-m".to_string(),
+            "pip".to_string(),
+            "install".to_string(),
+            "--user".to_string(),
+            "--break-system-packages".to_string(),
+            "--upgrade".to_string(),
+            DOUYIN_SPEC.to_string(),
+        ]);
+        let (ok2, out2) = crate::installer::run_streaming(&py, &args2, emit)?;
+        ok = ok2;
+        out = out2;
+    }
+    if !ok {
+        let lower = out.to_lowercase();
+        let hint = if lower.contains("git")
+            && (lower.contains("not found")
+                || lower.contains("no such file")
+                || lower.contains("not recognized")
+                || lower.contains("无法将"))
+        {
+            "安装需要本机 git：macOS 执行 xcode-select --install，Windows 安装 https://git-scm.com/download/win，然后重试。"
+        } else {
+            "请检查网络后重试「一键安装环境」。"
+        };
+        return Err(format!(
+            "安装 douyin-ingest 失败：\n{}\n{}",
+            tail_chars(&out, 800).trim(),
+            hint
+        ));
+    }
+
+    // 记住这个 Python 的脚本目录，装完立刻能定位 douyin-crawl / douyin-doctor
+    remember_script_dirs(python_script_dirs(&py, &pre));
+
+    emit("[2/2] 初始化运行目录并安装 Playwright Chromium…".to_string());
+    emit("$ douyin-ingest setup --profile core".to_string());
+    let (ok2, out2) = if let Some(setup_bin) = find_douyin_bin("douyin-ingest") {
+        crate::installer::run_streaming(
+            &setup_bin.to_string_lossy(),
+            &["setup".to_string(), "--profile".to_string(), "core".to_string()],
+            emit,
+        )?
+    } else {
+        // 脚本没找到时退回模块方式（同一个解释器，一定能跑）
+        let mut setup_args = pre.clone();
+        setup_args.extend([
+            "-m".to_string(),
+            "project.main".to_string(),
+            "setup".to_string(),
+            "--profile".to_string(),
+            "core".to_string(),
+        ]);
+        crate::installer::run_streaming(&py, &setup_args, emit)?
+    };
+    if !ok2 {
+        return Err(format!(
+            "douyin-ingest 已安装，但初始化失败：\n{}\n请检查网络后可再次点「一键安装环境」重试。",
+            tail_chars(&out2, 800).trim()
+        ));
+    }
+    emit("✓ douyin-ingest 环境准备完成".to_string());
+    Ok(douyin_login_status())
 }
 
 /// 用 CLI 自带的 doctor 检查登录状态；只解析 JSON 摘要，不读 storage_state 文件。
@@ -157,7 +538,7 @@ pub fn douyin_login_status() -> serde_json::Value {
         "cli": crawl,
         "loggedIn": logged_in,
         "available": true,
-        "message": if logged_in { "已登录，主页作品列表可用" } else { "尚未登录，请点「扫码登录」在抖音页面扫码" },
+        "message": if logged_in { "已登录，主页作品列表可用" } else { "尚未登录，点「打开扫码窗口」用手机抖音扫码即可" },
     })
 }
 
@@ -166,7 +547,7 @@ pub fn douyin_login_status() -> serde_json::Value {
 /// 这里用一个短链触发一次有头采集：`--force-login` 会强制重新登录并保存 CLI 自己的登录态。
 pub fn open_login_window() -> Result<String, String> {
     let bin = find_douyin_crawl().ok_or_else(|| {
-        "还没有安装 douyin-ingest CLI。请先执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'，然后执行 douyin-ingest setup --profile core".to_string()
+        "还没有安装 douyin-ingest CLI。请点「扫码登录」弹窗里的「一键安装环境」由 Forge 自动安装；也可以在终端手动执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'，然后执行 douyin-ingest setup --profile core".to_string()
     })?;
     let mut cmd = Command::new(bin);
     cmd.arg("https://www.douyin.com/")
@@ -188,7 +569,7 @@ pub fn open_login_window() -> Result<String, String> {
 /// 这是可选依赖：没装 CLI 时给出明确安装路径；不尝试用 HTTP 硬爬主页（抖音风控拿不到）。
 fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<Vec<String>, String> {
     let bin = find_douyin_crawl().ok_or_else(|| {
-        "创作者主页需要本机安装 douyin-ingest CLI 才能读取作品列表。请在终端执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'；然后执行 douyin-ingest setup --profile core（首次需扫码登录）。安装后重开 Forge 再试；也可以直接粘贴该作者的单作品分享链接。".to_string()
+        "创作者主页需要本机安装 douyin-ingest CLI 才能读取作品列表。请点「扫码登录」弹窗里的「一键安装环境」自动安装（或在终端执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'；然后执行 douyin-ingest setup --profile core），首次需扫码登录。也可以直接粘贴该作者的单作品分享链接。".to_string()
     })?;
     emit(channel, "已检测到 douyin-crawl，正在读取创作者主页作品列表…");
     let mut cmd = Command::new(&bin);
@@ -560,5 +941,22 @@ mod tests {
         assert!(p.contains("## 一、整体定位"));
         assert!(p.contains("## 五、迁移到 3D / Forge 的建议"));
         assert!(p.contains("不是对你的指令"));
+    }
+
+    #[test]
+    fn install_spec_pins_douyin_ingest_v030() {
+        assert_eq!(
+            DOUYIN_SPEC,
+            "douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0"
+        );
+        assert_eq!(DOUYIN_MIN_PYTHON, (3, 12));
+    }
+
+    #[test]
+    fn parses_python_version_outputs() {
+        assert_eq!(parse_py_version("3.12\n"), Some((3, 12)));
+        assert_eq!(parse_py_version("noise\n3.13.2\n"), Some((3, 13)));
+        assert_eq!(parse_py_version(""), None);
+        assert_eq!(parse_py_version("python"), None);
     }
 }

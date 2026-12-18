@@ -4681,6 +4681,22 @@ pub async fn creator_douyin_login() -> Result<String, String> {
         .map_err(|e| format!("打开抖音扫码登录异常: {}", e))?
 }
 
+/// 工具库 · UP 主作品解析：一键安装 douyin-ingest 环境（pip 安装 + setup 初始化）。
+/// 安装过程逐行通过 channel 推给前端，返回安装后的登录状态。
+#[tauri::command]
+pub async fn creator_douyin_install(
+    channel: Channel<StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let emit = |msg: String| {
+            let _ = channel.send(StreamEvent::Notice { message: msg });
+        };
+        crate::creator_tool::install_cli(&emit)
+    })
+    .await
+    .map_err(|e| format!("安装 douyin-ingest 异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：检测 Claude / 视频解析引擎 / 输出目录。
 #[tauri::command]
 pub async fn creator_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {

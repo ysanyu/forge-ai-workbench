@@ -1177,15 +1177,40 @@ export default router;`],
         });
       }
       // ---- 工具库 · UP 主作品解析 ----
-      case "creator_tool_state":
+      case "creator_tool_state": {
+        const phase = window.__creatorCliPhase || "missing";
+        const douyinCli = phase === "loggedIn"
+          ? { available: true, cli: true, loggedIn: true, message: "已登录，主页作品列表可用" }
+          : phase === "installed"
+            ? { available: true, cli: true, loggedIn: false, message: "尚未登录，点「打开扫码窗口」用手机抖音扫码即可" }
+            : { available: false, cli: false, loggedIn: false, message: "未安装 douyin-ingest CLI" };
         return {
           claude: { available: true },
           video: { apiConfigured: false, ytdlp: { available: true }, ffmpeg: { available: true } },
           outputDir: "/Users/demo/Downloads/ForgeCreators",
-          douyinCli: { available: true, cli: true, loggedIn: true, message: "已登录，主页作品列表可用" },
+          douyinCli,
         };
+      }
+      case "creator_douyin_install": {
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message });
+        };
+        send(0, { type: "notice", message: "$ python -m pip install --upgrade 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'" });
+        send(1, { type: "notice", message: "$ douyin-ingest setup --profile core" });
+        window.__creatorCliPhase = "installed";
+        window.__creatorInstallCalled = true;
+        return new Promise((resolve) => setTimeout(() => resolve({
+          available: true, cli: true, loggedIn: false, message: "尚未登录，点「打开扫码窗口」用手机抖音扫码即可",
+        }), 80));
+      }
       case "creator_douyin_login": {
         window.__creatorLoginOpened = true;
+        window.__creatorCliPhase = "loggedIn";
         return "已打开抖音登录窗口（进程 4242）。请在抖音页面扫码登录；完成后回到 Forge 点「登录完成」。";
       }
       case "creator_history": {
@@ -3488,14 +3513,28 @@ def main():
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'")
         page.wait_for_function("() => document.querySelectorAll('#ctHistory .vt-history-item').length >= 1", timeout=2000)
         assert "Claude CLI" in page.inner_text("#ctDock .vt-engines")
-        assert "主页解析可用" in page.inner_text("#ctDock .vt-engines"), "主页解析能力应显示在工具状态里"
+        assert "主页解析可用" not in page.inner_text("#ctDock .vt-engines"), "未安装 CLI 时不应显示主页解析可用"
         page.click('[data-act="ctLogin"]')
         page.wait_for_selector(".ct-login-overlay", timeout=2000)
         assert "扫码登录" in page.inner_text(".ct-login-overlay")
+        # 未安装时：可以一键安装，打开扫码窗口先禁用
+        assert page.is_visible(".ct-login-overlay [data-install]"), "未安装 CLI 时应显示一键安装环境"
+        assert page.is_disabled(".ct-login-overlay [data-open]"), "未安装 CLI 时打开扫码窗口应禁用"
+        # 底部两个按钮必须同高同宽
+        foot_sizes = page.evaluate("""() => [...document.querySelectorAll('.ct-login-overlay .modal-foot .btn')]
+          .map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })""")
+        assert len(foot_sizes) == 2 and foot_sizes[0] == foot_sizes[1], f"底部按钮尺寸应一致: {foot_sizes}"
+        page.click(".ct-login-overlay [data-install]")
+        page.wait_for_function("() => !!window.__creatorInstallCalled && !document.querySelector('.ct-login-overlay [data-open]')?.disabled", timeout=3000)
+        log_text = page.inner_text("#ctLoginLog")
+        assert "pip install" in log_text and "douyin-ingest setup --profile core" in log_text, f"安装日志应实时回显: {log_text}"
+        assert page.is_hidden(".ct-login-overlay #ctLoginInstall"), "安装完成后不再显示一键安装"
+        assert "抖音待登录" in page.inner_text("#ctDock .vt-engines"), "安装后状态栏应变为待登录"
         page.click(".ct-login-overlay [data-open]")
         page.wait_for_function("() => !!window.__creatorLoginOpened && document.querySelector('#ctLoginStatus')?.textContent.includes('已打开抖音登录窗口')", timeout=2000)
-        page.click(".ct-login-overlay [data-close]")
+        page.click(".ct-login-overlay [data-done]")
         page.wait_for_function("() => !document.querySelector('.ct-login-overlay')", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#ctDock .vt-engines')?.textContent.includes('主页解析可用')", timeout=2000)
         page.click('[data-act="ctOpenReport"]')
         page.wait_for_selector("#ctDetail .vt-md", timeout=2000)
         assert "整体定位" in page.inner_text("#ctDetail .vt-md")

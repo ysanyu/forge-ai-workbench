@@ -14297,13 +14297,17 @@ function creatorUiState() {
 
 let ctMountSeq = 0;
 
-/** 抖音扫码登录：二维码由 douyin-ingest 打开的有头浏览器/抖音页面展示。 */
-function openCreatorLoginModal(onDone) {
+/** 抖音扫码登录：二维码由 douyin-ingest 打开的有头浏览器/抖音页面展示。
+ *  没装 CLI 时可在弹窗内点「一键安装环境」，Forge 直接执行 pip 安装与 setup 并实时回显日志。 */
+function openCreatorLoginModal({ onDone, onCliChange, cli: initialCli } = {}) {
   document.querySelector(".ct-login-overlay")?.remove();
+  let cli = initialCli || null;
+  let installing = false;
+  let installError = "";
   const overlay = document.createElement("div");
   overlay.className = "overlay ct-login-overlay";
   overlay.innerHTML = `
-    <div class="modal" style="width:480px">
+    <div class="modal" style="width:500px">
       <div class="modal-head">
         <h2>抖音扫码登录</h2>
         <button class="icon-btn" type="button" data-close>${icon("x", 16)}</button>
@@ -14314,29 +14318,133 @@ function openCreatorLoginModal(onDone) {
           <div><b>2.</b> 在打开的抖音页面里用手机抖音扫码登录。二维码由抖音页面生成，Forge 不保存 Cookie 或令牌。</div>
           <div><b>3.</b> 登录成功后回到这里点「我已登录，继续」，Forge 会重新读取创作者主页。</div>
         </div>
-        <div class="ct-login-status" id="ctLoginStatus">等待打开登录窗口…</div>
+        <div class="ct-login-status">
+          <div id="ctLoginStatus">检查本机环境…</div>
+          <div class="ct-login-install" id="ctLoginInstall" hidden>
+            <button class="btn-sm primary" type="button" data-install>${icon("download", 12)} <span data-install-label>一键安装环境</span></button>
+            <span class="ct-login-install-hint">由 Forge 自动执行 pip 安装 douyin-ingest v0.3.0 并初始化运行目录（需要 Python 3.12+ 和 git）</span>
+          </div>
+        </div>
+        <pre class="install-log" id="ctLoginLog" hidden></pre>
       </div>
       <div class="modal-foot">
-        <button class="btn-sm" type="button" data-open>${icon("external-link", 12)} 打开扫码窗口</button>
+        <button class="btn" type="button" data-open>${icon("external-link", 13)} 打开扫码窗口</button>
         <button class="btn btn-primary" type="button" data-done>${icon("circle-check", 13)} 我已登录，继续</button>
       </div>
     </div>`;
   document.body.appendChild(overlay);
+
+  const statusEl = overlay.querySelector("#ctLoginStatus");
+  const installRow = overlay.querySelector("#ctLoginInstall");
+  const installBtn = overlay.querySelector("[data-install]");
+  const installLabel = overlay.querySelector("[data-install-label]");
+  const logEl = overlay.querySelector("#ctLoginLog");
+  const openBtn = overlay.querySelector("[data-open]");
+  const doneBtn = overlay.querySelector("[data-done]");
   const close = () => overlay.remove();
-  overlay.addEventListener("click", (ev) => { if (ev.target === overlay || ev.target.closest("[data-close]")) close(); });
-  overlay.querySelector("[data-open]").addEventListener("click", async () => {
-    const status = overlay.querySelector("#ctLoginStatus");
-    status.textContent = "正在打开抖音登录窗口…";
+  const installed = () => !!(cli && (cli.cli || cli.available));
+  const appendLog = (text) => {
+    logEl.hidden = false;
+    logEl.textContent += `${text}\n`;
+    logEl.scrollTop = logEl.scrollHeight;
+    const lines = logEl.textContent.split("\n");
+    if (lines.length > 400) logEl.textContent = lines.slice(-300).join("\n");
+  };
+  const sync = () => {
+    if (!cli) {
+      statusEl.textContent = "检查本机环境…";
+      openBtn.disabled = true;
+      return;
+    }
+    if (!cli.available) {
+      statusEl.textContent = installError || (cli.cli
+        ? `${cli.message || "未找到 douyin-doctor"}，点「修复环境」重新安装或更新。`
+        : "还没有安装 douyin-ingest CLI。点「一键安装环境」，Forge 会在本机自动执行安装与初始化命令。");
+      installRow.hidden = false;
+      installLabel.textContent = cli.cli ? "修复环境" : "一键安装环境";
+    } else {
+      statusEl.textContent = cli.loggedIn
+        ? (cli.message || "已登录，主页作品列表可用")
+        : (cli.message || "已安装 douyin-ingest。点「打开扫码窗口」开始登录。");
+      installRow.hidden = true;
+    }
+    openBtn.disabled = installing || !installed();
+    doneBtn.disabled = installing;
+    importBtnBusy();
+  };
+  const importBtnBusy = () => {
+    installBtn.disabled = installing;
+    installLabel.textContent = installing
+      ? "安装中…"
+      : (cli && cli.cli && !cli.available ? "修复环境" : "一键安装环境");
+  };
+
+  if (!cli) {
+    invoke("creator_tool_state")
+      .then((s) => {
+        cli = s?.douyinCli || { cli: false, available: false, loggedIn: false, message: "未安装 douyin-ingest CLI" };
+        if (typeof onCliChange === "function") onCliChange(cli);
+      })
+      .catch(() => {
+        cli = { cli: false, available: false, loggedIn: false, message: "读取环境状态失败" };
+      })
+      .finally(sync);
+  } else {
+    sync();
+  }
+
+  overlay.addEventListener("click", (ev) => {
+    if (ev.target === overlay || ev.target.closest("[data-close]")) close();
+  });
+
+  installBtn.addEventListener("click", async () => {
+    if (installing) return;
+    installing = true;
+    installError = "";
+    statusEl.textContent = "正在安装 douyin-ingest 环境，首次会下载依赖和 Chromium，请稍候…";
+    logEl.hidden = false;
+    logEl.textContent = "";
+    sync();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e?.type === "notice") appendLog(e.message || "");
+    };
     try {
-      const msg = await invoke("creator_douyin_login");
-      status.textContent = String(msg || "登录窗口已打开，请在抖音页面扫码。");
-      toast("已打开抖音扫码窗口，请在浏览器中完成登录", "success");
+      const next = await invoke("creator_douyin_install", { channel });
+      cli = next && typeof next === "object"
+        ? next
+        : { cli: true, available: true, loggedIn: false, message: "环境已就绪，点「打开扫码窗口」开始登录。" };
+      appendLog("✓ 安装完成，可以点「打开扫码窗口」登录了");
+      toast("douyin-ingest 环境已安装", "success");
+      if (typeof onCliChange === "function") onCliChange(cli);
     } catch (e) {
-      status.textContent = String(e);
-      toast(`打开登录窗口失败：${e}`, "error");
+      appendLog(`✕ ${String(e)}`);
+      installError = "安装失败，请查看下方日志后重试。";
+      toast("安装失败，看下方日志", "error");
+    } finally {
+      installing = false;
+      sync();
     }
   });
-  overlay.querySelector("[data-done]").addEventListener("click", async () => {
+
+  openBtn.addEventListener("click", async () => {
+    statusEl.textContent = "正在打开抖音登录窗口…";
+    try {
+      const msg = await invoke("creator_douyin_login");
+      statusEl.textContent = String(msg || "登录窗口已打开，请在抖音页面扫码。");
+      toast("已打开抖音扫码窗口，请在浏览器中完成登录", "success");
+    } catch (e) {
+      statusEl.textContent = String(e);
+      toast(`打开登录窗口失败：${e}`, "error");
+      if (!installed()) {
+        installRow.hidden = false;
+        openBtn.disabled = true;
+      }
+    }
+  });
+
+  doneBtn.addEventListener("click", async () => {
+    if (installing) return;
     close();
     if (typeof onDone === "function") await onDone();
   });
@@ -14464,7 +14572,7 @@ function mountCreatorToolPage(host) {
               </div>
               ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
               ${st.analyzing ? `<div class="vt-parse-job"><div class="vt-parse-steps">${st.notices.map((m, i) => `<div class="vt-parse-step ${i === st.notices.length - 1 ? "active" : "done"}">${i === st.notices.length - 1 ? '<span class="spinner"></span>' : icon("circle-check", 13)}<span>${esc(m)}</span></div>`).join("")}</div></div>` : ""}
-              <div class="vt-hint">单作品链接走本地解析；抖音主页链接需要本机 douyin-ingest CLI（首次扫码登录），自动取 Top 6 作品并逐条拆解。不会使用创作者主页的 Cookie / 令牌，只调用本机 CLI。报告写入 ${esc(rootDir())}。</div>
+              <div class="vt-hint">单作品链接走本地解析；抖音主页链接需要本机 douyin-ingest CLI（首次扫码登录），自动取 Top 6 作品并逐条拆解。没装 CLI 可点「扫码登录」在弹窗里一键安装。不会使用创作者主页的 Cookie / 令牌，只调用本机 CLI。报告写入 ${esc(rootDir())}。</div>
             </div>
           </section>
         </div>
@@ -14589,13 +14697,21 @@ function mountCreatorToolPage(host) {
     const act = btn.dataset.act;
     if (act === "ctAnalyze") doAnalyze();
     else if (act === "ctLogin") {
-      openCreatorLoginModal(async () => {
-        try {
-          st.state = await invoke("creator_tool_state");
-        } catch (_) { /* 状态刷新失败不阻断解析 */ }
-        render();
-        if (st.input.trim()) doAnalyze();
-        else toast("登录完成，请粘贴创作者主页链接后再解析", "info");
+      openCreatorLoginModal({
+        cli: st.state?.douyinCli || null,
+        onCliChange: (next) => {
+          if (!st.state) st.state = {};
+          st.state.douyinCli = next;
+          render();
+        },
+        onDone: async () => {
+          try {
+            st.state = await invoke("creator_tool_state");
+          } catch (_) { /* 状态刷新失败不阻断解析 */ }
+          render();
+          if (st.input.trim()) doAnalyze();
+          else toast("登录完成，请粘贴创作者主页链接后再解析", "info");
+        },
       });
     }
     else if (act === "ctSample") { st.input = sample; st.error = ""; render(); }

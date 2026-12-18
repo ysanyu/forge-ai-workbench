@@ -5,6 +5,14 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.24.5] - 2026-12-18
+
+### 新增
+- **UP 主作品解析支持 App 内一键安装 douyin-ingest 环境**：未安装 CLI（或缺少 douyin-doctor）时，扫码登录弹窗内直接显示「一键安装环境 / 修复环境」按钮，由 Forge 自动检测 Python 3.12+、执行 `pip install`（固定 v0.3.0，遇到 PEP 668 保护自动改走 `--user --break-system-packages`）与 `douyin-ingest setup --profile core`，安装过程逐行实时回显在弹窗日志里；装完立刻识别新落到用户级 Python 脚本目录的 `douyin-crawl` / `douyin-doctor`，无需重开应用。同时扩展了 GUI 启动时对 macOS / Windows 用户级 Python 脚本目录与框架安装目录的查找，找不到 Python 或版本过低时给出可读的下一步提示。
+
+### 修复
+- **抖音扫码登录弹窗底部按钮尺寸统一**：「打开扫码窗口」与「我已登录，继续」改为等高同宽（36px 高、150px 宽），并支持安装中禁用状态，不再一大一小。
+
 ## [2.24.4] - 2026-12-17
 
 ### 新增
