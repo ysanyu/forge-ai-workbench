@@ -15015,7 +15015,7 @@ function mountScultaToolPage(host) {
                   <li>勾选「BoneDry 绑骨 / 动画」后，Claude 继续写 BoneDry-Pipe 脚本，为模型建立关节与动画，输出 8 帧分镜和 animated.glb；脚本不通过会自动用转台动画兜底。</li>
                   <li>勾选「Jolteon 灯光渲染」后，Jolteon 用零 GPU PBR 渲染器对最终模型做灯光渲染，输出 render.png。</li>
                   <li>有引擎缺失时，点右上角「一键安装环境」自动下载 Sculta / BoneDry 并构建 Jolteon（Jolteon 首次需要 Rust，缺 Rust 时自动装 rustup minimal）。</li>
-                  <li>勾选「白模 vs 渲染」会按 NINE STEAK_ 文档优化建模提示词（单主色 + 跳色锚点、框景与前景层次），并额外渲染去掉材质的白模预览 <code>clay.png</code>，在作品预览里可切换「白模预览 / 模型四视图 / 灯光渲染 / 动画分镜 / 工程蓝图」对比效果。</li>
+                  <li>勾选「白模 vs 渲染」会按 NINE STEAK_ 文档优化建模提示词（单主色 + 跳色锚点、框景与前景层次），并额外渲染去掉材质的白模预览 <code>clay.png</code> 与 8 秒竖屏对比视频 <code>compare.mp4</code>（前 2.5 秒白模 → 硬切成渲染），在作品预览里可切换「白模预览 / 白模→渲染视频 / 模型四视图 / 灯光渲染 / 动画分镜 / 工程蓝图」。</li>
                 </ol>
                 <span class="vt-tip-note">与工具库的 Blender 工具互不影响：Sculta 3D 工坊专注 AI 原生建模、绑骨动画与 PBR 灯光渲染，不需要安装 1GB 的 Blender。输出目录：${esc(outputDirNow())}。</span>
               </span>
@@ -15033,6 +15033,7 @@ function mountScultaToolPage(host) {
     if (w.renderPath) tabs.push({ id: "render", label: "灯光渲染", path: w.renderPath });
     if (w.motionPreviewPath) tabs.push({ id: "motion", label: "动画分镜", path: w.motionPreviewPath });
     if (w.clayPreviewPath) tabs.push({ id: "clay", label: "白模预览", path: w.clayPreviewPath });
+    if (w.compareVideoPath) tabs.push({ id: "compare", label: "白模→渲染视频", path: w.compareVideoPath });
     if (w.modelPreviewPath) tabs.push({ id: "model", label: "模型四视图", path: w.modelPreviewPath });
     if (w.blueprintPath) tabs.push({ id: "blueprint", label: "工程蓝图", path: w.blueprintPath });
     return tabs;
@@ -15136,7 +15137,10 @@ function mountScultaToolPage(host) {
     } else if (st.previewError) {
       inner = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取预览失败：${esc(st.previewError)}</span><button class="btn-sm" type="button" data-act="scRetryPreview">重试</button></div>`;
     } else if (st.previewData) {
-      inner = `<div class="bt-preview-stage"><img class="bt-preview-img" src="${esc(st.previewData)}" alt="${esc(w.title || "3D 作品")}" draggable="false" /></div>`;
+      const isVideo = st.previewKind === "compare" || /\.mp4(\?|$)/i.test(st.previewPath || "");
+      inner = isVideo
+        ? `<div class="bt-preview-stage"><video class="bt-preview-img" src="${esc(st.previewData)}" controls autoplay loop muted playsinline></video></div>`
+        : `<div class="bt-preview-stage"><img class="bt-preview-img" src="${esc(st.previewData)}" alt="${esc(w.title || "3D 作品")}" draggable="false" /></div>`;
     } else {
       inner = `<div class="vt-history-empty">暂无预览图</div>`;
     }
@@ -15144,6 +15148,7 @@ function mountScultaToolPage(host) {
       w.render && w.renderPath ? `Jolteon ${w.renderMode || "fast"}` : "",
       w.animate && w.animatedModelPath ? "BoneDry 动画" : "",
       w.style === "clay_compare" ? "白模 vs 渲染" : "",
+      w.compareVideoPath ? "对比视频 8s" : "",
       "Sculta 建模",
       (w.parts || []).length ? `${w.parts.length} 个部件：${(w.parts || []).slice(0, 4).join(" / ")}` : "",
       w.resolution ? `${w.resolution}px` : "",

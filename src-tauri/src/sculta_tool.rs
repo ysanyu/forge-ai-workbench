@@ -54,6 +54,9 @@ pub struct ScultaWork {
     pub clay_script_path: String,
     #[serde(default)]
     pub style: String,
+    /// 白模 → 渲染对比视频（8 秒 9:16，mp4）
+    #[serde(default)]
+    pub compare_video_path: String,
     #[serde(default)]
     pub model_path: String,
     #[serde(default)]
@@ -935,7 +938,51 @@ fn extract_script(raw: &str) -> String {
         }
         return body.trim().to_string();
     }
+    // 没有代码块时，去掉开头的解释性文字，从第一条像代码的行开始
+    let lines: Vec<&str> = text.lines().collect();
+    if let Some(idx) = lines.iter().position(|l| {
+        let t = l.trim();
+        t.starts_with('#')
+            || t.starts_with("def ")
+            || t.starts_with("del(")
+            || t.starts_with("units(")
+            || t.starts_with("load(")
+            || (t.contains('=') && !t.starts_with("说明") && !t.starts_with("注意") && !t.starts_with("解释"))
+    }) {
+        return lines[idx..].join("\n").trim().to_string();
+    }
     text.to_string()
+}
+
+/// 从 Sculta 的 stdout / stderr 里挑出真正的报错行（运算符列表很长，不能只取末尾）。
+fn sculta_error_summary(stdout: &str, stderr: &str) -> String {
+    let combined = format!("{}\n{}", stderr.trim(), stdout.trim());
+    let lines: Vec<&str> = combined.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let pick: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            low.contains("error")
+                || low.contains("unknown")
+                || low.contains("invalid")
+                || low.contains("unexpected")
+                || low.contains("expected")
+                || low.contains("parse")
+                || low.contains("syntax")
+                || low.contains("not found")
+                || low.contains("不支持")
+                || l.contains("错误")
+                || l.contains("未知")
+                || l.contains("未通过")
+        })
+        .take(4)
+        .collect();
+    if pick.is_empty() {
+        tail_chars(combined.trim(), 700)
+    } else {
+        truncate_chars(&pick.join("\n"), 900)
+    }
 }
 
 fn parse_parts(stdout: &str) -> Vec<String> {
@@ -1085,6 +1132,18 @@ Sculta-Pipe 语言参考：\n{}\n\n用户描述：{}\n",
 
 /// 去掉 Sculta-Pipe 脚本里的 `| mat(...)` 材质赋值，用来渲染「白模」预览。
 /// 只处理管道调用（支持括号嵌套和字符串），没找到材质调用时返回 None。
+/// 粗检 BoneDry 绑骨脚本：关节太多容易把整机转散（例如把底座、螺丝都做成铰链）。
+fn validate_bone_dry_script(script: &str) -> Result<(), String> {
+    let joints = script.matches("| joint(").count();
+    if joints > 8 {
+        return Err(format!(
+            "脚本包含 {} 个 joint 关节，太多会把模型转散：请只保留 3~5 个真正需要活动的关节，刚性底座 / 螺丝 / 装饰件不要加 joint，锚点放在真实连接处，摆动幅度控制在 ±15° 内；不确定结构就只用 turntable(turns=1) 整机缓慢旋转",
+            joints
+        ));
+    }
+    Ok(())
+}
+
 fn strip_material_pipes(script: &str) -> Option<String> {
     let chars: Vec<char> = script.chars().collect();
     let n = chars.len();
@@ -1162,6 +1221,8 @@ fn build_bonedry_prompt(
 请写一段可直接运行的 BoneDry-Pipe 脚本，只输出脚本本身（不要 markdown 代码块和解释）：\n\
 - 运行时通过 `--in model.glb` 传入模型，脚本里用 `asm = load()` 读取。\n\
 - 多部件模型：`rig = asm | rig_from_parts(root=\"<根部件>\", name=\"rig\") | joint(\"j\", parent=\"<父部件>\", child=\"<子部件>\", type=\"hinge\"|\"slider\", anchor=(x,y,z), axis=(0,0,1))`，再用 `clip = rig | animate(name=\"anim\", duration=2.0, fps=30, loop=true) | actuate(\"j\", from=0, to=90)` 驱动；\n\
+- 动作必须自然、克制：默认最多 3~5 个关节，只给真正需要活动的部件加关节；底座 / 桌面 / 螺丝 / 装饰件等刚性部件不要加 joint；每个 joint 的 anchor 必须放在两个部件的真实连接位置，切勿把整根立柱或整机当关节旋转；摆动幅度控制在 ±10°~20°，不要多个关节同时大角度乱转；\n\
+- 只有齿轮 / 转动副适合 gear_couple 联动；不确定结构时宁可只用 `turntable(turns=1)` 让整机缓慢旋转一圈，也不要硬编一堆关节把模型转散。\n\
 - 只有一个部件或不好分关节时：`rig = asm | rig_from_parts(root=\"<部件>\", name=\"rig\")` + `clip = rig | animate(name=\"spin\", duration=2.0, fps=30, loop=true) | turntable(turns=1)`。\n\
 - 部件名必须来自上面的列表；坐标 Z-up 米；不要读写其它文件或执行命令。\n\
 BoneDry-Pipe 参考：\n{}\n\n用户描述：{}\n",
@@ -1191,6 +1252,7 @@ fn refresh_paths(w: &mut ScultaWork, dir: &Path) {
     fix(&mut w.blueprint_path, "blueprint.svg");
     fix(&mut w.clay_preview_path, "clay.png");
     fix(&mut w.clay_script_path, "model_clay.sculta");
+    fix(&mut w.compare_video_path, "compare.mp4");
     fix(&mut w.sculta_script_path, "model.sculta");
     fix(&mut w.animated_model_path, "animated.glb");
     fix(&mut w.motion_preview_path, "motion.png");
@@ -1336,9 +1398,9 @@ pub fn generate(
                 last_err = if detail.trim().is_empty() {
                     "Sculta 退出异常，且没有生成 model.glb / preview.png".to_string()
                 } else {
-                    tail_chars(detail.trim(), 1200)
+                    sculta_error_summary(&stdout, &stderr)
                 };
-                emit(channel, format!("Sculta 建模未通过：{}", tail_chars(last_err.lines().next().unwrap_or("").trim(), 160)));
+                emit(channel, format!("Sculta 建模未通过：{}", tail_chars(&last_err.replace('\n', " · "), 260)));
                 previous = Some((script, last_err.clone()));
             }
             Err(e) => {
@@ -1424,6 +1486,11 @@ pub fn generate(
             let script = extract_script(&raw);
             if script.trim().is_empty() {
                 bd_prev = Some((raw, "输出为空".into()));
+                continue;
+            }
+            if let Err(e) = validate_bone_dry_script(&script) {
+                emit(channel, format!("BoneDry 脚本动作过于复杂：{}", tail_chars(&e, 180)));
+                bd_prev = Some((script, e));
                 continue;
             }
             std::fs::write(&rig_path, &script)
@@ -1541,6 +1608,58 @@ pub fn generate(
         }
     }
 
+    // ---- 白模 → 渲染 对比视频（8 秒，9:16 竖屏）----
+    let compare_video = tmp.join("compare.mp4");
+    let mut compare_ok = false;
+    if style == "clay_compare" && clay_ok && clay_preview.is_file() {
+        let final_img = if let Some(p) = render_png.as_ref() {
+            Some(p.clone())
+        } else if model_preview.is_file() {
+            Some(model_preview.clone())
+        } else {
+            None
+        };
+        if let Some(final_img) = final_img {
+            match crate::video_tool::find_ffmpeg() {
+                Some(ffmpeg) => {
+                    emit(channel, "正在生成「白模 → 渲染」8 秒对比视频（9:16 · 24fps）…");
+                    let filter = "[0:v]scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:color=0x0b0f17,setsar=1,fps=24[a];[1:v]scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:color=0x0b0f17,setsar=1,fps=24[b];[a][b]concat=n=2:v=1:a=0[v]";
+                    let mut cmd = Command::new(&ffmpeg);
+                    cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+                        .args(["-loop", "1", "-framerate", "24", "-t", "2.5", "-i"])
+                        .arg(&clay_preview)
+                        .args(["-loop", "1", "-framerate", "24", "-t", "5.5", "-i"])
+                        .arg(&final_img)
+                        .args(["-filter_complex", filter, "-map", "[v]", "-t", "8"])
+                        .args([
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                        ])
+                        .arg(&compare_video)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    match crate::video_tool::run_cmd_with_timeout(
+                        &mut cmd,
+                        Duration::from_secs(120),
+                        "生成白模到渲染对比视频",
+                    ) {
+                        Ok(out) if out.status.success() && compare_video.is_file() => {
+                            compare_ok = true;
+                            emit(channel, "对比视频已生成（前 2.5 秒白模 → 硬切成渲染，共 8 秒）");
+                        }
+                        Ok(out) => emit(
+                            channel,
+                            format!("对比视频生成失败（不影响主流程）：{}", tail_chars(&String::from_utf8_lossy(&out.stderr), 240)),
+                        ),
+                        Err(e) => emit(channel, format!("对比视频生成失败（不影响主流程）：{}", e)),
+                    }
+                }
+                None => emit(channel, "未安装 ffmpeg，跳过白模 → 渲染对比视频导出"),
+            }
+        }
+    }
+
     // ---- 落盘保存 ----
     let root = PathBuf::from(default_output_dir());
     std::fs::create_dir_all(&root).map_err(|e| format!("创建输出目录失败：{}", e))?;
@@ -1566,6 +1685,11 @@ pub fn generate(
     };
     let clay_script_path = if clay_ok && clay_script.is_file() {
         copy_into(&clay_script, "model_clay.sculta")?
+    } else {
+        String::new()
+    };
+    let compare_video_path = if compare_ok && compare_video.is_file() {
+        copy_into(&compare_video, "compare.mp4")?
     } else {
         String::new()
     };
@@ -1606,6 +1730,7 @@ pub fn generate(
         blueprint_path,
         clay_preview_path,
         clay_script_path,
+        compare_video_path,
         style: style.to_string(),
         model_path,
         sculta_script_path,
@@ -1683,6 +1808,7 @@ pub fn preview(path: &str) -> Result<String, String> {
     let mime = match ext.as_str() {
         "svg" => "image/svg+xml",
         "jpg" | "jpeg" => "image/jpeg",
+        "mp4" => "video/mp4",
         _ => "image/png",
     };
     Ok(format!("data:{};base64,{}", mime, STANDARD.encode(&bytes)))
@@ -1709,6 +1835,34 @@ mod tests {
         assert!(strip_material_pipes("part = box(1,1,1)\n").is_none());
         let p = build_sculta_prompt("草坡少女", "spec", "clay_compare", None);
         assert!(p.contains("白模") && p.contains("跳色") && p.contains("NINE STEAK_"), "{}", p);
+    }
+
+    #[test]
+    fn extracts_script_and_summarizes_sculta_errors() {
+        let raw = "好的，下面是建模脚本：\n\npart = box(1,1,1)\n  | mat(\"red\", color=(1,0,0))\n";
+        let code = extract_script(raw);
+        assert!(code.starts_with("part = box"), "{}", code);
+        let err = sculta_error_summary(
+            "error: unknown operator `chamfer`\n     available: pattern_linear, pattern_radial, radial, decimate, lod, smooth, flat, solidify, deform, unwrap, uv, tangents, decal_anchor, anchor, vcolor, bake_color, remesh, bisect, pivot, group\n",
+            "",
+        );
+        assert!(err.contains("unknown operator `chamfer`"), "{}", err);
+        assert!(!err.starts_with("tern_radial"), "{}", err);
+    }
+
+    #[test]
+    fn rejects_bone_dry_script_with_too_many_joints() {
+        let mut s = String::from("rig = load()\n");
+        for i in 0..4 {
+            s.push_str(&format!("  | joint(\"j{}\", parent=\"a\", child=\"b\")\n", i));
+        }
+        assert!(validate_bone_dry_script(&s).is_ok());
+        for i in 0..6 {
+            s.push_str(&format!("  | joint(\"k{}\", parent=\"a\", child=\"b\")\n", i));
+        }
+        let err = validate_bone_dry_script(&s).unwrap_err();
+        assert!(err.contains("10 个 joint"), "{}", err);
+        assert!(err.contains("turntable"), "{}", err);
     }
 
     #[test]

@@ -1312,6 +1312,7 @@ export default router;`],
           style: args.style || "standard",
           clayPreviewPath: args.style === "clay_compare" ? `${dir}/clay.png` : "",
           clayScriptPath: args.style === "clay_compare" ? `${dir}/model_clay.sculta` : "",
+          compareVideoPath: args.style === "clay_compare" ? `${dir}/compare.mp4` : "",
           parts: ["base", "flange"],
           elapsedMs: 12345,
           createdAt: 1766000100000,
@@ -3806,9 +3807,11 @@ def main():
         gen_args = page.evaluate("() => window.__scultaGenerateArgs")
         assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["style"] == "clay_compare" and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
         assert "阶段 1/3" in page.inner_text("#scProcessLog") and "Jolteon 渲染完成" in page.inner_text("#scProcessLog")
-        assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 5"), "详情应有渲染 / 动画 / 白模 / 四视图 / 蓝图 5 个页签"
+        assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 6"), "详情应有渲染 / 动画 / 白模 / 对比视频 / 四视图 / 蓝图 6 个页签"
         page.click('#scDetail [data-act="scTab"][data-kind="clay"]')
         page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'clay'", timeout=2000)
+        page.click('#scDetail [data-act="scTab"][data-kind="compare"]')
+        page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'compare'", timeout=2000)
         page.click('#scDetail [data-act="scTab"][data-kind="blueprint"]')
         page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'blueprint'", timeout=2000)
         shot(page, "27f-工具库-Sculta3D工坊")

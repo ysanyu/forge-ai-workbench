@@ -781,7 +781,7 @@ fn build_direct_bpy_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) 
 - 使用 Blender 原生坐标（Z 轴向上），地面 / 主体落在 Z=0 附近；必须创建相机并赋给 scene.camera、设置焦距与位置；设置 2~4 盏有设计的灯（区域光 / 点光 / 太阳光）与世界环境，做好主体轮廓光和明暗层次；材质用 Principled BSDF 节点（颜色、粗糙度、金属度、自发光按需设置）。\n\
 - 造型要有细节：组合使用 bevel / subdivision / array / mirror / solidify / curve / text / bmesh 等，不要只堆几个基础方块；做出清晰轮廓、前景 / 中景 / 远景层次。\n\
 - 兼容 Blender 4.x / 5.x：节点输入按名称取并用 try/except 容错；避免使用已弃用 API；random.seed(42) 保证确定性。\n\
-- 脚本控制在约 120~280 行内，优先用函数 / 循环复用几何与材质，避免冗长重复代码（模型一次生成太长容易超时）。\n\
+- 脚本尽量控制在 60~140 行内：先保证 1 个主体 + 2~3 层环境/灯光能跑通，优先用函数 / 循环复用几何与材质，不要为了完美反复堆砌物体或写冗长代码（模型一次生成太长容易超时）。\n\
 - 画幅 {aspect}（{width}×{height}）：竖屏注意纵向构图，主体居中偏下或位于对角线一侧。\n\
 - 模式：{mode_line}\n\
 {style_line}{rig_line}\n\
