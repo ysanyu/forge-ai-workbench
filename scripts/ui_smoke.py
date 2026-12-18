@@ -1293,10 +1293,21 @@ export default router;`],
           createdAt: 1766000100000,
           warnings: [],
         };
-        window.__scultaWorks = [work];
-        window.__scultaGenerateArgs = args;
-        return work;
+        const finish = () => {
+          window.__scultaWorks = [work];
+          window.__scultaGenerateArgs = args;
+          return work;
+        };
+        if (window.__scultaHold) {
+          window.__scultaFinish = () => finish();
+          return new Promise((resolve) => {
+            window.__scultaRelease = () => resolve(finish());
+          });
+        }
+        return finish();
       }
+      case "busy_state":
+        return window.__busyTasks || [];
       case "sculta_history": {
         const works = window.__scultaWorks || [];
         return { dir: "/Users/demo/Downloads/ForgeSculta", exists: true, works, count: works.length };
@@ -3437,7 +3448,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "3 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 3 个工具"
+        assert "4 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 4 个工具"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
         assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"
@@ -3666,7 +3677,33 @@ def main():
         assert "cargo build --release --bin jolteon" in page.inner_text("#scProcessLog"), "安装日志应实时回显"
         assert page.is_enabled("#scGenerateBtn"), "环境装好后生成按钮应可用"
         assert page.is_checked("#scAnimate") and page.is_checked("#scRender"), "默认勾选 BoneDry 与 Jolteon"
+        # ---- 后台运行浮窗：切走后自动收起 → 悬停展开列表 / 可拖拽 / 点击打开并续上进度 ----
+        page.evaluate("() => { window.__scultaHold = true; }")
         page.click("#scGenerateBtn")
+        page.wait_for_function("() => document.querySelector('#scProcessLog')?.textContent.includes('阶段 1/3')", timeout=2000)
+        page.click("#scBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+        page.wait_for_selector("#bgDock.show", timeout=3000)
+        assert page.inner_text("#bgDock .bg-dock-count").strip() == "1", "切走后后台浮窗应显示 1 个运行中任务"
+        # 悬停浮窗：上方展开后台列表
+        page.hover("#bgDockPill")
+        page.wait_for_selector("#bgDock.show-list .bg-dock-item", timeout=2000)
+        dock_text = page.inner_text("#bgDockList")
+        assert "Sculta 3D 工坊" in dock_text and "运行中 1" in dock_text, dock_text
+        # 浮窗可拖拽：按住拖动后位置改变
+        pill_box = page.locator("#bgDockPill").bounding_box()
+        page.mouse.move(pill_box["x"] + pill_box["width"] / 2, pill_box["y"] + pill_box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(pill_box["x"] + pill_box["width"] / 2 - 160, pill_box["y"] + pill_box["height"] / 2 - 90, steps=6)
+        page.mouse.up()
+        moved_box = page.locator("#bgDockPill").bounding_box()
+        assert abs(moved_box["x"] - pill_box["x"]) > 60 and abs(moved_box["y"] - pill_box["y"]) > 40, f"浮窗应可拖拽: {pill_box} -> {moved_box}"
+        # 点击后台列表条目：打开对应工具并接上正在运行的任务
+        page.click("#bgDock .bg-dock-item")
+        page.wait_for_selector("#scPage", timeout=2000)
+        assert page.evaluate("() => document.querySelector('#scGenerateBtn')?.textContent.includes('生成中')"), "重新打开后应仍显示运行中"
+        page.wait_for_function("() => !document.querySelector('#bgDock')?.classList.contains('show')", timeout=2000)
+        page.evaluate("() => { window.__scultaRelease(); }")
         page.wait_for_selector("#scDetail .bt-preview-img", timeout=3000)
         gen_args = page.evaluate("() => window.__scultaGenerateArgs")
         assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
@@ -3683,6 +3720,30 @@ def main():
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display !== 'none'"), "返回后应恢复项目顶栏"
+        # 项目后台任务：其他项目在跑原型时，浮窗列表显示并可点击切回对应项目页签
+        page.evaluate("""() => {
+          window.__busyTasks = [{ id: 88, kind: "prototype", label: "修改原型", project: "/Users/demo/Projects/tool", secs: 12 }];
+        }""")
+        page.wait_for_function("() => document.querySelector('#bgDock')?.classList.contains('show') && document.querySelector('#bgDock .bg-dock-item')?.textContent.includes('修改原型')", timeout=3000)
+        page.hover("#bgDock")
+        page.wait_for_selector("#bgDock.show-list .bg-dock-item", timeout=2000)
+        page.click("#bgDock .bg-dock-item")
+        page.wait_for_function("() => document.querySelector('.t-title')?.textContent.includes('示例工具') && document.querySelector('.tab[data-tab=\"proto\"]')?.classList.contains('active')", timeout=3000)
+        page.evaluate("() => { window.__busyTasks = []; }")
+        page.wait_for_function("() => !document.querySelector('#bgDock')?.classList.contains('show')", timeout=3000)
+        # 未查看的后台任务完成后保留为「已完成」，点开后才消失
+        page.evaluate("""() => {
+          window.__busyTasks = [{ id: 89, kind: "chat", label: "对话：后台完成测试", project: "/Users/demo/Projects/shop", secs: 3 }];
+        }""")
+        page.wait_for_function("() => document.querySelector('#bgDock')?.classList.contains('show') && document.querySelector('#bgDock .bg-dock-item')?.textContent.includes('对话：后台完成测试')", timeout=3000)
+        page.evaluate("() => { window.__busyTasks = []; }")
+        page.wait_for_function("() => document.querySelector('#bgDock .bg-dock-item.done')?.textContent.includes('已完成') && document.querySelector('#bgDockPill')?.textContent.includes('已完成')", timeout=3000)
+        assert page.evaluate("() => document.querySelector('#bgDock')?.classList.contains('show')"), "未查看的任务完成后浮窗应继续显示"
+        page.hover("#bgDock")
+        page.wait_for_selector("#bgDock.show-list .bg-dock-item.done", timeout=2000)
+        page.click("#bgDock .bg-dock-item.done")
+        page.wait_for_function("() => document.querySelector('.t-title')?.textContent.includes('示例商城') && document.querySelector('.tab[data-tab=\"chat\"]')?.classList.contains('active')", timeout=3000)
+        page.wait_for_function("() => !document.querySelector('#bgDock')?.classList.contains('show')", timeout=3000)
         page.click("#sideRepo")
         page.wait_for_function("() => (window.__forge.opened || []).includes('https://github.com/ysanyu/forge-ai-workbench')", timeout=2000)
         shot(page, "27-侧栏-操作行工具库与版本页脚")

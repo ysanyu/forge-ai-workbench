@@ -829,6 +829,7 @@ async function boot() {
       S.active = S.projects.find((p) => p.path === S.boot.activeProject) || null;
     }
     bindNativeMenu();
+    initBackgroundDock();
     render();
     // 恢复上次项目的对话历史（消息跟着项目走，不跨项目串）
     if (S.active) await loadChatHistory(S.active.path);
@@ -1309,18 +1310,6 @@ function bindSidebarFooter() {
   const toolBtn = document.getElementById("toolLibBtn");
   if (toolBtn) {
     toolBtn.onclick = () => {
-      if (VT && VT.exporting) {
-        toast("正在导出，请稍候…", "info");
-        return;
-      }
-      if (BT && BT.generating) {
-        toast("正在生成 3D 作品，请稍候…", "info");
-        return;
-      }
-      if (SC && (SC.generating || SC.installing)) {
-        toast("Sculta 3D 工坊正在运行，请稍候…", "info");
-        return;
-      }
       if (S.toolsOpen && S.toolPage) {
         // 在工具应用内再次点「工具库」：回到工具箱首页
         S.toolPage = "";
@@ -1743,10 +1732,6 @@ function bindProjectRow(row, list) {
 }
 
 async function selectProject(path) {
-  if (VT && VT.exporting) {
-    toast("正在导出，请稍候…", "info");
-    return;
-  }
   const wasTools = S.toolsOpen;
   S.toolsOpen = false;
   S.toolPage = "";
@@ -12659,22 +12644,7 @@ let CT = null;
 let SC = null;
 
 function backToToolbox() {
-  if (VT && (VT.exporting || VT.parsing)) {
-    toast("正在解析或导出，请稍候…", "info");
-    return;
-  }
-  if (BT && BT.generating) {
-    toast("正在生成 3D 作品，请稍候…", "info");
-    return;
-  }
-  if (CT && CT.analyzing) {
-    toast("正在解析 UP 主作品，请稍候…", "info");
-    return;
-  }
-  if (SC && (SC.generating || SC.installing)) {
-    toast("Sculta 3D 工坊正在运行，请稍候…", "info");
-    return;
-  }
+  // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。
   S.toolPage = "";
   renderApp();
 }
@@ -13056,9 +13026,8 @@ function mountVideoToolPage(host) {
   };
 
   const updateProgressDom = () => {
-    if (!alive()) return;
-    const bar = bodyEl.querySelector("#vtProgressBar");
-    const text = bodyEl.querySelector("#vtProgressText");
+    const bar = document.querySelector("#vtProgressBar");
+    const text = document.querySelector("#vtProgressText");
     if (!bar || !text) return;
     const p = st.progress;
     if (!p) {
@@ -13142,14 +13111,14 @@ function mountVideoToolPage(host) {
   const loadState = async () => {
     st.loading = true;
     st.loadError = "";
-    render();
+    repaint();
     try {
       st.state = await invoke("video_tool_state");
     } catch (e) {
       st.loadError = String(e);
     } finally {
       st.loading = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
@@ -13162,10 +13131,9 @@ function mountVideoToolPage(host) {
   const loadHistory = async () => {
     st.historyLoading = true;
     st.historyError = "";
-    if (alive()) render();
+    repaint();
     try {
       const h = await invoke("video_history");
-      if (!alive()) return;
       st.history = h;
       const files = h?.files || [];
       for (const [p, job] of Array.from(st.parseJobs.entries())) {
@@ -13175,14 +13143,11 @@ function mountVideoToolPage(host) {
         }
       }
     } catch (e) {
-      if (!alive()) return;
       st.historyError = String(e);
     } finally {
       st.historyLoading = false;
-      if (alive()) {
-        render();
-        if (st.highlightPaths?.length) requestAnimationFrame(scrollHighlight);
-      }
+      repaint();
+      if (st.highlightPaths?.length) requestAnimationFrame(scrollHighlight);
     }
   };
 
@@ -13305,29 +13270,28 @@ function mountVideoToolPage(host) {
       st.progress = null;
       st.parseError = String(e);
       toast(`解析失败：${e}`, "error");
-      if (alive()) render();
+      repaint();
       return;
     }
     if (!info) {
       st.parsing = false;
       st.progress = null;
       st.parseError = "解析没有返回结果，请稍后重试";
-      if (alive()) render();
+      repaint();
       return;
     }
     if (!exportDir()) {
       st.parsing = false;
       st.progress = null;
       st.parseError = "默认导出目录尚未就绪，请稍后重试";
-      if (alive()) render();
+      repaint();
       return;
     }
     st.exporting = true;
     st.progress = { notice: true, file: "开始自动导出到默认目录…" };
-    if (alive()) render();
+    repaint();
     const channel = new Channel();
     channel.onmessage = (e) => {
-      if (!alive()) return;
       if (e.type === "progress") {
         st.progress = e;
         updateProgressDom();
@@ -13360,9 +13324,9 @@ function mountVideoToolPage(host) {
       st.parsing = false;
       st.exporting = false;
       st.progress = null;
-      if (alive()) render();
+      repaint();
     }
-    if (ok && alive()) await loadHistory();
+    if (ok) await loadHistory();
   };
 
   const saveKey = async () => {
@@ -13829,8 +13793,7 @@ function mountBlenderToolPage(host) {
       .join("");
 
   const scrollProcessEnd = () => {
-    if (!alive()) return;
-    const logEl = bodyEl.querySelector("#btProcessLog");
+    const logEl = document.querySelector("#btProcessLog");
     if (logEl) logEl.scrollTop = logEl.scrollHeight;
   };
 
@@ -13986,14 +13949,14 @@ function mountBlenderToolPage(host) {
   const loadState = async () => {
     st.loading = true;
     st.loadError = "";
-    render();
+    repaint();
     try {
       st.state = await invoke("blender_tool_state");
     } catch (e) {
       st.loadError = String(e);
     } finally {
       st.loading = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
@@ -14006,20 +13969,15 @@ function mountBlenderToolPage(host) {
   const loadHistory = async () => {
     st.historyLoading = true;
     st.historyError = "";
-    if (alive()) render();
+    repaint();
     try {
-      const h = await invoke("blender_history");
-      if (!alive()) return;
-      st.history = h;
+      st.history = await invoke("blender_history");
     } catch (e) {
-      if (!alive()) return;
       st.historyError = String(e);
     } finally {
       st.historyLoading = false;
-      if (alive()) {
-        render();
-        if (st.highlightId) requestAnimationFrame(scrollHighlight);
-      }
+      repaint();
+      if (st.highlightId) requestAnimationFrame(scrollHighlight);
     }
   };
 
@@ -14086,10 +14044,10 @@ function mountBlenderToolPage(host) {
   };
 
   const pollLiveArtifacts = async (seq) => {
-    if (!alive() || !st.generating || seq !== st.liveSeq || !st.liveDir) return;
+    if (!st.generating || seq !== st.liveSeq || !st.liveDir) return;
     try {
       const data = await invoke("blender_live_artifacts", { dir: st.liveDir });
-      if (!alive() || seq !== st.liveSeq || !st.generating) return;
+      if (seq !== st.liveSeq || !st.generating) return;
       st.liveArtifacts = Array.isArray(data?.items) ? data.items : [];
       const images = st.liveArtifacts.filter((a) => (a.kind === "frame" || a.kind === "image") && a.path);
       for (const a of images.slice(-8)) {
@@ -14097,12 +14055,12 @@ function mountBlenderToolPage(host) {
         if (st.liveImages[key]) continue;
         try {
           const url = await invoke("blender_live_image", { path: a.path });
-          if (alive() && seq === st.liveSeq && url) st.liveImages[key] = url;
+          if (seq === st.liveSeq && url) st.liveImages[key] = url;
         } catch (_) { /* 帧可能正在写入，下一轮再试 */ }
       }
-      if (alive() && seq === st.liveSeq) repaint();
+      if (seq === st.liveSeq) repaint();
     } catch (_) { /* 目录可能被清理，下一轮再试 */ }
-    if (alive() && seq === st.liveSeq && st.generating) {
+    if (seq === st.liveSeq && st.generating) {
       setTimeout(() => pollLiveArtifacts(seq), 1500);
     }
   };
@@ -14145,10 +14103,8 @@ function mountBlenderToolPage(host) {
       const last = st.messages[st.messages.length - 1];
       if (!last || last.text !== msg) st.messages.push({ text: msg, at: Date.now() });
       if (st.messages.length > 200) st.messages.shift();
-      if (alive()) {
-        render();
-        requestAnimationFrame(scrollProcessEnd);
-      }
+      repaint();
+      requestAnimationFrame(scrollProcessEnd);
     };
     channel.onmessage = (e) => {
       if (!e) return;
@@ -14199,15 +14155,13 @@ function mountBlenderToolPage(host) {
       st.progressNotice = "";
       st.liveDir = "";
       st.liveSeq++;
-      if (alive()) {
-        render();
-        requestAnimationFrame(scrollProcessEnd);
-      }
+      repaint();
+      requestAnimationFrame(scrollProcessEnd);
     }
     if (work) {
       toast("3D 作品已渲染完成", "success");
       await loadHistory();
-      if (alive()) openPreview(work);
+      openPreview(work);
     }
   };
 
@@ -14620,34 +14574,28 @@ function mountCreatorToolPage(host) {
   const loadState = async () => {
     st.loading = true;
     st.loadError = "";
-    if (alive()) render();
+    repaint();
     try {
-      const s = await invoke("creator_tool_state");
-      if (!alive()) return;
-      st.state = s;
+      st.state = await invoke("creator_tool_state");
     } catch (e) {
-      if (!alive()) return;
       st.loadError = String(e);
     } finally {
       st.loading = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
   const loadHistory = async () => {
     st.historyLoading = true;
     st.historyError = "";
-    if (alive()) render();
+    repaint();
     try {
-      const h = await invoke("creator_history");
-      if (!alive()) return;
-      st.history = h;
+      st.history = await invoke("creator_history");
     } catch (e) {
-      if (!alive()) return;
       st.historyError = String(e);
     } finally {
       st.historyLoading = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
@@ -14660,16 +14608,16 @@ function mountCreatorToolPage(host) {
     st.reportLoading = true;
     st.reportPath = path;
     st.reportLabel = (st.history?.reports || []).find((r) => r.path === path)?.label || "";
-    if (alive()) render();
+    repaint();
     try {
       const md = await invoke("creator_report", { path });
-      if (!alive() || seq !== st.seq) return;
+      if (seq !== st.seq) return;
       st.report = { path, markdown: String(md || ""), label: st.reportLabel || "" };
     } catch (e) {
-      if (!alive() || seq !== st.seq) return;
+      if (seq !== st.seq) return;
       st.reportError = String(e);
     } finally {
-      if (alive() && seq === st.seq) {
+      if (seq === st.seq) {
         st.reportLoading = false;
         repaint();
       }
@@ -14682,7 +14630,7 @@ function mountCreatorToolPage(host) {
     st.analyzing = true;
     st.error = "";
     st.notices = ["正在准备解析作品链接…"];
-    if (alive()) render();
+    repaint();
     const channel = new Channel();
     channel.onmessage = (e) => {
       if (e?.type !== "notice" || !e.message) return;
@@ -14695,19 +14643,17 @@ function mountCreatorToolPage(host) {
         inputs: input.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
         channel,
       });
-      if (!alive()) return;
       st.report = report;
       st.reportLabel = report?.label || "";
       st.notices = [];
       toast("创作者画像已生成", "success");
       await loadHistory();
     } catch (e) {
-      if (!alive()) return;
       st.error = String(e);
       toast(`解析失败：${String(e).split("\n")[0]}`, "error");
     } finally {
       st.analyzing = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
@@ -14960,8 +14906,7 @@ function mountScultaToolPage(host) {
   };
 
   const paintProcessLog = () => {
-    if (!alive()) return;
-    const logEl = host.querySelector("#scProcessLog");
+    const logEl = document.querySelector("#scProcessLog");
     if (!logEl) return;
     logEl.innerHTML = processRowsHtml(st.messages || [], st.installing || st.generating);
     logEl.scrollTop = logEl.scrollHeight;
@@ -15198,8 +15143,7 @@ function mountScultaToolPage(host) {
         .then((data) => {
           if (!data) return;
           st.thumbs[path] = String(data);
-          if (!alive()) return;
-          host.querySelectorAll("img[data-sc-thumb]").forEach((img) => {
+          document.querySelectorAll("img[data-sc-thumb]").forEach((img) => {
             if (img.dataset.scThumb === path) {
               img.src = st.thumbs[path];
               img.hidden = false;
@@ -15218,18 +15162,18 @@ function mountScultaToolPage(host) {
     st.previewData = "";
     st.previewError = "";
     st.previewLoading = true;
-    if (alive()) render();
+    repaint();
     try {
       const data = await invoke("sculta_preview", { path });
-      if (!alive() || seq !== st.previewSeq) return;
+      if (seq !== st.previewSeq) return;
       st.previewData = String(data || "");
     } catch (e) {
-      if (!alive() || seq !== st.previewSeq) return;
+      if (seq !== st.previewSeq) return;
       st.previewError = String(e);
     } finally {
-      if (alive() && seq === st.previewSeq) {
+      if (seq === st.previewSeq) {
         st.previewLoading = false;
-        render();
+        repaint();
       }
     }
   };
@@ -15246,7 +15190,7 @@ function mountScultaToolPage(host) {
       st.previewPath = "";
       st.previewData = "";
       st.previewLoading = false;
-      render();
+      repaint();
       return;
     }
     st.previewKind = first.id;
@@ -15256,37 +15200,29 @@ function mountScultaToolPage(host) {
   const loadState = async () => {
     st.loading = true;
     st.loadError = "";
-    if (alive()) render();
+    repaint();
     try {
-      const s = await invoke("sculta_tool_state");
-      if (!alive()) return;
-      st.state = s;
+      st.state = await invoke("sculta_tool_state");
     } catch (e) {
-      if (!alive()) return;
       st.loadError = String(e);
     } finally {
       st.loading = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
   const loadHistory = async () => {
     st.historyLoading = true;
     st.historyError = "";
-    if (alive()) render();
+    repaint();
     try {
-      const h = await invoke("sculta_history");
-      if (!alive()) return;
-      st.history = h;
+      st.history = await invoke("sculta_history");
     } catch (e) {
-      if (!alive()) return;
       st.historyError = String(e);
     } finally {
       st.historyLoading = false;
-      if (alive()) {
-        render();
-        loadThumbs();
-      }
+      repaint();
+      loadThumbs();
     }
   };
 
@@ -15297,7 +15233,7 @@ function mountScultaToolPage(host) {
     st.messages = [];
     st.processState = "running";
     st.processMeta = "安装环境";
-    if (alive()) render();
+    repaint();
     addMsg("开始检查并安装 Sculta 3D 工坊环境（已有的引擎会跳过）…");
     const channel = new Channel();
     channel.onmessage = (e) => {
@@ -15323,7 +15259,7 @@ function mountScultaToolPage(host) {
       toast("安装 3D 引擎环境失败，详见运行过程", "error");
     } finally {
       st.installing = false;
-      if (alive()) render();
+      repaint();
     }
   };
 
@@ -15339,7 +15275,7 @@ function mountScultaToolPage(host) {
     st.previewData = "";
     st.previewPath = "";
     st.previewError = "";
-    if (alive()) render();
+    repaint();
     const channel = new Channel();
     channel.onmessage = (e) => {
       if (e?.type === "notice") addMsg(e.message || "");
@@ -15366,10 +15302,8 @@ function mountScultaToolPage(host) {
       toast("生成失败，详见运行过程", "error");
     } finally {
       st.generating = false;
-      if (alive()) {
-        render();
-        if (created && created.id) openWork(created);
-      }
+      repaint();
+      if (created && created.id) openWork(created);
     }
   };
 
@@ -15682,6 +15616,403 @@ function openSettings() {
       toast(String(e), "error");
     }
   };
+}
+
+// ---------- 后台运行浮窗：正在跑的项目 / 工具自动收起到右下角 ----------
+// 记录「见到这个任务的第一秒」，工具任务本身没有 startedAt 字段。
+// 浮窗只展示当前页面看不到的运行中任务：切走就自动出现，点开对应项目/工具后自动消失。
+const BG_DOCK_POS_KEY = "forge.bgDock.pos";
+const bgDock = {
+  el: null,
+  tasks: [],
+  busy: [],
+  polling: false,
+  timer: null,
+  firstSeen: new Map(),
+  /// 运行中任务快照：key → { task, unseen }；unseen=true 表示已在后台浮窗里露过面、还没被用户打开看
+  session: new Map(),
+  /// 在后台跑完但用户还没点开看的任务：key → { ...task, status: "done", finishedAt }
+  done: new Map(),
+  pos: null,
+  drag: null,
+  sig: "",
+};
+
+function loadBgDockPos() {
+  try {
+    const v = JSON.parse(localStorage.getItem(BG_DOCK_POS_KEY) || "null");
+    if (v && Number.isFinite(v.left) && Number.isFinite(v.top)) return { left: v.left, top: v.top };
+  } catch (_) {}
+  return null;
+}
+function saveBgDockPos(pos) {
+  try {
+    if (pos) localStorage.setItem(BG_DOCK_POS_KEY, JSON.stringify(pos));
+    else localStorage.removeItem(BG_DOCK_POS_KEY);
+  } catch (_) {}
+}
+function bgElapsed(startAt) {
+  const secs = Math.max(0, Math.floor((Date.now() - Number(startAt || Date.now())) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return `${mins}m${String(secs % 60).padStart(2, "0")}s`;
+}
+function bgTaskVisible(t) {
+  if (t.source === "tool") return S.toolsOpen && S.toolPage === t.tool;
+  if (t.source === "project") {
+    if (S.toolsOpen) return false;
+    if (!S.active || S.active.path !== t.project) return false;
+    const tabs = tabForBusyKind(t.kind);
+    return !tabs.length || tabs.includes(S.tab);
+  }
+  return false;
+}
+function tabForBusyKind(kind) {
+  switch (kind) {
+    case "chat": return ["chat"];
+    case "prototype": return ["proto"];
+    case "ui": return ["ui"];
+    case "code": return ["code", "bugs"];
+    default: return [];
+  }
+}
+const BUSY_KIND_LABEL = { chat: "对话", prototype: "原型", ui: "UI 设计", code: "代码", generate: "新建项目", import: "导入项目" };
+
+function bgToolTasks() {
+  const tasks = [];
+  const now = Date.now();
+  if (VT) {
+    if (VT.exporting) {
+      const detail = VT.progress?.file ? String(VT.progress.file) : "正在导出视频…";
+      tasks.push({ key: "tool:video:export", source: "tool", tool: "video", title: "短视频解析导出", detail: `正在导出：${detail}` });
+    } else if (VT.parsing) {
+      const detail = VT.progress?.file ? String(VT.progress.file) : "正在解析分享链接…";
+      tasks.push({ key: "tool:video:parse", source: "tool", tool: "video", title: "短视频解析导出", detail });
+    }
+    for (const [path, job] of VT.parseJobs || []) {
+      if (job?.status === "running") {
+        const name = String(path).split(/[\\/]/).pop() || "视频";
+        const msgs = Array.isArray(job.messages) ? job.messages : [];
+        tasks.push({
+          key: `tool:video:analyze:${path}`,
+          source: "tool",
+          tool: "video",
+          title: `视频拆解：${name}`,
+          detail: msgs.length ? String(msgs[msgs.length - 1]) : "正在生成拆解报告…",
+        });
+      }
+    }
+  }
+  if (BT?.generating) {
+    const msgs = Array.isArray(BT.messages) ? BT.messages : [];
+    const detail = BT.progressNotice || (msgs.length ? msgs[msgs.length - 1].text : "") || "正在生成 3D 画面…";
+    tasks.push({ key: "tool:blender", source: "tool", tool: "blender", title: "Blender 3D 渲染", detail: String(detail) });
+  }
+  if (CT?.analyzing) {
+    const msgs = Array.isArray(CT.notices) ? CT.notices : [];
+    tasks.push({
+      key: "tool:creator",
+      source: "tool",
+      tool: "creator",
+      title: "UP 主作品解析",
+      detail: msgs.length ? String(msgs[msgs.length - 1]) : "正在解析并归纳…",
+    });
+  }
+  if (SC?.installing) {
+    tasks.push({ key: "tool:sculta:install", source: "tool", tool: "sculta", title: "Sculta 3D 工坊", detail: "正在安装引擎环境…" });
+  } else if (SC?.generating) {
+    const msgs = Array.isArray(SC.messages) ? SC.messages : [];
+    tasks.push({
+      key: "tool:sculta:generate",
+      source: "tool",
+      tool: "sculta",
+      title: "Sculta 3D 工坊",
+      detail: msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在生成 3D 作品…",
+    });
+  }
+  for (const t of tasks) {
+    if (!bgDock.firstSeen.has(t.key)) bgDock.firstSeen.set(t.key, now);
+    t.startedAt = bgDock.firstSeen.get(t.key);
+  }
+  return tasks;
+}
+
+function bgProjectTasks() {
+  const list = Array.isArray(bgDock.busy) ? bgDock.busy : [];
+  return list
+    .filter((b) => b && String(b.project || "").trim())
+    .map((b) => {
+      const projectName =
+        S.projects.find((p) => p.path === b.project)?.name ||
+        String(b.project).split(/[\\/]/).filter(Boolean).pop() ||
+        "项目";
+      return {
+        key: `project:${b.id}`,
+        source: "project",
+        project: b.project,
+        kind: b.kind,
+        busyId: b.id,
+        title: String(b.label || "运行中任务"),
+        detail: `${BUSY_KIND_LABEL[b.kind] || b.kind || "任务"} · ${projectName}`,
+        startedAt: Date.now() - Math.max(0, Number(b.secs) || 0) * 1000,
+      };
+    });
+}
+
+async function pollBackgroundBusy() {
+  if (bgDock.polling) return;
+  bgDock.polling = true;
+  try {
+    const list = await invoke("busy_state");
+    bgDock.busy = Array.isArray(list) ? list : [];
+  } catch (_) {
+    /* 拉取失败沿用上一次结果，不打断界面 */
+  } finally {
+    bgDock.polling = false;
+  }
+}
+
+function applyBgDockPos(el) {
+  if (!bgDock.pos) {
+    el.style.left = "";
+    el.style.top = "";
+    el.style.right = "";
+    el.style.bottom = "";
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  const left = Math.min(Math.max(8, bgDock.pos.left), maxLeft);
+  const top = Math.min(Math.max(8, bgDock.pos.top), maxTop);
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  el.style.right = "auto";
+  el.style.bottom = "auto";
+  bgDock.pos = { left, top };
+}
+
+function openBackgroundTask(task) {
+  if (!task) return;
+  bgDock.el?.classList.remove("show-list");
+  // 点开即视为已查看：从「已完成」列表里摘掉
+  bgDock.done.delete(task.key);
+  const sess = bgDock.session.get(task.key);
+  if (sess) sess.unseen = false;
+  if (task.source === "tool") {
+    S.toolsOpen = true;
+    S.toolPage = task.tool;
+    renderApp();
+    updateBackgroundDock();
+    return;
+  }
+  if (task.source === "project" && task.project) {
+    const open = async () => {
+      if (S.active?.path !== task.project) {
+        await selectProject(task.project);
+      } else {
+        S.toolsOpen = false;
+        S.toolPage = "";
+      }
+      const tabs = tabForBusyKind(task.kind);
+      if (tabs.length && !tabs.includes(S.tab)) S.tab = tabs[0];
+      renderApp();
+      updateBackgroundDock();
+    };
+    void open();
+  }
+}
+
+function updateBackgroundDock() {
+  const el = bgDock.el;
+  if (!el) return;
+  const all = [...bgToolTasks(), ...bgProjectTasks()];
+  const allByKey = new Map(all.map((t) => [t.key, t]));
+  // 1) 上一轮还在跑、这一轮消失的任务：如果它在后台露过面（用户没点开看），保留为「已完成」
+  for (const [key, sess] of [...bgDock.session.entries()]) {
+    if (!allByKey.has(key)) {
+      if (sess.unseen && !bgDock.done.has(key)) {
+        bgDock.done.set(key, { ...sess.task, status: "done", finishedAt: Date.now() });
+      }
+      bgDock.session.delete(key);
+    }
+  }
+  // 2) 更新运行中任务，并判断它是否正在当前页面可见（看到就算已读）
+  for (const t of all) {
+    const visibleNow = bgTaskVisible(t);
+    let sess = bgDock.session.get(t.key);
+    if (!sess) sess = { task: t, unseen: false };
+    sess.task = t;
+    if (visibleNow) {
+      sess.unseen = false;
+      bgDock.done.delete(t.key);
+    } else {
+      sess.unseen = true;
+      // 同一 key 又开始了一轮新任务：旧的已完成条目让位
+      bgDock.done.delete(t.key);
+    }
+    bgDock.session.set(t.key, sess);
+  }
+  // 3) 用户已经自己切到对应项目 / 工具看过了：已完成的条目自动消失
+  for (const [key, done] of [...bgDock.done.entries()]) {
+    if (bgTaskVisible(done)) bgDock.done.delete(key);
+  }
+  const runningDisplay = [];
+  for (const sess of bgDock.session.values()) {
+    if (sess.unseen && !bgTaskVisible(sess.task)) {
+      runningDisplay.push({ ...sess.task, status: "running" });
+    }
+  }
+  const doneDisplay = [...bgDock.done.values()];
+  const display = [...runningDisplay, ...doneDisplay];
+  bgDock.tasks = display;
+  if (!display.length) {
+    el.classList.remove("show");
+    el.classList.remove("show-list");
+    bgDock.sig = "";
+    return;
+  }
+  el.classList.add("show");
+  const hasRunning = display.some((t) => t.status === "running");
+  const runningCount = display.filter((t) => t.status === "running").length;
+  const doneCount = display.length - runningCount;
+  const sig = display.map((t) => [t.key, t.status, t.title, t.status === "done" ? "" : t.detail].join("|")).join("\n");
+  if (sig !== bgDock.sig) {
+    bgDock.sig = sig;
+    const listEl = el.querySelector("#bgDockList");
+    if (listEl) {
+      const countText = hasRunning
+        ? `运行中 ${runningCount}${doneCount ? ` · 已完成 ${doneCount}` : ""}`
+        : `已完成 ${doneCount}`;
+      listEl.innerHTML = `
+        <div class="bg-dock-list-head">${icon("list-tree", 13)}<span>后台任务</span><span class="bg-dock-list-count">${esc(countText)}</span></div>
+        ${display
+          .map((t) => {
+            const done = t.status === "done";
+            const sub = done ? `已完成${t.detail ? ` · ${t.detail}` : ""}` : t.detail;
+            return `<button class="bg-dock-item ${done ? "done" : ""}" type="button" data-bg-key="${esc(t.key)}" title="${done ? "点击查看已完成的任务" : "点击打开"}">
+              <span class="bg-dock-item-spin">${done ? icon("circle-check", 13) : '<span class="spinner"></span>'}</span>
+              <span class="bg-dock-item-main">
+                <b>${esc(t.title)}</b>
+                <span>${esc(sub)}</span>
+              </span>
+              <span class="bg-dock-item-time" data-bg-time="${esc(t.key)}">${done ? "已完成" : esc(bgElapsed(t.startedAt))}</span>
+              <span class="bg-dock-item-open">${icon("arrow-right", 12)}</span>
+            </button>`;
+          })
+          .join("")}
+        <div class="bg-dock-list-foot">点击条目打开对应项目 / 工具；按住浮窗可拖拽移动</div>`;
+    }
+    const spin = el.querySelector(".bg-dock-spin");
+    const doneIco = el.querySelector(".bg-dock-done-ico");
+    if (spin) spin.hidden = !hasRunning;
+    if (doneIco) doneIco.hidden = hasRunning;
+    const labelEl = el.querySelector(".bg-dock-pill-text");
+    if (labelEl) labelEl.textContent = hasRunning ? "后台运行" : "已完成";
+    const countEl = el.querySelector(".bg-dock-count");
+    if (countEl) countEl.textContent = String(display.length);
+    const pill = el.querySelector("#bgDockPill");
+    if (pill) {
+      pill.classList.toggle("has-done", !hasRunning);
+      pill.title = hasRunning
+        ? `后台有 ${runningCount} 个任务在运行${doneCount ? `，${doneCount} 个已完成` : ""}：悬停查看列表，拖拽移动位置`
+        : `有 ${doneCount} 个已完成的后台任务：悬停查看列表，点击打开`;
+      pill.setAttribute("aria-label", pill.title);
+    }
+  } else {
+    el.querySelectorAll("[data-bg-time]").forEach((timeEl) => {
+      const t = display.find((x) => x.key === timeEl.dataset.bgTime);
+      if (t && t.status === "running") timeEl.textContent = bgElapsed(t.startedAt);
+    });
+  }
+  applyBgDockPos(el);
+}
+
+function initBackgroundDock() {
+  if (bgDock.el) return;
+  bgDock.pos = loadBgDockPos();
+  const el = document.createElement("div");
+  el.id = "bgDock";
+  el.className = "bg-dock";
+  el.innerHTML = `
+    <div class="bg-dock-list" id="bgDockList" role="menu" aria-label="后台任务列表"></div>
+    <button class="bg-dock-pill" id="bgDockPill" type="button" title="后台任务">
+      <span class="bg-dock-spin"><span class="spinner"></span></span>
+      <span class="bg-dock-done-ico" hidden>${icon("circle-check", 15)}</span>
+      <span class="bg-dock-pill-text">后台运行</span>
+      <span class="bg-dock-count">0</span>
+      <span class="bg-dock-grip">${icon("more-horizontal", 14)}</span>
+    </button>`;
+  document.body.appendChild(el);
+  bgDock.el = el;
+  const pill = el.querySelector("#bgDockPill");
+  el.querySelector("#bgDockList")?.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-bg-key]");
+    if (!item) return;
+    const task = bgDock.tasks.find((t) => t.key === item.dataset.bgKey);
+    if (task) openBackgroundTask(task);
+  });
+  el.addEventListener("mouseenter", () => el.classList.add("show-list"));
+  el.addEventListener("mouseleave", () => el.classList.remove("show-list"));
+  document.addEventListener("pointerdown", (e) => {
+    if (!el.classList.contains("show-list") || el.contains(e.target)) return;
+    el.classList.remove("show-list");
+  });
+  pill.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = el.getBoundingClientRect();
+    bgDock.drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, left: rect.left, top: rect.top, moved: false };
+    try { pill.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  pill.addEventListener("pointermove", (e) => {
+    const d = bgDock.drag;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    d.moved = true;
+    el.classList.add("dragging");
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    const left = Math.min(Math.max(8, d.left + dx), maxLeft);
+    const top = Math.min(Math.max(8, d.top + dy), maxTop);
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.right = "auto";
+    el.style.bottom = "auto";
+    bgDock.pos = { left, top };
+  });
+  const endDrag = (e) => {
+    const d = bgDock.drag;
+    if (!d || (e && d.id !== undefined && e.pointerId !== d.id)) return;
+    bgDock.drag = null;
+    el.classList.remove("dragging");
+    try { pill.releasePointerCapture(d.id); } catch (_) {}
+    if (d.moved) {
+      saveBgDockPos(bgDock.pos);
+    } else if (e && e.type === "pointerup") {
+      el.classList.toggle("show-list");
+    }
+  };
+  pill.addEventListener("pointerup", endDrag);
+  pill.addEventListener("pointercancel", endDrag);
+  pill.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      el.classList.toggle("show-list");
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (bgDock.pos && el.classList.contains("show")) applyBgDockPos(el);
+  });
+  bgDock.timer = setInterval(async () => {
+    await pollBackgroundBusy();
+    updateBackgroundDock();
+  }, 1000);
+  void pollBackgroundBusy().then(updateBackgroundDock);
+  updateBackgroundDock();
 }
 
 // 缺陷详情里按 Esc 返回列表（其它面板各自处理自己的 Esc）

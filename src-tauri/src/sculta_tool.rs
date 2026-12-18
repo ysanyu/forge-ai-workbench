@@ -831,7 +831,7 @@ fn run_claude(
     }
     let out = crate::video_tool::run_cmd_with_timeout(
         &mut cmd,
-        Duration::from_secs(240),
+        Duration::from_secs(600),
         label,
     )?;
     if !out.status.success() {

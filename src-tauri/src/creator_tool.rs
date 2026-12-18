@@ -674,6 +674,88 @@ pub fn open_login_window(profile_url: Option<&str>) -> Result<String, String> {
     ))
 }
 
+/// douyin-ingest v0.3.0 的 `fetch_all` 会一直翻页，但翻页复用第一页捕获的签名
+/// 会被抖音拒绝（「分页请求被拒绝：捕获的签名可能与原始游标绑定」）。我们只要 Top N，
+/// 第一页通常就有 19 条作品，所以用同一个 Python 解释器跑一段小包装脚本：
+/// 只取第一页交给 TopWorkCollector，再走原 CLI 的流程输出 JSON。
+const DOUYIN_FIRST_PAGE_PY: &str = r##"
+import sys
+import project.api as api
+from project.ranking import TopWorkCollector
+from project.api import _prepare_headers, _parse_page
+import httpx
+
+async def fetch_first_page(self, endpoint, *, top_limit=None, content_filters=None):
+    headers = _prepare_headers(endpoint.headers)
+    timeout = httpx.Timeout(self.settings.request_timeout_seconds)
+    collector = TopWorkCollector(top_limit, content_filters=content_filters)
+    async with httpx.AsyncClient(headers=headers, cookies=endpoint.cookies, timeout=timeout, follow_redirects=True, http2=True, transport=self.transport) as client:
+        payload = await self._request_json(client, endpoint.url, endpoint, 0)
+        page = _parse_page(payload, endpoint)
+        collector.add(page.items)
+    return collector.finish()
+
+api.DouyinApiClient.fetch_all = fetch_first_page
+sys.argv = ['douyin-crawl'] + sys.argv[1:]
+from project.main import run
+run()
+"##;
+
+/// 从 pip 生成的 `douyin-crawl` 启动脚本第一行 shebang 拿到安装它的那个 Python，
+/// 保证 `import project` 对得上；拿不到时退回本机探测到的 Python 3.12+。
+fn douyin_python_for(bin: &Path) -> Option<(String, Vec<String>)> {
+    if let Ok(text) = std::fs::read_to_string(bin) {
+        if let Some(first) = text.lines().next() {
+            if let Some(rest) = first.strip_prefix("#!") {
+                let mut parts = rest.trim().split_whitespace();
+                if let Some(py) = parts.next() {
+                    if Path::new(py).is_file() {
+                        return Some((
+                            py.trim().to_string(),
+                            parts.map(|s| s.to_string()).collect(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    find_python().ok()
+}
+
+fn strip_claude_env(cmd: &mut Command) {
+    for key in [
+        "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_CODE_SSE_PORT",
+        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
+/// 日志里塞满时间戳 / 路径，挑最后一条真正报错的信息给用户看。
+fn douyin_error_summary(raw: &str) -> String {
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let picked = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("采集失败") || l.contains("ERROR") || l.contains("error"))
+        .or_else(|| lines.last())
+        .copied()
+        .unwrap_or("");
+    let msg = picked.rsplit(" - ").next().unwrap_or(picked).trim();
+    let msg = msg.strip_prefix("采集失败: ").unwrap_or(msg);
+    tail_chars(msg, 420)
+}
+
+fn build_crawl_cmd(bin: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    strip_claude_env(&mut cmd);
+    cmd
+}
+
 /// 用本机 `douyin-crawl`（douyin-ingest CLI）把创作者主页展开成 Top N 单作品链接。
 /// 这是可选依赖：没装 CLI 时给出明确安装路径；不尝试用 HTTP 硬爬主页（抖音风控拿不到）。
 fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<Vec<String>, String> {
@@ -681,36 +763,62 @@ fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<V
         "创作者主页需要本机安装 douyin-ingest CLI 才能读取作品列表。请点「扫码登录」弹窗里的「一键安装环境」自动安装（或在终端执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'；然后执行 douyin-ingest setup --profile core），首次需扫码登录。也可以直接粘贴该作者的单作品分享链接。".to_string()
     })?;
     emit(channel, "已检测到 douyin-crawl，正在读取创作者主页作品列表…");
-    let mut cmd = Command::new(&bin);
-    cmd.arg(url)
-        .args(["--json", "--limit", &DEFAULT_PROFILE_WORKS.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for key in [
-        "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_CODE_SSE_PORT",
-        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
-    ] {
-        cmd.env_remove(key);
-    }
-    let out = crate::video_tool::run_cmd_with_timeout(
-        &mut cmd,
-        Duration::from_secs(CRAWL_TIMEOUT_SECS),
-        "读取抖音主页作品列表",
-    )?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let err = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        let tail: String = err.chars().rev().take(400).collect::<String>().chars().rev().collect();
-        let hint = if tail.contains("login") || tail.contains("登录") || tail.contains("QR") {
-            "。请先在终端运行一次 douyin-crawl <主页链接> 完成扫码登录，再回到 Forge 重试"
+    let limit = DEFAULT_PROFILE_WORKS.to_string();
+    // 已保存登录态时用无头浏览器抓第一页，不再弹出浏览器窗口；
+    // 没登录时 headless 会立即报错，提示用户点「扫码登录」。
+    let base_args: Vec<&str> = vec![url, "--json", "--headless", "--limit", &limit];
+    let run_once = |mut cmd: Command| -> Result<std::process::Output, String> {
+        crate::video_tool::run_cmd_with_timeout(
+            &mut cmd,
+            Duration::from_secs(CRAWL_TIMEOUT_SECS),
+            "读取抖音主页作品列表",
+        )
+    };
+    let first_page_out = if let Some((py, pre)) = douyin_python_for(&bin) {
+        let mut cmd = Command::new(&py);
+        cmd.args(&pre)
+            .arg("-c")
+            .arg(DOUYIN_FIRST_PAGE_PY)
+            .args(&base_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        strip_claude_env(&mut cmd);
+        let out = run_once(cmd)?;
+        let err_text = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success()
+            && (err_text.contains("ModuleNotFoundError") || err_text.contains("No module named 'project'"))
+        {
+            emit(channel, "第一页包装器找不到 douyin-ingest 模块，改用原 CLI 重试…");
+            run_once(build_crawl_cmd(&bin, &base_args))?
+        } else {
+            out
+        }
+    } else {
+        run_once(build_crawl_cmd(&bin, &base_args))?
+    };
+    let text = String::from_utf8_lossy(&first_page_out.stdout).to_string();
+    let err = String::from_utf8_lossy(&first_page_out.stderr).to_string();
+    if !first_page_out.status.success() {
+        let json_msg = first_json_object(&text).and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message").or_else(|| e.get("error")))
+                .and_then(|m| m.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        });
+        let summary = json_msg.unwrap_or_else(|| douyin_error_summary(&err));
+        let hint = if summary.contains("登录") || summary.contains("login") || summary.contains("cookie") {
+            "。请先在工具页点「扫码登录」完成登录，再回到这里重新解析"
+        } else if summary.contains("分页") || summary.contains("签名") {
+            "。已改为只取第一页仍被拒绝：请稍后重试，或在终端升级 douyin-ingest"
         } else {
             ""
         };
-        return Err(format!("读取抖音主页作品列表失败：{}{}", tail.trim(), hint));
+        return Err(format!("读取抖音主页作品列表失败：{}{}", summary.trim(), hint));
     }
     let value = first_json_object(&text).ok_or_else(|| {
-        "douyin-crawl 没有返回 JSON，通常是首次登录未完成或主页触发风控；请先在终端直接运行 douyin-crawl <主页链接> 排查".to_string()
+        "douyin-crawl 没有返回 JSON，通常是首次登录未完成或主页触发风控；请先在工具页点「扫码登录」完成登录后重试".to_string()
     })?;
     if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let msg = value.get("error").and_then(|v| v.get("message")).and_then(|v| v.as_str())
@@ -1074,6 +1182,14 @@ mod tests {
         );
         // 只有首页链接时退回占位主页，不能把 https://www.douyin.com/ 传给 CLI
         assert_eq!(login_target(Some("https://www.douyin.com/")), "https://www.douyin.com/user/self");
+    }
+
+    #[test]
+    fn douyin_error_summary_picks_readable_last_error() {
+        let raw = "2026-12-18 09:44:34 | WARNING | x - 请求包含疑似签名参数\n2026-12-18 09:44:42 | ERROR | project.cli:_emit_error:256 - 采集失败: 分页请求被拒绝：捕获的签名可能与原始游标绑定，无法直接复用";
+        let got = douyin_error_summary(raw);
+        assert!(got.starts_with("分页请求被拒绝"), "{}", got);
+        assert!(!got.contains("2026-12-18"), "{}", got);
     }
 
     #[test]

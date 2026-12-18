@@ -3586,6 +3586,11 @@ fn fix_bug_blocking(
     let token = tapd_token(&c)?;
     let ws = tapd_workspace(&c)?;
     let project_path = project_dir(app, project)?;
+    let _busy = crate::busy::BusyGuard::new(
+        "code",
+        &format!("修复缺陷：{}", bug_id),
+        &project_path.to_string_lossy(),
+    );
 
     logger.log_for(&project_path, "INFO", "tapd", &format!("一键修复缺陷 {} -> 项目 {}", bug_id, project));
     if !extra.trim().is_empty() {
