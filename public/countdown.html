@@ -18,7 +18,7 @@
 </head>
 <body>
   <div id="n">3</div>
-  <div id="tip">录制即将开始</div>
+  <div id="tip">录制即将开始 · 按 Esc 取消</div>
   <script>
     const n = document.getElementById("n");
     let v = 3;
@@ -36,6 +36,13 @@
       }
     };
     setTimeout(tick, 900);
+    window.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      try {
+        window.__TAURI_INTERNALS__?.invoke?.("recording_countdown_cancel").catch(() => {});
+      } catch (_) {}
+    });
   </script>
 </body>
 </html>

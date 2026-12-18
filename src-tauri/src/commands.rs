@@ -4209,6 +4209,29 @@ pub fn open_screen_recording_settings() -> Result<(), String> {
 }
 
 static COUNTDOWN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static COUNTDOWN_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 倒计时窗口按 Esc 取消：标记取消并立刻关闭窗口。
+#[tauri::command]
+pub fn recording_countdown_cancel(app: tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    COUNTDOWN_CANCELLED.store(true, Ordering::SeqCst);
+    COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("recording-countdown") {
+        let _ = w.close();
+    }
+}
+
+/// 查询倒计时是否被 Esc 取消（前端轮询，取消时立刻中止录制）。
+#[tauri::command]
+pub fn recording_countdown_status() -> String {
+    use std::sync::atomic::Ordering;
+    if COUNTDOWN_CANCELLED.load(Ordering::SeqCst) {
+        "cancelled".to_string()
+    } else {
+        "running".to_string()
+    }
+}
 
 /// 显示系统级录制倒计时窗口（置顶、无边框、不抢焦点，任何应用前台时都可见）。
 #[tauri::command]
@@ -4218,6 +4241,7 @@ pub fn recording_countdown(app: tauri::AppHandle) -> Result<serde_json::Value, S
     if let Some(w) = app.get_webview_window("recording-countdown") {
         let _ = w.close();
     }
+    COUNTDOWN_CANCELLED.store(false, Ordering::SeqCst);
     let gen = COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let win = WebviewWindowBuilder::new(
         &app,
@@ -4228,7 +4252,7 @@ pub fn recording_countdown(app: tauri::AppHandle) -> Result<serde_json::Value, S
     .inner_size(210.0, 210.0)
     .decorations(false)
     .always_on_top(true)
-    .focused(false)
+    .focused(true)
     .skip_taskbar(true)
     .resizable(false)
     .shadow(false)
@@ -4708,6 +4732,7 @@ pub async fn blender_generate(
     fps: Option<u32>,
     device: Option<String>,
     rig: Option<bool>,
+    style: Option<String>,
     channel: Channel<crate::blender_tool::BlenderEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
@@ -4715,9 +4740,10 @@ pub async fn blender_generate(
     let fps = fps.unwrap_or(12);
     let device = device.unwrap_or_else(|| "auto".to_string());
     let rig = rig.unwrap_or(false);
+    let style = style.unwrap_or_else(|| "standard".to_string());
     tauri::async_runtime::spawn_blocking(move || {
         crate::blender_tool::generate(
-            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &channel,
+            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, &channel,
         )
         .map(|w| serde_json::to_value(w).unwrap_or_default())
     })

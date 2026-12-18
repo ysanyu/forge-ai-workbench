@@ -911,7 +911,14 @@ async function runRecordCountdown() {
   try {
     const r = await invoke("recording_countdown");
     const wait = Math.max(80, Number(r?.waitMs) || 3650);
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    const end = Date.now() + wait;
+    while (Date.now() < end) {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      try {
+        const st = await invoke("recording_countdown_status");
+        if (st === "cancelled") return false;
+      } catch (_) {}
+    }
     return true;
   } catch (_) {
     return runLocalRecordCountdown();
@@ -1058,6 +1065,22 @@ let lastTrayRecSig = "";
 function syncRecordBtn() {
   const active = !!REC.active;
   const elapsed = active ? recElapsed(Date.now() - REC.startedAt) : "";
+  // 侧栏原位置的录制图标（不绑定项目，0 项目也可用）
+  const btn = document.getElementById("recordBtn");
+  if (btn) {
+    const state = active ? "on" : "off";
+    btn.classList.toggle("active", active);
+    btn.disabled = !!REC.busy;
+    if (btn.dataset.state !== state) {
+      btn.innerHTML = icon(active ? "circle-stop" : "disc", 18);
+      btn.dataset.state = state;
+    }
+    btn.title = REC.busy
+      ? (active ? "正在停止录制…" : "正在准备录制…")
+      : active
+        ? `正在录制屏幕 ${elapsed}，点击停止并选择保存位置`
+        : "高清录制屏幕（不绑定项目；状态栏工具 / 全局快捷键也可切换）";
+  }
   const sig = `${REC.busy ? 1 : 0}|${active ? 1 : 0}|${elapsed}`;
   if (sig === lastTrayRecSig) return;
   lastTrayRecSig = sig;
@@ -1189,6 +1212,7 @@ function renderApp() {
         <div class="sidebar-head">
           <div class="brand"><img class="logo" src="${appIcon}" alt="Forge" /> Forge</div>
           <div class="head-actions">
+            <button class="icon-btn rec-btn ${REC.active ? "active" : ""}" id="recordBtn" data-state="${REC.active ? "on" : "off"}" title="${REC.active ? "正在录制屏幕，点击停止并选择保存位置" : "高清录制屏幕（不绑定项目；状态栏工具 / 全局快捷键也可切换）"}" ${REC.busy ? "disabled" : ""}>${icon(REC.active ? "circle-stop" : "disc", 18)}</button>
             <button class="icon-btn" id="themeBtn" title="主题：${THEME_LABEL[themeMode]}（点击切换）">${themeBtnIcon()}</button>
             <button class="icon-btn" id="settingsBtn" title="设置">${icon("settings", 18)}</button>
           </div>
@@ -1245,6 +1269,7 @@ function renderApp() {
   renderProjectList();
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
+  document.getElementById("recordBtn").onclick = toggleRecording;
   syncRecordBtn();
   document.getElementById("settingsBtn").onclick = openSettings;
   document.getElementById("themeBtn").onclick = () => {
@@ -13518,6 +13543,7 @@ function blenderUiState() {
       fps: 12,
       device: "auto",
       rig: false,
+      style: "standard",
       generating: false,
       progressNotice: "",
       frame: null,
@@ -13564,6 +13590,7 @@ function mountBlenderToolPage(host) {
     "隔窗拍下鸟群飞过雪谷的瞬间：前景是窗台上的咖啡杯和玻璃罐，窗外是雪谷里 80 栋小木屋、蜿蜒公路和一座桥，冷蓝晨雾与暖黄窗灯对比",
     "雨夜的霓虹街道，一辆复古电车缓缓驶过湿润的路面，路灯和招牌在水洼里倒映，电影感低机位",
     "低多边形风格的雪山湖泊，日出金色云海，湖边有一座亮着灯的小木屋和几只飞鸟",
+    "日系夏日草坡：前景虚化绿叶，短发少女在草坡上抛起一只青苹果，背景是池塘和日式庭院；全画面统一绿色主色，只留青苹果一个高饱和跳色，暗前景亮主体逆光框景，9:16 竖屏",
   ];
   const aspects = [
     { id: "9:16", label: "竖屏 9:16" },
@@ -13602,6 +13629,7 @@ function mountBlenderToolPage(host) {
                   <li>点「生成 3D 画面」：Claude 会先设计结构化 3D 场景方案，本地再生成确定性的 Blender Python（bpy）建模脚本，由本机 Blender 在后台搭建场景并用 Cycles 渲染。生成期间右侧「运行过程」会实时显示每一步，并自动滚动到最新一条。</li>
                   <li>渲染完成后左侧直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
                   <li>「作品记录」与「运行过程」左右等分展示；右侧过程面板可点「收起」向右折叠，再点竖条即可展开。</li>
+                  <li>勾选「白模 vs 渲染」可生成 NINE STEAK_ 风格对比短片：前约 2.5 秒自动用灰模渲染，之后硬切成最终材质渲染；自动切到 9:16 竖屏 8 秒 24fps，提示词会按「单一主色 + 一个跳色物件、暗前景亮主体框景、只设计一个清晰事件」优化构图。</li>
                 </ol>
                 <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染使用 Cycles，设备可选自动 / CPU / GPU（GPU 不可用自动回退 CPU）。</span>
               </span>
@@ -13657,6 +13685,7 @@ function mountBlenderToolPage(host) {
     }
     const metaBits = [
       kindText(w.kind),
+      w.style === "clay_compare" ? "白模 vs 渲染" : "",
       w.aspect,
       w.width && w.height ? `${w.width}×${w.height}` : "",
       w.samples ? `${w.samples} 采样` : "",
@@ -13747,7 +13776,7 @@ function mountBlenderToolPage(host) {
             </span>
             <span class="vt-history-main">
               <span class="vt-history-name" title="${esc(w.prompt || w.title || "")}">${esc(w.title || "未命名场景")}</span>
-              <span class="vt-history-meta">${esc(kindText(w.kind))} · ${esc(w.aspect || "")} · ${w.width || 0}×${w.height || 0} · ${w.samples || 0} 采样 · ${esc(fmtBytes(w.bytes || 0))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
+              <span class="vt-history-meta">${esc(kindText(w.kind))}${w.style === "clay_compare" ? " · 白模 vs 渲染" : ""} · ${esc(w.aspect || "")} · ${w.width || 0}×${w.height || 0} · ${w.samples || 0} 采样 · ${esc(fmtBytes(w.bytes || 0))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
               <span class="vt-history-sub">
                 <span class="vt-history-state parsed">${icon("circle-check", 10)} Cycles</span>
                 <span class="vt-history-mini-title">${esc(
@@ -13911,11 +13940,14 @@ function mountBlenderToolPage(host) {
               <div class="bt-option-group"><span class="bt-option-label">画幅</span><div class="bt-seg">${segHtml("setAspect", st.aspect, aspects, locked)}</div></div>
               <div class="bt-option-group"><span class="bt-option-label">画质</span><div class="bt-seg">${segHtml("setQuality", st.quality, qualities, locked)}</div></div>
               <div class="bt-option-group"><span class="bt-option-label">模式</span><div class="bt-seg">${segHtml("setMode", st.mode, modes, locked)}</div></div>
-              ${st.mode === "video" ? `<div class="bt-option-group"><span class="bt-option-label">时长</span><div class="bt-seg">${segHtml("setSeconds", String(st.seconds), [2, 5, 10, 30, 60].map((n) => ({ id: String(n), label: `${n}s` })), locked)}</div></div>
+              ${st.mode === "video" ? `<div class="bt-option-group"><span class="bt-option-label">时长</span><div class="bt-seg">${segHtml("setSeconds", String(st.seconds), [2, 5, 8, 10, 30, 60].map((n) => ({ id: String(n), label: `${n}s` })), locked)}</div></div>
               <div class="bt-option-group"><span class="bt-option-label">帧率</span><div class="bt-seg">${segHtml("setFps", String(st.fps), fpsList.map((n) => ({ id: String(n), label: `${n}fps` })), locked)}</div></div>` : ""}
               <div class="bt-option-group"><span class="bt-option-label">设备</span><div class="bt-seg">${segHtml("setDevice", st.device, devices, locked)}</div></div>
               <label class="bt-option-group bt-rig-toggle" title="先做资产体检（碎块 / 面数），通过后自动建 15 骨人形骨架并生成 8 帧循环动作">
                 <input type="checkbox" id="btRig" ${st.rig ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">自动绑骨</span>
+              </label>
+              <label class="bt-option-group bt-clay-toggle" title="NINE STEAK_ 风格「白模 vs 渲染」对比短片：前约 2.5 秒灰模、之后硬切成片；勾选后自动切到 9:16 竖屏 8 秒 24fps">
+                <input type="checkbox" id="btClay" ${st.style === "clay_compare" ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">白模 vs 渲染</span>
               </label>
             </div>
             <div class="vt-actions vt-dock-actions">
@@ -13925,7 +13957,7 @@ function mountBlenderToolPage(host) {
               <button class="btn-sm" type="button" data-act="useSampleNext" ${locked ? "disabled" : ""} title="填入一条示例场景描述">${icon("sparkles", 13)} 试试示例</button>
               <button class="btn-sm" type="button" data-act="clear" ${locked ? "disabled" : ""}>清空</button>
               <span class="vt-actions-spacer"></span>
-              <span class="vt-hint bt-short-hint">${st.mode === "video" ? `${st.seconds}s · ${Math.min(Math.round(st.seconds * st.fps), 3600)} 帧 @ ${st.fps}fps` : "静态渲染"}</span>
+              <span class="vt-hint bt-short-hint">${st.mode === "video" ? `${st.style === "clay_compare" ? "白模 2.5s → 渲染 · " : ""}${st.seconds}s · ${Math.min(Math.round(st.seconds * st.fps), 3600)} 帧 @ ${st.fps}fps` : "静态渲染"}</span>
             </div>
           </div>
           ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
@@ -14209,6 +14241,7 @@ function mountBlenderToolPage(host) {
         fps: st.fps,
         device: st.device,
         rig: st.rig,
+        style: st.style,
         channel,
       });
       st.highlightId = work?.id || "";
@@ -14252,6 +14285,17 @@ function mountBlenderToolPage(host) {
 
   bodyEl.addEventListener("change", (e) => {
     if (e.target.id === "btRig") st.rig = !!e.target.checked;
+    else if (e.target.id === "btClay") {
+      st.style = e.target.checked ? "clay_compare" : "standard";
+      if (st.style === "clay_compare") {
+        st.mode = "video";
+        st.seconds = 8;
+        st.fps = 24;
+        st.aspect = "9:16";
+      }
+      st.error = "";
+      render();
+    }
   });
 
   bodyEl.addEventListener("click", (e) => {
@@ -14273,6 +14317,7 @@ function mountBlenderToolPage(host) {
       render();
     } else if (act === "setMode") {
       st.mode = btn.dataset.val === "video" ? "video" : "still";
+      if (st.mode !== "video") st.style = "standard";
       render();
     } else if (act === "setSeconds") {
       st.seconds = Math.max(2, Math.min(60, Number(btn.dataset.val) || 2));

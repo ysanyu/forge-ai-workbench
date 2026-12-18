@@ -151,7 +151,13 @@ export default function StatusBar() {
         return { granted: window.__recordingPermissionGranted !== false, platform: "macos" };
       case "recording_countdown":
         window.__recordingCountdownCalls = (window.__recordingCountdownCalls || 0) + 1;
-        return { waitMs: 60 };
+        window.__recordingCountdownStatus = "running";
+        return { waitMs: window.__recordingCountdownWait || 60 };
+      case "recording_countdown_status":
+        return window.__recordingCountdownStatus || "running";
+      case "recording_countdown_cancel":
+        window.__recordingCountdownStatus = "cancelled";
+        return null;
       case "tray_set_recording":
         window.__trayRecording = args;
         (window.__trayRecordingHistory = window.__trayRecordingHistory || []).push(args);
@@ -1125,7 +1131,7 @@ export default router;`],
       }
       case "blender_generate": {
         const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
-        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig };
+        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig, style: args.style };
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
@@ -1171,6 +1177,7 @@ export default router;`],
             scriptPath: `${dir}/3d-test-new/scene.py`,
             blendPath: `${dir}/3d-test-new/scene.blend`,
             kind: args.mode === "video" ? "video" : "still",
+            style: args.style || "standard",
             aspect: args.aspect || "9:16",
             quality: args.quality || "standard",
             width: args.aspect === "16:9" ? 1280 : 720,
@@ -2833,10 +2840,19 @@ def main():
         page.wait_for_function("() => !document.querySelector('.code-tree-row.file[data-code-file=\"frontend/src/Renamed.vue\"]')", timeout=4000)
         print("  · 代码页: 一键启动拉起终端、命令写入与右键菜单重命名/删除正常")
 
-        # 状态栏工具（系统托盘 / 菜单栏）+ 全局快捷键：应用内不再放录制按钮
+        # 状态栏工具（系统托盘 / 菜单栏）+ 全局快捷键 + 侧栏原位置录制图标
         rec_head = page.evaluate("""() => [...document.querySelectorAll('.head-actions .icon-btn')].map((b) => b.id)""")
-        assert rec_head == ["themeBtn", "settingsBtn"], f"顶部不放项目录制图标: {rec_head}"
-        assert page.evaluate("() => !document.getElementById('recWidget') && !document.getElementById('recordBtn')"), "录制不再放侧栏小组件，应走系统状态栏工具"
+        assert rec_head == ["recordBtn", "themeBtn", "settingsBtn"], f"录制图标应回到主题/设置左侧原位置: {rec_head}"
+        assert page.evaluate("() => !document.getElementById('recWidget') && !!document.getElementById('recordBtn')"), "侧栏小组件已移除，恢复原位置录制图标"
+        assert page.eval_on_selector("#recordBtn", "el => el.dataset.state") == "off", "录制图标默认应为空闲"
+        # 倒计时 Esc 取消：状态栏/全局快捷键触发后按 Esc，不开始录制
+        page.evaluate("() => { window.__recordingCountdownWait = 500; }")
+        page.evaluate("() => window.__forge.emit('forge://menu', 'record-toggle')")
+        page.wait_for_function("() => (window.__recordingCountdownCalls || 0) >= 1 && window.__recordingCountdownStatus === 'running'", timeout=2000)
+        page.evaluate("() => window.__TAURI_INTERNALS__.invoke('recording_countdown_cancel')")
+        page.wait_for_function("() => !document.getElementById('recordBtn')?.disabled && window.__recordingActive !== true", timeout=3000)
+        assert page.evaluate("window.__recordingActive === true") is False, "倒计时按 Esc 取消后不应开始录制"
+        page.evaluate("() => { window.__recordingCountdownWait = 0; window.__recordingCountdownStatus = 'running'; }")
         # 第一次未授权：从状态栏/菜单触发后弹出授权引导，并显示主窗口
         page.evaluate("window.__recordingPermissionGranted = false")
         page.evaluate("() => window.__forge.emit('forge://menu', 'record-toggle')")
@@ -2857,9 +2873,12 @@ def main():
         rec_on = page.evaluate("""() => ({
           startArgs: window.__recordingStartArgs || {},
           tray: window.__trayRecording || {},
+          btnState: document.getElementById('recordBtn')?.dataset.state,
+          btnActive: document.getElementById('recordBtn')?.classList.contains('active'),
         })""")
         assert rec_on["tray"].get("active") is True, f"录制中应同步状态栏工具: {rec_on}"
         assert isinstance(rec_on["tray"].get("elapsed"), str) and len(rec_on["tray"]["elapsed"]) == 5, rec_on
+        assert rec_on["btnState"] == "on" and rec_on["btnActive"], f"侧栏录制图标应显示录制中: {rec_on}"
         assert "project" not in rec_on["startArgs"], f"全局录制不应传项目路径: {rec_on['startArgs']}"
         shot(page, "26-侧栏-高清录制中")
         # 录制是全局状态：切到别的项目仍保持录制中，不绑定任何项目
@@ -2871,8 +2890,9 @@ def main():
         page.wait_for_timeout(150)
         assert page.evaluate("window.__recordingActive === true"), "切换项目不应中断录制"
         assert page.evaluate("window.__trayRecording && window.__trayRecording.active === true"), "切换项目后状态栏仍应显示录制中"
+        assert page.eval_on_selector("#recordBtn", "el => el.dataset.state") == "on" and page.eval_on_selector("#recordBtn", "el => el.classList.contains('active')"), "切换项目后侧栏录制图标应保持录制中"
         shot(page, "26b-侧栏-切换项目录制仍高亮")
-        page.evaluate("() => window.__forge.emit('forge://menu', 'record-toggle')")
+        page.click("#recordBtn")
         page.wait_for_function("window.__recordingSaved && window.__recordingSaved.target", timeout=5000)
         page.wait_for_timeout(180)
         saved_rec = page.evaluate("window.__recordingSaved")
@@ -2882,6 +2902,7 @@ def main():
         dlg = page.evaluate("window.__saveDialogArgs || null")
         assert dlg and "forge-录制-" in dlg["options"]["defaultPath"] and "Downloads" in dlg["options"]["defaultPath"], f"默认保存到 Downloads 并给默认文件名: {dlg}"
         assert page.evaluate("window.__trayRecording && window.__trayRecording.active === false"), "停止后状态栏应回到空闲"
+        assert page.eval_on_selector("#recordBtn", "el => el.dataset.state") == "off" and not page.eval_on_selector("#recordBtn", "el => el.classList.contains('active')"), "停止后侧栏录制图标应恢复空闲"
         # 切回原项目继续后续测试
         page.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
         page.wait_for_function(
@@ -3628,6 +3649,26 @@ def main():
         page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt === '测试动画参数传递'", timeout=2000)
         anim_args = page.evaluate("() => window.__blenderGenerateArgs")
         assert (anim_args["seconds"], anim_args["fps"], anim_args["device"], anim_args["rig"]) == (5, 60, "gpu", True), f"动画参数应传给后端: {anim_args}"
+        page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
+        page.click('#btPreview [data-act="closePreview"]')
+        # 白模 vs 渲染风格：勾选后自动切到 9:16 竖屏 8 秒 24fps，并把 style 传给后端
+        page.uncheck("#btRig")
+        page.check("#btClay")
+        clay_state = page.evaluate("""() => ({
+          mode: document.querySelector('[data-act="setMode"].on')?.dataset.val,
+          aspect: document.querySelector('[data-act="setAspect"].on')?.dataset.val,
+          seconds: document.querySelector('[data-act="setSeconds"].on')?.dataset.val,
+          fps: document.querySelector('[data-act="setFps"].on')?.dataset.val,
+          hint: document.querySelector('.bt-short-hint')?.textContent || '',
+        })""")
+        assert clay_state["mode"] == "video" and clay_state["aspect"] == "9:16", clay_state
+        assert clay_state["seconds"] == "8" and clay_state["fps"] == "24", clay_state
+        assert "白模 2.5s" in clay_state["hint"], clay_state
+        page.fill("#btInput", "白模对比测试")
+        page.click("#btGenerateBtn")
+        page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt === '白模对比测试'", timeout=2000)
+        clay_args = page.evaluate("() => window.__blenderGenerateArgs")
+        assert clay_args["style"] == "clay_compare" and clay_args["seconds"] == 8 and clay_args["fps"] == 24 and clay_args["aspect"] == "9:16", f"白模对比参数应传给后端: {clay_args}"
         page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
         page.click('#btPreview [data-act="closePreview"]')
         page.click("#btBack")

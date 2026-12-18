@@ -157,6 +157,8 @@ pub fn run() {
             commands::open_screen_recording_settings,
             commands::recording_default_dir,
             commands::recording_countdown,
+            commands::recording_countdown_cancel,
+            commands::recording_countdown_status,
             commands::recording_start,
             commands::recording_stop,
             commands::recording_save,

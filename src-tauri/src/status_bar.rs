@@ -25,93 +25,14 @@ pub struct StatusBar {
     shortcut: Mutex<Option<Shortcut>>,
 }
 
+/// 状态栏图标直接使用 Forge 软件图标（32×32 RGBA）；录制中在右下角叠一个红点。
 fn tray_icon_image(recording: bool) -> Image<'static> {
-    let (w, h) = (32u32, 32u32);
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    let color = if recording { (255u8, 92u8, 92u8) } else { (91u8, 140u8, 255u8) };
-
-    let dist_seg = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| -> f32 {
-        let vx = b.0 - a.0;
-        let vy = b.1 - a.1;
-        let wx = px - a.0;
-        let wy = py - a.1;
-        let len2 = (vx * vx + vy * vy).max(1e-6);
-        let t = ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0);
-        let cx = a.0 + t * vx;
-        let cy = a.1 + t * vy;
-        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
-    };
-
-    let mut paint = |x: i32, y: i32, alpha: f32| {
-        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-            return;
-        }
-        let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
-        let idx = ((y as u32 * w + x as u32) * 4) as usize;
-        if a > rgba[idx + 3] {
-            rgba[idx] = color.0;
-            rgba[idx + 1] = color.1;
-            rgba[idx + 2] = color.2;
-            rgba[idx + 3] = a;
-        }
-    };
-
-    if recording {
-        // 录音/录屏圆点：外环 + 实心圆
-        for y in 0..h as i32 {
-            for x in 0..w as i32 {
-                let dx = x as f32 + 0.5 - 16.0;
-                let dy = y as f32 + 0.5 - 16.0;
-                let d = (dx * dx + dy * dy).sqrt();
-                let ring = (1.6 - (d - 11.5).abs()).clamp(0.0, 1.0);
-                let dot = if d <= 5.4 { 1.0 } else { (6.2 - d).clamp(0.0, 1.0) };
-                let alpha = ring.max(dot);
-                if alpha > 0.0 {
-                    paint(x, y, alpha);
-                }
-            }
-        }
+    let bytes: &'static [u8] = if recording {
+        include_bytes!("../icons/tray-forge-rec.rgba")
     } else {
-        // Forge 立方体轮廓（等距六边形 + 内部三条棱）
-        let pts = [
-            (16.0f32, 4.5f32),
-            (27.0, 10.8),
-            (27.0, 21.6),
-            (16.0, 27.9),
-            (5.0, 21.6),
-            (5.0, 10.8),
-        ];
-        let center = (16.0f32, 16.2f32);
-        let segs = [
-            (pts[0], pts[1]),
-            (pts[1], pts[2]),
-            (pts[2], pts[3]),
-            (pts[3], pts[4]),
-            (pts[4], pts[5]),
-            (pts[5], pts[0]),
-            (pts[0], center),
-            (center, pts[4]),
-            (center, pts[2]),
-        ];
-        for y in 0..h as i32 {
-            for x in 0..w as i32 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let mut best = f32::MAX;
-                for (a, b) in segs {
-                    let d = dist_seg(px, py, a, b);
-                    if d < best {
-                        best = d;
-                    }
-                }
-                let alpha = (1.9 - best).clamp(0.0, 1.0);
-                if alpha > 0.0 {
-                    paint(x, y, alpha);
-                }
-            }
-        }
-    }
-    Image::new_owned(rgba, w, h)
+        include_bytes!("../icons/tray-forge.rgba")
+    };
+    Image::new_owned(bytes.to_vec(), 32, 32)
 }
 
 /// 创建状态栏图标与菜单。只在 setup 里调用一次。
@@ -152,7 +73,7 @@ pub fn install(app: &AppHandle<Wry>) -> tauri::Result<()> {
         .build()?;
 
     let tray = tauri::tray::TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(tray_icon_image(false))
+        .icon(tray_icon_image(false))
         .tooltip("Forge 状态栏工具")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -256,6 +177,6 @@ pub fn set_recording(app: &AppHandle<Wry>, active: bool, elapsed: &str, busy: bo
     let _ = state.tray.set_tooltip(Some(tip));
     let was = state.recording.swap(active, Ordering::SeqCst);
     if was != active {
-        let _ = state.tray.set_icon_templated(Some(tray_icon_image(active)));
+        let _ = state.tray.set_icon(Some(tray_icon_image(active)));
     }
 }

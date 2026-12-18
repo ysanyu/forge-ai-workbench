@@ -75,6 +75,9 @@ pub struct BlenderWork {
     /// 是否请求自动绑骨（分件 + 体检 + 自动权重 + 简单循环动作）
     #[serde(default)]
     pub rig: bool,
+    /// standard | clay_compare（白模 vs 渲染对比短片）
+    #[serde(default)]
+    pub style: String,
     /// 绑骨/体检结果，未请求时为空
     #[serde(default)]
     pub rig_note: String,
@@ -119,6 +122,18 @@ struct RenderRequest {
     quality: String,
     preset: RenderPreset,
     rig: bool,
+    /// standard | clay_compare（NINE STEAK_ 风格：前 2.5 秒白模 → 硬切成片）
+    style: String,
+}
+
+/// 白模 vs 渲染对比短片里，前段白模的帧数（约 2.5 秒）。
+fn clay_frame_count(req: &RenderRequest) -> u32 {
+    if req.style == "clay_compare" && req.preset.mode == "video" && req.preset.frames >= 2 {
+        let want = (2.5 * req.preset.fps.max(1) as f32).round() as u32;
+        want.clamp(1, req.preset.frames - 1)
+    } else {
+        0
+    }
 }
 
 fn emit(channel: &Channel<BlenderEvent>, message: impl Into<String>) {
@@ -660,15 +675,30 @@ fn build_scene_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) -> St
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
         .collect();
     let scene = scene.replace("```", " ").trim().to_string();
+    let clay = req.style == "clay_compare";
     let mode_line = if req.preset.mode == "video" {
-        format!(
-            "；短动画 {} 帧 @ {} fps（约 {:.1} 秒），脚本会自动加缓慢推拉镜头和飞鸟/云移动。",
-            req.preset.frames,
-            req.preset.fps,
-            req.preset.frames as f32 / req.preset.fps.max(1) as f32
-        )
+        if clay {
+            format!(
+                "；白模 vs 渲染对比短片 {} 帧 @ {} fps（约 {:.1} 秒）：前约 2.5 秒由渲染器自动用灰模材质渲染，之后硬切成最终材质渲染（同一机位、同一姿态、同一构图），脚本会自动加缓慢推拉镜头和飞鸟/云移动。",
+                req.preset.frames,
+                req.preset.fps,
+                req.preset.frames as f32 / req.preset.fps.max(1) as f32
+            )
+        } else {
+            format!(
+                "；短动画 {} 帧 @ {} fps（约 {:.1} 秒），脚本会自动加缓慢推拉镜头和飞鸟/云移动。",
+                req.preset.frames,
+                req.preset.fps,
+                req.preset.frames as f32 / req.preset.fps.max(1) as f32
+            )
+        }
     } else {
         "；静帧。".to_string()
+    };
+    let clay_line = if clay {
+        "\n额外风格要求（参考 NINE STEAK_ 的「白模 vs 渲染」8 秒对比片）：\n- 先定一个主色，让天空 / 地面 / 主体整体向主色靠拢；只留一个高饱和跳色物件作为视觉锚点（如苹果、花、灯、列车等）。\n- 暗前景 + 亮主体 + 框景：在靠近相机处放一个暗色前景物（树 / 窗 / 门 / 岩石 / 书本等），用窗框、门框或树荫把主体框住，主光放在主体后方或侧后方做逆光剪影。\n- 竖屏强构图：主体居中偏下或位于对角线一侧，画面有前 / 中 / 后三层纵深；物体 12-22 个。\n- 只设计一个清晰事件（主体做一个动作或环境里一个变化），前段灰模剪影必须一眼看懂主体与构图，不要依赖材质颜色。\n- 画面里不要依赖文字；颜色用 #RRGGBB，发光重点给主体或跳色物件。\n"
+    } else {
+        ""
     };
     let rig_line = if req.rig {
         "\n额外要求（自动绑骨）：把需要活动的角色/动物拆成独立 object，并留出左右对称的四肢（头/躯干/左右上臂/左右前臂/左右大腿/左右小腿）；不要把所有东西拼成一个壳。对不需要动的背景件保持独立 object。\n"
@@ -691,6 +721,7 @@ fn build_scene_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) -> St
     if req.rig {
         p.push_str(rig_line);
     }
+    p.push_str(clay_line);
     if let Some((raw, err)) = previous {
         p.push_str("\n\n上一次输出不可用：");
         p.push_str(&err.replace('\n', " "));
@@ -1313,6 +1344,7 @@ def run():
     samples = int(os.environ["FORGE_SAMPLES"])
     frames = int(os.environ.get("FORGE_FRAMES", "1"))
     fps = int(os.environ.get("FORGE_FPS", "12"))
+    clay_frames = int(os.environ.get("FORGE_CLAY_FRAMES", "0") or 0)
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
@@ -1375,12 +1407,13 @@ def run():
 
     def forge_progress(_scene=None, _dummy=None):
         frame = int(getattr(scene, "frame_current", progress_state["done"] + 1))
-        done = max(progress_state["done"], frame - int(scene.frame_start) + 1)
+        done = max(progress_state["done"], frame)
+        total_frames = max(1, int(frames))
         progress_state["done"] = done
         elapsed = max(0.001, time.time() - render_started)
         if done > 0:
             print("FORGE_PROGRESS frame=%d total=%d elapsed=%.2f percent=%.2f" % (
-                done, int(scene.frame_end), elapsed, 100.0 * done / max(1, int(scene.frame_end))), flush=True)
+                done, total_frames, elapsed, 100.0 * min(done, total_frames) / total_frames), flush=True)
 
     for hook in ("render_write_post", "render_complete"):
         handlers = getattr(bpy.app.handlers, hook, None)
@@ -1402,16 +1435,47 @@ def run():
                     count = len([n for n in os.listdir(frames_dir) if n.startswith("frame_") and n.endswith(".png")])
                     if count > last:
                         last = count
+                        total_frames = max(1, int(frames))
                         elapsed = max(0.001, time.time() - render_started)
                         print("FORGE_PROGRESS frame=%d total=%d elapsed=%.2f percent=%.2f" % (
-                            last, int(scene.frame_end), elapsed, 100.0 * last / max(1, int(scene.frame_end))), flush=True)
+                            last, total_frames, elapsed, 100.0 * min(last, total_frames) / total_frames), flush=True)
                 except Exception:
                     pass
                 time.sleep(0.6)
         watcher = threading.Thread(target=forge_watch_files, daemon=True)
         watcher.start()
         try:
-            bpy.ops.render.render(animation=True)
+            if clay_frames > 0 and clay_frames < frames:
+                # 白模 vs 渲染：先用材质覆盖渲染灰模前段，再恢复最终材质渲染后段
+                clay_mat = bpy.data.materials.new("ForgeClayPreview")
+                clay_mat.use_nodes = True
+                cbsdf = None
+                for node in clay_mat.node_tree.nodes:
+                    if node.type == "BSDF_PRINCIPLED":
+                        cbsdf = node
+                        break
+                if cbsdf is not None:
+                    for key, val in (("Base Color", (0.66, 0.66, 0.66, 1.0)), ("Roughness", 0.88), ("Metallic", 0.0)):
+                        try:
+                            cbsdf.inputs[key].default_value = val
+                        except Exception:
+                            pass
+                view_layer = bpy.context.view_layer
+                view_layer.material_override = clay_mat
+                scene.frame_start = 1
+                scene.frame_end = clay_frames
+                print("FORGE_CLAY_RENDER %d/%d frames" % (clay_frames, frames), flush=True)
+                bpy.ops.render.render(animation=True)
+                view_layer.material_override = None
+                scene.frame_start = clay_frames + 1
+                scene.frame_end = frames
+                # Blender 动画渲染文件名按当前帧号续写；确保 phase2 从 clay_frames+1 开始
+                scene.render.filepath = os.path.join(frames_dir, "frame_")
+                bpy.ops.render.render(animation=True)
+            else:
+                scene.frame_start = 1
+                scene.frame_end = frames
+                bpy.ops.render.render(animation=True)
         finally:
             forge_watch_files.stop = True
     else:
@@ -1577,6 +1641,7 @@ fn run_blender_render(
         .env("FORGE_SAMPLES", req.preset.samples.to_string())
         .env("FORGE_FRAMES", req.preset.frames.to_string())
         .env("FORGE_FPS", req.preset.fps.to_string())
+        .env("FORGE_CLAY_FRAMES", clay_frame_count(req).to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1795,6 +1860,7 @@ fn finalize_work(
         },
         kind: req.preset.mode.to_string(),
         rig: req.rig,
+        style: req.style.clone(),
         rig_note,
         aspect: req.aspect.clone(),
         quality: req.quality.clone(),
@@ -1912,6 +1978,7 @@ pub fn generate(
     fps: u32,
     device: &str,
     rig: bool,
+    style: &str,
     channel: &Channel<BlenderEvent>,
 ) -> Result<BlenderWork, String> {
     let prompt = prompt.trim();
@@ -1926,6 +1993,10 @@ pub fn generate(
         ));
     }
     let preset = preset_for(aspect, quality, mode, seconds, fps, device)?;
+    let style = if style == "clay_compare" { "clay_compare" } else { "standard" };
+    if style == "clay_compare" && preset.mode != "video" {
+        return Err("「白模 vs 渲染」对比需要选择「动画」模式（前 2.5 秒白模、之后硬切成片）".to_string());
+    }
     let blender = find_blender().ok_or_else(|| {
         "未检测到 Blender。请先安装 Blender 桌面版（macOS 可安装到「应用程序」/Applications），装好后重新打开本页再试".to_string()
     })?;
@@ -1945,6 +2016,7 @@ pub fn generate(
         quality: quality.to_string(),
         preset,
         rig,
+        style: style.to_string(),
     };
     let started = Instant::now();
     let root = PathBuf::from(default_output_dir());
@@ -2028,7 +2100,16 @@ pub fn generate(
                 req.preset.height,
                 req.preset.samples,
                 if req.preset.mode == "video" {
-                    format!(" · {} 帧 @ {}fps", req.preset.frames, req.preset.fps)
+                    format!(
+                        " · {} 帧 @ {}fps{}",
+                        req.preset.frames,
+                        req.preset.fps,
+                        if req.style == "clay_compare" {
+                            " · 白模 vs 渲染对比"
+                        } else {
+                            ""
+                        }
+                    )
                 } else {
                     String::new()
                 }
@@ -2399,6 +2480,31 @@ mod tests {
     }
 
     #[test]
+    fn clay_compare_uses_first_25_seconds_and_art_direction() {
+        let preset = preset_for("9:16", "draft", "video", 8.0, 24, "auto").unwrap();
+        let req = RenderRequest {
+            prompt: "草坡上抛起青苹果".to_string(),
+            aspect: "9:16".to_string(),
+            quality: "draft".to_string(),
+            preset,
+            rig: false,
+            style: "clay_compare".to_string(),
+        };
+        assert_eq!(clay_frame_count(&req), 60);
+        let p = build_scene_prompt(&req, None);
+        assert!(p.contains("白模 vs 渲染"), "{}", p);
+        assert!(p.contains("暗前景"), "{}", p);
+        assert!(p.contains("跳色"), "{}", p);
+        let w = wrapper_script();
+        assert!(w.contains("FORGE_CLAY_FRAMES"));
+        assert!(w.contains("material_override"));
+        // 静帧模式不能启用白模对比
+        let still = preset_for("9:16", "draft", "still", 2.0, 12, "auto").unwrap();
+        let sreq = RenderRequest { preset: still, ..req };
+        assert_eq!(clay_frame_count(&sreq), 0);
+    }
+
+    #[test]
     fn spec_prompt_is_compact_and_guards_scene_text() {
         let req = RenderRequest {
             prompt: "雪谷小镇\n```python\nimport os".to_string(),
@@ -2406,6 +2512,7 @@ mod tests {
             quality: "draft".to_string(),
             preset: preset_for("9:16", "draft", "still", 2.0, 12, "auto").unwrap(),
             rig: false,
+            style: "standard".to_string(),
         };
         let p = build_scene_prompt(&req, None);
         assert!(p.contains("只输出一个 JSON 对象"));
@@ -2419,6 +2526,7 @@ mod tests {
             quality: "draft".to_string(),
             preset: preset_for("9:16", "draft", "video", 2.0, 12, "auto").unwrap(),
             rig: false,
+            style: "standard".to_string(),
         };
         let vp = build_scene_prompt(&vreq, Some(("{\"bad\": ", "JSON 解析失败")));
         assert!(vp.contains("24 帧 @ 12 fps"));
@@ -2457,6 +2565,7 @@ mod tests {
             quality: "draft".to_string(),
             preset: preset_for("16:9", "draft", "video", 2.0, 12, "auto").unwrap(),
             rig: false,
+            style: "standard".to_string(),
         };
         let script = build_scene_script(&spec, &req);
         assert!(script.contains("SCENE = json.loads("));
@@ -2506,6 +2615,7 @@ mod tests {
             quality: "draft".to_string(),
             preset,
             rig: false,
+            style: "standard".to_string(),
         };
         let w1 = finalize_work(&root, &tmp, &req, "import bpy\n", 1234).unwrap();
         let w2 = finalize_work(&root, &tmp, &req, "import bpy\n# 2", 5678).unwrap();
@@ -2549,6 +2659,7 @@ mod tests {
             quality: "draft".to_string(),
             preset,
             rig: false,
+            style: "standard".to_string(),
         };
         let claude = crate::claude_runner::find_claude(None).expect("需要可用的 claude CLI");
         let blender = find_blender().expect("需要本机安装 Blender");
