@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use tauri::ipc::Channel;
 
@@ -14,6 +14,135 @@ pub struct McpOptions {
     /// 预授权工具前缀，如 `mcp__tapd`。`-p` 非交互模式没人能点「允许」，
     /// 不预先放行的话第一次 MCP 调用就被权限拦掉。
     pub allowed_tools: String,
+}
+
+/// 单次 `claude -p` 生成纯文本（禁工具、单轮），带等待心跳与较长超时。
+/// Blender / Sculta 这类要模型一次性写长脚本的工具共用，避免 240 秒就被误判超时。
+pub fn run_claude_text_once(
+    claude_bin: &str,
+    model: Option<&str>,
+    prompt: &str,
+    work_dir: &std::path::Path,
+    label: &str,
+    timeout: std::time::Duration,
+    heartbeat: &dyn Fn(String),
+) -> Result<String, String> {
+    let mut cmd = Command::new(claude_bin);
+    cmd.arg("-p")
+        .arg(prompt)
+        .args(["--output-format", "text"])
+        .args(["--tools", ""])
+        .args(["--strict-mcp-config"])
+        .args(["--no-session-persistence"])
+        .args(["--max-turns", "1"])
+        .args(["--effort", "low"])
+        .current_dir(work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in [
+        "CLAUDECODE",
+        "AI_AGENT",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_SSE_PORT",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_AUTO_MODE_SERVER",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(m) = model {
+        if !m.trim().is_empty() {
+            cmd.arg("--model").arg(m.trim());
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动{}失败：{}", label, e))?;
+    let pid = child.id();
+    crate::busy::global().add_pid(pid);
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let started = std::time::Instant::now();
+    let mut last_beat = 0u64;
+    let timeout_secs = timeout.as_secs().max(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let secs = started.elapsed().as_secs();
+                if secs >= timeout_secs {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    crate::busy::global().remove_pid(pid);
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(format!(
+                        "{}超时（超过 {} 秒）。说明 Claude CLI / 模型侧响应太慢或任务过于复杂：可以换更快的模型、精简描述，或稍后重试",
+                        label, timeout_secs
+                    ));
+                }
+                if secs >= last_beat + 15 {
+                    last_beat = secs;
+                    heartbeat(format!(
+                        "{}仍在进行，已等待 {} 秒（Claude 正在思考 / 生成脚本，请稍候）…",
+                        label, secs
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(e) => {
+                crate::busy::global().remove_pid(pid);
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(format!("等待{}失败：{}", label, e));
+            }
+        }
+    };
+    crate::busy::global().remove_pid(pid);
+    let out = out_thread.join().unwrap_or_default();
+    let err = err_thread.join().unwrap_or_default();
+    if !status.success() {
+        let err_text = String::from_utf8_lossy(&err);
+        let tail: String = err_text
+            .chars()
+            .rev()
+            .take(500)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return Err(format!(
+            "{}失败：{}",
+            label,
+            if tail.trim().is_empty() {
+                "命令行退出异常，请确认 Claude CLI 可正常登录使用后重试"
+            } else {
+                tail.trim()
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 /// 发送给前端的流式事件

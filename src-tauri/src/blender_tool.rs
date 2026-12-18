@@ -781,6 +781,7 @@ fn build_direct_bpy_prompt(req: &RenderRequest, previous: Option<(&str, &str)>) 
 - 使用 Blender 原生坐标（Z 轴向上），地面 / 主体落在 Z=0 附近；必须创建相机并赋给 scene.camera、设置焦距与位置；设置 2~4 盏有设计的灯（区域光 / 点光 / 太阳光）与世界环境，做好主体轮廓光和明暗层次；材质用 Principled BSDF 节点（颜色、粗糙度、金属度、自发光按需设置）。\n\
 - 造型要有细节：组合使用 bevel / subdivision / array / mirror / solidify / curve / text / bmesh 等，不要只堆几个基础方块；做出清晰轮廓、前景 / 中景 / 远景层次。\n\
 - 兼容 Blender 4.x / 5.x：节点输入按名称取并用 try/except 容错；避免使用已弃用 API；random.seed(42) 保证确定性。\n\
+- 脚本控制在约 120~280 行内，优先用函数 / 循环复用几何与材质，避免冗长重复代码（模型一次生成太长容易超时）。\n\
 - 画幅 {aspect}（{width}×{height}）：竖屏注意纵向构图，主体居中偏下或位于对角线一侧。\n\
 - 模式：{mode_line}\n\
 {style_line}{rig_line}\n\
@@ -903,67 +904,21 @@ fn run_claude_spec(
     model: Option<&str>,
     prompt: &str,
     work_dir: &Path,
+    channel: Option<&Channel<BlenderEvent>>,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(claude_bin);
-    cmd.arg("-p")
-        .arg(prompt)
-        .args(["--output-format", "text"])
-        .args(["--tools", ""])
-        .args(["--strict-mcp-config"])
-        .args(["--no-session-persistence"])
-        .args(["--max-turns", "1"])
-        .args(["--effort", "low"])
-        .current_dir(work_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // 避免在 Claude Code 会话内测试/启动时，子进程继承父会话环境导致串话
-    for key in [
-        "CLAUDECODE",
-        "AI_AGENT",
-        "CLAUDE_PID",
-        "CLAUDE_EFFORT",
-        "CLAUDE_CODE_SSE_PORT",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "CLAUDE_CODE_CHILD_NOTES_DIR",
-        "CLAUDE_CODE_AUTO_MODE_SERVER",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-    ] {
-        cmd.env_remove(key);
-    }
-    if let Some(m) = model {
-        if !m.trim().is_empty() {
-            cmd.arg("--model").arg(m.trim());
-        }
-    }
-    let out = crate::video_tool::run_cmd_with_timeout(
-        &mut cmd,
-        Duration::from_secs(240),
+    crate::claude_runner::run_claude_text_once(
+        claude_bin,
+        model,
+        prompt,
+        work_dir,
         "Claude 设计 3D 场景",
-    )?;
-    if !out.status.success() {
-        let err: String = String::from_utf8_lossy(&out.stderr)
-            .chars()
-            .rev()
-            .take(500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        return Err(format!(
-            "Claude 设计 3D 场景失败：{}",
-            if err.trim().is_empty() {
-                "命令行退出异常，请确认 Claude CLI 可正常登录使用后重试"
-            } else {
-                err.trim()
+        Duration::from_secs(900),
+        &|msg| {
+            if let Some(ch) = channel {
+                emit(ch, msg);
             }
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        },
+    )
 }
 
 /// 本地把结构化场景方案生成完整的 Blender Python（bpy）建模脚本。
@@ -2221,7 +2176,7 @@ pub fn generate(
                 &req,
                 previous.as_ref().map(|(raw, err)| (raw.as_str(), err.as_str())),
             );
-            let raw = run_claude_spec(&claude, cfg.model.as_deref(), &prompt_text, &tmp_base)?;
+            let raw = run_claude_spec(&claude, cfg.model.as_deref(), &prompt_text, &tmp_base, Some(channel))?;
             let candidate = extract_python_script(&raw);
             if let Err(e) = validate_bpy_script(&candidate) {
                 emit(channel, format!("bpy 脚本未通过安全检查：{}", e));
@@ -2309,7 +2264,7 @@ pub fn generate(
                     .as_ref()
                     .map(|(raw, err)| (raw.as_str(), err.as_str())),
             );
-            let raw = run_claude_spec(&claude, cfg.model.as_deref(), &prompt_text, &tmp_base)?;
+            let raw = run_claude_spec(&claude, cfg.model.as_deref(), &prompt_text, &tmp_base, Some(channel))?;
             emit(channel, "Claude 已返回场景方案，正在解析与校验…");
             let value = match extract_json_object(&raw) {
                 Ok(v) => v,
@@ -2957,7 +2912,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let prompt_text = build_scene_prompt(&req, None);
         let t0 = Instant::now();
-        let raw = run_claude_spec(&claude, None, &prompt_text, &base).expect("Claude 设计场景失败");
+        let raw = run_claude_spec(&claude, None, &prompt_text, &base, None).expect("Claude 设计场景失败");
         eprintln!("claude elapsed={:.1}s raw_len={}", t0.elapsed().as_secs_f32(), raw.len());
         let value = extract_json_object(&raw).expect("JSON 解析失败");
         let spec = parse_scene_spec(&value, "live").expect("场景校验失败");

@@ -800,60 +800,17 @@ fn run_claude(
     prompt: &str,
     work_dir: &Path,
     label: &str,
+    channel: &Channel<crate::claude_runner::StreamEvent>,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(claude_bin);
-    cmd.arg("-p")
-        .arg(prompt)
-        .args(["--output-format", "text"])
-        .args(["--tools", ""])
-        .args(["--strict-mcp-config"])
-        .args(["--no-session-persistence"])
-        .args(["--max-turns", "1"])
-        .args(["--effort", "low"])
-        .current_dir(work_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for key in [
-        "CLAUDECODE",
-        "AI_AGENT",
-        "CLAUDE_PID",
-        "CLAUDE_EFFORT",
-        "CLAUDE_CODE_SSE_PORT",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "CLAUDE_CODE_CHILD_NOTES_DIR",
-        "CLAUDE_CODE_AUTO_MODE_SERVER",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-    ] {
-        cmd.env_remove(key);
-    }
-    if let Some(m) = model {
-        if !m.trim().is_empty() {
-            cmd.arg("--model").arg(m.trim());
-        }
-    }
-    let out = crate::video_tool::run_cmd_with_timeout(
-        &mut cmd,
-        Duration::from_secs(600),
+    crate::claude_runner::run_claude_text_once(
+        claude_bin,
+        model,
+        prompt,
+        work_dir,
         label,
-    )?;
-    if !out.status.success() {
-        let err = tail_chars(&String::from_utf8_lossy(&out.stderr), 500);
-        return Err(format!(
-            "{}失败：{}",
-            label,
-            if err.trim().is_empty() {
-                "命令行退出异常，请确认 Claude CLI 可正常登录使用后重试".to_string()
-            } else {
-                err.trim().to_string()
-            }
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        Duration::from_secs(900),
+        &|msg| emit(channel, msg),
+    )
 }
 
 fn capture_cmd(bin: &Path, args: &[&str], timeout_secs: u64, label: &str) -> Result<String, String> {
@@ -1107,6 +1064,7 @@ fn build_sculta_prompt(prompt: &str, spec: &str, style: &str, previous: Option<(
 - 默认单位用米，整体尺寸约 0.2~2 米；Z 轴向上，模型底部尽量落在 z=0 附近（用 z0=0 或 align_z0(0)）。\n\
 - 每个 part 配一个 mat(\"name\", color=(r,g,b), metallic=..., roughness=...) 材质，颜色用 0~1 浮点。\n\
 - 尽量做出细节：倒角 bevel、抽壳 shell、打孔 cut、阵列 array/radial、齿轮 gear、螺纹 thread 等，并保证水密（strict 模式）。\n\
+- 脚本尽量控制在 120 行内，用 def / 列表推导复用重复部件，避免冗长重复代码（模型一次生成太长容易超时）。\n\
 - 不要使用 load() 读外部文件，不要写任何文件或 shell 命令，只输出几何建模脚本。\n\
 Sculta-Pipe 语言参考：\n{}\n\n用户描述：{}\n",
         truncate_chars(spec.trim(), 12000),
@@ -1326,7 +1284,7 @@ pub fn generate(
             style,
             previous.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
         );
-        let raw = run_claude(&claude, cfg.model.as_deref(), &p, &tmp, "Claude 设计 Sculta 建模脚本")?;
+        let raw = run_claude(&claude, cfg.model.as_deref(), &p, &tmp, "Claude 设计 Sculta 建模脚本", channel)?;
         let script = extract_script(&raw);
         if script.trim().is_empty() {
             last_err = "Claude 没有返回 Sculta-Pipe 脚本".to_string();
@@ -1456,7 +1414,7 @@ pub fn generate(
                 &bd_spec,
                 bd_prev.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
             );
-            let raw = match run_claude(&claude, cfg.model.as_deref(), &p, &tmp, "Claude 设计 BoneDry 绑骨脚本") {
+            let raw = match run_claude(&claude, cfg.model.as_deref(), &p, &tmp, "Claude 设计 BoneDry 绑骨脚本", channel) {
                 Ok(v) => v,
                 Err(e) => {
                     bd_prev = Some((String::new(), e));
