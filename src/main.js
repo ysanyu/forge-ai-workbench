@@ -15772,24 +15772,39 @@ async function pollBackgroundBusy() {
   }
 }
 
+function positionBgDockList(el) {
+  const listEl = el.querySelector("#bgDockList");
+  if (!listEl) return;
+  const w = Math.min(340, window.innerWidth - 28);
+  const rect = el.getBoundingClientRect();
+  const leftViewport = Math.min(
+    Math.max(8, rect.left + rect.width - w),
+    Math.max(8, window.innerWidth - w - 8)
+  );
+  // 列表绝对定位在浮窗上方；靠近屏幕左边时自动右移，避免被裁到屏幕外
+  listEl.style.left = `${leftViewport - rect.left}px`;
+  listEl.style.right = "auto";
+}
+
 function applyBgDockPos(el) {
   if (!bgDock.pos) {
     el.style.left = "";
     el.style.top = "";
     el.style.right = "";
     el.style.bottom = "";
-    return;
+  } else {
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    const left = Math.min(Math.max(8, bgDock.pos.left), maxLeft);
+    const top = Math.min(Math.max(8, bgDock.pos.top), maxTop);
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.right = "auto";
+    el.style.bottom = "auto";
+    bgDock.pos = { left, top };
   }
-  const rect = el.getBoundingClientRect();
-  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-  const left = Math.min(Math.max(8, bgDock.pos.left), maxLeft);
-  const top = Math.min(Math.max(8, bgDock.pos.top), maxTop);
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
-  el.style.right = "auto";
-  el.style.bottom = "auto";
-  bgDock.pos = { left, top };
+  positionBgDockList(el);
 }
 
 function openBackgroundTask(task) {
@@ -15952,8 +15967,20 @@ function initBackgroundDock() {
     const task = bgDock.tasks.find((t) => t.key === item.dataset.bgKey);
     if (task) openBackgroundTask(task);
   });
-  el.addEventListener("mouseenter", () => el.classList.add("show-list"));
-  el.addEventListener("mouseleave", () => el.classList.remove("show-list"));
+  el.addEventListener("mouseenter", () => {
+    if (bgDock.drag) return;
+    if (bgDock.hideTimer) { clearTimeout(bgDock.hideTimer); bgDock.hideTimer = null; }
+    applyBgDockPos(el);
+    el.classList.add("show-list");
+  });
+  el.addEventListener("mouseleave", () => {
+    if (bgDock.drag) return;
+    if (bgDock.hideTimer) clearTimeout(bgDock.hideTimer);
+    bgDock.hideTimer = setTimeout(() => {
+      bgDock.hideTimer = null;
+      if (!bgDock.drag) el.classList.remove("show-list");
+    }, 180);
+  });
   document.addEventListener("pointerdown", (e) => {
     if (!el.classList.contains("show-list") || el.contains(e.target)) return;
     el.classList.remove("show-list");
@@ -15961,6 +15988,10 @@ function initBackgroundDock() {
   pill.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    // 拖动时先收起列表：位置只按浮窗本体计算，避免把列表高度/宽度记进坐标
+    if (bgDock.hideTimer) { clearTimeout(bgDock.hideTimer); bgDock.hideTimer = null; }
+    el.classList.remove("show-list");
+    el.classList.add("dragging");
     const rect = el.getBoundingClientRect();
     bgDock.drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, left: rect.left, top: rect.top, moved: false };
     try { pill.setPointerCapture(e.pointerId); } catch (_) {}
@@ -15992,6 +16023,7 @@ function initBackgroundDock() {
     try { pill.releasePointerCapture(d.id); } catch (_) {}
     if (d.moved) {
       saveBgDockPos(bgDock.pos);
+      applyBgDockPos(el);
     } else if (e && e.type === "pointerup") {
       el.classList.toggle("show-list");
     }
@@ -16005,7 +16037,7 @@ function initBackgroundDock() {
     }
   });
   window.addEventListener("resize", () => {
-    if (bgDock.pos && el.classList.contains("show")) applyBgDockPos(el);
+    if (el.classList.contains("show")) applyBgDockPos(el);
   });
   bgDock.timer = setInterval(async () => {
     await pollBackgroundBusy();

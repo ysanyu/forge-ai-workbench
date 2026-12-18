@@ -4657,13 +4657,15 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .bg-dock.show { display: flex; }
 .bg-dock-list {
   display: none; flex-direction: column; gap: 6px;
+  position: absolute; right: 0; bottom: calc(100% + 8px);
   width: min(340px, calc(100vw - 28px));
-  margin-bottom: 8px; padding: 10px;
+  margin: 0; padding: 10px;
   border-radius: 14px; border: 1px solid var(--border);
   background: var(--panel); box-shadow: var(--shadow-lg);
   max-height: min(52vh, 420px); overflow-y: auto;
 }
 .bg-dock.show-list .bg-dock-list { display: flex; }
+.bg-dock.dragging .bg-dock-list { display: none !important; }
 .bg-dock-list-head {
   display: flex; align-items: center; gap: 6px; padding: 0 2px 2px;
   font-size: 12px; font-weight: 700; color: var(--text);

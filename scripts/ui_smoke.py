@@ -3698,6 +3698,16 @@ def main():
         page.mouse.up()
         moved_box = page.locator("#bgDockPill").bounding_box()
         assert abs(moved_box["x"] - pill_box["x"]) > 60 and abs(moved_box["y"] - pill_box["y"]) > 40, f"浮窗应可拖拽: {pill_box} -> {moved_box}"
+        # 拖动时关闭列表，且记录的位置必须是浮窗本体坐标（不能把列表宽高算进去）
+        assert page.evaluate("() => !document.querySelector('#bgDock')?.classList.contains('show-list')"), "拖动时应关闭后台列表"
+        saved_pos = page.evaluate("() => JSON.parse(localStorage.getItem('forge.bgDock.pos') || 'null')")
+        assert saved_pos and abs(saved_pos["left"] - moved_box["x"]) <= 3 and abs(saved_pos["top"] - moved_box["y"]) <= 3, f"记录的浮窗坐标应等于浮窗位置: {saved_pos} vs {moved_box}"
+        # 把鼠标移开再重新悬停展开：浮窗本体不应被列表顶得移位
+        page.mouse.move(10, 10)
+        page.hover("#bgDockPill")
+        page.wait_for_selector("#bgDock.show-list .bg-dock-item", timeout=2000)
+        hover_box = page.locator("#bgDockPill").bounding_box()
+        assert abs(hover_box["x"] - moved_box["x"]) <= 2 and abs(hover_box["y"] - moved_box["y"]) <= 2, f"展开列表不应移动浮窗: {moved_box} -> {hover_box}"
         # 点击后台列表条目：打开对应工具并接上正在运行的任务
         page.click("#bgDock .bg-dock-item")
         page.wait_for_selector("#scPage", timeout=2000)
