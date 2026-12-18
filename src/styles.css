@@ -4896,3 +4896,151 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   line-height: 1.6; max-height: 160px; overflow: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+/* ============ 自升级进度条 / 更新待办清单 / 嗅探日志 ============ */
+.su-actions { flex-wrap: wrap; align-items: center; }
+.su-actions .btn-sm.has-failed { color: var(--danger-text); border-color: rgba(255, 92, 92, .4); }
+.su-progress { margin-top: 10px; padding: 9px 11px; border-radius: 9px; background: var(--panel); border: 1px solid var(--border); }
+.su-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.su-progress-label { font-size: 11px; color: var(--text); font-weight: 600; line-height: 1.45; }
+.su-progress-pct { font-size: 11px; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.su-progress-track { height: 7px; border-radius: 999px; background: var(--hover); overflow: hidden; }
+.su-progress-bar { height: 100%; border-radius: 999px; background: var(--accent); transition: width .35s ease; position: relative; }
+.su-progress-bar.active {
+  background-image: linear-gradient(110deg, var(--accent) 0%, var(--accent-hover) 35%, var(--accent) 70%);
+  background-size: 220% 100%;
+  animation: suBarFlow 1.25s linear infinite;
+}
+.su-progress-bar.ok { background: var(--green); }
+.su-progress-bar.warn { background: var(--yellow); }
+@keyframes suBarFlow {
+  0% { background-position: 220% 0; }
+  100% { background-position: -20% 0; }
+}
+
+.su-todo-modal { width: 780px; max-width: calc(100vw - 36px); max-height: 92vh; }
+.su-todo-body { display: flex; flex-direction: column; gap: 10px; }
+.su-todo-top { display: flex; flex-direction: column; gap: 8px; }
+.su-todo-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.su-todo-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border-radius: 8px; font-size: 12px;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+  transition: background .15s, color .15s, border-color .15s;
+}
+.su-todo-tab:hover { color: var(--text); border-color: var(--border-strong); }
+.su-todo-tab.active { background: rgba(107, 140, 255, .16); color: var(--accent-text); border-color: rgba(107, 140, 255, .45); font-weight: 600; }
+.su-todo-tab-count {
+  font-size: 10px; min-width: 16px; padding: 1px 5px; border-radius: 999px;
+  background: var(--hover); color: var(--muted); text-align: center;
+}
+.su-todo-tab.active .su-todo-tab-count { background: rgba(107, 140, 255, .25); color: var(--accent-text); }
+.su-todo-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.su-todo-stats { margin-left: auto; font-size: 11px; color: var(--muted-2); }
+.su-todo-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 46vh; padding-right: 2px; }
+.su-todo-row {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--panel-2);
+}
+.su-todo-row.status-running { border-color: rgba(107, 140, 255, .5); }
+.su-todo-row.status-failed { border-color: rgba(255, 92, 92, .42); background: rgba(255, 92, 92, .045); }
+.su-todo-row.status-done { border-color: rgba(62, 207, 142, .32); }
+.su-todo-check { margin-top: 3px; width: 15px; height: 15px; flex-shrink: 0; accent-color: var(--accent); }
+.su-todo-check:disabled { opacity: .45; }
+.su-todo-main { flex: 1; min-width: 0; }
+.su-todo-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.su-todo-head b { color: var(--text); }
+.su-todo-status {
+  font-size: 10px; padding: 1px 7px; border-radius: 999px; font-weight: 600;
+  border: 1px solid var(--border); color: var(--muted);
+}
+.su-todo-status.todo { color: var(--warn-text); border-color: rgba(240, 180, 41, .38); background: rgba(240, 180, 41, .08); }
+.su-todo-status.running { color: var(--accent-text); border-color: rgba(107, 140, 255, .42); background: rgba(107, 140, 255, .1); }
+.su-todo-status.done { color: var(--success-text); border-color: rgba(62, 207, 142, .38); background: rgba(62, 207, 142, .08); }
+.su-todo-status.failed { color: var(--danger-text); border-color: rgba(255, 92, 92, .42); background: rgba(255, 92, 92, .08); }
+.su-todo-attempts { font-size: 10px; color: var(--muted-2); }
+.su-todo-row .su-feats { margin: 5px 0 0 16px; }
+.su-todo-error {
+  margin-top: 7px; padding: 7px 9px; border-radius: 7px;
+  font-size: 11px; line-height: 1.55; color: var(--danger-text);
+  background: rgba(255, 92, 92, .08); border: 1px solid rgba(255, 92, 92, .25);
+  white-space: pre-wrap; word-break: break-word; max-height: 110px; overflow: auto;
+}
+.su-todo-done { margin-top: 7px; font-size: 11px; line-height: 1.55; color: var(--success-text); word-break: break-word; }
+.su-todo-running { margin-top: 7px; font-size: 11px; color: var(--accent-text); display: flex; align-items: center; gap: 6px; }
+.su-todo-retry { flex-shrink: 0; align-self: center; white-space: nowrap; }
+.su-todo-banner {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px 11px; border-radius: 9px; font-size: 12px; line-height: 1.55;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+}
+.su-todo-banner .btn-sm { margin-left: auto; }
+.su-todo-banner.ok { border-color: rgba(62, 207, 142, .35); background: rgba(62, 207, 142, .07); }
+.su-todo-banner.warn { border-color: rgba(240, 180, 41, .35); background: rgba(240, 180, 41, .06); }
+.su-todo-banner.busy { border-color: rgba(107, 140, 255, .38); background: rgba(107, 140, 255, .07); }
+.su-todo-banner.err { border-color: rgba(255, 92, 92, .38); background: rgba(255, 92, 92, .07); color: var(--danger-text); }
+
+/* ---- 嗅探日志查看器 ---- */
+.su-logs-modal { width: 940px; max-width: calc(100vw - 36px); max-height: 92vh; }
+.su-logs-body { display: flex; flex-direction: column; gap: 10px; }
+.su-logs-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.su-logs-note { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); margin-right: auto; }
+.su-logs-layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 12px; min-height: 300px; height: 56vh; }
+.su-logs-list { display: flex; flex-direction: column; gap: 7px; overflow-y: auto; padding-right: 3px; }
+.su-log-row {
+  width: 100%; text-align: left; padding: 10px 11px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--panel-2); cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.su-log-row:hover { border-color: var(--border-strong); }
+.su-log-row.active { border-color: rgba(107, 140, 255, .55); background: rgba(107, 140, 255, .08); }
+.su-log-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.su-log-title { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.su-log-row-meta { margin-top: 4px; font-size: 10px; color: var(--muted-2); }
+.su-log-row-sum { margin-top: 5px; font-size: 11px; color: var(--muted); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.su-log-row-retry { margin-top: 7px; }
+.su-log-status {
+  font-size: 10px; padding: 1px 7px; border-radius: 999px; flex-shrink: 0;
+  border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+}
+.su-log-status.running, .su-log-status.implementing, .su-log-status.building, .su-log-status.updating {
+  color: var(--accent-text); border-color: rgba(107, 140, 255, .4); background: rgba(107, 140, 255, .08);
+}
+.su-log-status.waiting_confirm, .su-log-status.pending_update {
+  color: var(--warn-text); border-color: rgba(240, 180, 41, .38); background: rgba(240, 180, 41, .07);
+}
+.su-log-status.error { color: var(--danger-text); border-color: rgba(255, 92, 92, .4); background: rgba(255, 92, 92, .07); }
+.su-log-status.retried, .su-log-status.no_new, .su-log-status.dismissed, .su-log-status.done {
+  color: var(--success-text); border-color: rgba(62, 207, 142, .35); background: rgba(62, 207, 142, .06);
+}
+.su-log-detail { overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); padding: 12px 13px; min-width: 0; }
+.su-log-detail-head { padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.su-log-detail-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--text); }
+.su-log-detail-meta { margin-top: 5px; font-size: 11px; color: var(--muted-2); }
+.su-log-detail-sum { margin-top: 6px; font-size: 11px; color: var(--muted); line-height: 1.5; }
+.su-log-detail-actions { margin-top: 8px; }
+.su-log-events { display: flex; flex-direction: column; gap: 9px; }
+.su-log-ev { border: 1px solid var(--border); border-radius: 9px; background: var(--panel); padding: 9px 10px; }
+.su-log-ev.thinking { border-color: rgba(107, 140, 255, .28); }
+.su-log-ev.error { border-color: rgba(255, 92, 92, .35); }
+.su-log-ev.candidates, .su-log-ev.summary { border-color: rgba(62, 207, 142, .3); }
+.su-log-ev-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.su-log-ev-time { font-size: 10px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.su-log-ev-phase { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--muted); }
+.su-log-ev-kind { font-size: 10px; padding: 1px 6px; border-radius: 4px; font-weight: 600; border: 1px solid var(--border); color: var(--muted); }
+.su-log-ev-kind.k-thinking { color: var(--accent-text); border-color: rgba(107, 140, 255, .35); }
+.su-log-ev-kind.k-tool { color: var(--warn-text); border-color: rgba(240, 180, 41, .35); }
+.su-log-ev-kind.k-error { color: var(--danger-text); border-color: rgba(255, 92, 92, .35); }
+.su-log-ev-kind.k-candidates, .su-log-ev-kind.k-summary, .su-log-ev-kind.k-result { color: var(--success-text); border-color: rgba(62, 207, 142, .35); }
+.su-log-ev-text {
+  margin: 0; font-size: 11px; line-height: 1.62; color: var(--text);
+  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace;
+}
+.su-log-empty { color: var(--muted-2); font-size: 12px; line-height: 1.7; padding: 18px 10px; text-align: center; }
+@media (max-width: 780px) {
+  .su-logs-layout { grid-template-columns: 1fr; height: auto; }
+  .su-logs-list { max-height: 160px; }
+  .su-log-detail { max-height: 46vh; }
+}

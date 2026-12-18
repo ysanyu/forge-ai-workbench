@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "presets": [
+    {
+      "id": "editorial",
+      "name": "编辑部极简",
+      "description": "强字号层级、大留白、低饱和中性色 + 单一强调色，适合内容与工具类界面",
+      "typography": {
+        "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [12, 14, 16, 20, 25, 31, 39, 49],
+        "weights": [400, 500, 600],
+        "lineHeight": { "body": 1.6, "heading": 1.2 }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [0, 4, 8, 12, 16, 24, 32, 48, 64],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#ffffff",
+          "surface": "#f7f7f5",
+          "text": "#1a1a1a",
+          "muted": "#6b6b6b",
+          "border": "#e3e3df",
+          "primary": "#1f5eff",
+          "danger": "#d33a2c",
+          "success": "#1f7a4d",
+          "warning": "#b26a00"
+        },
+        "maxColors": 7
+      },
+      "radiusShadow": {
+        "radiusPx": [0, 6, 12],
+        "shadows": ["0 1px 2px rgba(0,0,0,0.06)", "0 8px 24px rgba(0,0,0,0.08)"]
+      },
+      "motion": {
+        "durationsMs": [120, 180],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加过渡，禁止对整页或大量列表项做悬浮位移 / 缩放"
+      },
+      "prompt": "排版：使用 1.25 字阶（12/14/16/20/25/31/39/49px），正文 16px、行高 1.6，标题 600 字重；间距严格落在 4/8/12/16/24/32/48/64 刻度上；配色只用一套语义色（背景、面、正文、次要文字、描边、主色、危险色），主色只用于关键操作；圆角三档（0/6/12px），阴影两档；动效 120–180ms，只用于 hover / focus / 展开反馈。"
+    },
+    {
+      "id": "soft-product",
+      "name": "柔和产品风",
+      "description": "柔和圆角、低对比阴影、清晰卡片层级，适合移动端与消费级产品",
+      "typography": {
+        "fontFamily": "-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif",
+        "scaleRatio": 1.2,
+        "sizesPx": [12, 14, 16, 19, 23, 28, 34],
+        "weights": [400, 500, 600, 700],
+        "lineHeight": { "body": 1.55, "heading": 1.25 }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [0, 4, 8, 12, 16, 20, 24, 32, 40, 48],
+        "pagePaddingPx": 16,
+        "sectionGapPx": 24
+      },
+      "colors": {
+        "semantic": {
+          "background": "#f6f7fb",
+          "surface": "#ffffff",
+          "text": "#1f2430",
+          "muted": "#7a8194",
+          "border": "#e7eaf3",
+          "primary": "#5b6cff",
+          "danger": "#f04b4b",
+          "success": "#19a974",
+          "warning": "#f59e0b"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [8, 12, 16, 999],
+        "shadows": ["0 2px 8px rgba(31,36,48,0.06)", "0 12px 32px rgba(31,36,48,0.10)"]
+      },
+      "motion": {
+        "durationsMs": [150, 220, 280],
+        "easing": "ease-out",
+        "rule": "卡片悬停只做轻微阴影 / 边框变化，不要整卡上浮超过 2px"
+      },
+      "prompt": "排版：1.2 字阶（12/14/16/19/23/28/34px），正文 14–16px、行高 1.55；间距按 4pt 刻度（4/8/12/16/20/24/32/40/48）；配色最多 8 个色值，主色 #5b6cff 只给主按钮与选中态；圆角三档 + 胶囊；阴影两档且低对比；动效 150–280ms ease-out，克制使用。"
+    },
+    {
+      "id": "data-dense",
+      "name": "高密度工作台",
+      "description": "紧凑间距、等宽数字、清晰分隔线，适合后台 / 数据面板 / 开发者工具",
+      "typography": {
+        "fontFamily": "Inter, ui-monospace, 'SF Mono', 'PingFang SC', monospace",
+        "scaleRatio": 1.2,
+        "sizesPx": [11, 12, 13, 14, 16, 18, 22],
+        "weights": [400, 500, 600],
+        "lineHeight": { "body": 1.45, "heading": 1.25 }
+      },
+      "spacing": {
+        "basePx": 2,
+        "scalePx": [0, 2, 4, 8, 12, 16, 20, 24, 32],
+        "pagePaddingPx": 16,
+        "sectionGapPx": 16
+      },
+      "colors": {
+        "semantic": {
+          "background": "#fbfbfc",
+          "surface": "#ffffff",
+          "text": "#111827",
+          "muted": "#6b7280",
+          "border": "#e5e7eb",
+          "primary": "#2563eb",
+          "danger": "#dc2626",
+          "success": "#16a34a",
+          "warning": "#d97706"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [4, 6, 8],
+        "shadows": ["0 1px 2px rgba(17,24,39,0.08)"]
+      },
+      "motion": {
+        "durationsMs": [90, 120],
+        "easing": "ease-out",
+        "rule": "只做 90–120ms 颜色 / 透明度反馈，不做位移动画，避免数据刷新时干扰阅读"
+      },
+      "prompt": "排版：11/12/13/14/16/18/22px 紧凑字阶，数字使用 tabular-nums，正文 13–14px、行高 1.45；间距按 2pt 刻度（2/4/8/12/16/20/24/32）；配色最多 8 个语义色，分隔线 #e5e7eb；圆角 4/6/8px，单一轻阴影；动效 90–120ms，只做颜色 / 透明度变化。"
+    }
+  ],
+  "rules": {
+    "maxFontSizes": 6,
+    "minBodyFontPx": 12,
+    "maxFontWeights": 4,
+    "spacingScale": [0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64],
+    "spacingTolerancePx": 1,
+    "maxColors": 8,
+    "maxRadiusVariants": 5,
+    "maxShadowVariants": 5,
+    "maxTransitionRules": 12,
+    "maxTransitionDurationMs": 400,
+    "maxHoverRules": 24,
+    "discouragedPatterns": ["transition: all", "backdrop-filter", "animation-iteration-count: infinite"]
+  }
+}

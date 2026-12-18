@@ -32,7 +32,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const EVENT_NAME: &str = "forge://self-upgrade";
 const DISMISS_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 const SNIFF_TIMEOUT_SECS: u64 = 900;
-const IMPLEMENT_TIMEOUT_SECS: u64 = 30 * 60;
+const IMPLEMENT_TIMEOUT_SECS: u64 = 60 * 60;
 const BUILD_TIMEOUT_SECS: u64 = 20 * 60;
 
 /// 一条可供用户勾选的新功能 / 新技术候选。
@@ -53,6 +53,9 @@ pub struct UpgradeItem {
     pub source: String,
     #[serde(default)]
     pub effort: String,
+    /// feature | tool | bugfix | optimize
+    #[serde(default)]
+    pub category: String,
 }
 
 /// 运行期间沉淀的优秀轮子 / 技能 / 工具（只存本机，不上传）。
@@ -83,6 +86,90 @@ pub struct LocalBug {
     pub message: String,
     #[serde(default)]
     pub context: String,
+}
+
+/// 一次自升级流程（嗅探 → 选择 → 实现 → 构建 → 更新）的本地日志元信息。
+/// 日志只存在本机应用数据目录，不进版本包、不上传 GitHub。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeLogMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub old_version: String,
+    #[serde(default)]
+    pub new_version: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub event_count: u64,
+}
+
+/// 一条具体过程记录：思考、工具调用、发现、决策、改进、构建输出、错误等。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEvent {
+    #[serde(default)]
+    pub at: u64,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// 持久化的更新待办项：嗅探出的候选会一直存在这里，用户可随时勾选 / 开始迭代 / 重试。
+/// 列表展示待办（todo）、进行中（running）、已办（done）、失败（failed）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub changes: Vec<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub effort: String,
+    /// feature | tool | bugfix | optimize
+    #[serde(default)]
+    pub category: String,
+    /// todo | running | done | failed
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub log_id: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub completed_at: Option<u64>,
+    #[serde(default)]
+    pub new_version: String,
+    #[serde(default)]
+    pub result: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -126,6 +213,18 @@ pub struct SelfUpgradeState {
     pub next_attempt_at: u64,
     #[serde(default)]
     pub bundle_path: String,
+    /// 当前自升级流程对应的本地日志 id（用于持续追加嗅探 / 迭代过程）
+    #[serde(default)]
+    pub log_id: String,
+    /// 下一次嗅探的触发原因（写进日志，让用户知道为什么开始嗅探）
+    #[serde(default)]
+    pub sniff_reason: String,
+    /// 当前阶段开始时间（前端据此显示进度条与已用时）
+    #[serde(default)]
+    pub phase_started_at: u64,
+    /// 失败重试嗅探时沿用原日志 id（不新建日志）
+    #[serde(default)]
+    pub resume_log_id: String,
 }
 
 static STATE: OnceLock<Mutex<SelfUpgradeState>> = OnceLock::new();
@@ -238,8 +337,13 @@ fn emit_state(app: &AppHandle, st: &SelfUpgradeState) {
 fn mutate<F: FnOnce(&mut SelfUpgradeState)>(app: &AppHandle, f: F) -> SelfUpgradeState {
     let st = {
         let mut g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let prev_phase = g.phase.clone();
         f(&mut g);
-        g.updated_at = now_ms();
+        let now = now_ms();
+        if g.phase != prev_phase {
+            g.phase_started_at = now;
+        }
+        g.updated_at = now;
         refresh_derived(&mut g);
         g.clone()
     };
@@ -259,8 +363,13 @@ fn mutate_if<F: FnOnce(&mut SelfUpgradeState)>(
         if !cond(&g) {
             return None;
         }
+        let prev_phase = g.phase.clone();
         f(&mut g);
-        g.updated_at = now_ms();
+        let now = now_ms();
+        if g.phase != prev_phase {
+            g.phase_started_at = now;
+        }
+        g.updated_at = now;
         refresh_derived(&mut g);
         g.clone()
     };
@@ -315,6 +424,7 @@ pub fn init(app: AppHandle) {
                 st.detail.clear();
                 st.error = "上次自升级任务在应用退出时被中断，已保留本地源码改动；可点「立即嗅探」重新开始，或手动检查仓库".into();
                 st.message = "上次自升级任务已中断".into();
+                st.sniff_reason.clear();
             }
             "updating" => {
                 let v = st.new_version.clone();
@@ -333,6 +443,8 @@ pub fn init(app: AppHandle) {
                 st.old_version.clear();
                 st.bundle_path.clear();
                 st.result.clear();
+                st.log_id.clear();
+                st.sniff_reason = "完成版本更新并重启后，继续嗅探新技术 / 新功能".into();
                 // 新版本号保留给前端显示一次即可，下一次嗅探会覆盖
                 st.next_attempt_at = now + 4000;
             }
@@ -346,6 +458,9 @@ pub fn init(app: AppHandle) {
                 st.phase = "idle".into();
                 if st.message.trim().is_empty() {
                     st.message = "已开启自升级，准备嗅探新技术 / 新功能…".into();
+                }
+                if st.sniff_reason.trim().is_empty() {
+                    st.sniff_reason = "应用启动后恢复自升级，定时持续嗅探".into();
                 }
                 st.next_attempt_at = now + 2500;
             }
@@ -364,9 +479,27 @@ pub fn init(app: AppHandle) {
         st.old_version.clear();
         st.bundle_path.clear();
         st.result.clear();
+        st.log_id.clear();
+        st.sniff_reason.clear();
         st.next_attempt_at = 0;
     }
     st.updated_at = now;
+    st.phase_started_at = now;
+    // 恢复上次异常中断遗留的「进行中」待办，标记为失败以便重新推进
+    let mut todos = read_todos(&app);
+    let mut todo_changed = false;
+    for t in todos.iter_mut() {
+        if t.status == "running" {
+            t.status = "failed".into();
+            t.last_error = "应用退出导致自升级迭代中断，可点「重新推进」重试".into();
+            t.selected = true;
+            t.updated_at = now;
+            todo_changed = true;
+        }
+    }
+    if todo_changed {
+        let _ = save_todos(&app, &todos);
+    }
     persist(&app, &st);
     {
         let mut g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -397,6 +530,7 @@ fn apply_enable(st: &mut SelfUpgradeState, now: u64) {
             st.phase = "idle".into();
             st.detail.clear();
             st.message = "已开启自升级，准备嗅探新技术 / 新功能…".into();
+            st.sniff_reason = "用户开启自升级开关".into();
             st.next_attempt_at = now + 800;
         }
         _ => {
@@ -404,6 +538,7 @@ fn apply_enable(st: &mut SelfUpgradeState, now: u64) {
             st.phase = "idle".into();
             st.detail.clear();
             st.message = "已开启自升级，准备嗅探新技术 / 新功能…".into();
+            st.sniff_reason = "用户开启自升级开关".into();
             st.next_attempt_at = now + 800;
         }
     }
@@ -428,6 +563,9 @@ fn apply_disable(st: &mut SelfUpgradeState) {
     st.new_version.clear();
     st.bundle_path.clear();
     st.result.clear();
+    st.log_id.clear();
+    st.sniff_reason.clear();
+    st.resume_log_id.clear();
     st.next_attempt_at = 0;
 }
 
@@ -468,6 +606,7 @@ fn apply_dismiss(st: &mut SelfUpgradeState, now: u64) {
         st.detail.clear();
         st.error.clear();
         st.message = "已跳过本次候选，稍后会继续嗅探新技术 / 新功能…".into();
+        st.sniff_reason = "用户跳过上次候选后，定时继续嗅探新技术 / 新功能".into();
         st.next_attempt_at = now + DISMISS_COOLDOWN_MS;
     }
 }
@@ -733,6 +872,752 @@ fn insight_context_lines(app: &AppHandle) -> (String, String) {
     )
 }
 
+// ---------- 持久化更新待办清单（功能 / 工具 / bug 修复 / 优化 分类） ----------
+
+fn todos_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app_data_root(app).ok_or_else(|| "无法获取应用数据目录".to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建自升级目录失败：{}", e))?;
+    Ok(dir.join("todos.json"))
+}
+
+fn read_todos_at(path: &Path) -> Vec<TodoItem> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<TodoItem>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_todos_at(path: &Path, todos: &[TodoItem]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建待办目录失败：{}", e))?;
+    }
+    let json = serde_json::to_string_pretty(todos).map_err(|e| format!("序列化待办失败：{}", e))?;
+    fs::write(path, json).map_err(|e| format!("写入待办失败：{}", e))
+}
+
+fn read_todos(app: &AppHandle) -> Vec<TodoItem> {
+    todos_file(app).map(|p| read_todos_at(&p)).unwrap_or_default()
+}
+
+fn save_todos(app: &AppHandle, todos: &[TodoItem]) -> Result<(), String> {
+    let path = todos_file(app)?;
+    write_todos_at(&path, todos)
+}
+
+fn todo_rank(status: &str) -> u8 {
+    match status {
+        "running" => 0,
+        "todo" => 1,
+        "failed" => 2,
+        "done" => 3,
+        _ => 4,
+    }
+}
+
+fn sorted_todos(todos: &[TodoItem]) -> Vec<TodoItem> {
+    let mut out = todos.to_vec();
+    out.sort_by(|a, b| {
+        todo_rank(&a.status)
+            .cmp(&todo_rank(&b.status))
+            .then(b.updated_at.cmp(&a.updated_at))
+            .then(b.created_at.cmp(&a.created_at))
+    });
+    out
+}
+
+fn todo_to_upgrade_item(t: &TodoItem) -> UpgradeItem {
+    UpgradeItem {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        summary: t.summary.clone(),
+        features: t.features.clone(),
+        changes: t.changes.clone(),
+        source: t.source.clone(),
+        effort: t.effort.clone(),
+        category: normalize_category(&t.category, &t.title, &t.summary, &t.features, &t.changes),
+    }
+}
+
+fn sanitize_todo_id(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else if c.is_whitespace() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.len() >= 50 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// 把嗅探到的候选并入待办列表：按标题去重，id 冲突自动加后缀，全部记为待办（todo）。
+fn merge_todos_into(
+    todos: &mut Vec<TodoItem>,
+    items: &[UpgradeItem],
+    log_id: &str,
+    now: u64,
+) -> Vec<TodoItem> {
+    let mut added: Vec<TodoItem> = Vec::new();
+    for item in items {
+        let title = item.title.trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        if todos
+            .iter()
+            .any(|t| t.title.trim().eq_ignore_ascii_case(&title))
+        {
+            continue;
+        }
+        let base_id = {
+            let s = sanitize_todo_id(&item.id);
+            if s.is_empty() {
+                format!("todo-{}", now)
+            } else {
+                s
+            }
+        };
+        let mut id = base_id.clone();
+        let mut k = 2;
+        while todos.iter().any(|t| t.id == id) {
+            id = format!("{}-{}", base_id, k);
+            k += 1;
+        }
+        let category = normalize_category(
+            &item.category,
+            &title,
+            &item.summary,
+            &item.features,
+            &item.changes,
+        );
+        let todo = TodoItem {
+            id,
+            title,
+            summary: item.summary.clone(),
+            features: item.features.clone(),
+            changes: item.changes.clone(),
+            source: item.source.clone(),
+            effort: item.effort.clone(),
+            category,
+            status: "todo".into(),
+            selected: false,
+            attempts: 0,
+            last_error: String::new(),
+            log_id: log_id.to_string(),
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+            new_version: String::new(),
+            result: String::new(),
+        };
+        todos.push(todo.clone());
+        added.push(todo);
+    }
+    added
+}
+
+fn merge_todos_from_items(app: &AppHandle, items: &[UpgradeItem], log_id: &str) -> Vec<TodoItem> {
+    let mut todos = read_todos(app);
+    let added = merge_todos_into(&mut todos, items, log_id, now_ms());
+    if !added.is_empty() {
+        let _ = save_todos(app, &todos);
+    }
+    added
+}
+
+fn mark_todos_for_ids<F: FnMut(&mut TodoItem)>(app: &AppHandle, ids: &[String], mut f: F) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut todos = read_todos(app);
+    let now = now_ms();
+    let mut changed = false;
+    for t in todos.iter_mut() {
+        if ids.iter().any(|id| id == &t.id) {
+            f(t);
+            t.updated_at = now;
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save_todos(app, &todos);
+    }
+}
+
+fn mark_todos_failed(app: &AppHandle, ids: &[String], err: &str) {
+    let msg = truncate(err, 400);
+    mark_todos_for_ids(app, ids, |t| {
+        if t.status == "running" || t.status == "todo" {
+            t.status = "failed".into();
+            t.last_error = msg.clone();
+            t.selected = true;
+        }
+    });
+}
+
+fn mark_todos_done(app: &AppHandle, ids: &[String], version: &str, result: &str) {
+    let res = truncate(result, 320);
+    mark_todos_for_ids(app, ids, |t| {
+        t.status = "done".into();
+        t.last_error.clear();
+        t.selected = false;
+        t.completed_at = Some(now_ms());
+        t.new_version = version.to_string();
+        t.result = res.clone();
+    });
+}
+
+fn mark_todos_running(app: &AppHandle, ids: &[String], log_id: &str) {
+    mark_todos_for_ids(app, ids, |t| {
+        t.status = "running".into();
+        t.selected = true;
+        t.attempts = t.attempts.saturating_add(1);
+        t.last_error.clear();
+        t.log_id = log_id.to_string();
+    });
+}
+
+fn todos_counts(todos: &[TodoItem]) -> Value {
+    let mut todo = 0u32;
+    let mut running = 0u32;
+    let mut done = 0u32;
+    let mut failed = 0u32;
+    let mut selected = 0u32;
+    let mut cats = std::collections::BTreeMap::<String, u32>::new();
+    for t in todos {
+        match t.status.as_str() {
+            "running" => running += 1,
+            "done" => done += 1,
+            "failed" => failed += 1,
+            _ => todo += 1,
+        }
+        if t.selected && (t.status == "todo" || t.status == "failed") {
+            selected += 1;
+        }
+        let c = normalize_category(&t.category, &t.title, &t.summary, &t.features, &t.changes);
+        *cats.entry(c).or_insert(0) += 1;
+    }
+    serde_json::json!({
+        "all": todos.len(),
+        "todo": todo,
+        "running": running,
+        "done": done,
+        "failed": failed,
+        "selected": selected,
+        "categories": cats,
+    })
+}
+
+pub fn todos_state(app: &AppHandle) -> Value {
+    let todos = sorted_todos(&read_todos(app));
+    let counts = todos_counts(&todos);
+    serde_json::json!({
+        "todos": todos,
+        "counts": counts,
+        "localOnly": true,
+        "note": "更新待办只保存在本机应用数据目录，不进版本包、不上传 GitHub",
+    })
+}
+
+pub fn todo_toggle(app: &AppHandle, id: &str, selected: bool) -> Result<Value, String> {
+    let mut todos = read_todos(app);
+    let Some(t) = todos.iter_mut().find(|t| t.id == id) else {
+        return Err("找不到这条更新待办（可能已被移除）".into());
+    };
+    if !matches!(t.status.as_str(), "todo" | "failed") {
+        return Err("进行中或已办的待办不能更改勾选".into());
+    }
+    t.selected = selected;
+    t.updated_at = now_ms();
+    save_todos(app, &todos)?;
+    Ok(todos_state(app))
+}
+
+pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, String> {
+    let cur = snapshot(app);
+    if !cur.enabled {
+        return Err("请先开启自升级开关，再开始自我迭代".into());
+    }
+    if !cur.available {
+        return Err("未检测到本地 Forge 源码目录，无法自我迭代".into());
+    }
+    if matches!(
+        cur.phase.as_str(),
+        "sniffing" | "implementing" | "building" | "updating"
+    ) {
+        return Err("自升级任务正在运行，请稍候".into());
+    }
+    if cur.phase == "pending_update" {
+        return Err("新版本已构建就绪，请先确认更新或等待完成后再开始新的迭代".into());
+    }
+    let Some(src) = detect_source_dir() else {
+        return Err("未检测到本地 Forge 源码目录，无法自我迭代".into());
+    };
+    let mut todos = read_todos(app);
+    let mut picked: Vec<TodoItem> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for id in ids {
+        if seen.iter().any(|s| s == id) {
+            continue;
+        }
+        if let Some(t) = todos
+            .iter()
+            .find(|t| t.id == *id && matches!(t.status.as_str(), "todo" | "failed"))
+        {
+            seen.push(id.clone());
+            picked.push(t.clone());
+        }
+    }
+    if picked.is_empty() {
+        return Err("请先在待办清单中勾选至少一项「待办 / 失败」的功能".into());
+    }
+    let old_version = read_pkg_version(&src).unwrap_or_else(|| {
+        if cur.old_version.trim().is_empty() {
+            "0.0.0".into()
+        } else {
+            cur.old_version.clone()
+        }
+    });
+    let now = now_ms();
+    let items: Vec<UpgradeItem> = picked.iter().map(todo_to_upgrade_item).collect();
+    let root = logs_root(app)?;
+    let log_id = new_upgrade_log_at(
+        &root,
+        &format!("自我迭代 · {} 项待办", items.len()),
+        &old_version,
+        "用户在更新待办清单中勾选功能并点击开始迭代",
+    );
+    let selected_ids: Vec<String> = picked.iter().map(|t| t.id.clone()).collect();
+    let mut sel_text = format!(
+        "用户从更新待办清单勾选 {} 项并开始自我迭代（目标基线 v{}；只在本机改代码并构建，不上传 GitHub）：\n",
+        picked.len(),
+        old_version
+    );
+    let cat_label = |c: &str| match c {
+        "tool" => "工具",
+        "bugfix" => "Bug 修复",
+        "optimize" => "优化",
+        _ => "新功能",
+    };
+    for (i, t) in picked.iter().enumerate() {
+        sel_text.push_str(&format!(
+            "{}. [{}] {}：{}\n",
+            i + 1,
+            cat_label(&normalize_category(&t.category, &t.title, &t.summary, &t.features, &t.changes)),
+            t.title,
+            t.summary
+        ));
+    }
+    append_log_event(app, &log_id, "select", "selection", &sel_text);
+    update_log_meta(app, &log_id, |m| {
+        m.status = "implementing".into();
+        m.summary = truncate(
+            &picked
+                .iter()
+                .map(|t| t.title.clone())
+                .collect::<Vec<_>>()
+                .join("、"),
+            240,
+        );
+    });
+    for t in todos.iter_mut() {
+        if selected_ids.iter().any(|id| id == &t.id) {
+            t.status = "running".into();
+            t.selected = true;
+            t.attempts = t.attempts.saturating_add(1);
+            t.last_error.clear();
+            t.log_id = log_id.clone();
+            t.updated_at = now;
+        }
+    }
+    save_todos(app, &todos)?;
+    let st = mutate(app, |st| {
+        st.enabled = true;
+        st.phase = "implementing".into();
+        st.items = items;
+        st.selected_ids = selected_ids;
+        st.proposal_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+        st.old_version = old_version;
+        st.new_version.clear();
+        st.bundle_path.clear();
+        st.intro.clear();
+        st.result.clear();
+        st.error.clear();
+        st.detail.clear();
+        st.log_id = log_id;
+        st.resume_log_id.clear();
+        st.sniff_reason.clear();
+        st.message = format!(
+            "正在本机实现待办中的 {} 项功能（本地修改代码，不会上传 GitHub）…",
+            picked.len()
+        );
+        st.next_attempt_at = 0;
+    });
+    Ok(st)
+}
+
+pub fn todo_retry(app: &AppHandle, id: &str) -> Result<SelfUpgradeState, String> {
+    let cur = snapshot(app);
+    if !cur.enabled {
+        return Err("请先开启自升级开关，再重新推进".into());
+    }
+    let todos = read_todos(app);
+    let Some(t) = todos.iter().find(|t| t.id == id) else {
+        return Err("找不到这条待办".into());
+    };
+    if t.status != "failed" {
+        return Err("只有失败的待办可以重新推进".into());
+    }
+    let old_log = t.log_id.clone();
+    append_log_event(
+        app,
+        &old_log,
+        "select",
+        "decision",
+        &format!("用户点击「重新推进」失败待办「{}」；将开始新的本地迭代尝试", t.title),
+    );
+    update_log_meta(app, &old_log, |m| {
+        m.status = "retried".into();
+    });
+    todo_start(app, &[id.to_string()])
+}
+
+/// 日志查看器里的「重新推进」：有失败待办则重试这些待办；否则视为嗅探失败，复用这条日志重新嗅探。
+pub fn retry_log(app: &AppHandle, log_id: &str) -> Result<SelfUpgradeState, String> {
+    let root = logs_root(app)?;
+    let (meta, _events) = read_log_at(&root, log_id)?;
+    if meta.status != "error" {
+        return Err("只有失败的日志可以重新推进".into());
+    }
+    let todos = read_todos(app);
+    let failed_ids: Vec<String> = todos
+        .iter()
+        .filter(|t| t.log_id == log_id && t.status == "failed")
+        .map(|t| t.id.clone())
+        .collect();
+    if !failed_ids.is_empty() {
+        update_log_meta(app, log_id, |m| {
+            m.status = "retried".into();
+        });
+        append_log_event(
+            app,
+            log_id,
+            "select",
+            "decision",
+            &format!(
+                "用户从日志中点击「重新推进」：重试 {} 项失败待办",
+                failed_ids.len()
+            ),
+        );
+        return todo_start(app, &failed_ids);
+    }
+    let cur = snapshot(app);
+    if !cur.enabled {
+        return Err("请先开启自升级开关，再重新推进".into());
+    }
+    if !cur.available {
+        return Err("未检测到本地 Forge 源码目录，无法重新嗅探".into());
+    }
+    if matches!(
+        cur.phase.as_str(),
+        "sniffing" | "implementing" | "building" | "updating"
+    ) {
+        return Err("自升级任务正在运行，请稍候".into());
+    }
+    update_log_meta(app, log_id, |m| {
+        m.status = "running".into();
+        m.summary = "用户点击重新推进，准备重试嗅探".into();
+    });
+    append_log_event(
+        app,
+        log_id,
+        "sniff",
+        "reason",
+        "用户点击「重新推进」：重试上次失败的嗅探，并继续写入本条日志。",
+    );
+    let st = mutate(app, |st| {
+        st.enabled = true;
+        st.phase = "idle".into();
+        st.detail.clear();
+        st.error.clear();
+        st.items.clear();
+        st.selected_ids.clear();
+        st.proposal_id.clear();
+        st.new_version.clear();
+        st.bundle_path.clear();
+        st.intro.clear();
+        st.result.clear();
+        st.log_id.clear();
+        st.resume_log_id = log_id.to_string();
+        st.sniff_reason = "用户在日志中点击「重新推进」（重试上次失败的嗅探）".into();
+        st.message = "准备重新嗅探新技术 / 新功能…".into();
+        st.next_attempt_at = 0;
+    });
+    Ok(st)
+}
+
+// ---------- 本地嗅探 / 自升级详细日志（只存本机，不进版本包，不上传 GitHub） ----------
+
+const MAX_LOGS: usize = 60;
+const LOG_TEXT_LIMIT: usize = 20000;
+
+fn logs_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录：{}", e))?
+        .join("self-upgrade")
+        .join("logs");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建嗅探日志目录失败：{}", e))?;
+    Ok(dir)
+}
+
+fn valid_log_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn meta_path(root: &Path, id: &str) -> PathBuf {
+    root.join(format!("{}.meta.json", id))
+}
+
+fn events_path(root: &Path, id: &str) -> PathBuf {
+    root.join(format!("{}.jsonl", id))
+}
+
+fn write_log_meta_at(root: &Path, meta: &UpgradeLogMeta) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|e| format!("创建日志目录失败：{}", e))?;
+    let json = serde_json::to_string_pretty(meta).map_err(|e| format!("序列化日志元信息失败：{}", e))?;
+    fs::write(meta_path(root, &meta.id), json).map_err(|e| format!("写入日志元信息失败：{}", e))
+}
+
+fn read_log_meta_at(root: &Path, id: &str) -> Option<UpgradeLogMeta> {
+    let text = fs::read_to_string(meta_path(root, id)).ok()?;
+    serde_json::from_str::<UpgradeLogMeta>(&text).ok()
+}
+
+fn list_logs_at(root: &Path) -> Vec<UpgradeLogMeta> {
+    let mut out: Vec<UpgradeLogMeta> = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".meta.json") else {
+            continue;
+        };
+        if !valid_log_id(id) {
+            continue;
+        }
+        if let Some(meta) = read_log_meta_at(root, id) {
+            out.push(meta);
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.updated_at.cmp(&a.updated_at)));
+    out
+}
+
+fn prune_logs_at(root: &Path, keep: usize) {
+    let logs = list_logs_at(root);
+    if logs.len() <= keep {
+        return;
+    }
+    for meta in logs.into_iter().skip(keep) {
+        let _ = fs::remove_file(meta_path(root, &meta.id));
+        let _ = fs::remove_file(events_path(root, &meta.id));
+    }
+}
+
+fn append_log_event_at(
+    root: &Path,
+    id: &str,
+    phase: &str,
+    kind: &str,
+    text: &str,
+) -> Result<(), String> {
+    if !valid_log_id(id) {
+        return Err("日志 ID 不合法".into());
+    }
+    let clean = truncate(text, LOG_TEXT_LIMIT);
+    if clean.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(root).map_err(|e| format!("创建日志目录失败：{}", e))?;
+    let event = LogEvent {
+        at: now_ms(),
+        phase: phase.to_string(),
+        kind: kind.to_string(),
+        text: clean,
+    };
+    let line = serde_json::to_string(&event).map_err(|e| format!("序列化日志事件失败：{}", e))?;
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(events_path(root, id))
+            .map_err(|e| format!("写入日志事件失败：{}", e))?;
+        writeln!(f, "{}", line).map_err(|e| format!("写入日志事件失败：{}", e))?;
+    }
+    let mut meta = read_log_meta_at(root, id).unwrap_or_else(|| UpgradeLogMeta {
+        id: id.to_string(),
+        title: "自升级记录".into(),
+        status: "running".into(),
+        created_at: event.at,
+        ..Default::default()
+    });
+    meta.updated_at = event.at;
+    meta.event_count = meta.event_count.saturating_add(1);
+    write_log_meta_at(root, &meta)?;
+    Ok(())
+}
+
+fn read_log_at(root: &Path, id: &str) -> Result<(UpgradeLogMeta, Vec<LogEvent>), String> {
+    if !valid_log_id(id) {
+        return Err("日志 ID 不合法".into());
+    }
+    let meta = read_log_meta_at(root, id).ok_or_else(|| "找不到这条嗅探日志（可能已被清理）".to_string())?;
+    let events = fs::read_to_string(events_path(root, id))
+        .map(|text| {
+            text.lines()
+                .filter_map(|l| serde_json::from_str::<LogEvent>(l.trim()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((meta, events))
+}
+
+fn update_log_meta_at<F: FnOnce(&mut UpgradeLogMeta)>(
+    root: &Path,
+    id: &str,
+    f: F,
+) {
+    if !valid_log_id(id) {
+        return;
+    }
+    let Some(mut meta) = read_log_meta_at(root, id) else {
+        return;
+    };
+    f(&mut meta);
+    meta.updated_at = now_ms();
+    let _ = write_log_meta_at(root, &meta);
+}
+
+fn new_upgrade_log_at(root: &Path, title: &str, old_version: &str, reason: &str) -> String {
+    let now = now_ms();
+    let id = format!("log-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+    let meta = UpgradeLogMeta {
+        id: id.clone(),
+        title: title.to_string(),
+        status: "running".into(),
+        summary: truncate(reason, 240),
+        old_version: old_version.to_string(),
+        new_version: String::new(),
+        created_at: now,
+        updated_at: now,
+        event_count: 0,
+    };
+    let _ = write_log_meta_at(root, &meta);
+    let _ = fs::write(events_path(root, &id), "");
+    prune_logs_at(root, MAX_LOGS);
+    id
+}
+
+/// 追加一条本地过程日志（不落仓库、不进版本包、不上传）。
+pub fn append_log_event(app: &AppHandle, id: &str, phase: &str, kind: &str, text: &str) {
+    if id.trim().is_empty() {
+        return;
+    }
+    if let Ok(root) = logs_root(app) {
+        let _ = append_log_event_at(&root, id, phase, kind, text);
+    }
+}
+
+fn update_log_meta(app: &AppHandle, id: &str, f: impl FnOnce(&mut UpgradeLogMeta)) {
+    if id.trim().is_empty() {
+        return;
+    }
+    if let Ok(root) = logs_root(app) {
+        update_log_meta_at(&root, id, f);
+    }
+}
+
+/// 让前端/日志查看器实时看到某条日志里的最新一行进展（也写入日志）。
+fn log_live(app: &AppHandle, log_id: &str, phase: &str, kind: &str, text: &str) {
+    append_log_event(app, log_id, phase, kind, text);
+    if !text.trim().is_empty() {
+        set_live_detail(app, text);
+    }
+}
+
+fn log_event_description_inline(e: &crate::claude_runner::StreamEvent) -> Option<(String, String)> {
+    use crate::claude_runner::StreamEvent;
+    match e {
+        StreamEvent::Init { model, .. } => {
+            if model.trim().is_empty() {
+                None
+            } else {
+                Some(("system".into(), format!("模型会话初始化：{}", model)))
+            }
+        }
+        StreamEvent::Notice { message } => Some(("notice".into(), message.clone())),
+        StreamEvent::Thinking { text } => Some(("thinking".into(), text.clone())),
+        StreamEvent::Text { text } => Some(("text".into(), text.clone())),
+        StreamEvent::Tool { name, input } => Some((
+            "tool".into(),
+            format!("调用工具：{}\n参数：{}", name, truncate(input, 4000)),
+        )),
+        StreamEvent::Result { text, is_error, .. } => {
+            if text.trim().is_empty() {
+                None
+            } else if *is_error {
+                Some(("error".into(), format!("本轮返回错误：{}", text)))
+            } else {
+                Some(("result".into(), format!("本轮最终回复：{}", text)))
+            }
+        }
+        StreamEvent::Error { message } => Some(("error".into(), message.clone())),
+    }
+}
+
+/// 列出所有本地嗅探日志（最新在前）。
+pub fn list_logs(app: &AppHandle) -> Value {
+    let root = match logs_root(app) {
+        Ok(r) => r,
+        Err(e) => {
+            return serde_json::json!({ "logs": [], "dir": "", "error": e, "localOnly": true });
+        }
+    };
+    let logs = list_logs_at(&root);
+    serde_json::json!({
+        "logs": logs,
+        "dir": root.to_string_lossy().to_string(),
+        "localOnly": true,
+        "note": "日志只保存在本机应用数据目录，不进版本包、不上传 GitHub",
+    })
+}
+
+/// 读取某条本地嗅探 / 迭代日志的完整过程。
+pub fn read_log(app: &AppHandle, id: &str) -> Result<Value, String> {
+    let root = logs_root(app)?;
+    let (meta, events) = read_log_at(&root, id)?;
+    Ok(serde_json::json!({
+        "meta": meta,
+        "events": events,
+        "dir": root.to_string_lossy().to_string(),
+        "localOnly": true,
+    }))
+}
+
 // ---------- Tauri 命令实现 ----------
 
 pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<SelfUpgradeState, String> {
@@ -753,12 +1638,18 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<SelfUpgradeState, S
         return Ok(state);
     }
     // 关闭：停止正在跑的 claude 子进程
-    let was_active = {
+    let (was_active, active_ids) = {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        matches!(g.phase.as_str(), "sniffing" | "implementing")
+        (
+            matches!(g.phase.as_str(), "sniffing" | "implementing"),
+            g.selected_ids.clone(),
+        )
     };
     if was_active {
         crate::busy::global().stop_task("self-upgrade", "local");
+        if !active_ids.is_empty() {
+            mark_todos_failed(app, &active_ids, "用户关闭自升级，已停止当前迭代");
+        }
     }
     let mut cfg = crate::config::load(app);
     cfg.self_upgrade = Some(false);
@@ -787,6 +1678,7 @@ pub fn sniff_now(app: &AppHandle) -> Result<SelfUpgradeState, String> {
         st.error.clear();
         st.detail.clear();
         st.message = "准备嗅探新技术 / 新功能…".into();
+        st.sniff_reason = "用户点击「立即嗅探」".into();
         st.next_attempt_at = 0;
     }))
 }
@@ -806,6 +1698,28 @@ pub fn confirm(app: &AppHandle, selected_ids: &[String]) -> Result<SelfUpgradeSt
         // 状态没变也把条件修改还原：apply_confirm 只在成功时修改
         return Err(e);
     }
+    let picked = selected_items(&st);
+    let mut text = format!(
+        "用户确认自我迭代：勾选了 {}/{} 项候选（仅在本机修改源码并构建，不上传 GitHub）\n",
+        picked.len(),
+        st.items.len()
+    );
+    for (i, it) in picked.iter().enumerate() {
+        text.push_str(&format!(
+            "{}. {}：{}\n   新功能点：{}\n   预计改动：{}\n",
+            i + 1,
+            it.title,
+            it.summary,
+            if it.features.is_empty() { "（未列出）".into() } else { it.features.join("；") },
+            if it.changes.is_empty() { "（未列出）".into() } else { it.changes.join("；") },
+        ));
+    }
+    append_log_event(app, &st.log_id, "select", "selection", &text);
+    mark_todos_running(app, &st.selected_ids, &st.log_id);
+    update_log_meta(app, &st.log_id, |m| {
+        m.status = "implementing".into();
+        m.summary = truncate(&format!("用户已确认 {} 项：{}", picked.len(), picked.iter().map(|x| x.title.clone()).collect::<Vec<_>>().join("、")), 240);
+    });
     Ok(st)
 }
 
@@ -814,7 +1728,21 @@ pub fn dismiss(app: &AppHandle) -> Result<SelfUpgradeState, String> {
     if cur.phase != "pending_confirm" {
         return Err("当前没有等待确认的自升级候选".into());
     }
-    Ok(mutate(app, |st| apply_dismiss(st, now_ms())))
+    let st = mutate(app, |st| apply_dismiss(st, now_ms()));
+    append_log_event(
+        app,
+        &cur.log_id,
+        "select",
+        "decision",
+        "用户选择：暂不迭代本次候选（未修改源码，稍后继续嗅探）",
+    );
+    update_log_meta(app, &cur.log_id, |m| {
+        m.status = "dismissed".into();
+        if m.summary.trim().is_empty() {
+            m.summary = "用户跳过本次候选".into();
+        }
+    });
+    Ok(st)
 }
 
 pub fn install_update(app: &AppHandle) -> Result<SelfUpgradeState, String> {
@@ -853,6 +1781,21 @@ pub fn install_update(app: &AppHandle) -> Result<SelfUpgradeState, String> {
         .stderr(Stdio::from(log2))
         .spawn()
         .map_err(|e| format!("启动本地安装脚本失败：{}", e))?;
+    let log_id = cur.log_id.clone();
+    append_log_event(
+        app,
+        &log_id,
+        "update",
+        "update",
+        &format!(
+            "用户确认更新版本：v{} → v{}。将只在本机替换 {} 并重启，不执行 git push、不上传 GitHub / Gitee。\n待替换包：{}\n本地安装脚本：{}",
+            cur.old_version, cur.new_version, dest.to_string_lossy(), cur.bundle_path, script_path.to_string_lossy()
+        ),
+    );
+    update_log_meta(app, &log_id, |m| {
+        m.status = "updating".into();
+        m.new_version = cur.new_version.clone();
+    });
     let st = mutate(app, |st| {
         st.phase = "updating".into();
         st.detail.clear();
@@ -889,17 +1832,76 @@ fn worker_loop(app: AppHandle) {
                     continue;
                 }
             };
+            let (old_ver, reason, resume_log) = {
+                let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let r = if g.sniff_reason.trim().is_empty() {
+                    "自升级已开启，后台定时持续嗅探".to_string()
+                } else {
+                    g.sniff_reason.clone()
+                };
+                (
+                    read_pkg_version(&src).unwrap_or_default(),
+                    r,
+                    g.resume_log_id.clone(),
+                )
+            };
+            let title = if old_ver.is_empty() {
+                "嗅探记录".to_string()
+            } else {
+                format!("嗅探记录 · v{}", old_ver)
+            };
+            let log_id = if !resume_log.trim().is_empty() {
+                let id = resume_log;
+                update_log_meta(&app, &id, |m| {
+                    m.status = "running".into();
+                    m.summary = truncate(&reason, 240);
+                });
+                id
+            } else {
+                logs_root(&app)
+                    .map(|root| new_upgrade_log_at(&root, &title, &old_ver, &reason))
+                    .unwrap_or_default()
+            };
+            let bug_total = read_bugs(&app).len();
+            let wheel_total = read_wheels(&app).len();
+            let (bugs_summary, wheels_summary) = insight_context_lines(&app);
+            append_log_event(
+                &app,
+                &log_id,
+                "sniff",
+                "reason",
+                &format!(
+                    "触发原因：{}\n当前版本：v{}\n本地 bug 记录：{} 条（收集默认开启，仅本机）\n本机沉淀的优秀轮子：{} 个（默认开启，仅本机）\n每次嗅探只在本机进行，不读取也不上传 GitHub",
+                    reason,
+                    if old_ver.is_empty() { "未知" } else { &old_ver },
+                    bug_total,
+                    wheel_total
+                ),
+            );
+            append_log_event(
+                &app,
+                &log_id,
+                "sniff",
+                "context",
+                &format!(
+                    "本次交给嗅探模型参考的本地上下文：\n【本地 bug 记录（最近）】\n{}\n【本机优秀轮子（最近）】\n{}",
+                    bugs_summary, wheels_summary
+                ),
+            );
             let st = mutate(&app, |st| {
                 refresh_derived(st);
                 st.source_dir = src.to_string_lossy().to_string();
                 st.available = true;
+                st.log_id = log_id.clone();
+                st.sniff_reason.clear();
+                st.resume_log_id.clear();
                 st.phase = "sniffing".into();
                 st.detail.clear();
                 st.error.clear();
                 st.message = "正在嗅探新技术 / 新功能…".into();
             });
             if st.phase == "sniffing" && st.enabled {
-                run_sniff_phase(&app, &src);
+                run_sniff_phase(&app, &src, &log_id);
             }
         } else if phase == "implementing" {
             run_implement_phase(&app);
@@ -926,18 +1928,38 @@ fn spawn_watchdog(
         if !hit {
             return;
         }
+        let err_msg = format!(
+            "{}超时（超过 {} 分钟），已停止。可在更新待办中对该项点「重新推进」重试，或关闭自升级",
+            label,
+            secs / 60
+        );
+        let (active_ids, log_id) = {
+            let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+            if g.enabled && g.phase == phase {
+                (g.selected_ids.clone(), g.log_id.clone())
+            } else {
+                (Vec::new(), String::new())
+            }
+        };
         crate::busy::global().stop_task("self-upgrade", "local");
+        if !active_ids.is_empty() {
+            mark_todos_failed(&app, &active_ids, &err_msg);
+        }
+        if !log_id.is_empty() {
+            let log_phase = if phase == "sniffing" { "sniff" } else { "implement" };
+            append_log_event(&app, &log_id, log_phase, "error", &err_msg);
+            update_log_meta(&app, &log_id, |m| {
+                m.status = "error".into();
+                m.summary = truncate(&err_msg, 240);
+            });
+        }
         mutate_if(
             &app,
             |st| st.enabled && st.phase == phase,
             |st| {
                 st.phase = "error".into();
                 st.detail.clear();
-                st.error = format!(
-                    "{}超时（超过 {} 分钟），已停止。可点「立即嗅探」重试，或关闭自升级",
-                    label,
-                    secs / 60
-                );
+                st.error = err_msg.clone();
                 st.message = format!("{}超时", label);
                 st.next_attempt_at = now_ms() + 30 * 60 * 1000;
             },
@@ -946,13 +1968,24 @@ fn spawn_watchdog(
 }
 
 fn finish_error_if(app: &AppHandle, phase: &'static str, msg: String) {
+    let active_ids = {
+        let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if g.enabled && g.phase == phase {
+            g.selected_ids.clone()
+        } else {
+            Vec::new()
+        }
+    };
+    if !active_ids.is_empty() {
+        mark_todos_failed(app, &active_ids, &msg);
+    }
     mutate_if(
         app,
         |st| st.enabled && st.phase == phase,
         |st| {
             st.phase = "error".into();
             st.error = truncate(&msg, 1200);
-            st.message = "自升级任务失败，可点「立即嗅探」重试".into();
+            st.message = "自升级任务失败，可在更新待办中重新推进失败项".into();
             st.next_attempt_at = now_ms() + 30 * 60 * 1000;
         },
     );
@@ -978,41 +2011,57 @@ fn write_builtin_skills(ws: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn event_detail(e: &crate::claude_runner::StreamEvent) -> Option<String> {
-    use crate::claude_runner::StreamEvent;
-    match e {
-        StreamEvent::Notice { message } => Some(message.clone()),
-        StreamEvent::Text { text } => Some(truncate(text, 240)),
-        StreamEvent::Tool { name, .. } => Some(format!("调用工具：{}", name)),
-        StreamEvent::Thinking { .. } => None,
-        _ => None,
+/// 把 Claude 流事件同时写进本地详细日志，并更新设置页里的"最新一行过程"。
+fn make_event_emitter(
+    app: AppHandle,
+    log_id: String,
+    phase: &'static str,
+) -> impl Fn(crate::claude_runner::StreamEvent) {
+    move |e| {
+        if let Some((kind, text)) = log_event_description_inline(&e) {
+            if !text.trim().is_empty() {
+                set_live_detail(&app, truncate(&text, 240));
+                append_log_event(&app, &log_id, phase, &kind, &text);
+            }
+        }
     }
 }
 
-fn run_sniff_phase(app: &AppHandle, _src: &Path) {
+fn fail_log(app: &AppHandle, log_id: &str, phase: &str, msg: &str) {
+    append_log_event(app, log_id, phase, "error", msg);
+    update_log_meta(app, log_id, |m| {
+        m.status = "error".into();
+        m.summary = truncate(msg, 240);
+    });
+}
+
+fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
     let cfg = crate::config::load(app);
     let claude = match crate::claude_runner::find_claude(cfg.claude_bin.as_deref()) {
         Ok(c) => c,
         Err(e) => {
-            finish_error_if(app, "sniffing", format!("嗅探需要 Claude CLI：{}", e));
+            let msg = format!("嗅探需要 Claude CLI：{}", e);
+            fail_log(app, log_id, "sniff", &msg);
+            finish_error_if(app, "sniffing", msg);
             return;
         }
     };
     if find_bin("npx").is_none() || find_bin("node").is_none() {
-        finish_error_if(
-            app,
-            "sniffing",
-            "嗅探需要本机 Node.js / npx（用于 find-skills 的 `npx skills find`）。请安装 Node.js 18+ 后重试".into(),
-        );
+        let msg = "嗅探需要本机 Node.js / npx（用于 find-skills 的 `npx skills find`）。请安装 Node.js 18+ 后重试".to_string();
+        fail_log(app, log_id, "sniff", &msg);
+        finish_error_if(app, "sniffing", msg);
         return;
     }
     let ws = std::env::temp_dir().join(format!("forge-self-upgrade-sniff-{}", uuid::Uuid::new_v4()));
     if let Err(e) = fs::create_dir_all(&ws) {
-        finish_error_if(app, "sniffing", format!("创建临时工作目录失败：{}", e));
+        let msg = format!("创建临时工作目录失败：{}", e);
+        fail_log(app, log_id, "sniff", &msg);
+        finish_error_if(app, "sniffing", msg);
         return;
     }
     let _guard = TempDirGuard(ws.clone());
     if let Err(e) = write_builtin_skills(&ws) {
+        fail_log(app, log_id, "sniff", &e);
         finish_error_if(app, "sniffing", e);
         return;
     }
@@ -1024,15 +2073,21 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path) {
         crate::builtin_skills::policy_block(),
         build_sniff_prompt(&cur_version, &bugs_summary, &wheels_summary)
     );
+    append_log_event(
+        app,
+        log_id,
+        "sniff",
+        "prompt",
+        &format!(
+            "本次嗅探交给本机 Claude（模型：{}）+ find-skills 的提示词（工作目录为临时目录，不会改源码）：\n{}",
+            cfg.model.as_deref().unwrap_or("默认模型"),
+            prompt
+        ),
+    );
     let _busy = crate::busy::BusyGuard::new("self-upgrade", "自升级：嗅探新技术 / 新功能", "");
     spawn_watchdog(app.clone(), "sniffing", "", SNIFF_TIMEOUT_SECS, "嗅探");
 
-    let emit_app = app.clone();
-    let emit = move |e: crate::claude_runner::StreamEvent| {
-        if let Some(line) = event_detail(&e) {
-            set_live_detail(&emit_app, line);
-        }
-    };
+    let emit = make_event_emitter(app.clone(), log_id.to_string(), "sniff");
     let res = crate::claude_runner::run_chat_agent(
         &claude,
         &ws.to_string_lossy(),
@@ -1046,17 +2101,100 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path) {
     match res {
         Ok((_, raw)) => match parse_sniff_output(&raw) {
             Ok(out) => {
+                let mut detail = format!(
+                    "嗅探完成：发现 {} 项可自我迭代的新功能 / 修复 / 优化候选（按规则已立即暂停嗅探，等待用户多选确认）\n",
+                    out.items.len()
+                );
+                let cat_cn = |c: &str| match c {
+                    "tool" => "工具",
+                    "bugfix" => "Bug 修复",
+                    "optimize" => "优化",
+                    _ => "新功能",
+                };
+                for (i, it) in out.items.iter().enumerate() {
+                    detail.push_str(&format!(
+                        "{}. [{}] {}（{}）\n   概要：{}\n   新功能点：{}\n   预计改动：{}\n   来源：{}\n   工作量：{}\n",
+                        i + 1,
+                        cat_cn(&normalize_category(&it.category, &it.title, &it.summary, &it.features, &it.changes)),
+                        it.title,
+                        it.id,
+                        if it.summary.is_empty() { "（无）" } else { &it.summary },
+                        if it.features.is_empty() { "（无）".to_string() } else { it.features.join("；") },
+                        if it.changes.is_empty() { "（无）".to_string() } else { it.changes.join("；") },
+                        if it.source.is_empty() { "（未注明）" } else { &it.source },
+                        if it.effort.is_empty() { "（未注明）" } else { &it.effort },
+                    ));
+                }
+                if !out.wheels.is_empty() {
+                    detail.push_str("\n嗅探过程中发现并沉淀到本机轮子库的技能 / 工具：\n");
+                    for w in &out.wheels {
+                        detail.push_str(&format!(
+                            "- {}：{}（来源：{}）\n",
+                            w.name,
+                            if w.purpose.is_empty() { "（未说明）" } else { &w.purpose },
+                            if w.source.is_empty() { "（未注明）" } else { &w.source }
+                        ));
+                    }
+                }
+                append_log_event(app, log_id, "sniff", "candidates", &detail);
                 for w in &out.wheels {
                     let _ = record_wheel(app, w.clone());
                 }
-                let items = out.items;
-                let n = items.len();
+                // 候选写入持久化更新待办（按标题去重，保留历史待办/已办/失败）
+                let added = merge_todos_from_items(app, &out.items, log_id);
+                if added.is_empty() {
+                    update_log_meta(app, log_id, |m| {
+                        m.status = "no_new".into();
+                        m.title = format!("本次嗅探无新增候选 · v{}", cur_version);
+                        m.summary = "嗅探结果都已在更新待办中".into();
+                    });
+                    append_log_event(
+                        app,
+                        log_id,
+                        "sniff",
+                        "notice",
+                        "本次嗅探到的候选都已在更新待办中（按标题去重），没有新增待办；保留原有待办并稍后继续嗅探。",
+                    );
+                    mutate_if(
+                        app,
+                        |st| st.enabled && st.phase == "sniffing",
+                        |st| {
+                            st.items.clear();
+                            st.selected_ids.clear();
+                            st.proposal_id.clear();
+                            st.intro.clear();
+                            st.error.clear();
+                            st.detail.clear();
+                            st.result.clear();
+                            st.old_version = cur_version.clone();
+                            st.phase = "idle".into();
+                            st.message = "本次嗅探没有新增候选（已有待办保留），稍后继续嗅探…".into();
+                            st.sniff_reason = "上次嗅探没有新增候选，定时继续嗅探".into();
+                            st.next_attempt_at = now_ms() + DISMISS_COOLDOWN_MS;
+                        },
+                    );
+                    return;
+                }
+                let n = added.len();
+                let new_items: Vec<UpgradeItem> = added.iter().map(todo_to_upgrade_item).collect();
+                update_log_meta(app, log_id, |m| {
+                    m.status = "waiting_confirm".into();
+                    m.title = format!("嗅探到 {} 项新候选 · v{}", n, cur_version);
+                    m.summary = truncate(
+                        &added
+                            .iter()
+                            .map(|i| i.title.clone())
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                        240,
+                    );
+                });
                 mutate_if(
                     app,
                     |st| st.enabled && st.phase == "sniffing",
                     |st| {
                         let now = now_ms();
-                        st.items = items;
+                        st.items = new_items;
                         st.selected_ids.clear();
                         st.intro.clear();
                         st.error.clear();
@@ -1069,7 +2207,7 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path) {
                         st.bundle_path.clear();
                         st.phase = "pending_confirm".into();
                         st.message = format!(
-                            "嗅探到 {} 项可自我迭代的新技术 / 新功能，已暂停嗅探，等待你勾选确认",
+                            "嗅探到 {} 项新候选，已加入更新待办并暂停嗅探；请在更新待办中勾选要更新的功能",
                             n
                         );
                         // 确认前停止嗅探：phase 不在 idle，worker 不会再发起嗅探
@@ -1077,9 +2215,27 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path) {
                     },
                 );
             }
-            Err(e) => finish_error_if(app, "sniffing", format!("嗅探结果解析失败：{}", e)),
+            Err(e) => {
+                let msg = format!("嗅探结果解析失败：{}", e);
+                append_log_event(
+                    app,
+                    log_id,
+                    "sniff",
+                    "error",
+                    &format!("{}\nClaude 原始回复：\n{}", msg, truncate(&raw, 15000)),
+                );
+                update_log_meta(app, log_id, |m| {
+                    m.status = "error".into();
+                    m.summary = truncate(&msg, 240);
+                });
+                finish_error_if(app, "sniffing", msg);
+            }
         },
-        Err(e) => finish_error_if(app, "sniffing", format!("嗅探失败：{}", e)),
+        Err(e) => {
+            let msg = format!("嗅探失败：{}", e);
+            fail_log(app, log_id, "sniff", &msg);
+            finish_error_if(app, "sniffing", msg);
+        }
     }
 }
 
@@ -1088,24 +2244,36 @@ fn run_implement_phase(app: &AppHandle) {
     if !cur.enabled || cur.phase != "implementing" {
         return;
     }
+    let mut log_id = cur.log_id.clone();
+    if log_id.trim().is_empty() {
+        let root = logs_root(app).ok();
+        let oldv = detect_source_dir()
+            .and_then(|p| read_pkg_version(&p))
+            .unwrap_or_default();
+        log_id = root
+            .map(|r| new_upgrade_log_at(&r, "自我迭代记录", &oldv, "用户确认自我迭代"))
+            .unwrap_or_default();
+    }
     let Some(src) = detect_source_dir() else {
-        finish_error_if(
-            app,
-            "implementing",
-            "未检测到本地 Forge 源码目录，无法实现自我迭代".into(),
-        );
+        let msg = "未检测到本地 Forge 源码目录，无法实现自我迭代".to_string();
+        fail_log(app, &log_id, "implement", &msg);
+        finish_error_if(app, "implementing", msg);
         return;
     };
     let items = selected_items(&cur);
     if items.is_empty() {
-        finish_error_if(app, "implementing", "没有选中任何要迭代的新功能".into());
+        let msg = "没有选中任何要迭代的新功能".to_string();
+        fail_log(app, &log_id, "implement", &msg);
+        finish_error_if(app, "implementing", msg);
         return;
     }
     let cfg = crate::config::load(app);
     let claude = match crate::claude_runner::find_claude(cfg.claude_bin.as_deref()) {
         Ok(c) => c,
         Err(e) => {
-            finish_error_if(app, "implementing", format!("自我迭代需要 Claude CLI：{}", e));
+            let msg = format!("自我迭代需要 Claude CLI：{}", e);
+            fail_log(app, &log_id, "implement", &msg);
+            finish_error_if(app, "implementing", msg);
             return;
         }
     };
@@ -1118,6 +2286,34 @@ fn run_implement_phase(app: &AppHandle) {
         }
     };
     let prompt = build_implement_prompt(&old_version, &items);
+    let mut reason_text = format!(
+        "触发原因：用户在候选多选弹窗中确认自我迭代，勾选 {} 项；目标基线版本 v{}；只在本机源码仓库修改并构建，不 push、不上传 GitHub。\n本次要实现的改进：\n",
+        items.len(),
+        old_version
+    );
+    for (i, it) in items.iter().enumerate() {
+        reason_text.push_str(&format!(
+            "{}. {}：{}\n   新功能点：{}\n   预计改动：{}\n   来源：{}\n",
+            i + 1,
+            it.title,
+            it.summary,
+            if it.features.is_empty() { "（无）".into() } else { it.features.join("；") },
+            if it.changes.is_empty() { "（无）".into() } else { it.changes.join("；") },
+            if it.source.is_empty() { "（未注明）" } else { &it.source },
+        ));
+    }
+    append_log_event(app, &log_id, "implement", "reason", &reason_text);
+    append_log_event(
+        app,
+        &log_id,
+        "implement",
+        "prompt",
+        &format!(
+            "本次自我迭代交给本机 Claude（模型：{}）的完整提示词：\n{}",
+            cfg.model.as_deref().unwrap_or("默认模型"),
+            prompt
+        ),
+    );
     let title = truncate(
         &items
             .iter()
@@ -1150,12 +2346,7 @@ fn run_implement_phase(app: &AppHandle) {
         },
     );
 
-    let emit_app = app.clone();
-    let emit = move |e: crate::claude_runner::StreamEvent| {
-        if let Some(line) = event_detail(&e) {
-            set_live_detail(&emit_app, line);
-        }
-    };
+    let emit = make_event_emitter(app.clone(), log_id.clone(), "implement");
     let res = crate::claude_runner::run_chat_agent(
         &claude,
         &src.to_string_lossy(),
@@ -1168,10 +2359,22 @@ fn run_implement_phase(app: &AppHandle) {
     let (_session, text) = match res {
         Ok(r) => r,
         Err(e) => {
-            finish_error_if(app, "implementing", format!("自我迭代实现失败：{}", e));
+            let msg = format!("自我迭代实现失败：{}", e);
+            fail_log(app, &log_id, "implement", &msg);
+            finish_error_if(app, "implementing", msg);
             return;
         }
     };
+    append_log_event(
+        app,
+        &log_id,
+        "implement",
+        "result",
+        &format!(
+            "Claude 实现阶段结束，返回摘要：\n{}",
+            if text.trim().is_empty() { "（无最终文本）" } else { text.as_str() }
+        ),
+    );
     let still_active = {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         g.enabled && g.phase == "implementing" && g.proposal_id == cur.proposal_id
@@ -1181,13 +2384,37 @@ fn run_implement_phase(app: &AppHandle) {
     }
 
     set_live_detail(app, "代码已修改，正在整理版本号与 CHANGELOG…");
+    append_log_event(
+        app,
+        &log_id,
+        "implement",
+        "version",
+        "代码修改完成，开始校验三处版本号并补齐 CHANGELOG（只改本地仓库，不 commit / 不 push）…",
+    );
     let new_version = match ensure_version(&src, &old_version, &items) {
         Ok(v) => v,
         Err(e) => {
-            finish_error_if(app, "implementing", format!("自我迭代后版本校验失败：{}", e));
+            let msg = format!("自我迭代后版本校验失败：{}", e);
+            fail_log(app, &log_id, "implement", &msg);
+            finish_error_if(app, "implementing", msg);
             return;
         }
     };
+    append_log_event(
+        app,
+        &log_id,
+        "implement",
+        "version",
+        &format!(
+            "版本号与 CHANGELOG 已就绪：v{} → v{}（尚未替换当前运行版本）",
+            old_version, new_version
+        ),
+    );
+    update_log_meta(app, &log_id, |m| {
+        m.old_version = old_version.clone();
+        m.new_version = new_version.clone();
+        m.status = "building".into();
+    });
     let Some(_) = mutate_if(
         app,
         |st| st.enabled && st.phase == "implementing" && st.proposal_id == cur.proposal_id,
@@ -1208,10 +2435,16 @@ fn run_implement_phase(app: &AppHandle) {
     };
 
     set_live_detail(app, format!("正在本地构建 v{}…", new_version));
-    let bundle = match build_local_bundle(&src, &new_version) {
+    let bundle = match build_local_bundle(app, &log_id, &src, &new_version) {
         Ok(b) => b,
         Err(e) => {
-            finish_error_if(app, "building", format!("本地构建失败：{}", e));
+            let msg = format!("本地构建失败：{}", e);
+            let summary = truncate(&msg, 240);
+            finish_error_if(app, "building", msg);
+            update_log_meta(app, &log_id, |m| {
+                m.status = "error".into();
+                m.summary = summary;
+            });
             return;
         }
     };
@@ -1225,12 +2458,41 @@ fn run_implement_phase(app: &AppHandle) {
             }
         })
         .collect();
+    let bundle_str = bundle.to_string_lossy().to_string();
+    let mut summary_text = format!(
+        "本次自升级已完成本地实现与构建：v{} → v{}（已暂停嗅探，等待用户确认后才替换本地应用；不会上传 GitHub）。\n改进了什么：\n",
+        old_version, new_version
+    );
+    for (i, it) in items.iter().enumerate() {
+        summary_text.push_str(&format!(
+            "{}. **{}**：{}\n   新功能点：{}\n",
+            i + 1,
+            it.title,
+            it.summary,
+            if it.features.is_empty() { "（未列出）".into() } else { it.features.join("；") },
+        ));
+    }
+    summary_text.push_str(&format!(
+        "构建产物：{}\nClaude 实现摘要（前 800 字）：{}\n",
+        bundle_str,
+        truncate(&text, 800)
+    ));
+    append_log_event(app, &log_id, "build", "summary", &summary_text);
+    mark_todos_done(app, &cur.selected_ids, &new_version, &summary_text);
+    update_log_meta(app, &log_id, |m| {
+        m.status = "pending_update".into();
+        m.new_version = new_version.clone();
+        m.summary = truncate(
+            &format!("v{} → v{} 已构建就绪", old_version, new_version),
+            240,
+        );
+    });
     mutate_if(
         app,
         |st| st.enabled && st.phase == "building" && st.proposal_id == cur.proposal_id,
         |st| {
             st.phase = "pending_update".into();
-            st.bundle_path = bundle.to_string_lossy().to_string();
+            st.bundle_path = bundle_str.clone();
             st.intro = intro;
             st.detail.clear();
             st.error.clear();
@@ -1258,13 +2520,13 @@ fn build_sniff_prompt(version: &str, bugs_summary: &str, wheels_summary: &str) -
 提出**多项**可自我迭代的新功能 / 修复 / 优化候选。\n\n\
 硬性要求：\n\
 1. 给出 3~5 项互不重复、不与现有能力重复、确实能提升 Forge 体验的候选；每项应当能在本地仓库一次聚焦迭代内完成（改 src/main.js / src/styles.css / src-tauri/src 等 + 测试）；\n\
-2. 优先纳入：本地 bug 记录里出现频次高 / 影响大的修复、能直接改善项目流程或工具流程的优化、用社区轮子替换手写劣质实现；\n\
+2. 每项必须给出 category，取值只能是 feature（新功能）/ tool（工具 / 工具流程）/ bugfix（bug 修复）/ optimize（优化）；优先纳入：本地 bug 记录里出现频次高 / 影响大的修复、能直接改善项目流程或工具流程的优化、用社区轮子替换手写劣质实现；\n\
 3. 不依赖必须配置的第三方付费 API Key，不涉及云端账号体系，不涉及多人协作；\n\
 4. 自升级全程只在本地修改与构建，**不设计任何上传 GitHub / Gitee / 外网的步骤**；\n\
 5. 不要执行 `npx skills add` 安装任何技能，不要读写工作目录以外的文件；\n\
 6. 最终只输出一个 ```json 代码块（不要输出其它正文），结构严格如下：\n\
 ```json\n\
-{{\"items\":[{{\"id\":\"feat-slug\",\"title\":\"简短中文标题\",\"summary\":\"一句话说明新增 / 修复 / 优化什么\",\"features\":[\"用户可见的新功能点 1\",\"新功能点 2\"],\"changes\":[\"预计改动位置：src/main.js 设置页新增开关\",\"src-tauri 新增命令\"],\"source\":\"依据的社区技能 / 工具 / 本地 bug 或轮子来源\",\"effort\":\"small 或 medium\"}}],\"wheels\":[{{\"name\":\"发现的优秀轮子 / 技能名\",\"purpose\":\"能做什么、适合用在哪\",\"source\":\"来源或安装命令\"}}]}}\n\
+{{\"items\":[{{\"id\":\"feat-slug\",\"title\":\"简短中文标题\",\"category\":\"feature | tool | bugfix | optimize\",\"summary\":\"一句话说明新增 / 修复 / 优化什么\",\"features\":[\"用户可见的新功能点 1\",\"新功能点 2\"],\"changes\":[\"预计改动位置：src/main.js 设置页新增开关\",\"src-tauri 新增命令\"],\"source\":\"依据的社区技能 / 工具 / 本地 bug 或轮子来源\",\"effort\":\"small 或 medium\"}}],\"wheels\":[{{\"name\":\"发现的优秀轮子 / 技能名\",\"purpose\":\"能做什么、适合用在哪\",\"source\":\"来源或安装命令\"}}]}}\n\
 ```\n\
 如果 find-skills 搜索结果不足，也请基于已有知识给出可落地的候选，并在 source 里如实说明。"
     )
@@ -1372,6 +2634,37 @@ fn string_list(v: Option<&Value>, max_n: usize, max_chars: usize) -> Vec<String>
     out
 }
 
+fn normalize_category(raw: &str, title: &str, summary: &str, features: &[String], changes: &[String]) -> String {
+    let r = raw.trim().to_lowercase();
+    let mapped = match r.as_str() {
+        "feature" | "feat" | "功能" | "新功能" => "feature",
+        "tool" | "工具" | "工具库" | "工具流程" => "tool",
+        "bugfix" | "bug" | "fix" | "修复" | "bug修复" | "bug 修复" => "bugfix",
+        "optimize" | "optimization" | "perf" | "优化" | "改进" => "optimize",
+        _ => "",
+    };
+    if !mapped.is_empty() {
+        return mapped.to_string();
+    }
+    let text = format!(
+        "{} {} {} {}",
+        title,
+        summary,
+        features.join(" "),
+        changes.join(" ")
+    )
+    .to_lowercase();
+    if text.contains("修复") || text.contains("bug") || text.contains("报错") || text.contains("错误") || text.contains("失败") || text.contains("超时") {
+        "bugfix".into()
+    } else if text.contains("工具") || text.contains("blender") || text.contains("sculta") || text.contains("短视频") || text.contains("up 主") || text.contains("up主") || text.contains("嗅探") || text.contains("radar") {
+        "tool".into()
+    } else if text.contains("优化") || text.contains("加速") || text.contains("性能") || text.contains("改进") || text.contains("精简") {
+        "optimize".into()
+    } else {
+        "feature".into()
+    }
+}
+
 fn normalize_item(v: &Value, idx: usize) -> Option<UpgradeItem> {
     let title = clean_item_string(v.get("title")?.as_str()?, 60);
     if title.is_empty() {
@@ -1387,16 +2680,24 @@ fn normalize_item(v: &Value, idx: usize) -> Option<UpgradeItem> {
     } else {
         id_raw
     };
+    let summary = v
+        .get("summary")
+        .and_then(|x| x.as_str())
+        .map(|s| clean_item_string(s, 240))
+        .unwrap_or_default();
+    let features = string_list(v.get("features"), 8, 200);
+    let changes = string_list(v.get("changes"), 8, 200);
+    let raw_cat = v
+        .get("category")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let category = normalize_category(raw_cat, &title, &summary, &features, &changes);
     Some(UpgradeItem {
         id,
         title,
-        summary: v
-            .get("summary")
-            .and_then(|x| x.as_str())
-            .map(|s| clean_item_string(s, 240))
-            .unwrap_or_default(),
-        features: string_list(v.get("features"), 8, 200),
-        changes: string_list(v.get("changes"), 8, 200),
+        summary,
+        features,
+        changes,
         source: v
             .get("source")
             .and_then(|x| x.as_str())
@@ -1407,6 +2708,7 @@ fn normalize_item(v: &Value, idx: usize) -> Option<UpgradeItem> {
             .and_then(|x| x.as_str())
             .map(|s| clean_item_string(s, 20))
             .unwrap_or_default(),
+        category,
     })
 }
 
@@ -1807,7 +3109,12 @@ fn find_built_bundle(root: &Path) -> Option<PathBuf> {
 }
 
 /// 本地构建 `.app`：不触发 updater 签名（避免缺私钥失败），不上传任何产物。
-fn build_local_bundle(root: &Path, version: &str) -> Result<PathBuf, String> {
+fn build_local_bundle(
+    app: &AppHandle,
+    log_id: &str,
+    root: &Path,
+    version: &str,
+) -> Result<PathBuf, String> {
     if !cfg!(target_os = "macos") {
         return Err("本地构建目前仅支持 macOS".into());
     }
@@ -1835,13 +3142,44 @@ fn build_local_bundle(root: &Path, version: &str) -> Result<PathBuf, String> {
         args.push("--config");
         args.push(r#"{"bundle":{"createUpdaterArtifacts":false}}"#);
     }
-    let (ok, out, err) = run_capture(
-        &npx,
-        &args,
-        root,
-        &envs,
-        BUILD_TIMEOUT_SECS,
-    )?;
+    append_log_event(
+        app,
+        log_id,
+        "build",
+        "build",
+        &format!(
+            "开始本地构建 v{}：\n命令：{} {}\n工作目录：{}\n环境：{}",
+            version,
+            npx,
+            args.join(" "),
+            root.to_string_lossy(),
+            if envs.is_empty() {
+                "未使用 updater 签名（关闭 createUpdaterArtifacts）".to_string()
+            } else {
+                "使用本机 updater 签名私钥（仅本地）".to_string()
+            }
+        ),
+    );
+    let captured = match run_capture(&npx, &args, root, &envs, BUILD_TIMEOUT_SECS) {
+        Ok(v) => v,
+        Err(e) => {
+            append_log_event(app, log_id, "build", "error", &format!("本地构建执行失败：{}", e));
+            return Err(e);
+        }
+    };
+    let (ok, out, err) = captured;
+    append_log_event(
+        app,
+        log_id,
+        "build",
+        "build",
+        &format!(
+            "本地构建进程结束（{}）：\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            if ok { "成功" } else { "失败" },
+            if out.trim().is_empty() { "（空）" } else { out.trim() },
+            if err.trim().is_empty() { "（空）" } else { err.trim() }
+        ),
+    );
     if !ok {
         let tail = truncate(
             &format!("{} {}", out.lines().rev().take(6).collect::<Vec<_>>().join("\n"), err.lines().rev().take(6).collect::<Vec<_>>().join("\n")),
@@ -1859,6 +3197,13 @@ fn build_local_bundle(root: &Path, version: &str) -> Result<PathBuf, String> {
             }
         }
     }
+    append_log_event(
+        app,
+        log_id,
+        "build",
+        "build",
+        &format!("构建产物已确认：{}（目标版本 v{}）", bundle.to_string_lossy(), version),
+    );
     Ok(bundle)
 }
 
@@ -1875,6 +3220,7 @@ mod tests {
             changes: vec!["src/main.js".into()],
             source: "find-skills".into(),
             effort: "small".into(),
+            category: "feature".into(),
         }
     }
 
@@ -2068,6 +3414,112 @@ mod tests {
         assert_eq!(found[0].0, "pdfjs");
         assert!(found[0].1.contains("PDF"));
         assert_eq!(found[1].0, "foo-skill");
+    }
+
+    #[test]
+    fn log_roundtrip_keeps_multiple_events_and_meta() {
+        let root = std::env::temp_dir().join(format!("forge-su-log-{}", uuid::Uuid::new_v4()));
+        let id = new_upgrade_log_at(&root, "嗅探记录 · v2.32.0", "2.32.0", "用户开启自升级开关");
+        assert!(valid_log_id(&id), "{}", id);
+        append_log_event_at(&root, &id, "sniff", "reason", "触发原因：测试").unwrap();
+        append_log_event_at(&root, &id, "sniff", "thinking", "我在思考该搜哪些关键词").unwrap();
+        append_log_event_at(&root, &id, "sniff", "candidates", "发现 3 项候选").unwrap();
+        update_log_meta_at(&root, &id, |m| {
+            m.status = "waiting_confirm".into();
+            m.title = "嗅探到 3 项候选".into();
+        });
+        let logs = list_logs_at(&root);
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].event_count, 3);
+        assert_eq!(logs[0].status, "waiting_confirm");
+        let (meta, events) = read_log_at(&root, &id).unwrap();
+        assert_eq!(meta.title, "嗅探到 3 项候选");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1].kind, "thinking");
+        assert!(events[1].text.contains("思考"));
+        assert!(read_log_at(&root, "../evil").is_err(), "不能路径穿越读日志");
+        assert!(read_log_at(&root, "nope").is_err());
+        assert!(!valid_log_id("a/b") && !valid_log_id(""));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn log_prune_keeps_latest_entries() {
+        let root = std::env::temp_dir().join(format!("forge-su-prune-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        for at in 1..=4u64 {
+            let id = format!("log-old-{}", at);
+            let meta = UpgradeLogMeta {
+                id: id.clone(),
+                title: format!("日志 {}", at),
+                status: "done".into(),
+                created_at: at * 1000,
+                updated_at: at * 1000,
+                ..Default::default()
+            };
+            write_log_meta_at(&root, &meta).unwrap();
+            fs::write(events_path(&root, &id), "").unwrap();
+        }
+        prune_logs_at(&root, 2);
+        let logs = list_logs_at(&root);
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].id, "log-old-4");
+        assert_eq!(logs[1].id, "log-old-3");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn categories_are_normalized_and_inferred() {
+        assert_eq!(normalize_category("bugfix", "x", "", &[], &[]), "bugfix");
+        assert_eq!(normalize_category("工具", "x", "", &[], &[]), "tool");
+        assert_eq!(normalize_category("", "修复超时问题", "", &[], &[]), "bugfix");
+        assert_eq!(normalize_category("", "Blender 工具优化", "", &[], &[]), "tool");
+        assert_eq!(normalize_category("", "优化界面流畅度", "", &[], &[]), "optimize");
+        assert_eq!(normalize_category("", "新增导出待办", "", &[], &[]), "feature");
+        let raw = r#"{"items":[{"id":"a","title":"修复失败","summary":"bug修复"},{"id":"b","title":"新工具","category":"tool"}]}"#;
+        let out = parse_sniff_output(raw).unwrap();
+        assert_eq!(out.items[0].category, "bugfix", "缺 category 时应从标题推断");
+        assert_eq!(out.items[1].category, "tool");
+    }
+
+    #[test]
+    fn merge_todos_dedupes_by_title_and_sorts_statuses() {
+        let mut todos: Vec<TodoItem> = Vec::new();
+        let mut a = sample_item("feat-a", "功能 A");
+        a.category = "feature".into();
+        let mut b = sample_item("feat-a", "功能 B"); // 同 id 不同标题
+        b.category = "bugfix".into();
+        let mut dup = sample_item("feat-c", "功能 A"); // 同标题应跳过
+        dup.category = "tool".into();
+        let added = merge_todos_into(&mut todos, &[a, b, dup], "log-1", 1000);
+        assert_eq!(added.len(), 2, "重复标题不应新增");
+        assert_eq!(added[0].id, "feat-a");
+        assert_eq!(added[1].id, "feat-a-2", "id 冲突应加后缀");
+        assert_eq!(added[0].category, "feature");
+        assert_eq!(added[1].category, "bugfix");
+        assert_eq!(added[0].status, "todo");
+        assert_eq!(added[0].log_id, "log-1");
+        // 已办 / 失败 / 待办 排序
+        todos[0].status = "done".into();
+        todos[1].status = "failed".into();
+        let mut c = added[0].clone();
+        c.id = "todo-c".into();
+        c.title = "待办 C".into();
+        c.status = "todo".into();
+        todos.push(c);
+        let sorted = sorted_todos(&todos);
+        let order: Vec<&str> = sorted.iter().map(|t| t.status.as_str()).collect();
+        assert_eq!(order, vec!["todo", "failed", "done"]);
+        let counts = todos_counts(&todos);
+        assert_eq!(counts["todo"], 1);
+        assert_eq!(counts["failed"], 1);
+        assert_eq!(counts["done"], 1);
+        assert_eq!(counts["all"], 3);
+        // 转换回 UpgradeItem 用待办 id
+        let item = todo_to_upgrade_item(&todos[1]);
+        assert_eq!(item.id, "feat-a-2");
+        assert_eq!(item.category, "bugfix");
+        assert_eq!(item.title, "功能 B");
     }
 
     #[test]

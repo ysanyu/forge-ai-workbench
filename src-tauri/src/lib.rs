@@ -13,6 +13,11 @@ mod chat_history;
 mod claude_runner;
 mod commands;
 mod config;
+mod context;
+mod design_presets;
+mod verification;
+mod tasks;
+mod ui_audit;
 mod devtools;
 mod doctor;
 mod generator;
@@ -230,6 +235,13 @@ pub fn run() {
             commands::self_upgrade_confirm,
             commands::self_upgrade_dismiss,
             commands::self_upgrade_install_update,
+            commands::self_upgrade_logs,
+            commands::self_upgrade_log_read,
+            commands::self_upgrade_todos,
+            commands::self_upgrade_todo_toggle,
+            commands::self_upgrade_todo_start,
+            commands::self_upgrade_todo_retry,
+            commands::self_upgrade_retry_log,
             commands::local_insights_state,
             commands::local_insights_set,
             commands::local_record_bug,
@@ -239,6 +251,27 @@ pub fn run() {
             commands::creator_history,
             commands::creator_analyze,
             commands::creator_report,
+            commands::run_verification,
+            commands::ui_audit_fix_prompt,
+            commands::estimate_context,
+            commands::generate_context_summary,
+            commands::context_summary_read,
+            commands::context_summary_save,
+            commands::context_summary_clear,
+            commands::generate_project_brief,
+            commands::project_brief_read,
+            commands::project_brief_save,
+            commands::project_brief_clear,
+            commands::task_list,
+            commands::task_cancel,
+            commands::task_progress,
+            commands::task_diagnostic,
+            commands::task_clear_history,
+            commands::design_presets_list,
+            commands::design_presets_save_custom,
+            commands::design_presets_delete_custom,
+            commands::design_preset_prompt,
+            commands::check_design_presets,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

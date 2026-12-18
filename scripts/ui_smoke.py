@@ -123,6 +123,19 @@ export default function StatusBar() {
     path: "/Users/demo/Projects/tool", description: "桩数据：切换项目录制测试",
   };
 
+  function todoStateStub() {
+    const todos = JSON.parse(JSON.stringify(window.__todos || []));
+    const counts = { all: todos.length, todo: 0, running: 0, done: 0, failed: 0, selected: 0, categories: {} };
+    for (const t of todos) {
+      const st = t.status || "todo";
+      if (st === "running" || st === "done" || st === "failed") counts[st] += 1;
+      else counts.todo += 1;
+      if (t.selected && (st === "todo" || st === "failed")) counts.selected += 1;
+      const c = ["feature", "tool", "bugfix", "optimize"].includes(t.category) ? t.category : "feature";
+      counts.categories[c] = (counts.categories[c] || 0) + 1;
+    }
+    return { todos, counts, localOnly: true };
+  }
   function mock(cmd, args) {
     switch (cmd) {
       case "bootstrap":
@@ -1463,6 +1476,106 @@ export default router;`],
           phase: "updating", message: "正在本机替换为新版本并重启（不会上传 GitHub）…",
         };
         return window.__selfUpgradeState;
+      case "self_upgrade_todos":
+        return todoStateStub();
+      case "self_upgrade_todo_toggle": {
+        (window.__todoCalls ||= []).push({ cmd: "toggle", id: args.id, selected: !!args.selected });
+        const t = (window.__todos || []).find((x) => x.id === args.id);
+        if (t) {
+          t.selected = !!args.selected;
+          t.updatedAt = Date.now();
+        }
+        return todoStateStub();
+      }
+      case "self_upgrade_todo_start": {
+        (window.__todoCalls ||= []).push({ cmd: "start", ids: args.ids || [] });
+        const base = window.__selfUpgradeState || { available: true, sourceDir: "/Users/demo/forge-app" };
+        window.__selfUpgradeState = {
+          ...base, available: true, enabled: true, phase: "implementing",
+          message: "正在本机实现待办中的功能（本地修改代码，不会上传 GitHub）…",
+          detail: "调用工具：Read", selectedIds: args.ids || [], error: "", phaseStartedAt: Date.now(),
+        };
+        for (const t of (window.__todos || [])) {
+          if ((args.ids || []).includes(t.id)) {
+            t.status = "running";
+            t.selected = true;
+            t.attempts = (Number(t.attempts) || 0) + 1;
+            t.lastError = "";
+            t.logId = "log-live-1";
+          }
+        }
+        return window.__selfUpgradeState;
+      }
+      case "self_upgrade_todo_retry": {
+        (window.__todoCalls ||= []).push({ cmd: "retry", id: args.id });
+        const t = (window.__todos || []).find((x) => x.id === args.id);
+        if (t) {
+          t.status = "running";
+          t.selected = true;
+          t.attempts = (Number(t.attempts) || 0) + 1;
+          t.lastError = "";
+        }
+        const base = window.__selfUpgradeState || { available: true, sourceDir: "/Users/demo/forge-app", enabled: true };
+        window.__selfUpgradeState = {
+          ...base, enabled: true, phase: "implementing",
+          message: "正在本机实现待办中的功能（本地修改代码，不会上传 GitHub）…",
+          phaseStartedAt: Date.now(), error: "", detail: "",
+        };
+        return window.__selfUpgradeState;
+      }
+      case "self_upgrade_retry_log": {
+        (window.__todoCalls ||= []).push({ cmd: "retry_log", id: args.id });
+        const base = window.__selfUpgradeState || { available: true, sourceDir: "/Users/demo/forge-app", enabled: true };
+        window.__selfUpgradeState = {
+          ...base, enabled: true, phase: "idle",
+          message: "准备重新嗅探新技术 / 新功能…", sniffReason: "用户在日志中点击「重新推进」（重试上次失败的嗅探）",
+          phaseStartedAt: Date.now(), error: "", detail: "",
+        };
+        return window.__selfUpgradeState;
+      }
+      // 自升级嗅探日志（仅本机）
+      case "self_upgrade_logs": {
+        const logs = window.__selfUpgradeLogs || [
+          {
+            id: "log-demo-1", title: "嗅探到 3 项新候选 · v2.32.0", status: "waiting_confirm",
+            summary: "新功能 A、工具 B、修复 C", oldVersion: "2.32.0", newVersion: "",
+            createdAt: 1797581000000, updatedAt: 1797581230000, eventCount: 6,
+          },
+          {
+            id: "log-fail-1", title: "嗅探失败 · v2.32.0", status: "error",
+            summary: "嗅探超时", oldVersion: "2.32.0", newVersion: "",
+            createdAt: 1797580000000, updatedAt: 1797580900000, eventCount: 3,
+          },
+        ];
+        return { logs, dir: "/Users/demo/Library/Application Support/com.forge.workbench/self-upgrade/logs", localOnly: true };
+      }
+      case "self_upgrade_log_read": {
+        (window.__logReadCalls ||= []).push(args.id);
+        const logs = window.__selfUpgradeLogs || [];
+        const meta = (window.__selfUpgradeLogs || [{ id: "log-demo-1", title: "嗅探到 3 项新候选 · v2.32.0", status: "waiting_confirm", summary: "新功能 A、工具 B、修复 C", oldVersion: "2.32.0", createdAt: 1797581000000, updatedAt: 1797581230000, eventCount: 5 }]).find((l) => l.id === args.id) || { id: args.id, title: "嗅探记录", status: "waiting_confirm", oldVersion: "2.32.0", createdAt: 1797581000000 };
+        if (args.id === "log-fail-1") {
+          return {
+            meta: { ...meta, status: "error", title: "嗅探失败 · v2.32.0" },
+            events: [
+              { at: 1797580000000, phase: "sniff", kind: "reason", text: "触发原因：用户点击「立即嗅探」" },
+              { at: 1797580005000, phase: "sniff", kind: "error", text: "嗅探失败：测试超时" },
+            ],
+            dir: "/Users/demo/Library/Application Support/com.forge.workbench/self-upgrade/logs", localOnly: true,
+          };
+        }
+        return {
+          meta,
+          events: [
+            { at: 1797581000000, phase: "sniff", kind: "reason", text: "触发原因：用户开启自升级开关" },
+            { at: 1797581001000, phase: "sniff", kind: "thinking", text: "我先用 find-skills 搜索相关关键词 <script>alert(1)</script>" },
+            { at: 1797581002000, phase: "sniff", kind: "tool", text: "调用工具：Bash\n参数：npx skills find pdf" },
+            { at: 1797581003000, phase: "sniff", kind: "candidates", text: "发现 3 项候选：新功能 A、工具 B、修复 C" },
+            { at: 1797581004000, phase: "select", kind: "selection", text: "用户勾选 2 项并开始迭代" },
+            { at: 1797581005000, phase: "build", kind: "summary", text: "已改进：新功能 A、工具 B；v2.32.0 → v2.32.1" },
+          ],
+          dir: "/Users/demo/Library/Application Support/com.forge.workbench/self-upgrade/logs", localOnly: true,
+        };
+      }
       case "local_insights_state": {
         const ov = window.__localInsightsOverride || {};
         return {
@@ -1621,9 +1734,11 @@ def main():
         page.keyboard.press("Escape")
         page.evaluate("document.querySelector('.overlay')?.remove()")
 
-        # 启动自动检查（boot 里 2.5s 后触发）——等到它弹出来
+        # 去掉启动自动弹出的更新提醒：改为手动检查更新再验证弹窗内容
+        assert page.query_selector(".upd-overlay") is None, "启动时不应再自动弹更新提醒"
+        page.evaluate("window.__forge.emit('forge://menu', 'check-update')")
         try:
-            page.wait_for_selector(".upd-overlay", timeout=6000)
+            page.wait_for_selector(".upd-overlay", timeout=4000)
             page.wait_for_timeout(300)
             has_inapp = page.eval_on_selector("#updDl", "el => !!el")
             channel_default = page.eval_on_selector("#updChannel", "el => el.value")
@@ -1649,14 +1764,15 @@ def main():
             print("  ! 自动更新弹窗测试失败:", repr(e))
             raise
 
-        # 自升级 + 本地洞察（默认开启 bug 收集 / 优秀轮子沉淀；多选候选；新功能弹窗确认更新；仅本机）
+        # 自升级 + 本地洞察（默认开启 bug 收集 / 优秀轮子沉淀；持久化分类更新待办；进度条；嗅探日志与失败重新推进；仅本机）
         page.evaluate("""() => {
-          window.__localBugs = []; window.__selfUpgradeCalls = []; window.__localInsightCalls = [];
+          window.__localBugs = []; window.__selfUpgradeCalls = []; window.__localInsightCalls = []; window.__todoCalls = [];
           window.__localInsightsOverride = { bugCollect: true, wheelCollect: true };
+          window.__todos = [];
           window.__selfUpgradeState = {
             available: true, enabled: false, phase: "idle", message: "", detail: "",
             sourceDir: "/Users/demo/forge-app", items: [], proposalId: "", selectedIds: [],
-            oldVersion: "2.31.2", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+            oldVersion: "2.31.2", newVersion: "", intro: [], result: "", error: "", bundlePath: "", phaseStartedAt: 0,
           };
         }""")
         page.evaluate("window.dispatchEvent(new ErrorEvent('error', { message: '桩错误：本地收集测试', filename: 'stub.js', lineno: 1 }))")
@@ -1676,85 +1792,124 @@ def main():
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === false)", timeout=2000)
         page.click("#setWheelCollect")
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === true)", timeout=2000)
+        # 开启自升级 → 立即嗅探：显示进度条
         page.click("#suCard .su-switch")
         page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)", timeout=2000)
         page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('待嗅探')", timeout=2000)
         page.wait_for_selector("#suSniffNow", timeout=2000)
         page.click("#suSniffNow")
         page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('嗅探中')", timeout=2000)
+        page.wait_for_function("() => { const el = document.querySelector('#suProgress'); return el && !el.hidden && document.querySelector('#suProgressBar')?.style.width === '18%'; }", timeout=2000)
+        assert "嗅探" in page.inner_text("#suProgressLabel"), "嗅探阶段应展示进度条与说明"
         page.click("#suCard .su-switch")
         page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)", timeout=2000)
         page.wait_for_timeout(150)
         page.evaluate("document.querySelector('.overlay')?.remove()")
+        # 持久化更新待办（分类 tab / 待办已办失败状态）；不再自动弹旧的选择弹窗
         page.evaluate("""() => {
+          const now = Date.now();
+          window.__todos = [
+            { id: "t1", title: "新功能 A", summary: "修复高频超时", category: "feature", features: ["显示心跳", "自动重试"], changes: ["src/main.js"], source: "find-skills", effort: "small", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 4000, updatedAt: now - 1 },
+            { id: "t2", title: "工具 B", summary: "统一工具任务中心", category: "tool", features: ["任务抽屉"], changes: ["src-tauri"], source: "本地 bug", effort: "medium", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 3000, updatedAt: now - 2 },
+            { id: "t3", title: "修复 C", summary: "修复自我迭代超时", category: "bugfix", features: ["显示进度条"], changes: ["src-tauri"], source: "本地 bug", effort: "small", status: "failed", selected: false, attempts: 1, lastError: "自我迭代超时（超过 60 分钟），已停止", logId: "log-fail-1", createdAt: now - 2000, updatedAt: now - 3 },
+            { id: "t4", title: "优化 D", summary: "优化构建流程", category: "optimize", features: ["更细日志"], changes: ["src-tauri"], source: "find-skills", effort: "small", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 1000, updatedAt: now - 4 },
+            { id: "t5", title: "已办 E", summary: "上一轮完成", category: "feature", features: [], changes: [], source: "", effort: "small", status: "done", selected: false, attempts: 1, lastError: "", logId: "", newVersion: "2.32.1", result: "已完成并构建", completedAt: now - 5, createdAt: now - 5000, updatedAt: now - 5 },
+          ];
           window.__selfUpgradeState = {
-            available: true, enabled: true, phase: "pending_confirm", proposalId: "su-pick-1",
-            message: "嗅探到 3 项候选，已暂停嗅探", detail: "", sourceDir: "/Users/demo/forge-app",
+            available: true, enabled: true, phase: "pending_confirm", proposalId: "su-todo-1",
+            message: "嗅探到 2 项新候选，已加入更新待办并暂停嗅探", detail: "", sourceDir: "/Users/demo/forge-app",
+            items: [], selectedIds: [], oldVersion: "2.32.0", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+            phaseStartedAt: Date.now() - 3000,
+          };
+        }""")
+        page.wait_for_timeout(1400)
+        assert page.query_selector(".su-todo-overlay") is None and page.query_selector(".su-pick-overlay") is None, "去掉旧的自动弹窗提醒：不应自动弹候选/更新弹窗"
+        page.click("#settingsBtn")
+        page.wait_for_selector("#suTodoBtn", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#suTodoBtn')?.textContent.includes('待办 3')", timeout=3000)
+        page.click("#suTodoBtn")
+        page.wait_for_selector(".su-todo-overlay", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 5", timeout=3000)
+        tabs = page.eval_on_selector_all(".su-todo-overlay .su-todo-tab", "els => els.map(e => e.textContent.replace(/\\s+/g,' ').trim())")
+        assert len(tabs) == 5 and any("新功能" in t for t in tabs) and any("工具" in t for t in tabs) and any("Bug 修复" in t for t in tabs) and any("优化" in t for t in tabs), f"待办应按分类分 tab: {tabs}"
+        todo_text = page.inner_text(".su-todo-overlay")
+        assert "待办" in todo_text and "已办" in todo_text and "失败" in todo_text, todo_text
+        assert "自我迭代超时" in todo_text and "重新推进" in todo_text, "失败项应在待办中显示失败状态与原因"
+        assert not page.is_hidden("#suTodoProgress"), "待确认阶段也应显示流程进度条"
+        page.wait_for_timeout(250)
+        shot(page, "02b-自升级-更新待办")
+        # tab 过滤
+        page.click('.su-todo-overlay .su-todo-tab[data-tab="tool"]')
+        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 1", timeout=2000)
+        page.click('.su-todo-overlay .su-todo-tab[data-tab="all"]')
+        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 5", timeout=2000)
+        # 勾选两项待办（勾选结果持久化）
+        page.click('.su-todo-overlay .su-todo-check[data-id="t1"]')
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'toggle' && c.id === 't1' && c.selected === true)", timeout=2000)
+        page.click('.su-todo-overlay .su-todo-check[data-id="t4"]')
+        page.wait_for_function("() => document.querySelector('#suTodoStart')?.textContent.includes('2 项')", timeout=2000)
+        page.click("#suTodoStart")
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'start' && JSON.stringify([...c.ids].sort()) === JSON.stringify(['t1','t4']))", timeout=2000)
+        page.wait_for_function("() => document.querySelector('.su-todo-overlay')?.textContent.includes('自我迭代中')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#suTodoProgressBar')?.style.width === '55%'", timeout=3000)
+        # 失败项重新推进
+        page.evaluate("""() => {
+          for (const t of window.__todos) { if (t.id === 't3') { t.status = 'failed'; t.lastError = '自我迭代超时（超过 60 分钟），已停止'; t.selected = false; } if (t.id === 't1' || t.id === 't4') { t.status = 'todo'; t.selected = false; t.attempts = 1; } }
+          window.__selfUpgradeState = { ...window.__selfUpgradeState, phase: 'error', error: '自我迭代超时', phaseStartedAt: Date.now() - 1000 };
+        }""")
+        page.wait_for_function("() => document.querySelector('.su-todo-overlay .su-todo-retry')", timeout=3000)
+        page.click('.su-todo-overlay .su-todo-retry')
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry' && c.id === 't3')", timeout=2000)
+        # 构建完成后在待办中提示查看新功能并确认更新（不自动弹窗）
+        page.evaluate("""() => {
+          for (const t of window.__todos) { if (t.id === 't1' || t.id === 't4') { t.status = 'done'; t.newVersion = '2.33.0'; t.result = '已实现并构建'; t.completedAt = Date.now(); } }
+          window.__selfUpgradeState = {
+            ...window.__selfUpgradeState, phase: "pending_update", oldVersion: "2.32.0", newVersion: "2.33.0",
+            selectedIds: ["t1", "t4"],
             items: [
-              { id: "a", title: "新功能 A", summary: "修复高频超时", features: ["显示心跳", "自动重试"], changes: ["src/main.js"], source: "find-skills", effort: "small" },
-              { id: "b", title: "新功能 B", summary: "整理项目流程", features: ["一键验收"], changes: ["src-tauri"], source: "本地 bug", effort: "medium" },
-              { id: "c", title: "新功能 C", summary: "沉淀优秀轮子", features: ["轮子列表"], changes: ["src/main.js"], source: "pdfjs", effort: "small" },
+              { id: "t1", title: "新功能 A", summary: "修复高频超时", features: ["显示心跳", "自动重试"], changes: [], source: "", effort: "small", category: "feature" },
+              { id: "t4", title: "优化 D", summary: "优化构建流程", features: ["更细日志"], changes: [], source: "", effort: "small", category: "optimize" },
             ],
-            selectedIds: [], oldVersion: "2.31.2", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+            intro: ["新功能 A：修复高频超时", "优化 D：优化构建流程"],
+            result: "已实现 A / D 并构建完成", error: "",
+            message: "新版本 v2.33.0 已在本机构建完成，等待确认更新", phaseStartedAt: Date.now(),
           };
         }""")
-        page.wait_for_selector(".su-pick-overlay", timeout=4000)
-        page.wait_for_function("() => document.querySelector('.su-pick-overlay')?.textContent.includes('已暂停嗅探')", timeout=2000)
-        assert page.eval_on_selector_all(".su-pick-overlay .su-pick", "els => els.length") == 3
-        assert page.is_disabled("#suPickConfirm"), "未选择时确认按钮应禁用"
-        page.click("#suPickAll")
-        assert "已选 3 / 3" in page.inner_text("#suPickCount")
-        page.click("#suPickNone")
-        page.click('.su-pick-overlay .su-pick[value="a"]')
-        page.click('.su-pick-overlay .su-pick[value="c"]')
-        assert "已选 2 / 3" in page.inner_text("#suPickCount")
-        assert "确认迭代（2 项）" in page.inner_text("#suPickConfirm")
-        shot(page, "02b-自升级-候选多选")
-        page.click("#suPickConfirm")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'confirm' && JSON.stringify(c.selectedIds) === JSON.stringify(['a','c']))", timeout=2000)
-        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
-        assert page.evaluate("window.__selfUpgradeState.phase") == "implementing", "确认后应进入自我迭代"
-        page.evaluate("""() => {
-          window.__selfUpgradeState = {
-            ...window.__selfUpgradeState,
-            phase: "pending_update", newVersion: "2.32.0", selectedIds: ["a", "c"],
-            result: "已实现 A / C 并构建完成", message: "新版本 v2.32.0 已构建完成",
-            intro: ["新功能 A：修复高频超时", "新功能 C：沉淀优秀轮子"],
-          };
-        }""")
-        page.wait_for_selector(".su-intro-overlay", timeout=4000)
+        page.wait_for_function("() => document.querySelector('#suTodoIntroBtn')", timeout= 4000)
+        page.click("#suTodoIntroBtn")
+        page.wait_for_selector(".su-intro-overlay", timeout=2000)
         intro_text = page.inner_text(".su-intro-overlay")
-        assert "v2.31.2 → v2.32.0" in intro_text, intro_text
-        assert "新功能 A" in intro_text and "新功能 C" in intro_text and "新功能 B" not in intro_text, f"新功能弹窗应只介绍勾选的新功能: {intro_text}"
+        assert "v2.32.0 → v2.33.0" in intro_text, intro_text
+        assert "新功能 A" in intro_text and "优化 D" in intro_text and "工具 B" not in intro_text, f"新功能弹窗应只介绍本轮勾选的新功能: {intro_text}"
         assert "不会上传 GitHub" in intro_text
         shot(page, "02c-自升级-新功能介绍")
         page.click("#suIntroConfirm")
         page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'install_update')", timeout=2000)
         page.wait_for_function("() => !document.querySelector('.su-intro-overlay')", timeout=2000)
-        page.evaluate("""() => {
-          window.__selfUpgradeState = {
-            ...window.__selfUpgradeState,
-            enabled: true, phase: "pending_confirm", proposalId: "su-pick-2", selectedIds: [], newVersion: "",
-            items: [
-              { id: "a", title: "新功能 A", summary: "修复高频超时", features: ["显示心跳"], changes: [], source: "", effort: "small" },
-              { id: "b", title: "新功能 B", summary: "整理项目流程", features: ["一键验收"], changes: [], source: "", effort: "medium" },
-            ],
-          };
-        }""")
-        page.wait_for_selector(".su-pick-overlay", timeout=4000)
-        page.click("#suPickClose")
-        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
-        page.click("#settingsBtn")
-        page.wait_for_selector("#suViewBtn", timeout=2000)
-        page.wait_for_function("() => document.querySelector('#suViewBtn')?.textContent.includes('查看候选（2 项）')", timeout=3000)
-        page.click("#suViewBtn")
-        page.wait_for_selector(".su-pick-overlay", timeout=2000)
-        page.click("#suPickDismiss")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'dismiss')", timeout=2000)
-        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
+        # 嗅探日志：完整过程（原因/思考/工具/发现/选择/改进）可查看；失败日志可重新推进
+        page.evaluate("document.querySelector('#suTodoBtn')?.click()")
+        page.wait_for_selector(".su-todo-overlay", timeout=2000)
+        page.click("#suTodoClose")
+        page.wait_for_function("() => !document.querySelector('.su-todo-overlay')", timeout=2000)
+        page.click("#suLogsBtn")
+        page.wait_for_selector(".su-logs-overlay", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('.su-logs-overlay .su-log-row').length >= 2", timeout= 3000)
+        detail_text = page.inner_text("#suLogDetail")
+        for want in ["触发原因", "思考过程", "工具调用", "发现候选", "用户选择", "改进总结"]:
+            assert want in detail_text, f"日志详情应包含「{want}」: {detail_text[:300]}"
+        assert page.evaluate("document.querySelectorAll('#suLogDetail script').length === 0"), "日志里的 HTML 必须转义，不能注入脚本"
+        assert "<script>" in page.inner_text("#suLogDetail .su-log-ev.thinking"), "思考内容里的脚本标签应以文本显示"
+        page.wait_for_timeout(250)
+        shot(page, "02d-自升级-嗅探日志")
+        page.click('.su-logs-overlay .su-log-row[data-log-id="log-fail-1"]')
+        page.wait_for_function("() => document.querySelector('#suLogRetry')", timeout= 3000)
+        page.click("#suLogRetry")
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry_log' && c.id === 'log-fail-1')", timeout= 2000)
+        page.click("#suLogsOk")
+        page.wait_for_function("() => !document.querySelector('.su-logs-overlay')", timeout= 2000)
         page.wait_for_timeout(200)
-        page.evaluate("() => { window.__selfUpgradeState = { available: true, enabled: false, phase: 'idle', message: '', detail: '', sourceDir: '/Users/demo/forge-app', items: [], proposalId: '', selectedIds: [], oldVersion: '', newVersion: '', intro: [], result: '', error: '', bundlePath: '' }; }")
-        print("  · 自升级: 开关、默认本地 bug 收集 / 优秀轮子沉淀、多项候选多选、确认后本机迭代、新功能弹窗二次确认更新、跳过候选、仅本机不上传 GitHub 正常")
+        page.evaluate("() => { document.querySelectorAll('.overlay').forEach(el => el.remove()); window.__todos = []; window.__selfUpgradeState = { available: true, enabled: false, phase: 'idle', message: '', detail: '', sourceDir: '/Users/demo/forge-app', items: [], proposalId: '', selectedIds: [], oldVersion: '', newVersion: '', intro: [], result: '', error: '', bundlePath: '', phaseStartedAt: 0 }; }")
+        print("  · 自升级: 开关、默认本地 bug 收集 / 优秀轮子沉淀、进度条、持久化分类更新待办（待办/已办/失败）、失败项重新推进、新功能确认更新、详细嗅探日志与失败日志重新推进、去掉自动弹窗、仅本机不上传 GitHub 正常")
 
         # 从菜单触发手动检查，验证无新版时也弹（这里桩仍返回有新版，看的是入口通不通）
         page.evaluate("window.__forge.emit('forge://menu', 'check-update')")
@@ -2074,7 +2229,7 @@ def main():
         assert live["reads"] > reads_before, f"写文件后应主动刷新预览，读文件次数 {live}"
 
         page.wait_for_function(
-            "() => !document.getElementById('protoProgressOverlay') && window.__lastProtoEdit === '增加更多页面'",
+            "() => !document.getElementById('protoProgressOverlay') && (window.__lastProtoEdit || '').includes('增加更多页面')",
             timeout=5000,
         )
         page.evaluate("window.__protoEditDelay = 280")
@@ -2608,8 +2763,20 @@ def main():
         )
         assert page.eval_on_selector_all("#uiLeaderToggle", "els => els.length") == 1, "设计图标题右侧应有牵引线按钮"
         fl = page.frame_locator(".ui-stage-frame")
-        zoom = fl.locator("body").evaluate("el => parseFloat(el.style.zoom || '0')")
-        assert zoom > 1.05, f"设计稿应放大适配可用区域，实际 zoom={zoom}"
+        fit_state = fl.locator("body").evaluate("""el => {
+          const w = el.ownerDocument.defaultView;
+          const c = [...el.children].find((x) => !/^(SCRIPT|STYLE|LINK|META|P|H1|H2)$/i.test(x.tagName));
+          return {
+            zoom: parseFloat(el.style.zoom || '0'),
+            shellH: c ? c.offsetHeight : 0,
+            innerW: w.innerWidth, innerH: w.innerHeight,
+          };
+        }""")
+        # 可用区域足够大时应放大；设计稿本身比可用区域高时 fitDesign 保持原尺寸不缩小
+        if fit_state["zoom"] > 1.02:
+            assert fit_state["zoom"] > 1.05, f"设计稿应放大适配可用区域: {fit_state}"
+        else:
+            assert fit_state["zoom"] == 0 and fit_state["shellH"] > fit_state["innerH"] - 30, f"设计稿未放大但本应能放大: {fit_state}"
         page.click("#uiLeaderToggle")
         page.wait_for_timeout(150)
         assert page.eval_on_selector("#uiLeaderToggle", "el => el.classList.contains('active')"), "开启牵引线后按钮应高亮"

@@ -103,13 +103,15 @@ impl BusyTracker {
         self.items.lock().map(|g| !g.is_empty()).unwrap_or(false)
     }
 
-    /// 登记一个 claude 子进程
+    /// 登记一个子进程
     pub fn add_pid(&self, pid: u32) {
         if let Ok(mut g) = self.pids.lock() {
             if !g.contains(&pid) {
                 g.push(pid);
             }
         }
+        // 同时挂到当前正在执行的工具任务上，任务中心「取消」才能精确结束它
+        crate::tasks::register_pid_for_current(pid);
     }
 
     /// 子进程正常退出后摘掉
@@ -117,6 +119,7 @@ impl BusyTracker {
         if let Ok(mut g) = self.pids.lock() {
             g.retain(|p| *p != pid);
         }
+        crate::tasks::unregister_pid_for_current(pid);
     }
 
     /// 登记某个项目正在跑的可停止任务子进程（停止时按 kind + 项目找）

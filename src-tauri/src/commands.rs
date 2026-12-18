@@ -147,6 +147,12 @@ pub fn bootstrap(
             .map(str::to_string)
             .or_else(config::detect_hbuilderx)
             .unwrap_or_default(),
+        // 对话验收闭环：默认开启，超时默认 180 秒
+        "verifyAuto": c.verify_auto.unwrap_or(true),
+        "verifyTimeoutSecs": c.verify_timeout_secs.unwrap_or(180).clamp(10, 1800),
+        // 对话上下文预算（tokens）与上次选的设计预设
+        "contextBudget": c.context_budget.unwrap_or(crate::context::DEFAULT_BUDGET_TOKENS).clamp(10_000, 1_000_000),
+        "designPreset": c.design_preset.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "editorial".to_string()),
     }))
 }
 
@@ -341,6 +347,8 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
 
     logger.log_for(std::path::Path::new(&meta.path), "INFO", "generate", &format!("项目生成完成: {}", meta.path));
     log_user_input(&logger, std::path::Path::new(&meta.path), "创建项目", &opts.brief);
+    // 新建项目后自动生成一份本地项目速览卡（只读扫描，不调模型）
+    let _ = crate::context::generate_project_brief(std::path::Path::new(&meta.path));
     Ok(meta)
 }
 
@@ -763,6 +771,8 @@ pub async fn import_project(
         config::save(&app2, &c)?;
         let l = app2.state::<crate::logger::Logger>();
         l.log_for(std::path::Path::new(&meta.path), "INFO", "project", &format!("导入项目: {} ({}) | {}；{}", meta.name, meta.path, pms_msg, skills_msg));
+        // 导入后自动生成项目速览卡（技术栈 / 入口 / 命令 / 目录地图，只读扫描）
+        let _ = crate::context::generate_project_brief(std::path::Path::new(&meta.path));
         Ok(meta)
     })
     .await
@@ -3229,6 +3239,10 @@ pub fn update_settings(
     wechat_devtools_path: Option<String>,
     hbuilderx_path: Option<String>,
     recording_shortcut: Option<String>,
+    verify_auto: Option<bool>,
+    verify_timeout_secs: Option<u64>,
+    context_budget: Option<u32>,
+    design_preset: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut c = cfg(&app);
     if let Some(m) = model { c.model = Some(m); }
@@ -3248,12 +3262,28 @@ pub fn update_settings(
         let applied = crate::status_bar::set_shortcut(&app, &sc)?;
         c.recording_shortcut = Some(applied);
     }
+    if let Some(v) = verify_auto {
+        c.verify_auto = Some(v);
+    }
+    if let Some(secs) = verify_timeout_secs {
+        c.verify_timeout_secs = Some(secs.clamp(10, 1800));
+    }
+    if let Some(b) = context_budget {
+        c.context_budget = Some(b.clamp(10_000, 1_000_000));
+    }
+    if let Some(p) = design_preset {
+        c.design_preset = Some(p.trim().to_string());
+    }
     config::save(&app, &c)?;
     Ok(serde_json::json!({
         "model": c.model,
         "claudeBin": c.claude_bin,
         "theme": config::normalize_theme(c.theme.as_deref()),
         "recordingShortcut": c.recording_shortcut.unwrap_or_else(|| crate::status_bar::DEFAULT_RECORDING_SHORTCUT.to_string()),
+        "verifyAuto": c.verify_auto.unwrap_or(true),
+        "verifyTimeoutSecs": c.verify_timeout_secs.unwrap_or(180),
+        "contextBudget": c.context_budget.unwrap_or(crate::context::DEFAULT_BUDGET_TOKENS),
+        "designPreset": c.design_preset.unwrap_or_default(),
     }))
 }
 
@@ -4644,9 +4674,28 @@ pub async fn video_parse(
     input: String,
 ) -> Result<crate::video_tool::VideoInfo, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::video_tool::parse(&app2, &input))
-        .await
-        .map_err(|e| format!("解析短视频异常: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let input_for_retry = input.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "video",
+            "短视频解析",
+            "",
+            Some(serde_json::json!({ "command": "video_parse", "input": input_for_retry })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || crate::video_tool::parse(&app2, &input));
+        match &res {
+            Ok(_) => {
+                crate::tasks::finish(&app2, &task.id, "解析完成");
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &task.id, e);
+            }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("解析短视频异常: {}", e))?
 }
 
 /// 导出解析结果到默认导出目录；进度通过 channel 推送。
@@ -4657,9 +4706,28 @@ pub async fn video_export(
     channel: Channel<crate::video_tool::VideoEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::video_tool::export(&app2, &info, Some(&channel)))
-        .await
-        .map_err(|e| format!("导出短视频异常: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let info_for_retry = serde_json::to_value(&info).unwrap_or_default();
+        let head = crate::tasks::begin(
+            &app2,
+            "video",
+            "短视频导出",
+            "",
+            Some(serde_json::json!({ "command": "video_export", "info": info_for_retry })),
+        );
+        let res = crate::tasks::with_current_task(&head.id, || crate::video_tool::export(&app2, &info, Some(&channel)));
+        match &res {
+            Ok(_) => {
+                crate::tasks::finish(&app2, &head.id, "导出完成");
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &head.id, e);
+            }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("导出短视频异常: {}", e))?
 }
 
 /// 扫描默认导出目录，返回已导出的视频 / 图片 / 音频文件（导出历史）。
@@ -4744,10 +4812,37 @@ pub async fn blender_generate(
     let style = style.unwrap_or_else(|| "standard".to_string());
     let direct = direct.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::blender_tool::generate(
-            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, direct, &channel,
-        )
-        .map(|w| serde_json::to_value(w).unwrap_or_default())
+        let retry_args = serde_json::json!({
+            "command": "blender_generate",
+            "args": {
+                "prompt": prompt.clone(),
+                "aspect": aspect.clone(),
+                "quality": quality.clone(),
+                "mode": mode.clone(),
+                "seconds": seconds,
+                "fps": fps,
+                "device": device.clone(),
+                "rig": rig,
+                "style": style.clone(),
+                "direct": direct,
+            }
+        });
+        let task = crate::tasks::begin(&app2, "blender", "Blender 3D 渲染", "", Some(retry_args));
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::blender_tool::generate(
+                &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, direct, &channel,
+            )
+        });
+        match &res {
+            Ok(w) => {
+                crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
+                Ok(serde_json::to_value(w).unwrap_or_default())
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &task.id, e);
+                Err(e.clone())
+            }
+        }
     })
     .await
     .map_err(|e| format!("Blender 生成任务异常: {}", e))?
@@ -4834,8 +4929,31 @@ pub async fn sculta_generate(
     let app2 = app.clone();
     let style = style.unwrap_or_else(|| "standard".to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &style, &channel)
-            .map(|w| serde_json::to_value(w).unwrap_or_default())
+        let retry_args = serde_json::json!({
+            "command": "sculta_generate",
+            "args": {
+                "prompt": prompt.clone(),
+                "animate": animate,
+                "render": render,
+                "renderMode": render_mode.clone(),
+                "resolution": resolution,
+                "style": style.clone(),
+            }
+        });
+        let task = crate::tasks::begin(&app2, "sculta", "Sculta 3D 工坊", "", Some(retry_args));
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &style, &channel)
+        });
+        match &res {
+            Ok(w) => {
+                crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
+                Ok(serde_json::to_value(w).unwrap_or_default())
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &task.id, e);
+                Err(e.clone())
+            }
+        }
     })
     .await
     .map_err(|e| format!("Sculta 生成任务异常: {}", e))?
@@ -4867,8 +4985,24 @@ pub async fn radar_search(
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::radar_tool::search(&app2, &query, &channel)
-            .map(|w| serde_json::to_value(w).unwrap_or_default())
+        let task = crate::tasks::begin(
+            &app2,
+            "radar",
+            "技能 / 工具嗅探",
+            "",
+            Some(serde_json::json!({ "command": "radar_search", "query": query.clone() })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || crate::radar_tool::search(&app2, &query, &channel));
+        match &res {
+            Ok(w) => {
+                crate::tasks::finish(&app2, &task.id, &format!("雷达报告已生成：{}", w.title));
+                Ok(serde_json::to_value(w).unwrap_or_default())
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &task.id, e);
+                Err(e.clone())
+            }
+        }
     })
     .await
     .map_err(|e| format!("技能嗅探任务异常: {}", e))?
@@ -4949,6 +5083,75 @@ pub async fn self_upgrade_install_update(
         .map_err(|e| format!("启动本地版本更新异常: {}", e))?
 }
 
+/// 自升级：列出本机所有嗅探 / 迭代详细日志（只在本机应用数据目录，不进版本包）。
+#[tauri::command]
+pub async fn self_upgrade_logs(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::list_logs(&app2))
+        .await
+        .map_err(|e| format!("读取嗅探日志列表异常: {}", e))
+}
+
+/// 自升级：读取某条日志的完整过程（思考、工具调用、发现、选择、改进、构建等）。
+#[tauri::command]
+pub async fn self_upgrade_log_read(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::read_log(&app2, &id))
+        .await
+        .map_err(|e| format!("读取嗅探日志详情异常: {}", e))?
+}
+
+/// 自升级：读取持久化更新待办清单（功能 / 工具 / bug 修复 / 优化分类，含待办 / 进行中 / 已办 / 失败）。
+#[tauri::command]
+pub fn self_upgrade_todos(app: tauri::AppHandle) -> serde_json::Value {
+    crate::self_upgrade::todos_state(&app)
+}
+
+#[tauri::command]
+pub fn self_upgrade_todo_toggle(
+    app: tauri::AppHandle,
+    id: String,
+    selected: bool,
+) -> Result<serde_json::Value, String> {
+    crate::self_upgrade::todo_toggle(&app, &id, selected)
+}
+
+#[tauri::command]
+pub async fn self_upgrade_todo_start(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::todo_start(&app2, &ids))
+        .await
+        .map_err(|e| format!("开始待办迭代异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_todo_retry(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::todo_retry(&app2, &id))
+        .await
+        .map_err(|e| format!("重新推进待办异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_retry_log(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::retry_log(&app2, &id))
+        .await
+        .map_err(|e| format!("重新推进日志异常: {}", e))?
+}
+
 #[tauri::command]
 pub fn local_insights_state(app: tauri::AppHandle) -> serde_json::Value {
     crate::self_upgrade::local_insights_state(&app)
@@ -5024,8 +5227,25 @@ pub async fn creator_analyze(
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::creator_tool::analyze(&app2, inputs, &channel)
-            .map(|r| serde_json::to_value(r).unwrap_or_default())
+        let inputs_for_retry = inputs.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "creator",
+            "UP 主作品解析",
+            "",
+            Some(serde_json::json!({ "command": "creator_analyze", "inputs": inputs_for_retry })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || crate::creator_tool::analyze(&app2, inputs, &channel));
+        match &res {
+            Ok(r) => {
+                crate::tasks::finish(&app2, &task.id, &format!("创作者画像已生成：{}", r.label));
+                Ok(serde_json::to_value(r).unwrap_or_default())
+            }
+            Err(e) => {
+                crate::tasks::fail(&app2, &task.id, e);
+                Err(e.clone())
+            }
+        }
     })
     .await
     .map_err(|e| format!("UP 主作品解析异常: {}", e))?
@@ -5036,6 +5256,324 @@ pub async fn creator_report(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || crate::creator_tool::report(&path))
         .await
         .map_err(|e| format!("读取创作者报告异常: {}", e))?
+}
+
+// ---------- 对话验收闭环：本地构建 / 测试 / lint 检查 ----------
+
+/// 运行本地验收（全程离线）：识别项目类型并执行可用的 lint / typecheck / build / test。
+#[tauri::command]
+pub async fn run_verification(
+    app: tauri::AppHandle,
+    project: String,
+    timeout_secs: Option<u64>,
+) -> Result<crate::verification::VerificationReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let timeout = timeout_secs.or_else(|| {
+            let c = config::load(&app2);
+            c.verify_timeout_secs
+        });
+        let report = crate::verification::run(&dir, timeout);
+        let _ = crate::verification::save_report(&dir, &report);
+        let logger = app2.state::<crate::logger::Logger>();
+        if report.ok {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "verify",
+                &format!("对话验收通过：{}（{} ms）", report.summary, report.duration_ms),
+            );
+        } else {
+            logger.log_for(
+                &dir,
+                "WARN",
+                "verify",
+                &format!("对话验收未通过：{}", report.summary),
+            );
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("本地验收异常: {}", e))?
+}
+
+// ---------- UI 审查辅助 ----------
+
+/// 把 UI 审查问题整理成回填给对话 / 原型修改的提示词。
+#[tauri::command]
+pub fn ui_audit_fix_prompt(
+    issues: Vec<crate::ui_audit::AuditIssue>,
+    page_label: Option<String>,
+) -> Result<String, String> {
+    if issues.is_empty() {
+        return Err("当前没有需要修复的 UI 审查问题".to_string());
+    }
+    Ok(crate::ui_audit::fix_prompt(
+        &issues,
+        page_label.as_deref().unwrap_or(""),
+    ))
+}
+
+// ---------- 对话上下文预算与项目速览卡 ----------
+
+#[tauri::command]
+pub async fn estimate_context(
+    messages: Vec<crate::context::ContextMessage>,
+    budget: Option<u32>,
+    summary: Option<String>,
+) -> Result<crate::context::ContextEstimate, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::context::estimate_context(
+            &messages,
+            budget,
+            summary.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("估算上下文异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn generate_context_summary(
+    app: tauri::AppHandle,
+    project: String,
+    messages: Vec<crate::context::ContextMessage>,
+    keep_recent: Option<usize>,
+) -> Result<crate::context::SummaryResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let keep = keep_recent.unwrap_or(crate::context::DEFAULT_KEEP_RECENT).min(40);
+        let res = crate::context::summarize_conversation(&messages, keep, Some(&dir));
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(
+            &dir,
+            "INFO",
+            "context",
+            &format!(
+                "压缩对话上下文：压缩 {} 条，保留 {} 条，估算 {} → {} tokens",
+                res.dropped_count, res.kept_count, res.tokens_before, res.tokens_after
+            ),
+        );
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("生成上下文摘要异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn context_summary_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let md = crate::context::read_summary(&dir);
+        let path = crate::context::summary_path(&dir)?
+            .to_string_lossy()
+            .to_string();
+        Ok(serde_json::json!({
+            "exists": md.is_some(),
+            "markdown": md.unwrap_or_default(),
+            "path": path,
+        }))
+    })
+    .await
+    .map_err(|e| format!("读取上下文摘要异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn context_summary_save(
+    app: tauri::AppHandle,
+    project: String,
+    markdown: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let text = markdown.trim();
+        let path = if text.is_empty() {
+            crate::context::clear_summary(&dir)?;
+            crate::context::summary_path(&dir)?
+                .to_string_lossy()
+                .to_string()
+        } else {
+            crate::context::save_summary(&dir, &markdown)?
+        };
+        Ok(serde_json::json!({
+            "exists": !text.is_empty(),
+            "markdown": markdown,
+            "path": path,
+        }))
+    })
+    .await
+    .map_err(|e| format!("保存上下文摘要异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn context_summary_clear(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::context::clear_summary(&dir)
+    })
+    .await
+    .map_err(|e| format!("清除上下文摘要异常: {}", e))?
+}
+
+/// 只读扫描项目文件，生成 / 刷新项目速览卡（技术栈、入口、命令、目录地图）。
+#[tauri::command]
+pub async fn generate_project_brief(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::context::ProjectBrief, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::context::generate_project_brief(&dir)
+    })
+    .await
+    .map_err(|e| format!("生成项目速览卡异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn project_brief_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::context::read_brief(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取项目速览卡异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn project_brief_save(
+    app: tauri::AppHandle,
+    project: String,
+    markdown: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::context::save_brief(&dir, &markdown)
+    })
+    .await
+    .map_err(|e| format!("保存项目速览卡异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn project_brief_clear(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<(), String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::context::clear_brief(&dir)
+    })
+    .await
+    .map_err(|e| format!("清除项目速览卡异常: {}", e))?
+}
+
+// ---------- 工具任务中心 ----------
+
+#[tauri::command]
+pub fn task_list(limit: Option<usize>) -> Vec<crate::tasks::TaskRecord> {
+    crate::tasks::list(limit)
+}
+
+#[tauri::command]
+pub fn task_cancel(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::tasks::TaskRecord, String> {
+    crate::tasks::cancel(&app, &id)
+}
+
+#[tauri::command]
+pub fn task_progress(
+    app: tauri::AppHandle,
+    id: String,
+    stage: Option<String>,
+    percent: Option<u32>,
+) -> Option<crate::tasks::TaskRecord> {
+    crate::tasks::progress(&app, &id, stage, percent)
+}
+
+#[tauri::command]
+pub fn task_diagnostic(id: String) -> Result<String, String> {
+    crate::tasks::get(&id)
+        .map(|t| t.diagnostics_text())
+        .ok_or_else(|| format!("找不到任务：{}（可能已从历史中清理）", id))
+}
+
+#[tauri::command]
+pub fn task_clear_history() -> usize {
+    crate::tasks::clear_history()
+}
+
+// ---------- 设计规范预设与反模板化检查 ----------
+
+fn presets_config_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map_err(|e| format!("无法获取应用配置目录: {}", e))
+}
+
+#[tauri::command]
+pub fn design_presets_list(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let dir = presets_config_dir(&app)?;
+    Ok(crate::design_presets::list_all(&dir))
+}
+
+#[tauri::command]
+pub fn design_presets_save_custom(
+    app: tauri::AppHandle,
+    preset: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let dir = presets_config_dir(&app)?;
+    crate::design_presets::save_custom(&dir, preset)?;
+    Ok(crate::design_presets::list_all(&dir))
+}
+
+#[tauri::command]
+pub fn design_presets_delete_custom(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let dir = presets_config_dir(&app)?;
+    crate::design_presets::delete_custom(&dir, &id)?;
+    Ok(crate::design_presets::list_all(&dir))
+}
+
+#[tauri::command]
+pub fn design_preset_prompt(
+    preset_id: String,
+    custom_note: Option<String>,
+) -> Result<String, String> {
+    crate::design_presets::preset_prompt(&preset_id, custom_note.as_deref())
+}
+
+#[tauri::command]
+pub fn check_design_presets(
+    html: String,
+    css: Option<String>,
+    preset_id: Option<String>,
+) -> Result<crate::design_presets::DesignCheckReport, String> {
+    Ok(crate::design_presets::check_design(
+        &html,
+        css.as_deref(),
+        preset_id.as_deref(),
+    ))
 }
 
 #[cfg(test)]

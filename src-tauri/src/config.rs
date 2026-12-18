@@ -86,6 +86,18 @@ pub struct Config {
     /// 运行期间优秀轮子 / 技能沉淀（默认开启，仅存本机，绝不上传）。
     #[serde(default)]
     pub wheel_collect: Option<bool>,
+    /// 对话验收闭环：每轮对话后自动运行本地构建 / 测试 / lint（默认开启）。
+    #[serde(default)]
+    pub verify_auto: Option<bool>,
+    /// 本地验收单条检查的超时时间（秒），默认 180。
+    #[serde(default)]
+    pub verify_timeout_secs: Option<u64>,
+    /// 对话上下文估算预算（tokens），默认 200000。
+    #[serde(default)]
+    pub context_budget: Option<u32>,
+    /// 上次选择的设计规范预设 id。
+    #[serde(default)]
+    pub design_preset: Option<String>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {
@@ -322,6 +334,15 @@ mod tests {
         assert!(c.bug_collect.is_none());
         assert!(c.wheel_collect.is_none());
         assert!(c.self_upgrade.is_none());
+    }
+
+    #[test]
+    fn old_config_without_verify_and_context_loads() {
+        let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
+        assert!(c.verify_auto.is_none());
+        assert!(c.verify_timeout_secs.is_none());
+        assert!(c.context_budget.is_none());
+        assert!(c.design_preset.is_none());
     }
 
     #[test]
