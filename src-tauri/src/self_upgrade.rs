@@ -32,7 +32,8 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const EVENT_NAME: &str = "forge://self-upgrade";
 const DISMISS_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 const SNIFF_TIMEOUT_SECS: u64 = 900;
-const IMPLEMENT_TIMEOUT_SECS: u64 = 60 * 60;
+// 单个待办只做一次聚焦迭代；勾选多项时由 todo_queue 排队逐个处理，不再设 60 分钟上限。
+const IMPLEMENT_TIMEOUT_SECS: u64 = 12 * 60 * 60;
 const BUILD_TIMEOUT_SECS: u64 = 20 * 60;
 
 /// 一条可供用户勾选的新功能 / 新技术候选。
@@ -225,6 +226,13 @@ pub struct SelfUpgradeState {
     /// 失败重试嗅探时沿用原日志 id（不新建日志）
     #[serde(default)]
     pub resume_log_id: String,
+    /// 用户勾选的待办队列（FIFO）：每次只取第一项开始迭代，完成后自动接下一项。
+    /// 与 selected_ids 分开持久化，重启 / 更新应用后也不会丢失排队项。
+    #[serde(default)]
+    pub todo_queue: Vec<String>,
+    /// 队列初始总数（界面显示「第 N / 共 M 项」用）。
+    #[serde(default)]
+    pub todo_queue_total: usize,
 }
 
 static STATE: OnceLock<Mutex<SelfUpgradeState>> = OnceLock::new();
@@ -331,6 +339,26 @@ fn refresh_derived(st: &mut SelfUpgradeState) {
 
 fn emit_state(app: &AppHandle, st: &SelfUpgradeState) {
     let _ = app.emit(EVENT_NAME, st);
+    // 运行中的阶段同步进重启状态机的 PID 心跳锁；阶段结束由 finish_upgrade_lock 清理。
+    if matches!(st.phase.as_str(), "sniffing" | "implementing" | "building" | "updating") {
+        let before = state_lock()
+            .lock()
+            .map(|g| g.phase.clone())
+            .unwrap_or_default();
+        if before != st.phase {
+            let _ = crate::upgrade_lock::begin(app, &st.phase, &st.proposal_id);
+        } else {
+            crate::upgrade_lock::heartbeat(app, Some(st.detail.clone()));
+        }
+    } else {
+        let had = state_lock()
+            .lock()
+            .map(|g| matches!(g.phase.as_str(), "sniffing" | "implementing" | "building" | "updating"))
+            .unwrap_or(false);
+        if had {
+            let _ = crate::upgrade_lock::end(app, if st.phase == "error" { "failed" } else { "done" });
+        }
+    }
 }
 
 /// 修改状态并落盘 + 广播。只在真正发生阶段/内容变化时调用，避免频繁写盘。
@@ -416,6 +444,7 @@ pub fn init(app: AppHandle) {
     let mut st = load_persisted(&app);
     refresh_derived(&mut st);
     let now = now_ms();
+    let has_queue = !st.todo_queue.is_empty();
     if cfg_enabled {
         st.enabled = true;
         match st.phase.as_str() {
@@ -428,6 +457,28 @@ pub fn init(app: AppHandle) {
             }
             "updating" => {
                 let v = st.new_version.clone();
+                // 还有排队待办：新版本启动后要继续逐个处理，不清空队列状态。
+                if has_queue {
+                    st.phase = "idle".into();
+                    st.message = format!(
+                        "已更新到 v{}，正在准备队列中的下一项（剩余 {} 项）…",
+                        v,
+                        st.todo_queue.len()
+                    );
+                    st.detail.clear();
+                    st.error.clear();
+                    st.items.clear();
+                    st.selected_ids.clear();
+                    st.intro.clear();
+                    st.proposal_id.clear();
+                    st.old_version.clear();
+                    st.bundle_path.clear();
+                    st.result.clear();
+                    st.log_id.clear();
+                    // 标记给 worker_loop：先推进队列，不要立即嗅探。
+                    st.sniff_reason = "__todo_queue__".into();
+                    st.next_attempt_at = now + 1500;
+                } else {
                 st.phase = "idle".into();
                 st.message = if v.is_empty() {
                     "已重启，稍后继续嗅探新技术 / 新功能…".into()
@@ -447,6 +498,7 @@ pub fn init(app: AppHandle) {
                 st.sniff_reason = "完成版本更新并重启后，继续嗅探新技术 / 新功能".into();
                 // 新版本号保留给前端显示一次即可，下一次嗅探会覆盖
                 st.next_attempt_at = now + 4000;
+                }
             }
             "pending_confirm" | "pending_update" => {
                 // 确认前保持暂停嗅探，等用户处理
@@ -1136,6 +1188,85 @@ pub fn todo_toggle(app: &AppHandle, id: &str, selected: bool) -> Result<Value, S
     Ok(todos_state(app))
 }
 
+/// 从勾选顺序里挑出可排队的待办 id（去重，只接受 todo / failed）。
+fn pick_queue_ids(todos: &[TodoItem], ids: &[String]) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if seen.iter().any(|s| s == id) {
+            continue;
+        }
+        if todos
+            .iter()
+            .any(|t| &t.id == id && matches!(t.status.as_str(), "todo" | "failed"))
+        {
+            seen.push(id.clone());
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
+/// 把勾选的待办排成 FIFO 队列。队列存在 SelfUpgradeState 里（会随 state.json 持久化），
+/// 一次迭代只取队首一项；其他勾选项保持「待执行」。
+fn enqueue_todos(app: &AppHandle, ids: &[String], picked: &[TodoItem]) {
+    let mut ids: Vec<String> = ids.to_vec();
+    ids.dedup();
+    mutate(app, |st| {
+        st.todo_queue = ids;
+        st.todo_queue_total = picked.len();
+    });
+}
+
+/// 推进一步队列：队首已经处理完（done / failed）后，把下一项设为当前迭代目标。
+/// 返回是否还有下一项。由 worker_loop 在更新确认后调用，保证重启后也能继续排队。
+fn advance_todo_queue(app: &AppHandle) -> bool {
+    let cur = snapshot(app);
+    if cur.todo_queue.is_empty() {
+        return false;
+    }
+    let todos = read_todos(app);
+    let next = cur
+        .todo_queue
+        .iter()
+        .find(|id| todos.iter().any(|t| &t.id == *id && t.status == "todo"))
+        .cloned();
+    let Some(next_id) = next else {
+        mutate(app, |st| {
+            st.todo_queue.clear();
+            st.todo_queue_total = 0;
+        });
+        return false;
+    };
+    let Some(t) = todos.iter().find(|t| t.id == next_id) else {
+        return false;
+    };
+    let item = todo_to_upgrade_item(t);
+    let now = now_ms();
+    mutate(app, |st| {
+        st.todo_queue.retain(|id| id != &next_id);
+        st.items = vec![item];
+        st.selected_ids = vec![next_id.clone()];
+        st.phase = "implementing".into();
+        st.proposal_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+        st.detail.clear();
+        st.error.clear();
+        st.result.clear();
+        st.message = if st.todo_queue.is_empty() {
+            format!("正在本机实现队列最后一项「{}」…", t.title)
+        } else {
+            format!(
+                "正在本机实现队列待办「{}」（剩余 {} 项）…",
+                t.title,
+                st.todo_queue.len() + 1
+            )
+        };
+        st.next_attempt_at = 0;
+    });
+    mark_todos_running(app, &[next_id], &cur.log_id);
+    true
+}
+
 pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, String> {
     let cur = snapshot(app);
     if !cur.enabled {
@@ -1157,17 +1288,10 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
         return Err("未检测到本地 Forge 源码目录，无法自我迭代".into());
     };
     let mut todos = read_todos(app);
+    let picked_ids = pick_queue_ids(&todos, ids);
     let mut picked: Vec<TodoItem> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for id in ids {
-        if seen.iter().any(|s| s == id) {
-            continue;
-        }
-        if let Some(t) = todos
-            .iter()
-            .find(|t| t.id == *id && matches!(t.status.as_str(), "todo" | "failed"))
-        {
-            seen.push(id.clone());
+    for id in &picked_ids {
+        if let Some(t) = todos.iter().find(|t| t.id == *id) {
             picked.push(t.clone());
         }
     }
@@ -1182,17 +1306,23 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
         }
     });
     let now = now_ms();
-    let items: Vec<UpgradeItem> = picked.iter().map(todo_to_upgrade_item).collect();
+    let first = picked[0].clone();
+    let items: Vec<UpgradeItem> = vec![todo_to_upgrade_item(&first)];
     let root = logs_root(app)?;
     let log_id = new_upgrade_log_at(
         &root,
-        &format!("自我迭代 · {} 项待办", items.len()),
+        &format!(
+            "自我迭代 · {}（共 {} 项待办）",
+            first.title,
+            picked.len()
+        ),
         &old_version,
-        "用户在更新待办清单中勾选功能并点击开始迭代",
+        "用户在更新待办清单中勾选功能并点击开始迭代（逐项排队处理）",
     );
-    let selected_ids: Vec<String> = picked.iter().map(|t| t.id.clone()).collect();
+    let mut queued_ids: Vec<String> = picked.iter().map(|t| t.id.clone()).collect();
+    let first_id = queued_ids.remove(0);
     let mut sel_text = format!(
-        "用户从更新待办清单勾选 {} 项并开始自我迭代（目标基线 v{}；只在本机改代码并构建，不上传 GitHub）：\n",
+        "用户从更新待办清单勾选 {} 项并开始自我迭代（逐项排队、一次只处理一项；目标基线 v{}；只在本机改代码并构建，不上传 GitHub）：\n",
         picked.len(),
         old_version
     );
@@ -1204,41 +1334,43 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
     };
     for (i, t) in picked.iter().enumerate() {
         sel_text.push_str(&format!(
-            "{}. [{}] {}：{}\n",
+            "{}. [{}] {}：{}{}\n",
             i + 1,
             cat_label(&normalize_category(&t.category, &t.title, &t.summary, &t.features, &t.changes)),
             t.title,
-            t.summary
+            t.summary,
+            if i == 0 { "（本次先处理）" } else { "（排队中）" }
         ));
     }
     append_log_event(app, &log_id, "select", "selection", &sel_text);
     update_log_meta(app, &log_id, |m| {
         m.status = "implementing".into();
-        m.summary = truncate(
-            &picked
-                .iter()
-                .map(|t| t.title.clone())
-                .collect::<Vec<_>>()
-                .join("、"),
-            240,
-        );
+        m.summary = truncate(&format!("本次处理「{}」（共 {} 项）", first.title, picked.len()), 240);
     });
+    // 只有队首进入 running；其余勾选待办保持 todo，但记录 log_id 便于追溯。
     for t in todos.iter_mut() {
-        if selected_ids.iter().any(|id| id == &t.id) {
+        if t.id == first_id {
             t.status = "running".into();
             t.selected = true;
             t.attempts = t.attempts.saturating_add(1);
             t.last_error.clear();
             t.log_id = log_id.clone();
             t.updated_at = now;
+        } else if queued_ids.iter().any(|id| id == &t.id) {
+            t.selected = true;
+            t.log_id = log_id.clone();
+            t.updated_at = now;
         }
     }
     save_todos(app, &todos)?;
+    enqueue_todos(app, &queued_ids, &picked[1..]);
+    let total = picked.len();
+    let queue_len = queued_ids.len();
     let st = mutate(app, |st| {
         st.enabled = true;
         st.phase = "implementing".into();
         st.items = items;
-        st.selected_ids = selected_ids;
+        st.selected_ids = vec![first_id];
         st.proposal_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
         st.old_version = old_version;
         st.new_version.clear();
@@ -1250,10 +1382,14 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
         st.log_id = log_id;
         st.resume_log_id.clear();
         st.sniff_reason.clear();
-        st.message = format!(
-            "正在本机实现待办中的 {} 项功能（本地修改代码，不会上传 GitHub）…",
-            picked.len()
-        );
+        st.message = if queue_len == 0 {
+            format!("正在本机实现「{}」（本地修改代码，不会上传 GitHub）…", first.title)
+        } else {
+            format!(
+                "正在本机实现「{}」（队列第 1 / {} 项；一次只处理一项）…",
+                first.title, total
+            )
+        };
         st.next_attempt_at = 0;
     });
     Ok(st)
@@ -1745,6 +1881,50 @@ pub fn dismiss(app: &AppHandle) -> Result<SelfUpgradeState, String> {
     Ok(st)
 }
 
+/// 取消正在运行的自升级任务：终止其 Claude 子进程并置失败状态。
+/// 只结束由 Forge 登记、且 kind = self-upgrade 的进程，不影响用户其他 Claude 会话。
+pub fn cancel(app: &AppHandle) -> Result<(), String> {
+    let st = snapshot(app);
+    if !matches!(st.phase.as_str(), "sniffing" | "implementing" | "building" | "updating") {
+        return Err("当前没有运行中的自升级任务，不需要取消".into());
+    }
+    let phase = st.phase.clone();
+    crate::busy::global().stop_task("self-upgrade", "local");
+    mutate(app, |st| {
+        st.phase = "error".into();
+        st.error = "用户取消了自升级任务".into();
+        st.message = "自升级已取消，可重新发起或强制重启".into();
+    });
+    append_log_event(app, &st.log_id, &phase, "info", "用户取消自升级任务");
+    Ok(())
+}
+
+/// 执行本机重启（队列 / 强制重启的最终一步）。
+/// 安装脚本本身会 `open -a Forge`，这里再调用一次以覆盖「包已替换但旧进程仍在」的情况。
+pub fn restart_app(app: &AppHandle, reason: Option<String>) -> Result<(), String> {
+    let dest = install_dest();
+    if cfg!(target_os = "macos") && dest.exists() {
+        let status = Command::new("open")
+            .arg("-a")
+            .arg(&dest)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Err(e) = status {
+            return Err(format!("启动新版本失败：{}（请手动打开 /Applications/Forge.app）", e));
+        }
+    }
+    let reason = reason.unwrap_or_else(|| "用户确认重启 Forge".into());
+    append_log_event(app, &snapshot(app).log_id, "update", "info", &reason);
+    // 退出由前端 quit_app 完成（保留未保存配置的清理逻辑）；这里只负责拉起新实例。
+    Ok(())
+}
+
+/// 供重启状态机读取阶段名（无用枚举，保持 phase 字符串兼容）。
+pub fn active_phase(app: &AppHandle) -> String {
+    snapshot(app).phase
+}
+
 pub fn install_update(app: &AppHandle) -> Result<SelfUpgradeState, String> {
     if !cfg!(target_os = "macos") {
         return Err("本机自升级目前仅支持 macOS（本地构建并替换 Forge.app）".into());
@@ -1821,6 +2001,25 @@ fn worker_loop(app: AppHandle) {
             continue;
         }
         if phase == "idle" && due {
+            // 更新重启后先推进队列里的下一项，而不是立刻开始嗅探。
+            {
+                let is_queue = {
+                    let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+                    g.sniff_reason == "__todo_queue__"
+                };
+                if is_queue {
+                    mutate(&app, |st| {
+                        st.sniff_reason.clear();
+                    });
+                    if !advance_todo_queue(&app) {
+                        mutate(&app, |st| {
+                            st.sniff_reason = "队列已处理完，继续嗅探新技术 / 新功能".into();
+                            st.next_attempt_at = now_ms() + 2500;
+                        });
+                    }
+                    continue;
+                }
+            }
             let src = match detect_source_dir() {
                 Some(s) => s,
                 None => {
@@ -3520,6 +3719,40 @@ mod tests {
         assert_eq!(item.id, "feat-a-2");
         assert_eq!(item.category, "bugfix");
         assert_eq!(item.title, "功能 B");
+    }
+
+    #[test]
+    fn todo_queue_picks_selected_in_order_and_dedupes() {
+        let mut todos = Vec::new();
+        for (id, status) in [
+            ("a", "todo"),
+            ("b", "failed"),
+            ("c", "done"),
+            ("d", "running"),
+            ("e", "todo"),
+        ] {
+            let t = TodoItem {
+                id: id.into(),
+                title: id.into(),
+                status: status.into(),
+                ..TodoItem::default()
+            };
+            todos.push(t);
+        }
+        let ids = vec!["b".into(), "a".into(), "b".into(), "c".into(), "d".into(), "e".into(), "zz".into()];
+        assert_eq!(
+            pick_queue_ids(&todos, &ids),
+            vec!["b", "a", "e"],
+            "队列应保持勾选顺序、去重、跳过已办 / 进行中 / 不存在的 id"
+        );
+    }
+
+    #[test]
+    fn implement_timeout_allows_long_single_task() {
+        assert!(
+            IMPLEMENT_TIMEOUT_SECS > 60 * 60,
+            "单个待办不再受 60 分钟限制"
+        );
     }
 
     #[test]

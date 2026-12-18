@@ -3,6 +3,7 @@
 //! 和 `verify.rs`（项目结构验收 + Claude 自动修复）不同：这里只跑项目自己的本地命令，
 //! 把结果整理成「通过 / 失败 / 跳过 + 耗时」清单，失败项由前端一键回填给 Claude 修复。
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -460,17 +461,56 @@ fn run_plan(plan: &VerifyPlan, timeout: Duration) -> VerifyCheck {
 
 /// 运行全部检查。没有任何可执行检查时返回一个 skip 项说明原因。
 pub fn run(dir: &Path, timeout_secs: Option<u64>) -> VerificationReport {
+    run_selected(dir, timeout_secs, None)
+}
+
+/// 按检查 id 过滤检查计划（用于「仅重跑失败项」）。
+pub fn filter_plans(plans: Vec<VerifyPlan>, only_ids: Option<&[String]>) -> Vec<VerifyPlan> {
+    match only_ids {
+        Some(ids) if !ids.is_empty() => {
+            let set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+            plans.into_iter().filter(|p| set.contains(p.id.as_str())).collect()
+        }
+        _ => plans,
+    }
+}
+
+/// 运行检查；`only_ids` 非空时只执行指定检查项（仅重跑失败项）。
+pub fn run_selected(
+    dir: &Path,
+    timeout_secs: Option<u64>,
+    only_ids: Option<&[String]>,
+) -> VerificationReport {
     let timeout_secs = timeout_secs
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(10, MAX_TIMEOUT_SECS);
     let started = Instant::now();
     let (ptype, plabel) = detect_project_type(dir);
-    let plans = build_plans(dir);
+    let all_plans = build_plans(dir);
+    let subset = only_ids.map(|v| !v.is_empty()).unwrap_or(false);
+    let plans = filter_plans(all_plans, only_ids);
     let mut checks: Vec<VerifyCheck> = Vec::new();
     if plans.is_empty() {
+        let (id, label, hint) = if subset {
+            (
+                "no-matching-checks",
+                "失败项重跑",
+                "没有找到与上次失败项匹配的本地检查；可能项目配置已变化，请重新运行完整验收。",
+            )
+        } else {
+            (
+                "no-checks",
+                "可运行检查",
+                if ptype == "none" {
+                    "没有发现 package.json / Cargo.toml / pyproject.toml 等可执行检查的配置，已跳过本地验收。"
+                } else {
+                    "识别到项目类型，但没有找到 lint / build / test 脚本，已跳过。"
+                },
+            )
+        };
         checks.push(VerifyCheck {
-            id: "no-checks".into(),
-            label: "可运行检查".into(),
+            id: id.into(),
+            label: label.into(),
             category: "lint".into(),
             command: String::new(),
             status: "skip".into(),
@@ -478,13 +518,9 @@ pub fn run(dir: &Path, timeout_secs: Option<u64>) -> VerificationReport {
             timed_out: false,
             duration_ms: 0,
             output: String::new(),
-            hint: if ptype == "none" {
-                "没有发现 package.json / Cargo.toml / pyproject.toml 等可执行检查的配置，已跳过本地验收。"
-                    .into()
-            } else {
-                "识别到项目类型，但没有找到 lint / build / test 脚本，已跳过。".into()
-            },
+            hint: hint.into(),
         });
+        let _ = subset;
     } else {
         for plan in &plans {
             checks.push(run_plan(plan, Duration::from_secs(timeout_secs)));
@@ -560,6 +596,315 @@ pub fn save_report(dir: &Path, report: &VerificationReport) -> Result<(), String
     let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     std::fs::write(out.join("verification.json"), text)
         .map_err(|e| format!("写入验收结果失败: {}", e))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptanceDetail {
+    pub check: VerifyCheck,
+    pub stderr_tail: String,
+    pub related_files: Vec<String>,
+    pub repair_hint: String,
+}
+
+/// 把检查项展开成「可定位 + 可重试」的详情：退出码、stderr 尾部、相关文件、修复建议。
+pub fn acceptance_detail(check: &VerifyCheck) -> AcceptanceDetail {
+    let text = &check.output;
+    let stderr_tail = text
+        .lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            low.contains("error") || low.contains("fail") || low.contains("错误") || low.contains("failed") || low.contains("✗")
+        })
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut files = Vec::new();
+    let mut hint = String::new();
+    for line in text.lines().take(80) {
+        let t = line.trim();
+        if t.is_empty() { continue; }
+        // 常见工具输出里的路径：src/App.tsx:12:5 或 ./src/a.rs
+        for token in t.split_whitespace() {
+            let cleaned = token.trim_matches(|c: char| c == '(' || c == ')' || c == '"' || c == '\'');
+            if cleaned.starts_with("src/")
+                || cleaned.starts_with("./src/")
+                || cleaned.starts_with("frontend/src/")
+                || cleaned.starts_with("tests/")
+            {
+                let path = cleaned.split(':').next().unwrap_or(cleaned).trim_start_matches("./");
+                if !files.iter().any(|f| f == path) && files.len() < 8 {
+                    files.push(path.to_string());
+                }
+            }
+        }
+        if hint.is_empty()
+            && (t.to_lowercase().contains("error") || t.to_lowercase().contains("fail") || t.contains("错误"))
+        {
+            hint = truncate_output(t, 200);
+        }
+    }
+    if hint.is_empty() {
+        hint = if check.timed_out {
+            "命令超时：确认本机依赖是否可用，或把验收超时时间调大后重试。".into()
+        } else {
+            "按命令行在项目目录手动执行，定位具体报错后修复。".into()
+        };
+    }
+    AcceptanceDetail {
+        check: check.clone(),
+        stderr_tail,
+        related_files: files,
+        repair_hint: hint,
+    }
+}
+
+/// 本地验收门禁：有失败项就阻止收尾，返回给用户的中文说明。
+pub fn gate_message(report: &VerificationReport) -> Option<String> {
+    if report.ok {
+        return None;
+    }
+    let failed: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|c| c.status == "fail")
+        .map(|c| c.label.as_str())
+        .collect();
+    Some(format!(
+        "本地验收未通过：{} 项（{}）。请逐项查看命令、退出码与日志片段，修复或单项重跑后再收尾。",
+        report.failed,
+        failed.join("、")
+    ))
+}
+
+// ---------- 验收失败项快照与一键复现 ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FailureItem {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub dom_snippet: String,
+    #[serde(default)]
+    pub screenshot_path: String,
+    #[serde(default)]
+    pub context: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FailureSnapshot {
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub ran_at: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub dom_snippet: String,
+    #[serde(default)]
+    pub screenshot_path: String,
+    #[serde(default)]
+    pub items: Vec<FailureItem>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn failures_dir(dir: &Path) -> PathBuf {
+    dir.join(".forge").join("verify").join("failures")
+}
+
+fn sanitize_id(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    if clean.is_empty() {
+        "check".into()
+    } else {
+        clean.chars().take(60).collect()
+    }
+}
+
+fn dom_snippet_from_check(c: &VerifyCheck) -> String {
+    let out = c.output.trim();
+    if out.contains('<') && out.contains('>') {
+        return out.chars().take(4000).collect();
+    }
+    if !out.is_empty() {
+        return format!("<pre class=\"verify-output\">{}</pre>", out.chars().take(1200).collect::<String>());
+    }
+    format!("<div class=\"verify-failure\" data-check=\"{}\">{}</div>", c.id, c.label)
+}
+
+fn write_failure_files(dir: &Path, snapshot: &FailureSnapshot) -> Result<(), String> {
+    let folder = failures_dir(dir);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("创建验收失败快照目录失败: {}", e))?;
+    let text = serde_json::to_string_pretty(snapshot).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join("latest.json"), text)
+        .map_err(|e| format!("保存验收失败快照失败: {}", e))?;
+    // 每个失败项单独落一份，便于定位 / 复现
+    for it in &snapshot.items {
+        let name = sanitize_id(&it.id);
+        if let Ok(item_text) = serde_json::to_string_pretty(it) {
+            let _ = std::fs::write(folder.join(format!("item-{}.json", name)), item_text);
+        }
+        if !it.dom_snippet.trim().is_empty() {
+            let _ = std::fs::write(
+                folder.join(format!("item-{}.dom.html", name)),
+                &it.dom_snippet,
+            );
+        }
+        if let Some(snap) = snapshot.screenshot_path.strip_prefix("file://") {
+            let _ = (snap, name);
+        }
+    }
+    if !snapshot.dom_snippet.trim().is_empty() {
+        let _ = std::fs::write(folder.join("dom.html"), &snapshot.dom_snippet);
+    }
+    Ok(())
+}
+
+/// 验收结束后自动记录：失败时保存失败项快照；通过时清除旧失败快照。
+pub fn record_verification_outcome(
+    dir: &Path,
+    report: &VerificationReport,
+    channel: &str,
+) -> Result<Option<FailureSnapshot>, String> {
+    if report.ok {
+        clear_failure_snapshot(dir)?;
+        return Ok(None);
+    }
+    let items: Vec<FailureItem> = report
+        .checks
+        .iter()
+        .filter(|c| c.status == "fail")
+        .map(|c| FailureItem {
+            id: c.id.clone(),
+            label: c.label.clone(),
+            category: c.category.clone(),
+            command: c.command.clone(),
+            message: if c.hint.is_empty() { format!("{} 未通过", c.label) } else { c.hint.clone() },
+            output: c.output.clone(),
+            hint: c.hint.clone(),
+            dom_snippet: dom_snippet_from_check(c),
+            screenshot_path: String::new(),
+            context: format!("channel={} exit={:?} timedOut={}", channel, c.exit_code, c.timed_out),
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let first_dom = items.first().map(|i| i.dom_snippet.clone()).unwrap_or_default();
+    let snapshot = FailureSnapshot {
+        project: report.project.clone(),
+        ran_at: report.ran_at.clone(),
+        summary: report.summary.clone(),
+        channel: channel.to_string(),
+        error: report.summary.clone(),
+        dom_snippet: first_dom,
+        screenshot_path: String::new(),
+        items,
+        updated_at: now,
+    };
+    write_failure_files(dir, &snapshot)?;
+    Ok(Some(snapshot))
+}
+
+/// 保存已有的失败快照（例如 UI 验收报告里的 ui-error 项）。
+pub fn save_failure_snapshot(dir: &Path, snapshot: FailureSnapshot) -> Result<FailureSnapshot, String> {
+    let mut snap = snapshot;
+    if snap.updated_at.is_empty() {
+        snap.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    }
+    if snap.dom_snippet.is_empty() {
+        snap.dom_snippet = snap.items.first().map(|i| i.dom_snippet.clone()).unwrap_or_default();
+    }
+    write_failure_files(dir, &snap)?;
+    Ok(snap)
+}
+
+/// 读取最近一次验收失败快照。
+pub fn read_failure_snapshot(dir: &Path) -> Option<FailureSnapshot> {
+    let path = failures_dir(dir).join("latest.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<FailureSnapshot>(&text).ok()
+}
+
+/// 重跑通过后清除旧错误：只删除 `.forge/verify/failures/` 下的应用产物。
+pub fn clear_failure_snapshot(dir: &Path) -> Result<(), String> {
+    let folder = failures_dir(dir);
+    if folder.is_dir() {
+        std::fs::remove_dir_all(&folder).map_err(|e| format!("清除旧验收失败快照失败: {}", e))?;
+    }
+    Ok(())
+}
+
+/// 把前端捕获的 DOM 关键片段与截图补写到最近一次失败快照里。
+pub fn attach_failure_context(
+    dir: &Path,
+    dom_snippet: Option<&str>,
+    screenshot_data_url: Option<&str>,
+    ui_error: Option<&str>,
+) -> Result<Option<FailureSnapshot>, String> {
+    let Some(mut snap) = read_failure_snapshot(dir) else {
+        return Ok(None);
+    };
+    if let Some(dom) = dom_snippet.map(str::trim).filter(|s| !s.is_empty()) {
+        let clipped: String = dom.chars().take(6000).collect();
+        snap.dom_snippet = clipped.clone();
+        for it in snap.items.iter_mut() {
+            if it.dom_snippet.trim().is_empty() {
+                it.dom_snippet = clipped.clone();
+            }
+        }
+    }
+    if let Some(err) = ui_error.map(str::trim).filter(|s| !s.is_empty()) {
+        snap.error = err.chars().take(600).collect();
+    }
+    if let Some(data_url) = screenshot_data_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let payload = data_url
+            .split_once("base64,")
+            .map(|(_, b)| b)
+            .unwrap_or(data_url);
+        let bytes = STANDARD
+            .decode(payload.trim())
+            .map_err(|_| "截图数据不是有效的 base64 图片".to_string())?;
+        let folder = failures_dir(dir);
+        std::fs::create_dir_all(&folder).map_err(|e| format!("创建失败快照目录失败: {}", e))?;
+        let shot = folder.join("screenshot.png");
+        std::fs::write(&shot, bytes).map_err(|e| format!("保存失败截图失败: {}", e))?;
+        let path = shot.to_string_lossy().to_string();
+        snap.screenshot_path = path.clone();
+        for it in snap.items.iter_mut() {
+            if it.screenshot_path.is_empty() {
+                it.screenshot_path = path.clone();
+            }
+        }
+    }
+    snap.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    write_failure_files(dir, &snap)?;
+    Ok(Some(snap))
 }
 
 #[cfg(test)]
@@ -668,6 +1013,146 @@ mod tests {
         assert_eq!(report.checks[0].id, "no-checks");
         assert!(report.summary.contains("没有可运行"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn acceptance_detail_and_gate_report_failures() {
+        let mut report = VerificationReport {
+            project: "/tmp/p".into(),
+            project_type: "node".into(),
+            project_type_label: "Node".into(),
+            checks: vec![],
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            ok: true,
+            duration_ms: 0,
+            ran_at: "now".into(),
+            summary: String::new(),
+            timeout_secs: 180,
+        };
+        assert!(gate_message(&report).is_none(), "全部通过或跳过后不应拦截");
+        report.failed = 1;
+        report.ok = false;
+        report.checks.push(VerifyCheck {
+            id: "build".into(),
+            label: "构建".into(),
+            category: "build".into(),
+            command: "npm run build".into(),
+            status: "fail".into(),
+            exit_code: Some(1),
+            timed_out: false,
+            duration_ms: 1200,
+            output: "src/App.tsx:12:5 - error TS2322: bad type\nERROR: build failed".into(),
+            hint: String::new(),
+        });
+        let msg = gate_message(&report).unwrap();
+        assert!(msg.contains("1 项") && msg.contains("构建"));
+        let detail = acceptance_detail(&report.checks.last().unwrap());
+        assert!(detail.stderr_tail.contains("ERROR: build failed"));
+        assert!(detail.related_files.contains(&"src/App.tsx".to_string()));
+        assert!(detail.repair_hint.contains("error TS2322"));
+        assert_eq!(detail.check.exit_code, Some(1));
+    }
+
+    #[test]
+    fn snapshot_saves_reads_attaches_and_clears_on_pass() {
+        let d = tmp();
+        let report = VerificationReport {
+            project: d.to_string_lossy().to_string(),
+            project_type: "node".into(),
+            project_type_label: "Node".into(),
+            checks: vec![VerifyCheck {
+                id: "ui-error".into(),
+                label: "UI 运行时错误".into(),
+                category: "ui".into(),
+                command: "ui-smoke".into(),
+                status: "fail".into(),
+                exit_code: Some(1),
+                timed_out: false,
+                duration_ms: 12,
+                output: "<div class=\"err\">Cannot read properties of null</div>".into(),
+                hint: "页面脚本报错".into(),
+            }],
+            passed: 0,
+            failed: 1,
+            skipped: 0,
+            ok: false,
+            duration_ms: 12,
+            ran_at: "2026-12-18 18:00:00".into(),
+            summary: "1 项失败".into(),
+            timeout_secs: 180,
+        };
+        let snap = record_verification_outcome(&d, &report, "chat").unwrap().unwrap();
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].id, "ui-error");
+        assert!(snap.items[0].dom_snippet.contains("Cannot read"));
+        assert!(d.join(".forge/verify/failures/latest.json").is_file());
+        assert!(d.join(".forge/verify/failures/item-ui-error.json").is_file());
+        assert!(d.join(".forge/verify/failures/item-ui-error.dom.html").is_file());
+        let loaded = read_failure_snapshot(&d).unwrap();
+        assert_eq!(loaded.items[0].message, "页面脚本报错");
+
+        // 附加 DOM 片段、ui-error 与截图
+        let png = STANDARD.encode([137u8, 80, 78, 71, 13, 10, 26, 10]);
+        let attached = attach_failure_context(
+            &d,
+            Some("<main id=\"app\">空白页</main>"),
+            Some(&format!("data:image/png;base64,{}", png)),
+            Some("ui-error: 空白页"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(attached.error, "ui-error: 空白页");
+        assert!(attached.dom_snippet.contains("空白页"));
+        assert!(d.join(".forge/verify/failures/screenshot.png").is_file());
+        assert_eq!(
+            std::fs::read(d.join(".forge/verify/failures/screenshot.png")).unwrap().len(),
+            8
+        );
+
+        // 通过后清除旧失败快照
+        let mut ok_report = report.clone();
+        ok_report.ok = true;
+        ok_report.failed = 0;
+        ok_report.checks[0].status = "pass".into();
+        assert!(record_verification_outcome(&d, &ok_report, "chat").unwrap().is_none());
+        assert!(read_failure_snapshot(&d).is_none());
+        assert!(!d.join(".forge/verify/failures").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn filter_plans_selects_only_requested_ids() {
+        let plans = vec![
+            VerifyPlan {
+                id: "build-a".into(),
+                label: "A".into(),
+                category: "build".into(),
+                program: "true".into(),
+                args: vec![],
+                cwd: ".".into(),
+                command: "true".into(),
+            },
+            VerifyPlan {
+                id: "test-b".into(),
+                label: "B".into(),
+                category: "test".into(),
+                program: "true".into(),
+                args: vec![],
+                cwd: ".".into(),
+                command: "true".into(),
+            },
+        ];
+        assert_eq!(filter_plans(plans.clone(), None).len(), 2);
+        let ids = vec!["test-b".to_string()];
+        let picked = filter_plans(plans, Some(&ids));
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].id, "test-b");
+        let d = tmp();
+        let report = run_selected(&d, Some(30), Some(&["missing-id".to_string()]));
+        assert_eq!(report.checks[0].id, "no-matching-checks");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

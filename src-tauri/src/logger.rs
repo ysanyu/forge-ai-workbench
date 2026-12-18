@@ -168,6 +168,48 @@ impl Logger {
         }
     }
 
+    /// 按级别与时间范围过滤日志（纯函数，便于前端筛选与离线测试）。
+    pub fn filter_entries(
+        entries: Vec<LogEntry>,
+        level: Option<&str>,
+        since: Option<&str>,
+        until: Option<&str>,
+    ) -> Vec<LogEntry> {
+        let level = level.map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty() && s != "ALL");
+        let since = since.map(str::trim).filter(|s| !s.is_empty());
+        let until = until.map(str::trim).filter(|s| !s.is_empty());
+        entries
+            .into_iter()
+            .filter(|e| {
+                if let Some(lv) = level.as_ref() {
+                    if e.level.to_ascii_uppercase() != *lv {
+                        return false;
+                    }
+                }
+                if let Some(s) = since {
+                    let n = s.len().min(e.time.len());
+                    let head = e.time.get(..n).unwrap_or(e.time.as_str());
+                    if head < s {
+                        return false;
+                    }
+                }
+                if let Some(u) = until {
+                    let n = u.len().min(e.time.len());
+                    // 只给日期时包含当天整天
+                    let ok = if u.len() == 10 && e.time.len() >= 10 {
+                        e.time.get(..10).unwrap_or("") <= u
+                    } else {
+                        e.time.get(..n).unwrap_or(e.time.as_str()) <= u
+                    };
+                    if !ok {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    }
+
     /// 从落盘日志读取历史（最新在前）。
     ///
     /// 有项目时读 `<项目>/.forge/logs/` 下所有日志文件（按日期倒序），
@@ -273,6 +315,33 @@ mod tests {
         assert_eq!(disk_b.len(), 1);
         assert_eq!(disk_b[0].message, "B 项目");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn filters_logs_by_level_and_time_range() {
+        let mk = |id, time: &str, level: &str, msg: &str| LogEntry {
+            id,
+            time: time.into(),
+            level: level.into(),
+            scope: "app".into(),
+            message: msg.into(),
+            project: None,
+        };
+        let entries = vec![
+            mk(1, "2026-12-17 23:59:59", "INFO", "old"),
+            mk(2, "2026-12-18 08:00:00", "WARN", "warn1"),
+            mk(3, "2026-12-18 09:00:00", "ERROR", "err1"),
+            mk(4, "2026-12-19 10:00:00", "INFO", "future"),
+        ];
+        let warn = Logger::filter_entries(entries.clone(), Some("warn"), None, None);
+        assert_eq!(warn.len(), 1);
+        assert_eq!(warn[0].message, "warn1");
+        let day = Logger::filter_entries(entries.clone(), None, Some("2026-12-18"), Some("2026-12-18"));
+        assert_eq!(day.len(), 2);
+        assert_eq!(day[0].message, "warn1");
+        let since = Logger::filter_entries(entries, Some("error"), Some("2026-12-18 08:30:00"), None);
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].message, "err1");
     }
 
     #[test]

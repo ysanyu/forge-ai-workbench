@@ -864,14 +864,34 @@ export default router;`],
       case "chat_history_load": return [];
       case "chat_history_append": return null;
       case "chat_history_clear": return null;
-      case "get_logs":
-        return [
+      case "get_logs": {
+        const all = [
           { id: 3, time: "2026-12-11 10:20:03", level: "INFO", scope: "chat", message: "对话完成，session: stub" },
-          { id: 2, time: "2026-12-11 10:20:01", level: "INFO", scope: "prototype", message: "原型验收通过" },
-          { id: 1, time: "2026-12-11 10:19:58", level: "INFO", scope: "project", message: "切换当前项目" },
+          { id: 2, time: "2026-12-11 10:20:01", level: "WARN", scope: "prototype", message: "原型验收通过" },
+          { id: 1, time: "2026-12-08 10:19:58", level: "ERROR", scope: "project", message: "切换当前项目" },
           { id: 0, time: "2026-12-11 10:19:55", level: "INFO", scope: "user", message: "用户输入（对话）：把首页标题换成深色卡片风格，并确保时间列加宽后这一整条日志仍然保持单行显示而不是换行撑高行高；" + "补充说明需要完整显示在提示里。".repeat(12) },
         ];
+        (window.__getLogsCalls ||= []).push({ level: args.level, since: args.since, until: args.until, limit: args.limit });
+        const lv = args.level && args.level !== "ALL" ? String(args.level).toUpperCase() : "";
+        return all.filter((l) => {
+          if (lv && l.level !== lv) return false;
+          if (args.since && l.time.slice(0, 10) < args.since) return false;
+          if (args.until && l.time.slice(0, 10) > args.until) return false;
+          return true;
+        });
+      }
       case "clear_logs": return null;
+      case "export_diagnostics": {
+        (window.__exportDiagCalls ||= []).push({ project: args.project, dest: args.dest });
+        if (window.__diagExportFail) return Promise.reject(new Error("写入诊断包日志失败：目录不可写"));
+        return window.__diagBundleOverride || {
+          dir: "/Users/demo/Downloads/forge-diagnostics-20261218-120000",
+          files: ["logs/app.log", "tasks.json", "task-events.json", "manifest.json"],
+          logCount: 4, taskCount: 2, eventCount: 5, failureCount: 1,
+          exportedAt: "2026-12-18 12:00:00", localOnly: true,
+          note: "诊断包仅在本机生成，不含任何上传步骤",
+        };
+      }
       case "check_update":
         return {
           current: "1.0.5", latest: "1.1.0", has_update: true,
@@ -1667,6 +1687,83 @@ export default router;`],
           stats: { fontSizes: [12, 14, 16], colorCount: 4, spacingOffScale: [27], transitionRules: 0 },
         };
       case "ui_audit_fix_prompt": return "【UI 审查修复清单】\n- 对比度不足：.meta 文本对比度 2.8:1，建议加深颜色。";
+      // 验收审查：分项评分 / 反模板化 / 逐条定位 / 保存对比 / 回灌修复
+      case "inspect_design_review": {
+        (window.__reviewCalls ||= []).push({ project: args.project, scope: args.scope, pageIndex: args.pageIndex });
+        if (window.__reviewFail) throw new Error("读取审查产物失败：目录不可读");
+        return window.__reviewReportOverride || {
+          presetId: "editorial", overall: 68, grade: "D", ok: false, blocked: true,
+          blockingCount: 1, warnCount: 1, checkedAt: "2026-12-18 18:00:00",
+          categories: [
+            { id: "layout", label: "排版", score: 82, max: 100, status: "warn", blocking: false, summary: "4 档字号 · 1 条建议", findings: [], checkedAt: "2026-12-18 18:00:00" },
+            { id: "spacing", label: "间距刻度", score: 70, max: 100, status: "warn", blocking: false, summary: "1 个间距值偏离预设刻度", findings: [{ id: "spacing-off-scale", category: "spacing", severity: "warn", title: "间距不在规范刻度上", detail: "padding 使用了 27px", selector: "div.card", file: "prototype/index.html", line: 12, snippet: "<div class=\"card\" style=\"padding:27px\">", suggestion: "改用 24px 间距刻度。" }], checkedAt: "2026-12-18 18:00:00" },
+            { id: "contrast", label: "对比度", score: 55, max: 100, status: "fail", blocking: true, summary: "阻断 1 项", findings: [{ id: "contrast-blocking", category: "contrast", severity: "blocking", title: "文字对比度严重不足", detail: "1.9:1，低于可读底线", selector: "p.subtitle", file: "prototype/index.html", line: 18, snippet: "<p class=\"subtitle\">说明</p>", suggestion: "加深文字颜色到 4.5:1。" }], checkedAt: "2026-12-18 18:00:00" },
+            { id: "accessibility", label: "可访问性", score: 90, max: 100, status: "pass", blocking: false, summary: "基本可访问标注齐全", findings: [], checkedAt: "2026-12-18 18:00:00" },
+            { id: "responsive", label: "响应式断点", score: 100, max: 100, status: "pass", blocking: false, summary: "viewport 与弹性宽度配置正常", findings: [], checkedAt: "2026-12-18 18:00:00" },
+            { id: "tokens", label: "Token 一致性", score: 88, max: 100, status: "warn", blocking: false, summary: "颜色 5 个 · 变量 8 处", findings: [], checkedAt: "2026-12-18 18:00:00" },
+          ],
+          template: { score: 60, blocked: true, findings: [{ id: "template-purple-gradient", category: "template", severity: "blocking", title: "AI 模板化紫蓝渐变主视觉", detail: "默认紫蓝渐变 + 大标题", selector: ".hero", file: "prototype/index.html", line: 8, snippet: "<div class=\"hero\">", suggestion: "换成业务主色。" }] },
+        };
+      }
+      case "save_design_review": {
+        (window.__reviewSaves ||= []).push(args.report);
+        return window.__reviewComparisonOverride || {
+          previousOverall: 60, currentOverall: 68, overallDelta: 8, hasPrevious: true,
+          fixed: ["a11y-image-alt"], added: ["contrast-blocking"], still_open: ["spacing-off-scale"],
+        };
+      }
+      case "load_design_review": return window.__reviewSaved || null;
+      case "design_review_fix_prompt": {
+        (window.__reviewFixArgs ||= []).push({ pageLabel: args.pageLabel, scope: args.scope, findingCount: (args.report.categories || []).flatMap(c => c.findings || []).length + ((args.report.template || {}).findings || []).length });
+        return "【验收审查修复清单】\n1. [blocking] 文字对比度严重不足：p.subtitle（prototype/index.html:18）\n   建议：加深文字颜色到 4.5:1。\n";
+      }
+      // ---- v2.33.3：本地字幕 / 静音粗剪 / 验收 / 双轨评分 / Hooks 配方 / 重启状态 ----
+      case "video_subtitle_generate":
+        (window.__subtitleCalls ||= []).push({ path: args.path });
+        window.__subtitleCues = [
+          { startMs: 0, endMs: 2000, text: "大家好" },
+          { startMs: 2000, endMs: 4200, text: "这是本地转写字幕" },
+        ];
+        return { source: "whisper-local", durationMs: 4200, subtitles: window.__subtitleCues, srtPath: "/Users/demo/Downloads/ForgeVideos/测试视频.srt", jsonPath: "", localOnly: true, note: "本地转写完成（桩）" };
+      case "video_subtitle_save":
+        (window.__subtitleSave ||= []).push(args.subtitles);
+        return { source: "edited", durationMs: 4200, subtitles: args.subtitles, srtPath: "/Users/demo/Downloads/ForgeVideos/测试视频.srt", jsonPath: "", localOnly: true, note: "已保存（桩）" };
+      case "video_detect_silence":
+        (window.__silenceArgs ||= []).push({ noiseDb: args.noiseDb, minSilenceMs: args.minSilenceMs });
+        window.__silences = [{ startMs: 4200, endMs: 5200, durationMs: 1000 }];
+        return { path: args.path, durationMs: 6200, noiseDb: args.noiseDb, minSilenceMs: args.minSilenceMs, silences: window.__silences, cutSegments: [], localOnly: true, note: "检测到 1 段静音（桩）" };
+      case "video_timeline_preview":
+        (window.__previewCuts ||= []).push(args.cuts);
+        return { durationMs: args.durationMs, keptSegments: [{ startMs: 0, endMs: 4200 }], keptMs: 4200, removedMs: 1000, subtitles: args.subtitles || [] };
+      case "video_cut_export":
+        (window.__cutExport ||= []).push({ cuts: args.cuts, burn: args.burnSubtitles });
+        return { outputPath: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪.mp4", srtPath: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪.srt", jsonPath: "", durationMs: 4200, keptMs: 4200, subtitleCount: (args.subtitles || []).length, localOnly: true };
+      case "acceptance_last_report": return window.__verifyReport || null;
+      case "acceptance_check_detail": return { check: args.check, stderrTail: "ERROR: build failed", relatedFiles: ["src/App.tsx"], repairHint: "检查 App.tsx 第 12 行" };
+      case "acceptance_gate": return window.__verifyReport && !window.__verifyReport.ok ? "本地验收未通过：1 项" : null;
+      case "design_review_tracks":
+        return { structureScore: 85, visualScore: 72, structure: [{ id: "layout", label: "排版", score: 82, summary: "" }], visual: [{ id: "contrast", label: "对比度", score: 55, summary: "" }], improvements: [{ id: "contrast-blocking", category: "contrast", severity: "blocking", title: "文字对比度严重不足", file: "prototype/index.html", line: 18 }] };
+      case "hook_recipes_recommend":
+        return [
+          { id: "session-project-memory", title: "启动时读取项目记忆与问题记录", stage: "对话", description: "读取 CLAUDE.md 与问题记录", event: "SessionStart", tags: ["memory"], entry: [] },
+          { id: "post-tool-verify", title: "改动后执行本地验收", stage: "验收", description: "本地构建 / 测试", event: "PostToolUse", tags: ["verify"], entry: [] },
+        ];
+      case "hook_recipes_preview":
+        (window.__hookPreviewArgs ||= []).push(args.recipeIds);
+        return { path: ".claude/settings.json", after: "{\n  \"hooks\": {}\n}", diff: "+ \"SessionStart\": [ ... ]" };
+      case "hook_recipes_apply":
+        (window.__hookApplyArgs ||= []).push(args.recipeIds);
+        return { ok: true, backup: "/Users/demo/Projects/shop/.forge/hooks/backups/settings-1.json", message: "配方已写入，原配置已备份" };
+      case "hook_recipes_rollback": return "已从备份恢复配置（桩）";
+      case "upgrade_status":
+        return window.__upgradeStatus || { state: "running", phase: "building", detail: "正在本地构建", reason: "自升级任务正在运行", queued: false, canForce: true, lock: null, updatedAt: 1 };
+      case "upgrade_queue_restart":
+        window.__upgradeQueued = true;
+        return { state: "running", phase: "building", reason: "已排队", queued: true, canForce: true };
+      case "upgrade_cancel":
+        window.__upgradeCancelled = true;
+        return { state: "cancelled", phase: "", reason: "已取消", queued: false, canForce: false };
+      case "upgrade_force_restart": return { state: "done", phase: "", reason: "已强制重启", queued: false, canForce: false };
       default: return null;
     }
   }
@@ -1775,6 +1872,15 @@ def main():
         page.click("#settingsBtn")
         page.wait_for_timeout(400)
         shot(page, "02-设置页")
+        # 设置页可直达日志中心：关闭设置弹窗并切到日志页
+        assert page.query_selector("#openLogCenter"), "设置页应有日志中心入口"
+        page.click("#openLogCenter")
+        page.wait_for_selector(".log-view .log-filters", timeout=3000)
+        assert page.query_selector(".overlay") is None, "跳转日志中心后设置弹窗应关闭"
+        assert page.eval_on_selector('.tab[data-tab="logs"]', "el => el.classList.contains('active')"), "应切到日志页"
+        page.click('.tab[data-tab="chat"]')
+        page.click("#settingsBtn")
+        page.wait_for_timeout(150)
         # 设置里切换主题：侧栏主题图标必须重新渲染成 SVG，不能把 HTML 当文本显示
         page.click('.theme-seg .seg-btn[data-theme-mode="dark"]')
         page.wait_for_timeout(150)
@@ -1962,6 +2068,14 @@ def main():
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'start' && JSON.stringify([...c.ids].sort()) === JSON.stringify(['t1','t4']))", timeout=2000)
         page.wait_for_function("() => document.querySelector('.tc-selfup')?.textContent.includes('自我迭代中')", timeout=3000)
         page.wait_for_function("() => document.querySelector('#suProgressBar')?.style.width === '55%'", timeout=3000)
+        us_text = page.inner_text("#usStatus")
+        assert "运行中" in us_text and "building" in us_text, f"重启状态区应展示自升级任务状态与阶段: {us_text}"
+        page.click('[data-tc-act="upgrade-queue"]')
+        page.wait_for_function("() => !!window.__upgradeQueued", timeout=2000)
+        assert "已排队" in page.inner_text("#usStatus"), "运行中重启应排队而不是直接失败"
+        page.click('[data-tc-act="upgrade-cancel"]')
+        page.wait_for_function("() => !!window.__upgradeCancelled", timeout=2000)
+        shot(page, "02b3-任务中心-重启状态机")
         # 已办 tab：已完成 + 结果 / 版本号，按分类
         page.click('.tc-ftab[data-id="done"]')
         page.wait_for_function("() => document.querySelector('#tcMain')?.textContent.includes('已完成')", timeout=2000)
@@ -1976,9 +2090,15 @@ def main():
         for want in ["Bug 类", "工具任务 · Sculta 3D", "工具任务 · 短视频"]:
             assert want in fail_view, f"失败 tab 缺少分类「{want}」: {fail_view[:400]}"
         assert "失败" in fail_view and "已取消" in fail_view and "自我迭代超时" in fail_view, "失败&取消 tab 应显示状态与原因"
+        assert page.query_selector('.tc-row.todo.status-failed .tc-check[data-todo-id="t3"]') is not None, "失败待办应可多选"
+        assert page.query_selector('.tc-row.todo.status-failed .tc-check[data-todo-id="t3"]:disabled') is None, "失败待办复选框不应禁用"
         assert page.query_selector('.tc-row.todo.status-failed .tc-restart') is not None, "失败待办应有重新启动按钮"
         assert page.query_selector('.tc-row.tool.status-failed [data-tc-act="retry-task"]') is not None, "失败工具任务应有重新启动按钮"
         assert page.query_selector('.tc-row.tool.status-cancelled [data-tc-act="retry-task"]') is not None, "取消任务应有重新启动按钮"
+        # 失败项多选 + 排队按钮：勾选后点「重新迭代所选」
+        page.click('.tc-row.todo.status-failed .tc-check[data-todo-id="t3"]')
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'toggle' && c.id === 't3' && c.selected === true)", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#tcStartBtn')?.textContent.includes('重新迭代所选')", timeout=2000)
         shot(page, "02b3-任务中心-失败与取消")
         page.click('.tc-row.todo.status-failed .tc-restart')
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry' && c.id === 't3')", timeout=2000)
@@ -2053,6 +2173,46 @@ def main():
         page.click('.tab[data-tab="proto"]')
         page.wait_for_timeout(900)
         assert page.eval_on_selector("#protoToUi", "el => !!el"), "原型页应有「生成 UI 设计页」入口"
+
+        # 验收审查：原型结果页入口 → 分项评分卡 / 反模板化告警 / 逐条定位 / 保存对比 / 回灌修复
+        assert page.eval_on_selector("#protoReviewBtn", "el => !!el"), "原型结果页应有「验收审查」按钮"
+        page.click("#protoReviewBtn")
+        page.wait_for_selector(".dr-modal .dr-summary", timeout=4000)
+        dr_args = page.evaluate("window.__reviewCalls[0]")
+        assert dr_args["scope"] == "proto" and dr_args["project"] == "/Users/demo/Projects/shop", dr_args
+        assert page.eval_on_selector_all(".dr-card", "els => els.length") == 6, "应输出 6 项分项评分卡"
+        card_text = page.inner_text(".dr-cards")
+        for want in ["排版", "间距刻度", "对比度", "可访问性", "响应式断点", "Token 一致性"]:
+            assert want in card_text, f"评分卡缺少「{want}」: {card_text}"
+        assert "AI 模板化紫蓝渐变主视觉" in page.inner_text(".dr-template"), "应展示反模板化告警"
+        assert page.eval_on_selector_all(".dr-issue", "els => els.length") == 3, "三条问题都应逐条列出"
+        assert "prototype/index.html : L18" in page.inner_text(".dr-issue.sev-blocking .dr-loc"), "问题应标注文件与行号"
+        assert "+8 分" in page.inner_text(".dr-delta"), "展示与上次报告的评分对比"
+        assert "已修复 1 项" in page.inner_text(".dr-compare"), "展示修复对比"
+        page.wait_for_selector(".dr-dual .dr-track-row", timeout=3000)
+        dual_text = page.inner_text(".dr-dual")
+        assert "结构还原" in dual_text and "视觉规范" in dual_text, f"应展示双轨评分: {dual_text}"
+        assert "改进清单" in dual_text and "文字对比度严重不足" in dual_text, f"应展示改进清单: {dual_text}"
+        shot(page, "08a2-原型-双轨自检评分")
+        page.evaluate("""() => { window.__copied = ''; navigator.clipboard.writeText = (t) => { window.__copied = t; window.__copiedText = String(t); return Promise.resolve(); }; }""")
+        page.click('.dr-body .dr-issue.sev-blocking [data-dr-act="locate"]')
+        page.wait_for_function("() => window.__copied.includes('prototype/index.html:18')", timeout=3000)
+        # 单条回填只带一条问题，整份回填带全部三条
+        page.click('.dr-body .dr-issue.sev-blocking [data-dr-act="fix"]')
+        page.wait_for_function("() => (window.__reviewFixArgs || []).length === 1", timeout=3000)
+        assert page.evaluate("window.__reviewFixArgs[0].findingCount") == 1, "单条回填只应包含这一条问题"
+        page.click('.tab[data-tab="proto"]')
+        page.click("#protoReviewBtn")
+        page.wait_for_selector(".dr-modal .dr-summary", timeout=4000)
+        page.click("#drFixAll")
+        page.wait_for_function("() => (window.__reviewFixArgs || []).length === 2", timeout=3000)
+        assert page.evaluate("window.__reviewFixArgs[1].findingCount") == 3, "一键回填应包含全部问题"
+        shot(page, "08a-原型-验收审查回灌")
+        fix_args = page.evaluate("window.__reviewFixArgs[1]")
+        assert fix_args["scope"] == "proto", fix_args
+        assert "验收审查修复清单" in page.eval_on_selector("#promptInput", "el => el.value"), "修复提示词应回填到对话输入框"
+        page.click('.tab[data-tab="proto"]')
+        page.wait_for_timeout(300)
 
         # 标签 + 说明：两种补充需求的表现形式（编号钉 / 粉色虚线说明框）
         page.evaluate("""window.__protoTags = [
@@ -2697,6 +2857,16 @@ def main():
         page.click('.tab[data-tab="ui"]')
         page.wait_for_timeout(700)
         shot(page, "06-UI页-分析")
+
+        # UI 复刻结果页的验收审查：按钮在顶栏与当前页舞台，传当前页索引给 Rust 读取设计稿
+        assert page.eval_on_selector("#uiReviewBtn", "el => !!el"), "UI 结果页顶栏应有「验收审查」按钮"
+        page.click("#uiReviewBtn")
+        page.wait_for_selector(".dr-modal .dr-summary", timeout=4000)
+        ui_review_args = page.evaluate("window.__reviewCalls[window.__reviewCalls.length - 1]")
+        assert ui_review_args["scope"] == "ui" and ui_review_args["pageIndex"] == 0, ui_review_args
+        assert "验收审查 ·" in page.inner_text(".dr-modal .modal-head"), "弹窗标题应标明当前页"
+        page.click("#drClose")
+        page.wait_for_function("() => !document.querySelector('.dr-modal')", timeout=3000)
 
         # 页面画廊：4 页卡片、第一页有预览图（data URL）、点第二页进入无图兜底
         page.wait_for_selector(".ui-gcard", timeout=5000)
@@ -3441,6 +3611,44 @@ def main():
         assert log_style["maxHeight"] <= 40, f"日志应保持单行，不应换行撑高: {log_style}"
         shot(page, "17-日志-按项目倒序")
 
+        # 日志筛选：按级别与时间范围过滤，参数需传到后端
+        page.select_option("#logLevel", "ERROR")
+        page.wait_for_function("() => (window.__getLogsCalls || []).some(c => c.level === 'ERROR')", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('.log-row').length === 1", timeout=3000)
+        assert "切换当前项目" in page.inner_text(".log-row .log-msg"), "级别筛选后应只剩 ERROR 日志"
+        page.fill("#logSince", "2026-12-11")
+        page.fill("#logUntil", "2026-12-11")
+        page.wait_for_function("() => (window.__getLogsCalls || []).some(c => c.since === '2026-12-11' && c.until === '2026-12-11')", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('.log-row').length === 0", timeout=3000)
+        page.select_option("#logLevel", "ALL")
+        page.wait_for_function("() => document.querySelectorAll('.log-row').length >= 2", timeout=3000)
+        page.fill("#logSince", "")
+        page.fill("#logUntil", "")
+        page.wait_for_function("() => document.querySelectorAll('.log-row').length >= 2", timeout=3000)
+
+        # 本地诊断包导出：用户选目录 → 只调用 export_diagnostics（无上传步骤），结果提示含计数与本地说明
+        page.evaluate("window.__openDialogPath = '/Users/demo/Downloads'")
+        page.click("#exportDiagnostics")
+        page.wait_for_function("() => (window.__exportDiagCalls || []).length > 0", timeout=3000)
+        diag_args = page.evaluate("window.__exportDiagCalls[0]")
+        assert diag_args["dest"] == "/Users/demo/Downloads", diag_args
+        assert diag_args["project"] and "示例商城" not in diag_args["project"], diag_args
+        page.wait_for_selector(".diag-result.diag-ok", timeout=3000)
+        diag_text = page.inner_text(".diag-result")
+        for want in ["诊断包已在本机生成", "未上传", "forge-diagnostics-20261218-120000", "日志 4 条", "失败项 1 条", "manifest.json"]:
+            assert want in diag_text, f"诊断结果提示缺少「{want}」: {diag_text}"
+        assert "本机" in page.inner_text(".log-local-note"), "应明确提示诊断包仅在本机生成"
+        assert page.evaluate("document.querySelectorAll('.diag-result script').length === 0"), "诊断包路径必须转义"
+        shot(page, "17a-日志-筛选与诊断包导出")
+
+        # 导出失败时给可操作的错误提示，并恢复按钮
+        page.evaluate("window.__diagExportFail = true")
+        page.click("#exportDiagnostics")
+        page.wait_for_selector(".diag-result.diag-error", timeout=3000)
+        assert "请确认所选目录可写后重试" in page.inner_text(".diag-result"), "导出失败应给人话提示"
+        assert not page.eval_on_selector("#exportDiagnostics", "el => el.disabled"), "失败后按钮应可重试"
+        page.evaluate("window.__diagExportFail = false")
+
         def extra_page(kind=None):
             pg = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
             pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -3939,6 +4147,31 @@ def main():
         page.click('[data-act="parse"]')
         page.wait_for_selector(".vt-banner.error", timeout=2000)
         assert "测试失败" in page.inner_text(".vt-banner.error")
+        # 本地字幕 / 静音粗剪：选中一条视频 → 转写 → 校对 → 检测静音 → 勾选剪除 → 预览 → 导出
+        page.locator(".vt-history-item", has_text="旧视频.mp4").locator('[data-act="viewHistoryParse"]').click()
+        page.wait_for_selector(".vt-edit", timeout=3000)
+        page.wait_for_function("() => !!document.querySelector('.vt-page')?.getAttribute('data-vt-session')", timeout=3000)
+        page.wait_for_selector(".vt-cue", timeout=3000)
+        assert page.eval_on_selector_all(".vt-cue", "els => els.length") == 2, "转写后应有 2 条可编辑字幕"
+        page.fill(".vt-cue-text", "已校对字幕")
+        page.click('[data-act="saveSubtitles"]')
+        page.wait_for_function("() => (window.__subtitleSave || []).length === 1", timeout=2000)
+        assert "已校对字幕" in page.evaluate("window.__subtitleSave[0][0].text")
+        page.fill("#vtNoiseDb", "-38")
+        page.fill("#vtMinSilence", "600")
+        page.click('[data-act="silenceDetect"]')
+        page.wait_for_selector(".vt-silence", timeout=3000)
+        assert page.evaluate("window.__silenceArgs[0].noiseDb") == -38, "静音阈值应传给后端"
+        assert page.evaluate("window.__silenceArgs[0].minSilenceMs") == 600, "最短静音时长应传给后端"
+        page.click('[data-cut="0"]')
+        page.click('[data-act="previewCuts"]')
+        page.wait_for_selector(".vt-cut-preview", timeout=2000)
+        assert "剪除" in page.inner_text(".vt-cut-preview"), "预览应显示保留 / 剪除时长"
+        page.click('[data-act="exportCuts"]')
+        page.wait_for_selector(".vt-cut-result", timeout=3000)
+        assert page.evaluate("window.__cutExport[0].cuts.length") == 1, "应导出勾选的静音段"
+        assert page.evaluate("window.__cutExport[0].burn === true"), "烧录字幕开关应传给后端"
+        shot(page, "27c-工具库-字幕与静音粗剪")
         # 列表区域独立滚动：文件多时只滚动列表本身，解析窗口仍固定在底部
         page.evaluate("""() => {
           const dir = window.__videoExportDir || "/Users/demo/Downloads/ForgeVideos";

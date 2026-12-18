@@ -15,12 +15,15 @@ mod commands;
 mod config;
 mod context;
 mod design_presets;
+mod design_review;
+mod diagnostics;
 mod verification;
 mod tasks;
 mod ui_audit;
 mod devtools;
 mod doctor;
 mod generator;
+mod hook_recipes;
 mod game_assets;
 mod import;
 mod installer;
@@ -37,6 +40,7 @@ mod tapd;
 mod terminal;
 mod ui_design;
 mod update;
+mod upgrade_lock;
 mod verify;
 mod video_tool;
 
@@ -52,6 +56,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // 统一工具任务事件通道 + 取消回收：启动时清理上次异常退出遗留的进行中状态
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         // 应用内更新：下载 → 校验签名 → 替换 → 重启，全部由插件完成
@@ -87,6 +92,8 @@ pub fn run() {
             }
             // 自升级 + 本地洞察（bug 收集 / 优秀轮子沉淀）：恢复状态并启动后台线程；全程仅本机
             self_upgrade::init(app.handle().clone());
+            // 工具任务注册表：加载持久化状态，回收上次异常退出遗留的 running 任务
+            tasks::init(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -230,6 +237,14 @@ pub fn run() {
             commands::radar_history,
             commands::radar_report,
             commands::self_upgrade_state,
+            commands::upgrade_status,
+            commands::upgrade_cancel,
+            commands::upgrade_queue_restart,
+            commands::upgrade_force_restart,
+            commands::hook_recipes_recommend,
+            commands::hook_recipes_preview,
+            commands::hook_recipes_apply,
+            commands::hook_recipes_rollback,
             commands::self_upgrade_set_enabled,
             commands::self_upgrade_sniff_now,
             commands::self_upgrade_confirm,
@@ -252,6 +267,9 @@ pub fn run() {
             commands::creator_analyze,
             commands::creator_report,
             commands::run_verification,
+            commands::acceptance_check_detail,
+            commands::acceptance_last_report,
+            commands::acceptance_gate,
             commands::ui_audit_fix_prompt,
             commands::estimate_context,
             commands::generate_context_summary,
@@ -268,6 +286,24 @@ pub fn run() {
             commands::task_diagnostic,
             commands::task_clear_history,
             commands::task_remove,
+            commands::task_events,
+            commands::export_diagnostics,
+            commands::verify_failure_snapshot,
+            commands::verify_save_failure_snapshot,
+            commands::verify_attach_failure_context,
+            commands::verify_clear_failure_snapshot,
+            commands::run_design_review,
+            commands::design_review_tracks,
+            commands::inspect_design_review,
+            commands::save_design_review,
+            commands::load_design_review,
+            commands::design_review_fix_prompt,
+            commands::recheck_design_review_category,
+            commands::video_subtitle_generate,
+            commands::video_subtitle_save,
+            commands::video_detect_silence,
+            commands::video_timeline_preview,
+            commands::video_cut_export,
             commands::design_presets_list,
             commands::design_presets_save_custom,
             commands::design_presets_delete_custom,
