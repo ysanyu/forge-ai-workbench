@@ -1261,7 +1261,7 @@ export default router;`],
         send(3, "[Jolteon] 正在从源码构建（cargo build --release --bin jolteon）…");
         send(4, "[Jolteon] 已安装 /Users/demo/.local/bin/jolteon");
         window.__scultaInstalled = true;
-        return {
+        const installState = {
           state: {
             claude: { available: true },
             engines: {
@@ -1274,6 +1274,7 @@ export default router;`],
           },
           errors: [],
         };
+        return new Promise((resolve) => setTimeout(() => resolve(installState), 120));
       }
       case "sculta_generate": {
         const raw = args.channel;
@@ -1375,7 +1376,7 @@ export default router;`],
         };
         window.__radarSearchArgs = args;
         window.__radarReports = [{ ...work, markdown: "" }];
-        return work;
+        return new Promise((resolve) => setTimeout(() => resolve(work), 180));
       }
       case "radar_report":
         return "# 技术雷达｜PDF 处理\n\n## 一、嗅探结论\n示例结论：找到 2 个 PDF 技能。\n\n## 三、可补充 Forge 的工具 / 技术帖子选题\n- PDF 合并工具卡";
@@ -3700,6 +3701,7 @@ def main():
         assert page.query_selector(".vt-modal") is None, "UP 主解析不应以弹窗打开"
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'")
         page.wait_for_function("() => document.querySelectorAll('#ctHistory .vt-history-item').length >= 1", timeout=2000)
+        assert page.query_selector("#ctProcessPanel") is None, "空闲时 UP 主解析运行过程应默认隐藏"
         assert "Claude CLI" in page.inner_text("#ctDock .vt-engines")
         assert "主页解析可用" not in page.inner_text("#ctDock .vt-engines"), "未安装 CLI 时不应显示主页解析可用"
         page.click('[data-act="ctLogin"]')
@@ -3751,17 +3753,19 @@ def main():
         page.click("#toolboxSculta")
         page.wait_for_selector("#scPage", timeout=2000)
         page.wait_for_function("() => document.querySelector('#scDock .vt-engines')?.textContent.includes('Sculta') && !document.querySelector('#scDock .vt-engines .spinner')", timeout=2000)
+        assert page.query_selector("#scProcessPanel") is None, "空闲时 Sculta 运行过程应默认隐藏"
         assert "0.4.7" not in page.inner_text("#scDock .vt-engines"), "未安装时 chip 不应显示版本"
         assert page.is_visible('[data-act="scInstall"]'), "缺少引擎时应显示一键安装环境"
         assert page.is_disabled("#scGenerateBtn"), "环境未就绪时生成按钮应禁用"
         page.fill("#scInput", "一个带安装孔的法兰盘")
         assert page.is_disabled("#scGenerateBtn"), "缺少引擎时即使有输入也禁用生成"
         page.click('[data-act="scInstall"]')
+        page.wait_for_function("() => document.querySelector('#scProcessLog')?.textContent.includes('cargo build --release --bin jolteon')", timeout=2000)
         page.wait_for_function("() => !!window.__scultaInstalled && !document.querySelector('[data-act=\"scInstall\"]')", timeout=3000)
         assert "Sculta · 0.4.7" in page.inner_text("#scDock .vt-engines")
         assert "BoneDry · 0.2.0" in page.inner_text("#scDock .vt-engines")
         assert "Jolteon · 0.1.0" in page.inner_text("#scDock .vt-engines")
-        assert "cargo build --release --bin jolteon" in page.inner_text("#scProcessLog"), "安装日志应实时回显"
+        assert page.query_selector("#scProcessPanel") is None, "任务完成后运行过程应自动隐藏"
         assert page.is_enabled("#scGenerateBtn"), "环境装好后生成按钮应可用"
         assert page.is_checked("#scAnimate") and page.is_checked("#scRender"), "默认勾选 BoneDry 与 Jolteon"
         # ---- 后台运行浮窗：切走后自动收起 → 悬停展开列表 / 可拖拽 / 点击打开并续上进度 ----
@@ -3769,6 +3773,13 @@ def main():
         page.check("#scStyle")
         page.click("#scGenerateBtn")
         page.wait_for_function("() => document.querySelector('#scProcessLog')?.textContent.includes('阶段 1/3')", timeout=2000)
+        sc_log_text = page.inner_text("#scProcessLog")
+        assert "Jolteon 渲染完成" in sc_log_text, f"运行过程应实时显示全部阶段: {sc_log_text}"
+        # 运行过程支持收起 / 展开
+        page.click('#scProcessPanel [data-act="scToggleProcess"]')
+        page.wait_for_selector(".bt-process-panel.collapsed", timeout=2000)
+        page.click('#scProcessPanel .bt-process-expand')
+        page.wait_for_selector("#scProcessLog", timeout=2000)
         page.click("#scBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         page.wait_for_selector("#bgDock.show", timeout=3000)
@@ -3806,7 +3817,7 @@ def main():
         assert page.input_value("#scInput") == "", "生成完成后输入框应清空"
         gen_args = page.evaluate("() => window.__scultaGenerateArgs")
         assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["style"] == "clay_compare" and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
-        assert "阶段 1/3" in page.inner_text("#scProcessLog") and "Jolteon 渲染完成" in page.inner_text("#scProcessLog")
+        assert page.query_selector("#scProcessPanel") is None, "生成完成后运行过程应自动隐藏"
         assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 6"), "详情应有渲染 / 动画 / 白模 / 对比视频 / 四视图 / 蓝图 6 个页签"
         page.click('#scDetail [data-act="scTab"][data-kind="clay"]')
         page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'clay'", timeout=2000)
@@ -3831,13 +3842,20 @@ def main():
         page.click("#toolboxRadar")
         page.wait_for_selector("#rdPage", timeout=2000)
         page.wait_for_function("() => document.querySelector('#rdDock .vt-engines')?.textContent.includes('npx') && !document.querySelector('#rdDock .vt-engines .spinner')", timeout=2000)
+        assert page.query_selector("#rdProcessPanel") is None, "空闲时嗅探运行过程应默认隐藏"
         assert page.is_disabled("#rdRunBtn"), "未输入主题时嗅探按钮应禁用"
         page.fill("#rdInput", "PDF 处理")
         assert page.is_enabled("#rdRunBtn")
         page.click("#rdRunBtn")
+        page.wait_for_function("() => document.querySelector('#rdProcessLog')?.textContent.includes('调用工具')", timeout=2000)
+        assert "find-skills" in page.inner_text("#rdProcessLog"), "运行过程应实时显示搜索步骤"
+        page.click('#rdProcessPanel [data-act="rdToggleProcess"]')
+        page.wait_for_selector(".bt-process-panel.collapsed", timeout=2000)
+        page.click('#rdProcessPanel .bt-process-expand')
+        page.wait_for_selector("#rdProcessLog", timeout=2000)
         page.wait_for_selector("#rdDetail .vt-md", timeout=3000)
         assert "示例结论" in page.inner_text("#rdDetail .vt-md"), "嗅探完成后应展示报告"
-        assert "find-skills" in page.inner_text("#rdProcessLog") and "调用工具" in page.inner_text("#rdProcessLog")
+        assert page.query_selector("#rdProcessPanel") is None, "嗅探完成后运行过程应自动隐藏"
         assert page.input_value("#rdInput") == "", "嗅探完成后主题输入框应清空"
         rd_args = page.evaluate("() => window.__radarSearchArgs")
         assert rd_args["query"] == "PDF 处理", rd_args

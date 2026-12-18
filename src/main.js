@@ -13901,14 +13901,15 @@ function mountBlenderToolPage(host) {
   const render = () => {
     if (!alive()) return;
     const locked = st.generating;
+    const showProcess = st.generating || st.processState === "error";
     const blenderOk = !!st.state?.blender?.available;
     const claudeOk = !!st.state?.claude?.available;
     const ffmpegOk = !!st.state?.ffmpeg?.available;
     const canGenerate = !st.loading && !st.generating && blenderOk && claudeOk && (st.mode !== "video" || ffmpegOk) && !!st.input.trim();
     bodyEl.innerHTML = `
-      <div class="vt-top bt-split ${st.processCollapsed ? "process-collapsed" : ""}" id="btSplit">
+      <div class="vt-top ${showProcess ? "bt-split" : ""} ${showProcess && st.processCollapsed ? "process-collapsed" : ""}" id="btSplit">
         <div class="bt-split-main">${historyHtml()}</div>
-        ${processHtml()}
+        ${showProcess ? processHtml() : ""}
       </div>
       <section class="vt-dock bt-dock" id="btDock">
         <div class="vt-dock-head">
@@ -14400,6 +14401,7 @@ function creatorUiState() {
       processMessages: [],
       processState: "idle",
       processMeta: "",
+      processCollapsed: false,
       error: "",
       history: null,
       historyLoading: false,
@@ -14691,6 +14693,15 @@ function mountCreatorToolPage(host) {
 
   const processHtml = () => {
     const running = !!st.analyzing;
+    if (st.processCollapsed) {
+      return `
+        <aside class="vt-history bt-process-panel collapsed" id="ctProcessPanel" aria-label="运行过程（已收起）">
+          <button class="bt-process-expand" type="button" data-act="ctToggleProcess" title="展开运行过程" aria-label="展开运行过程">
+            ${running ? '<span class="spinner"></span>' : icon("panel-right-open", 15)}
+            <span class="bt-process-rail-label">运行过程</span>
+          </button>
+        </aside>`;
+    }
     const badge = running
       ? `<span class="vt-chip"><span class="spinner"></span> 生成中</span>`
       : st.processState === "done"
@@ -14704,7 +14715,7 @@ function mountCreatorToolPage(host) {
           <div class="vt-history-lead">
             <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
           </div>
-          <div class="vt-history-actions">${badge}</div>
+          <div class="vt-history-actions">${badge}<button class="btn-sm" type="button" data-act="ctToggleProcess" title="向右收起运行过程">收起 ${icon("panel-right-close", 12)}</button></div>
         </div>
         <div class="bt-process-log" id="ctProcessLog" role="log" aria-live="polite">${processRowsHtml(st.processMessages || [], running)}</div>
         <div class="vt-hint">读取主页、逐条拆解与 Claude 归纳的每一步会实时显示在这里；切到其他页面后任务仍会在后台继续，可从右下角浮窗点回来。</div>
@@ -14713,6 +14724,7 @@ function mountCreatorToolPage(host) {
 
   const render = () => {
     if (!alive()) return;
+    const showProcess = !!st.analyzing || st.processState === "error";
     const engines = st.state?.video || {};
     const claudeOk = !!st.state?.claude?.available;
     const douyinNeedsLogin = !!st.state?.douyinCli?.available && !st.state?.douyinCli?.loggedIn;
@@ -14727,9 +14739,9 @@ function mountCreatorToolPage(host) {
           </div>
         </div>
         <div class="vt-page-body vt-stack" id="ctBody">
-          <div class="vt-top bt-split" id="ctSplit">
+          <div class="vt-top ${showProcess ? "bt-split" : ""} ${showProcess && st.processCollapsed ? "process-collapsed" : ""}" id="ctSplit">
             <div class="bt-split-main">${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}</div>
-            ${processHtml()}
+            ${showProcess ? processHtml() : ""}
           </div>
           <section class="vt-dock" id="ctDock">
             <div class="vt-dock-head">
@@ -14826,6 +14838,7 @@ function mountCreatorToolPage(host) {
     st.error = "";
     st.processState = "running";
     st.processMeta = "生成中";
+    st.processCollapsed = false;
     st.processMessages = [];
     st.notices = [];
     repaint();
@@ -14904,6 +14917,7 @@ function mountCreatorToolPage(host) {
     else if (act === "ctSample") { st.input = sample; st.error = ""; render(); }
     else if (act === "ctClear") { st.input = ""; st.error = ""; st.notices = []; render(); }
     else if (act === "ctReloadState") loadState();
+    else if (act === "ctToggleProcess") { st.processCollapsed = !st.processCollapsed; render(); }
     else if (act === "ctRefreshHistory") loadHistory();
     else if (act === "ctOpenReport") openReport(btn.dataset.path || "");
     else if (act === "ctBack") { st.report = null; st.reportError = ""; st.reportLoading = false; render(); }
@@ -14939,6 +14953,7 @@ function scultaUiState() {
       messages: [],
       processState: "idle",
       processMeta: "",
+      processCollapsed: false,
       error: "",
       history: null,
       historyLoading: false,
@@ -15242,6 +15257,15 @@ function mountScultaToolPage(host) {
 
   const processHtml = () => {
     const running = st.installing || st.generating;
+    if (st.processCollapsed) {
+      return `
+        <aside class="vt-history bt-process-panel collapsed" id="scProcessPanel" aria-label="运行过程（已收起）">
+          <button class="bt-process-expand" type="button" data-act="scToggleProcess" title="展开运行过程" aria-label="展开运行过程">
+            ${running ? '<span class="spinner"></span>' : icon("panel-right-open", 15)}
+            <span class="bt-process-rail-label">运行过程</span>
+          </button>
+        </aside>`;
+    }
     const badge = running
       ? `<span class="vt-chip"><span class="spinner"></span> 运行中</span>`
       : st.processState === "done"
@@ -15255,7 +15279,7 @@ function mountScultaToolPage(host) {
           <div class="vt-history-lead">
             <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
           </div>
-          <div class="vt-history-actions">${badge}</div>
+          <div class="vt-history-actions">${badge}<button class="btn-sm" type="button" data-act="scToggleProcess" title="向右收起运行过程">收起 ${icon("panel-right-close", 12)}</button></div>
         </div>
         <div class="bt-process-log" id="scProcessLog" role="log" aria-live="polite">${processRowsHtml(st.messages || [], running)}</div>
         <div class="vt-hint">安装环境与生成步骤实时显示在这里；首次安装 Jolteon 需要从源码构建，会持续输出 cargo 日志。</div>
@@ -15273,6 +15297,7 @@ function mountScultaToolPage(host) {
   const render = () => {
     if (!alive()) return;
     const locked = st.generating || st.installing;
+    const showProcess = st.generating || st.installing || st.processState === "error";
     const env = envStatus();
     const missing = [];
     if (!env.scultaOk) missing.push("Sculta");
@@ -15285,9 +15310,9 @@ function mountScultaToolPage(host) {
     if (st.animate) pipelineBits.push("BoneDry 绑骨动画");
     if (st.render) pipelineBits.push(`Jolteon ${renderModes.find((m) => m.id === st.renderMode)?.label || "快速"}渲染`);
     bodyEl.innerHTML = `
-      <div class="vt-top bt-split" id="scSplit">
+      <div class="vt-top ${showProcess ? "bt-split" : ""} ${showProcess && st.processCollapsed ? "process-collapsed" : ""}" id="scSplit">
         <div class="bt-split-main">${st.previewWork ? previewHtml() : historyHtml()}</div>
-        ${processHtml()}
+        ${showProcess ? processHtml() : ""}
       </div>
       <section class="vt-dock bt-dock" id="scDock">
         <div class="vt-dock-head">
@@ -15450,6 +15475,7 @@ function mountScultaToolPage(host) {
     st.messages = [];
     st.processState = "running";
     st.processMeta = "安装环境";
+    st.processCollapsed = false;
     repaint();
     addMsg("开始检查并安装 Sculta 3D 工坊环境（已有的引擎会跳过）…");
     const channel = new Channel();
@@ -15488,6 +15514,7 @@ function mountScultaToolPage(host) {
     st.messages = [];
     st.processState = "running";
     st.processMeta = "生成中";
+    st.processCollapsed = false;
     st.previewWork = null;
     st.previewData = "";
     st.previewPath = "";
@@ -15533,6 +15560,7 @@ function mountScultaToolPage(host) {
     if (!btn || btn.disabled) return;
     const act = btn.dataset.act;
     if (act === "scInstall") doInstall();
+    else if (act === "scToggleProcess") { st.processCollapsed = !st.processCollapsed; render(); }
     else if (act === "scGenerate") doGenerate();
     else if (act === "scSample") {
       const hasIdx = btn.dataset.sample !== undefined && btn.dataset.sample !== "";
@@ -15622,6 +15650,7 @@ function radarUiState() {
       processMessages: [],
       processState: "idle",
       processMeta: "",
+      processCollapsed: false,
       error: "",
       history: null,
       historyLoading: false,
@@ -15725,6 +15754,15 @@ function mountRadarToolPage(host) {
 
   const processHtml = () => {
     const running = !!st.running;
+    if (st.processCollapsed) {
+      return `
+        <aside class="vt-history bt-process-panel collapsed" id="rdProcessPanel" aria-label="运行过程（已收起）">
+          <button class="bt-process-expand" type="button" data-act="rdToggleProcess" title="展开运行过程" aria-label="展开运行过程">
+            ${running ? '<span class="spinner"></span>' : icon("panel-right-open", 15)}
+            <span class="bt-process-rail-label">运行过程</span>
+          </button>
+        </aside>`;
+    }
     const badge = running
       ? `<span class="vt-chip"><span class="spinner"></span> 嗅探中</span>`
       : st.processState === "done"
@@ -15738,7 +15776,7 @@ function mountRadarToolPage(host) {
           <div class="vt-history-lead">
             <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
           </div>
-          <div class="vt-history-actions">${badge}</div>
+          <div class="vt-history-actions">${badge}<button class="btn-sm" type="button" data-act="rdToggleProcess" title="向右收起运行过程">收起 ${icon("panel-right-close", 12)}</button></div>
         </div>
         <div class="bt-process-log" id="rdProcessLog" role="log" aria-live="polite">${processRowsHtml(st.processMessages || [], running)}</div>
         <div class="vt-hint">Claude 调用 find-skills 搜索技能的过程会实时显示在这里；切到其他页面后任务仍会在后台继续，可从右下角浮窗点回来。</div>
@@ -15817,15 +15855,16 @@ function mountRadarToolPage(host) {
 
   const render = () => {
     if (!alive()) return;
+    const showProcess = !!st.running || st.processState === "error";
     const claudeOk = !!st.state?.claude?.available;
     const npxOk = !!st.state?.npx?.available;
     const locked = !!st.running;
     const missing = !st.loading && (!claudeOk || !npxOk);
     const canRun = !st.loading && !st.running && claudeOk && npxOk && !!st.input.trim();
     bodyEl.innerHTML = `
-      <div class="vt-top bt-split" id="rdSplit">
+      <div class="vt-top ${showProcess ? "bt-split" : ""} ${showProcess && st.processCollapsed ? "process-collapsed" : ""}" id="rdSplit">
         <div class="bt-split-main">${st.report || st.reportLoading || st.reportError ? reportHtml() : historyHtml()}</div>
-        ${processHtml()}
+        ${showProcess ? processHtml() : ""}
       </div>
       <section class="vt-dock bt-dock" id="rdDock">
         <div class="vt-dock-head">
@@ -15921,6 +15960,7 @@ function mountRadarToolPage(host) {
     st.error = "";
     st.processState = "running";
     st.processMeta = "嗅探中";
+    st.processCollapsed = false;
     st.processMessages = [];
     st.report = null;
     st.reportLoading = false;
@@ -15971,6 +16011,7 @@ function mountRadarToolPage(host) {
     if (!btn || btn.disabled) return;
     const act = btn.dataset.act;
     if (act === "rdRun") doSearch();
+    else if (act === "rdToggleProcess") { st.processCollapsed = !st.processCollapsed; render(); }
     else if (act === "rdSample") {
       const hasIdx = btn.dataset.sample !== undefined && btn.dataset.sample !== "";
       const idx = hasIdx ? Number(btn.dataset.sample) || 0 : (st.sampleIdx = (st.sampleIdx + 1) % samples.length);
