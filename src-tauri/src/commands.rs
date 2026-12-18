@@ -4673,12 +4673,76 @@ pub async fn blender_live_image(path: String) -> Result<String, String> {
         .map_err(|e| format!("读取 Blender 产物图片异常: {}", e))?
 }
 
+/// 工具库 · Sculta 3D 工坊：检测 Claude / Sculta / BoneDry / Jolteon / Rust 与输出目录。
+#[tauri::command]
+pub async fn sculta_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::sculta_tool::state(&app2))
+        .await
+        .map_err(|e| format!("读取 Sculta 工具状态异常: {}", e))
+}
+
+/// 工具库 · Sculta 3D 工坊：一键安装缺失的 Sculta / BoneDry / Jolteon，过程逐行推给前端。
+#[tauri::command]
+pub async fn sculta_install_engines(
+    app: tauri::AppHandle,
+    channel: Channel<StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let emit = |msg: String| {
+            let _ = channel.send(StreamEvent::Notice { message: msg });
+        };
+        crate::sculta_tool::install_all(&app2, &emit)
+    })
+    .await
+    .map_err(|e| format!("安装 3D 引擎环境异常: {}", e))
+}
+
+/// 工具库 · Sculta 3D 工坊：扫描默认输出目录下的作品。
+#[tauri::command]
+pub async fn sculta_history() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::sculta_tool::history)
+        .await
+        .map_err(|e| format!("读取 Sculta 作品历史异常: {}", e))
+}
+
+/// 工具库 · Sculta 3D 工坊：Claude 写 Sculta-Pipe 脚本 → 建模 → 可选 BoneDry 绑骨动画与 Jolteon 渲染。
+#[tauri::command]
+pub async fn sculta_generate(
+    app: tauri::AppHandle,
+    prompt: String,
+    animate: bool,
+    render: bool,
+    render_mode: String,
+    resolution: u32,
+    channel: Channel<StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &channel)
+            .map(|w| serde_json::to_value(w).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("Sculta 生成任务异常: {}", e))?
+}
+
+/// 工具库 · Sculta 3D 工坊：读取作品图片 / SVG 预览（data URL）。
+#[tauri::command]
+pub async fn sculta_preview(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::sculta_tool::preview(&path))
+        .await
+        .map_err(|e| format!("读取 Sculta 预览异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。
 #[tauri::command]
-pub async fn creator_douyin_login() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(crate::creator_tool::open_login_window)
-        .await
-        .map_err(|e| format!("打开抖音扫码登录异常: {}", e))?
+pub async fn creator_douyin_login(profile_url: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::creator_tool::open_login_window(profile_url.as_deref())
+    })
+    .await
+    .map_err(|e| format!("打开抖音扫码登录异常: {}", e))?
 }
 
 /// 工具库 · UP 主作品解析：一键安装 douyin-ingest 环境（pip 安装 + setup 初始化）。

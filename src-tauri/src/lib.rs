@@ -1,5 +1,6 @@
 mod architect;
 mod blender_tool;
+mod sculta_tool;
 mod creator_tool;
 mod builtin_skills;
 mod busy;
@@ -199,6 +200,11 @@ pub fn run() {
             commands::blender_preview,
             commands::blender_live_artifacts,
             commands::blender_live_image,
+            commands::sculta_tool_state,
+            commands::sculta_install_engines,
+            commands::sculta_history,
+            commands::sculta_generate,
+            commands::sculta_preview,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,

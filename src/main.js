@@ -1197,9 +1197,9 @@ function renderApp() {
         <div class="sidebar-foot">
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">3 个工具</span>
+              ${icon("wrench", 14)}<span>工具库</span><span class="tool-lib-tag">4 个工具</span>
             </button>
-            <div class="tool-lib-hint">短视频解析 · Blender 3D · UP 主作品解析</div>
+            <div class="tool-lib-hint">短视频解析 · Blender 3D · UP 主作品解析 · Sculta 3D</div>
           </div>
           <div class="side-foot-info">
             <div class="side-foot-meta">
@@ -1271,6 +1271,8 @@ function renderApp() {
         mountVideoToolPage(host);
       } else if (S.toolPage === "blender") {
         mountBlenderToolPage(host);
+      } else if (S.toolPage === "sculta") {
+        mountScultaToolPage(host);
       } else if (S.toolPage === "creator") {
         mountCreatorToolPage(host);
       } else {
@@ -1313,6 +1315,10 @@ function bindSidebarFooter() {
       }
       if (BT && BT.generating) {
         toast("正在生成 3D 作品，请稍候…", "info");
+        return;
+      }
+      if (SC && (SC.generating || SC.installing)) {
+        toast("Sculta 3D 工坊正在运行，请稍候…", "info");
         return;
       }
       if (S.toolsOpen && S.toolPage) {
@@ -12572,6 +12578,25 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">Blender 3D 渲染</span>
           <span class="toolbox-desc">一句话描述场景，AI 写脚本建模并用 Cycles 渲染</span>
         </button>
+        <button class="toolbox-card" id="toolboxSculta" type="button" data-tool="sculta" title="打开 Sculta 3D 工坊：Sculta 建模 + BoneDry 绑定动画 + Jolteon 灯光渲染">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxScultaGrad" x1="10" y1="8" x2="110" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#3ddc97"/><stop offset="1" stop-color="#3b82f6"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxScultaGrad)"/>
+              <path d="M36 26L58 36V58L36 68L14 58V36L36 26Z" fill="rgba(10,14,28,.30)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M14 36L36 46L58 36M36 46V68" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+              <circle cx="86" cy="38" r="14" fill="none" stroke="#fff" stroke-width="3"/>
+              <path d="M86 20v6M86 50v6M68 38h6M98 38h6M73 25l4 4M95 47l4 4M99 25l-4 4M77 47l-4 4" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+              <circle cx="86" cy="38" r="4" fill="#fff" fill-opacity=".92"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">Sculta 3D 工坊</span>
+          <span class="toolbox-desc">Sculta 建模 · BoneDry 绑骨动画 · Jolteon 灯光渲染</span>
+        </button>
         <button class="toolbox-card" id="toolboxCreator" type="button" data-tool="creator" title="打开 UP 主作品解析（风格 / 技能 / 值得学习的点）">
           <span class="toolbox-art" aria-hidden="true">
             <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -12617,6 +12642,10 @@ function bindToolboxPage() {
     S.toolPage = "blender";
     renderApp();
   });
+  document.getElementById("toolboxSculta")?.addEventListener("click", () => {
+    S.toolPage = "sculta";
+    renderApp();
+  });
   document.getElementById("toolboxCreator")?.addEventListener("click", () => {
     S.toolPage = "creator";
     renderApp();
@@ -12627,6 +12656,7 @@ function bindToolboxPage() {
 let VT = null;
 let BT = null;
 let CT = null;
+let SC = null;
 
 function backToToolbox() {
   if (VT && (VT.exporting || VT.parsing)) {
@@ -12639,6 +12669,10 @@ function backToToolbox() {
   }
   if (CT && CT.analyzing) {
     toast("正在解析 UP 主作品，请稍候…", "info");
+    return;
+  }
+  if (SC && (SC.generating || SC.installing)) {
+    toast("Sculta 3D 工坊正在运行，请稍候…", "info");
     return;
   }
   S.toolPage = "";
@@ -14299,7 +14333,7 @@ let ctMountSeq = 0;
 
 /** 抖音扫码登录：二维码由 douyin-ingest 打开的有头浏览器/抖音页面展示。
  *  没装 CLI 时可在弹窗内点「一键安装环境」，Forge 直接执行 pip 安装与 setup 并实时回显日志。 */
-function openCreatorLoginModal({ onDone, onCliChange, cli: initialCli } = {}) {
+function openCreatorLoginModal({ onDone, onCliChange, cli: initialCli, profileUrl } = {}) {
   document.querySelector(".ct-login-overlay")?.remove();
   let cli = initialCli || null;
   let installing = false;
@@ -14430,7 +14464,7 @@ function openCreatorLoginModal({ onDone, onCliChange, cli: initialCli } = {}) {
   openBtn.addEventListener("click", async () => {
     statusEl.textContent = "正在打开抖音登录窗口…";
     try {
-      const msg = await invoke("creator_douyin_login");
+      const msg = await invoke("creator_douyin_login", { profileUrl: profileUrl || "" });
       statusEl.textContent = String(msg || "登录窗口已打开，请在抖音页面扫码。");
       toast("已打开抖音扫码窗口，请在浏览器中完成登录", "success");
     } catch (e) {
@@ -14538,6 +14572,7 @@ function mountCreatorToolPage(host) {
     if (!alive()) return;
     const engines = st.state?.video || {};
     const claudeOk = !!st.state?.claude?.available;
+    const douyinNeedsLogin = !!st.state?.douyinCli?.available && !st.state?.douyinCli?.loggedIn;
     const engine = (v, label) => `<span class="vt-chip ${v ? "ok" : ""}">${icon(v ? "circle-check" : "triangle-alert", 12)} ${label}</span>`;
     host.innerHTML = `
       <div class="vt-page" id="ctPage">
@@ -14564,7 +14599,7 @@ function mountCreatorToolPage(host) {
               <div class="vt-dock-input">
                 <textarea id="ctInput" class="vt-textarea" rows="4" ${st.analyzing ? "disabled" : ""} placeholder="粘贴同一位 UP 主的多条单作品链接（每行一条），或粘贴抖音创作者主页链接自动取 Top 6 作品（需本机 douyin-ingest CLI）">${esc(st.input)}</textarea>
                 <div class="vt-actions vt-dock-actions">
-                  <button class="btn btn-primary" type="button" data-act="ctAnalyze" id="ctAnalyzeBtn" ${st.analyzing || !st.input.trim() ? "disabled" : ""}>${st.analyzing ? '<span class="spinner"></span> 解析中…' : `${icon("wand-sparkles", 14)} 解析并归纳`}</button>
+                  <button class="btn btn-primary" type="button" data-act="ctAnalyze" id="ctAnalyzeBtn" ${st.analyzing || !st.input.trim() || douyinNeedsLogin ? "disabled" : ""} title="${douyinNeedsLogin ? "抖音待登录：请先点「扫码登录」完成登录" : ""}">${st.analyzing ? '<span class="spinner"></span> 解析中…' : `${icon("wand-sparkles", 14)} 解析并归纳`}</button>
                   <button class="btn-sm" type="button" data-act="ctSample" ${st.analyzing ? "disabled" : ""} title="填入示例链接格式">${icon("sparkles", 13)} 示例</button>
                   <button class="btn-sm" type="button" data-act="ctLogin" ${st.analyzing ? "disabled" : ""} title="打开 douyin-ingest 的有头浏览器，在抖音页面扫码登录">${icon("scan-line", 13)} 扫码登录</button>
                   <button class="btn-sm" type="button" data-act="ctClear" ${st.analyzing ? "disabled" : ""}>清空</button>
@@ -14680,7 +14715,8 @@ function mountCreatorToolPage(host) {
     if (e.target.id === "ctInput") {
       st.input = e.target.value;
       const btn = host.querySelector("#ctAnalyzeBtn");
-      if (btn) btn.disabled = st.analyzing || !st.input.trim();
+      const needsLogin = !!st.state?.douyinCli?.available && !st.state?.douyinCli?.loggedIn;
+      if (btn) btn.disabled = st.analyzing || !st.input.trim() || needsLogin;
     }
   });
 
@@ -14699,6 +14735,7 @@ function mountCreatorToolPage(host) {
     else if (act === "ctLogin") {
       openCreatorLoginModal({
         cli: st.state?.douyinCli || null,
+        profileUrl: st.input || "",
         onCliChange: (next) => {
           if (!st.state) st.state = {};
           st.state.douyinCli = next;
@@ -14725,6 +14762,687 @@ function mountCreatorToolPage(host) {
     else if (act === "ctOpenDir") {
       const dir = btn.dataset.dir || rootDir();
       if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    }
+  });
+
+  if (!st.state) loadState();
+  else render();
+  loadHistory();
+}
+
+// ---------- 工具库：第四个工具 · Sculta 3D 工坊 ----------
+
+function scultaUiState() {
+  if (!SC) {
+    SC = {
+      state: null,
+      loading: true,
+      loadError: "",
+      input: "",
+      animate: true,
+      render: true,
+      renderMode: "fast",
+      resolution: 1024,
+      generating: false,
+      installing: false,
+      messages: [],
+      processState: "idle",
+      processMeta: "",
+      error: "",
+      history: null,
+      historyLoading: false,
+      historyError: "",
+      previewWork: null,
+      previewKind: "",
+      previewPath: "",
+      previewData: "",
+      previewLoading: false,
+      previewError: "",
+      previewSeq: 0,
+      thumbs: {},
+      sampleIdx: 0,
+      activeRender: null,
+    };
+  }
+  return SC;
+}
+
+let scMountSeq = 0;
+
+/** Sculta 3D 工坊：Sculta 建模 → BoneDry 绑骨 / 动画 → Jolteon 灯光渲染。 */
+function mountScultaToolPage(host) {
+  const st = scultaUiState();
+  const session = ++scMountSeq;
+  host.dataset.scSession = String(session);
+  const alive = () => host.isConnected && S.toolPage === "sculta" && host.dataset.scSession === String(session);
+  const repaint = () => { if (typeof st.activeRender === "function") st.activeRender(); };
+
+  const outputDirNow = () => String(st.state?.outputDir || "~/Downloads/ForgeSculta");
+  const samples = [
+    "一个带 6 个安装孔的金属法兰盘：方形底板 60×60×12mm，四角 M8 通孔，中心大通孔，顶缘倒角，拉丝不锈钢材质，带轻微螺纹细节",
+    "一个复古蒸汽朋克台灯：黄铜灯座、齿轮关节、可摆动的灯臂与玻璃灯罩，工业风作品",
+    "一个带提手和锁扣的便携工具箱：圆角箱体、两条加强筋、前面板搭扣，底部四个减震脚垫",
+  ];
+  const renderModes = [
+    { id: "fast", label: "快速" },
+    { id: "pt", label: "路径追踪" },
+    { id: "realtime", label: "实时" },
+  ];
+  const resList = [
+    { id: "768", label: "768px" },
+    { id: "1024", label: "1024px" },
+    { id: "1536", label: "1536px" },
+  ];
+
+  const fmtTime = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const fmtClock = (ms) => {
+    const d = new Date(Number(ms) || 0);
+    if (!Number.isFinite(d.getTime()) || !d.getTime()) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  const dirNow = () => String(st.history?.dir || st.state?.outputDir || "~/Downloads/ForgeSculta");
+
+  host.innerHTML = `
+    <div class="vt-page" id="scPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="scBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">
+            ${icon("box", 19)}<span>Sculta 3D 工坊</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>用一句话描述想生成的 3D 物体。Claude 写 Sculta-Pipe 声明式建模脚本，Sculta 严格校验水密性并导出 GLB、4 视图预览和 SVG 工程蓝图。</li>
+                  <li>勾选「BoneDry 绑骨 / 动画」后，Claude 继续写 BoneDry-Pipe 脚本，为模型建立关节与动画，输出 8 帧分镜和 animated.glb；脚本不通过会自动用转台动画兜底。</li>
+                  <li>勾选「Jolteon 灯光渲染」后，Jolteon 用零 GPU PBR 渲染器对最终模型做灯光渲染，输出 render.png。</li>
+                  <li>有引擎缺失时，点右上角「一键安装环境」自动下载 Sculta / BoneDry 并构建 Jolteon（Jolteon 首次需要 Rust，缺 Rust 时自动装 rustup minimal）。</li>
+                </ol>
+                <span class="vt-tip-note">与工具库的 Blender 工具互不影响：Sculta 3D 工坊专注 AI 原生建模、绑骨动画与 PBR 灯光渲染，不需要安装 1GB 的 Blender。输出目录：${esc(outputDirNow())}。</span>
+              </span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="scBody"></div>
+    </div>`;
+  const bodyEl = host.querySelector("#scBody");
+  host.querySelector("#scBack").onclick = backToToolbox;
+
+  const workTabs = (w) => {
+    const tabs = [];
+    if (w.renderPath) tabs.push({ id: "render", label: "灯光渲染", path: w.renderPath });
+    if (w.motionPreviewPath) tabs.push({ id: "motion", label: "动画分镜", path: w.motionPreviewPath });
+    if (w.modelPreviewPath) tabs.push({ id: "model", label: "模型四视图", path: w.modelPreviewPath });
+    if (w.blueprintPath) tabs.push({ id: "blueprint", label: "工程蓝图", path: w.blueprintPath });
+    return tabs;
+  };
+
+  const engineChip = (ok, label, version) =>
+    `<span class="vt-chip ${ok ? "ok" : ""}" title="${esc(label)}${version ? ` · ${esc(version)}` : ""}">${icon(ok ? "circle-check" : "triangle-alert", 12)} ${esc(label)}${ok && version ? ` · ${esc(version)}` : ""}</span>`;
+
+  const engineHtml = () => {
+    if (st.loading) return `<span class="vt-chip"><span class="spinner"></span> 检查运行环境…</span>`;
+    const eng = st.state?.engines || {};
+    const claudeOk = !!st.state?.claude?.available;
+    const cargoOk = !!st.state?.rust?.cargo;
+    const s = eng.sculta || {};
+    const b = eng.bonedry || {};
+    const j = eng.jolteon || {};
+    return [
+      engineChip(claudeOk, "Claude CLI", candVersion(st.state?.claude)),
+      engineChip(!!s.available, "Sculta", s.version),
+      engineChip(!!b.available, "BoneDry", b.version),
+      engineChip(!!j.available, "Jolteon", j.version),
+      engineChip(cargoOk, "Rust/cargo", st.state?.rust?.version),
+    ].join("");
+  };
+  const candVersion = (x) => x?.version || "";
+
+  const envStatus = () => {
+    const eng = st.state?.engines || {};
+    return {
+      claudeOk: !!st.state?.claude?.available,
+      scultaOk: !!eng.sculta?.available,
+      bonedryOk: !!eng.bonedry?.available,
+      jolteonOk: !!eng.jolteon?.available,
+      cargoOk: !!st.state?.rust?.cargo,
+    };
+  };
+
+  const canGenerateNow = () => {
+    if (!st.state || st.loading || st.generating || st.installing) return false;
+    const env = envStatus();
+    if (!env.claudeOk || !env.scultaOk) return false;
+    if (st.animate && !env.bonedryOk) return false;
+    if (st.render && !env.jolteonOk) return false;
+    return !!String(st.input || "").trim();
+  };
+
+  const disabledReason = () => {
+    if (st.loading) return "正在检查运行环境";
+    if (st.installing) return "正在安装环境";
+    if (st.generating) return "正在生成";
+    const env = envStatus();
+    if (!env.claudeOk) return "需要 Claude CLI";
+    if (!env.scultaOk) return "需要 Sculta，请先点「一键安装环境」";
+    if (st.animate && !env.bonedryOk) return "勾选了 BoneDry 绑骨/动画，需要先安装 BoneDry";
+    if (st.render && !env.jolteonOk) return "勾选了 Jolteon 灯光渲染，需要先安装 Jolteon";
+    if (!String(st.input || "").trim()) return "请先输入模型描述";
+    return "";
+  };
+
+  const processRowsHtml = (msgs, running) => {
+    if (!msgs.length) {
+      return `<div class="bt-process-empty">还没有运行记录。点击下方「生成 3D 作品」后，这里会实时显示 Claude 写脚本、Sculta 建模、BoneDry 绑定动画、Jolteon 渲染与保存的每一步；点「一键安装环境」的下载 / 构建日志也会显示在这里。</div>`;
+    }
+    const last = msgs.length - 1;
+    return msgs
+      .map((m, i) => {
+        const cur = running && i === last;
+        const failed = st.processState === "error" && i === last;
+        const ico = cur ? '<span class="spinner"></span>' : failed ? icon("triangle-alert", 13) : icon("circle-check", 13);
+        const cls = cur ? "active" : failed ? "error" : "done";
+        return `<div class="bt-process-line ${cls}">
+          <span class="bt-process-ico">${ico}</span>
+          <span class="bt-process-time">${esc(fmtClock(m.at))}</span>
+          <span class="bt-process-msg">${esc(String(m.text || ""))}</span>
+        </div>`;
+      })
+      .join("");
+  };
+
+  const paintProcessLog = () => {
+    if (!alive()) return;
+    const logEl = host.querySelector("#scProcessLog");
+    if (!logEl) return;
+    logEl.innerHTML = processRowsHtml(st.messages || [], st.installing || st.generating);
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+  const addMsg = (text) => {
+    const t = String(text || "").trim();
+    if (!t) return;
+    st.messages.push({ at: Date.now(), text: t });
+    if (st.messages.length > 500) st.messages = st.messages.slice(-350);
+    paintProcessLog();
+  };
+
+  const previewHtml = () => {
+    const w = st.previewWork || {};
+    const tabs = workTabs(w);
+    const backBtn = `<button class="btn-sm" type="button" data-act="scBackHistory">${icon("arrow-left", 12)} 返回作品</button>`;
+    let inner = "";
+    if (st.previewLoading) {
+      inner = `<div class="vt-history-empty"><span class="spinner"></span> 正在加载预览…</div>`;
+    } else if (st.previewError) {
+      inner = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取预览失败：${esc(st.previewError)}</span><button class="btn-sm" type="button" data-act="scRetryPreview">重试</button></div>`;
+    } else if (st.previewData) {
+      inner = `<div class="bt-preview-stage"><img class="bt-preview-img" src="${esc(st.previewData)}" alt="${esc(w.title || "3D 作品")}" draggable="false" /></div>`;
+    } else {
+      inner = `<div class="vt-history-empty">暂无预览图</div>`;
+    }
+    const metaBits = [
+      w.render && w.renderPath ? `Jolteon ${w.renderMode || "fast"}` : "",
+      w.animate && w.animatedModelPath ? "BoneDry 动画" : "",
+      "Sculta 建模",
+      (w.parts || []).length ? `${w.parts.length} 个部件：${(w.parts || []).slice(0, 4).join(" / ")}` : "",
+      w.resolution ? `${w.resolution}px` : "",
+      w.elapsedMs ? `耗时 ${(w.elapsedMs / 1000).toFixed(1)}s` : "",
+      w.createdAt ? fmtTime(w.createdAt) : "",
+    ].filter(Boolean);
+    const tabHtml = tabs.length > 1
+      ? `<div class="sc-tabs"><div class="bt-seg">${tabs.map((t) => `<button class="bt-seg-btn ${st.previewKind === t.id ? "on" : ""}" type="button" data-act="scTab" data-kind="${esc(t.id)}" data-path="${esc(t.path)}">${esc(t.label)}</button>`).join("")}</div></div>`
+      : "";
+    const curPath = st.previewPath || w.previewPath || "";
+    return `
+      <section class="vt-history bt-preview" id="scDetail">
+        <div class="vt-history-head">
+          <div class="vt-history-title">${icon("box", 15)}<span>作品预览</span>${w.id ? `<span class="vt-history-count">${esc(w.id)}</span>` : ""}</div>
+          <div class="vt-history-actions">${backBtn}</div>
+        </div>
+        ${tabHtml}
+        ${inner}
+        <div class="bt-preview-info">
+          <div class="bt-preview-title">${esc(w.title || "未命名 3D 作品")}</div>
+          ${w.prompt ? `<div class="bt-preview-prompt">${esc(w.prompt)}</div>` : ""}
+          <div class="vt-hint">${esc(metaBits.join(" · "))}</div>
+          ${(w.warnings || []).length ? `<div class="vt-hint">${esc(w.warnings.join("；"))}</div>` : ""}
+          <div class="bt-preview-actions">
+            ${curPath ? `<button class="btn btn-primary" type="button" data-act="scOpenWork" data-path="${esc(curPath)}">${icon("image", 14)} 打开当前预览</button>` : ""}
+            ${w.modelPath ? `<button class="btn-sm" type="button" data-act="scOpenWork" data-path="${esc(w.modelPath)}">${icon("box", 12)} 打开模型 GLB</button>` : ""}
+            ${w.dir ? `<button class="btn-sm" type="button" data-act="scOpenWork" data-path="${esc(w.dir)}">${icon("folder-open", 12)} 打开所在目录</button>` : ""}
+          </div>
+        </div>
+      </section>`;
+  };
+
+  const historyHtml = () => {
+    const h = st.history;
+    const works = h?.works || [];
+    let body = "";
+    if (st.historyLoading && !h) {
+      body = `<div class="vt-history-empty"><span class="spinner"></span> 正在扫描 3D 作品目录…</div>`;
+    } else if (st.historyError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取作品记录失败：${esc(st.historyError)}</span><button class="btn-sm" type="button" data-act="scRefreshHistory">重试</button></div>`;
+    } else if (works.length) {
+      body = `<div class="bt-history-list">${works
+        .map((w) => {
+          const thumbPath = w.modelPreviewPath || w.previewPath || "";
+          const thumbSrc = st.thumbs[thumbPath] || "";
+          const bits = [
+            w.animate && w.animatedModelPath ? "BoneDry 动画" : "",
+            w.render && w.renderPath ? `Jolteon ${w.renderMode || "fast"}` : "",
+            (w.parts || []).length ? `${w.parts.length} 个部件` : "",
+            w.elapsedMs ? `耗时 ${(w.elapsedMs / 1000).toFixed(1)}s` : "",
+          ].filter(Boolean);
+          return `<div class="vt-history-item" data-work-id="${esc(w.id || "")}">
+            <span class="vt-history-thumb bt-history-thumb">
+              <span class="vt-history-ico">${icon("box", 16)}</span>
+              <img class="vt-thumb-img bt-thumb-img" data-sc-thumb="${esc(thumbPath)}" src="${esc(thumbSrc)}" ${thumbSrc ? "" : "hidden"} alt="" draggable="false" />
+            </span>
+            <span class="vt-history-main">
+              <span class="vt-history-name" title="${esc(w.prompt || w.title || "")}">${esc(w.title || "未命名 3D 作品")}</span>
+              <span class="vt-history-meta">${esc(bits.join(" · "))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
+              <span class="vt-history-sub"><span class="vt-history-state parsed">${icon("circle-check", 10)} Sculta 3D</span></span>
+            </span>
+            <span class="vt-history-item-actions">
+              <button class="btn-sm accent" type="button" data-act="scPreviewWork" data-id="${esc(w.id || "")}">${icon("eye", 12)} 查看</button>
+              ${w.dir ? `<button class="btn-sm" type="button" data-act="scOpenWork" data-path="${esc(w.dir)}">${icon("folder-open", 12)} 目录</button>` : ""}
+            </span>
+          </div>`;
+        })
+        .join("")}</div>`;
+    } else {
+      body = `<div class="vt-history-empty bt-empty">
+        <span>${h && h.exists === false ? "默认输出目录还没有创建。在下方描述一个 3D 模型，生成第一件作品。" : "还没有 Sculta 3D 作品。在下方描述一个物体，Sculta 会建模，BoneDry 做绑骨动画，Jolteon 做灯光渲染。"}</span>
+        <span class="bt-samples">${samples.map((sp, i) => `<button class="btn-sm" type="button" data-act="scSample" data-sample="${i}" title="${esc(sp)}">${icon("sparkles", 11)} 示例 ${i + 1}</button>`).join("")}</span>
+      </div>`;
+    }
+    return `
+      <section class="vt-history" id="scHistory">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("history", 15)}<span>作品记录</span>${works.length ? `<span class="vt-history-count">${works.length} 件</span>` : ""}</div>
+            <button class="btn-sm" type="button" data-act="scOpenDir" title="打开输出目录：${esc(dirNow())}">${icon("folder-open", 12)} 打开目录</button>
+          </div>
+          <div class="vt-history-actions">
+            <button class="btn-sm" type="button" data-act="scRefreshHistory" ${st.historyLoading || st.generating || st.installing ? "disabled" : ""} title="重新扫描 3D 输出目录">${st.historyLoading ? '<span class="spinner"></span> 扫描中' : `${icon("refresh-cw", 13)} 刷新`}</button>
+          </div>
+        </div>
+        ${body}
+        <div class="vt-hint">作品按默认输出目录扫描：每件作品保存 model.sculta / model.glb / preview.png / blueprint.svg，勾选后另存 rig.bd / animated.glb / motion.png 与 render.png、meta.json。不会覆盖已有目录。</div>
+      </section>`;
+  };
+
+  const processHtml = () => {
+    const running = st.installing || st.generating;
+    const badge = running
+      ? `<span class="vt-chip"><span class="spinner"></span> 运行中</span>`
+      : st.processState === "done"
+        ? `<span class="vt-chip ok">${icon("circle-check", 12)} 已完成</span>`
+        : st.processState === "error"
+          ? `<span class="vt-chip">${icon("triangle-alert", 12)} 已结束</span>`
+          : "";
+    return `
+      <aside class="vt-history bt-process-panel" id="scProcessPanel">
+        <div class="vt-history-head">
+          <div class="vt-history-lead">
+            <div class="vt-history-title">${icon("scroll-text", 15)}<span>运行过程</span>${st.processMeta ? `<span class="vt-history-count">${esc(st.processMeta)}</span>` : ""}</div>
+          </div>
+          <div class="vt-history-actions">${badge}</div>
+        </div>
+        <div class="bt-process-log" id="scProcessLog" role="log" aria-live="polite">${processRowsHtml(st.messages || [], running)}</div>
+        <div class="vt-hint">安装环境与生成步骤实时显示在这里；首次安装 Jolteon 需要从源码构建，会持续输出 cargo 日志。</div>
+      </aside>`;
+  };
+
+  const segHtml = (act, current, list, disabled) =>
+    list
+      .map(
+        (it) =>
+          `<button class="bt-seg-btn ${it.id === current ? "on" : ""}" type="button" data-act="${act}" data-val="${esc(it.id)}" ${disabled ? "disabled" : ""} aria-pressed="${it.id === current ? "true" : "false"}">${esc(it.label)}</button>`
+      )
+      .join("");
+
+  const render = () => {
+    if (!alive()) return;
+    const locked = st.generating || st.installing;
+    const env = envStatus();
+    const missing = [];
+    if (!env.scultaOk) missing.push("Sculta");
+    if (!env.bonedryOk) missing.push("BoneDry");
+    if (!env.jolteonOk) missing.push("Jolteon");
+    const installNeeded = missing.length > 0;
+    const canGen = canGenerateNow();
+    const reason = disabledReason();
+    const pipelineBits = ["Sculta 建模"];
+    if (st.animate) pipelineBits.push("BoneDry 绑骨动画");
+    if (st.render) pipelineBits.push(`Jolteon ${renderModes.find((m) => m.id === st.renderMode)?.label || "快速"}渲染`);
+    bodyEl.innerHTML = `
+      <div class="vt-top bt-split" id="scSplit">
+        <div class="bt-split-main">${st.previewWork ? previewHtml() : historyHtml()}</div>
+        ${processHtml()}
+      </div>
+      <section class="vt-dock bt-dock" id="scDock">
+        <div class="vt-dock-head">
+          <div class="vt-dock-title">${icon("box", 14)}<span>3D 模型描述</span></div>
+          <div class="vt-engines">${engineHtml()}</div>
+          <span class="vt-actions-spacer"></span>
+          ${
+            installNeeded
+              ? `<button class="btn-sm primary" type="button" data-act="scInstall" ${locked ? "disabled" : ""}>${st.installing ? '<span class="spinner"></span> 安装中…' : `${icon("download", 12)} 一键安装环境`}</button>`
+              : `<span class="vt-method-tag" title="Sculta 建模 → BoneDry 绑骨动画 → Jolteon 灯光渲染">${icon("sparkles", 12)} Sculta · BoneDry · Jolteon</span>`
+          }
+        </div>
+        <div class="vt-dock-body">
+          ${st.loadError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取运行环境失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-act="scReloadState">重试</button></div>` : ""}
+          ${
+            !st.loading && (installNeeded || !env.claudeOk)
+              ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${
+                  !env.claudeOk
+                    ? `未检测到 Claude CLI。生成 3D 模型需要 Claude 设计脚本，请先安装并登录 Claude Code。`
+                    : `缺少引擎：${esc(missing.join(" / "))}。点右上角「一键安装环境」自动下载安装${!env.jolteonOk && !env.cargoOk ? "（Jolteon 从源码构建，缺 Rust 时会自动安装 rustup minimal）" : ""}。`
+                }</span>${installNeeded ? `<button class="btn-sm" type="button" data-act="scInstall" ${locked ? "disabled" : ""}>${icon("download", 12)} 一键安装</button>` : `<button class="btn-sm" type="button" data-act="scReloadState">重新检测</button>`}</div>`
+              : ""
+          }
+          <div class="vt-dock-input">
+            <textarea id="scInput" class="vt-textarea bt-textarea" rows="3" ${locked ? "disabled" : ""} placeholder="描述你想生成的 3D 物体 / 机械零件 / 道具……例如：一个带 6 个安装孔的金属法兰盘，四角通孔，中心大通孔，顶缘倒角，拉丝不锈钢材质">${esc(st.input)}</textarea>
+            <div class="bt-options">
+              <label class="bt-option-group" title="BoneDry：为模型建立关节 / 骨骼并输出 8 帧动画分镜与 animated.glb">
+                <input type="checkbox" id="scAnimate" ${st.animate ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">BoneDry 绑骨 / 动画</span>
+              </label>
+              <label class="bt-option-group" title="Jolteon：零 GPU PBR 灯光渲染，输出 render.png">
+                <input type="checkbox" id="scRender" ${st.render ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">Jolteon 灯光渲染</span>
+              </label>
+              ${
+                st.render
+                  ? `<div class="bt-option-group"><span class="bt-option-label">渲染模式</span><div class="bt-seg">${segHtml("scRenderMode", st.renderMode, renderModes, locked)}</div></div>
+                     <div class="bt-option-group"><span class="bt-option-label">分辨率</span><div class="bt-seg">${segHtml("scResolution", String(st.resolution), resList, locked)}</div></div>`
+                  : ""
+              }
+            </div>
+            <div class="vt-actions vt-dock-actions">
+              <button class="btn btn-primary" type="button" data-act="scGenerate" id="scGenerateBtn" ${canGen ? "" : "disabled"} title="${esc(reason)}">${st.generating ? '<span class="spinner"></span> 生成中…' : `${icon("wand-sparkles", 14)} 生成 3D 作品`}</button>
+              <button class="btn-sm" type="button" data-act="scSample" ${locked ? "disabled" : ""} title="填入一条示例描述">${icon("sparkles", 13)} 试试示例</button>
+              <button class="btn-sm" type="button" data-act="scClear" ${locked ? "disabled" : ""}>清空</button>
+              <span class="vt-actions-spacer"></span>
+              <span class="vt-hint bt-short-hint">${esc(pipelineBits.join(" → "))}</span>
+            </div>
+          </div>
+          ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
+        </div>
+      </section>`;
+    if ((st.installing || st.generating) && st.messages.length) {
+      const logEl = bodyEl.querySelector("#scProcessLog");
+      if (logEl) requestAnimationFrame(() => { logEl.scrollTop = logEl.scrollHeight; });
+    }
+  };
+  st.activeRender = render;
+
+  // ---- 作品预览 / 缩略图 ----
+  const thumbPending = new Set();
+  const loadThumbs = () => {
+    const works = (st.history?.works || []).slice(0, 12);
+    for (const w of works) {
+      const path = w.modelPreviewPath || w.previewPath;
+      if (!path || st.thumbs[path] || thumbPending.has(path)) continue;
+      thumbPending.add(path);
+      invoke("sculta_preview", { path })
+        .then((data) => {
+          if (!data) return;
+          st.thumbs[path] = String(data);
+          if (!alive()) return;
+          host.querySelectorAll("img[data-sc-thumb]").forEach((img) => {
+            if (img.dataset.scThumb === path) {
+              img.src = st.thumbs[path];
+              img.hidden = false;
+            }
+          });
+        })
+        .catch(() => {})
+        .finally(() => thumbPending.delete(path));
+    }
+  };
+
+  const loadPreview = async (path, kind) => {
+    const seq = ++st.previewSeq;
+    st.previewKind = kind || st.previewKind;
+    st.previewPath = path || "";
+    st.previewData = "";
+    st.previewError = "";
+    st.previewLoading = true;
+    if (alive()) render();
+    try {
+      const data = await invoke("sculta_preview", { path });
+      if (!alive() || seq !== st.previewSeq) return;
+      st.previewData = String(data || "");
+    } catch (e) {
+      if (!alive() || seq !== st.previewSeq) return;
+      st.previewError = String(e);
+    } finally {
+      if (alive() && seq === st.previewSeq) {
+        st.previewLoading = false;
+        render();
+      }
+    }
+  };
+
+  const openWork = (workOrId) => {
+    let w = workOrId && typeof workOrId === "object" ? workOrId : null;
+    if (!w) w = (st.history?.works || []).find((x) => x.id === workOrId) || null;
+    if (!w) return;
+    st.previewWork = w;
+    const tabs = workTabs(w);
+    const first = tabs[0];
+    if (!first) {
+      st.previewKind = "";
+      st.previewPath = "";
+      st.previewData = "";
+      st.previewLoading = false;
+      render();
+      return;
+    }
+    st.previewKind = first.id;
+    loadPreview(first.path, first.id);
+  };
+
+  const loadState = async () => {
+    st.loading = true;
+    st.loadError = "";
+    if (alive()) render();
+    try {
+      const s = await invoke("sculta_tool_state");
+      if (!alive()) return;
+      st.state = s;
+    } catch (e) {
+      if (!alive()) return;
+      st.loadError = String(e);
+    } finally {
+      st.loading = false;
+      if (alive()) render();
+    }
+  };
+
+  const loadHistory = async () => {
+    st.historyLoading = true;
+    st.historyError = "";
+    if (alive()) render();
+    try {
+      const h = await invoke("sculta_history");
+      if (!alive()) return;
+      st.history = h;
+    } catch (e) {
+      if (!alive()) return;
+      st.historyError = String(e);
+    } finally {
+      st.historyLoading = false;
+      if (alive()) {
+        render();
+        loadThumbs();
+      }
+    }
+  };
+
+  const doInstall = async () => {
+    if (st.installing || st.generating) return;
+    st.installing = true;
+    st.error = "";
+    st.messages = [];
+    st.processState = "running";
+    st.processMeta = "安装环境";
+    if (alive()) render();
+    addMsg("开始检查并安装 Sculta 3D 工坊环境（已有的引擎会跳过）…");
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e?.type === "notice") addMsg(e.message || "");
+    };
+    try {
+      const r = await invoke("sculta_install_engines", { channel });
+      if (r?.state) st.state = r.state;
+      const errors = Array.isArray(r?.errors) ? r.errors : [];
+      if (errors.length) {
+        st.error = `部分环境安装失败：${errors.join("；")}`;
+        st.processState = "error";
+        toast(`部分引擎安装失败（${errors.length} 项），详见运行过程`, "error");
+      } else {
+        st.processState = "done";
+        st.error = "";
+        toast("Sculta 3D 工坊环境已就绪", "success");
+      }
+    } catch (e) {
+      addMsg(`✕ ${String(e)}`);
+      st.error = String(e);
+      st.processState = "error";
+      toast("安装 3D 引擎环境失败，详见运行过程", "error");
+    } finally {
+      st.installing = false;
+      if (alive()) render();
+    }
+  };
+
+  const doGenerate = async () => {
+    if (!canGenerateNow()) return;
+    const prompt = String(st.input || "").trim();
+    st.generating = true;
+    st.error = "";
+    st.messages = [];
+    st.processState = "running";
+    st.processMeta = "生成中";
+    st.previewWork = null;
+    st.previewData = "";
+    st.previewPath = "";
+    st.previewError = "";
+    if (alive()) render();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e?.type === "notice") addMsg(e.message || "");
+    };
+    let created = null;
+    try {
+      const work = await invoke("sculta_generate", {
+        prompt,
+        animate: st.animate,
+        render: st.render,
+        renderMode: st.renderMode,
+        resolution: st.resolution,
+        channel,
+      });
+      created = work || null;
+      addMsg("✓ 生成完成");
+      st.processState = "done";
+      toast("Sculta 3D 作品已生成", "success");
+      await loadHistory();
+    } catch (e) {
+      addMsg(`✕ ${String(e)}`);
+      st.error = String(e);
+      st.processState = "error";
+      toast("生成失败，详见运行过程", "error");
+    } finally {
+      st.generating = false;
+      if (alive()) {
+        render();
+        if (created && created.id) openWork(created);
+      }
+    }
+  };
+
+  host.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.act;
+    if (act === "scInstall") doInstall();
+    else if (act === "scGenerate") doGenerate();
+    else if (act === "scSample") {
+      const hasIdx = btn.dataset.sample !== undefined && btn.dataset.sample !== "";
+      const idx = hasIdx ? Number(btn.dataset.sample) || 0 : (st.sampleIdx = (st.sampleIdx + 1) % samples.length);
+      st.input = samples[idx];
+      st.error = "";
+      render();
+    } else if (act === "scClear") {
+      st.input = "";
+      st.error = "";
+      render();
+    } else if (act === "scReloadState") {
+      loadState();
+    } else if (act === "scRefreshHistory") {
+      loadHistory();
+    } else if (act === "scOpenDir") {
+      const dir = dirNow();
+      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+    } else if (act === "scOpenWork") {
+      const p = btn.dataset.path || "";
+      if (p) invoke("open_path", { path: p }).catch((err) => toast(`打开失败：${err}`, "error"));
+    } else if (act === "scPreviewWork") {
+      openWork(btn.dataset.id || "");
+    } else if (act === "scBackHistory") {
+      st.previewWork = null;
+      st.previewData = "";
+      st.previewPath = "";
+      st.previewError = "";
+      st.previewLoading = false;
+      st.previewSeq++;
+      render();
+    } else if (act === "scTab") {
+      const kind = btn.dataset.kind || "";
+      const path = btn.dataset.path || "";
+      if (path && path !== st.previewPath) loadPreview(path, kind);
+    } else if (act === "scRetryPreview") {
+      if (st.previewPath) loadPreview(st.previewPath, st.previewKind);
+    } else if (act === "scRenderMode") {
+      st.renderMode = btn.dataset.val === "pt" ? "pt" : btn.dataset.val === "realtime" ? "realtime" : "fast";
+      render();
+    } else if (act === "scResolution") {
+      st.resolution = Number(btn.dataset.val) || 1024;
+      render();
+    }
+  });
+
+  host.addEventListener("change", (e) => {
+    if (e.target.id === "scAnimate") {
+      st.animate = !!e.target.checked;
+      render();
+    } else if (e.target.id === "scRender") {
+      st.render = !!e.target.checked;
+      render();
+    }
+  });
+
+  host.addEventListener("input", (e) => {
+    if (e.target.id === "scInput") {
+      st.input = e.target.value;
+      const btn = host.querySelector("#scGenerateBtn");
+      if (btn) {
+        const ok = canGenerateNow();
+        btn.disabled = !ok;
+        btn.title = ok ? "" : disabledReason();
+      }
     }
   });
 

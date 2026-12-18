@@ -5,6 +5,16 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.25.0] - 2026-12-18
+
+### 新增
+- **工具库新增「Sculta 3D 工坊」**：不依赖 1GB 的 Blender，用纯 Rust 无头引擎串起完整管线——Claude 写 Sculta-Pipe 声明式脚本 → Sculta 严格校验水密性并导出 `model.glb`、4 视图 `preview.png`、SVG 工程蓝图 `blueprint.svg`；勾选「BoneDry 绑骨 / 动画」后 Claude 继续写 BoneDry-Pipe 脚本，为模型建关节 / 动画并输出 `animated.glb` 与 8 帧分镜 `motion.png`（脚本不通过自动用转台动画兜底）；勾选「Jolteon 灯光渲染」后由 Jolteon 做零 GPU PBR 灯光渲染输出 `render.png`，支持快速 / 路径追踪 / 实时三种模式与 768 / 1024 / 1536 分辨率。作品保存到 `~/Downloads/ForgeSculta/<时间>-<slug>/`，支持历史列表、缩略图、四类预览页签与打开 GLB / 目录。
+- **Sculta 3D 工坊环境检测与 App 内一键安装**：顶部环境栏检查 Claude CLI、Sculta、BoneDry、Jolteon 与 Rust/cargo；缺少引擎时点「一键安装环境」自动从 GitHub Release 下载 Sculta v0.4.7 与 BoneDry v0.2.0 到 `~/.local/bin`（支持 ghfast / gh-proxy 线路兜底），Jolteon 目前无预编译包，会按固定 commit 拉源码并用 cargo 构建，缺 cargo 时自动安装 rustup minimal；下载进度、cargo 构建日志与失败原因逐行实时回显在右侧「运行过程」。
+
+### 修复
+- **抖音扫码登录调用浏览器失败**：此前把 `https://www.douyin.com/` 传给 douyin-ingest，CLI 在启动浏览器前就报「链接未解析到抖音用户主页或单视频」而退出，Forge 因丢弃子进程输出仍提示「已打开」。现在优先复用输入框里的抖音主页 / 作品链接，没有时退回语法合法的占位主页 URL；同时捕获子进程 stdout/stderr，启动后 1.8 秒内若异常退出会直接提示真实错误（例如缺少 Playwright Chromium）并给出处理建议。
+- **抖音待登录时置灰「解析并归纳」**：工具状态为「抖音待登录」时，主按钮禁用并提示先完成扫码登录，登录成功后自动恢复。
+
 ## [2.24.5] - 2026-12-18
 
 ### 新增

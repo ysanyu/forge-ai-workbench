@@ -1213,6 +1213,96 @@ export default router;`],
         window.__creatorCliPhase = "loggedIn";
         return "已打开抖音登录窗口（进程 4242）。请在抖音页面扫码登录；完成后回到 Forge 点「登录完成」。";
       }
+      case "sculta_tool_state": {
+        const installed = !!window.__scultaInstalled;
+        const eng = (name, ver) => installed
+          ? { available: true, path: `/Users/demo/.local/bin/${name}`, version: ver }
+          : { available: false, path: "", version: "" };
+        return {
+          claude: { available: true },
+          engines: { sculta: eng("sculta", "0.4.7"), bonedry: eng("bonedry", "0.2.0"), jolteon: eng("jolteon", "0.1.0") },
+          rust: { cargo: installed, path: installed ? "/Users/demo/.cargo/bin/cargo" : "", version: installed ? "1.100.0" : "" },
+          outputDir: "/Users/demo/Downloads/ForgeSculta",
+        };
+      }
+      case "sculta_install_engines": {
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message: { type: "notice", message } });
+        };
+        send(0, "[Sculta] 下载 sculta-macos-aarch64.tar.gz …");
+        send(1, "[Sculta] 已安装 /Users/demo/.local/bin/sculta");
+        send(2, "[BoneDry] 已安装 /Users/demo/.local/bin/bonedry");
+        send(3, "[Jolteon] 正在从源码构建（cargo build --release --bin jolteon）…");
+        send(4, "[Jolteon] 已安装 /Users/demo/.local/bin/jolteon");
+        window.__scultaInstalled = true;
+        return {
+          state: {
+            claude: { available: true },
+            engines: {
+              sculta: { available: true, path: "/Users/demo/.local/bin/sculta", version: "0.4.7" },
+              bonedry: { available: true, path: "/Users/demo/.local/bin/bonedry", version: "0.2.0" },
+              jolteon: { available: true, path: "/Users/demo/.local/bin/jolteon", version: "0.1.0" },
+            },
+            rust: { cargo: true, path: "/Users/demo/.cargo/bin/cargo", version: "1.100.0" },
+            outputDir: "/Users/demo/Downloads/ForgeSculta",
+          },
+          errors: [],
+        };
+      }
+      case "sculta_generate": {
+        const raw = args.channel;
+        const chId = typeof raw === "number" ? raw
+          : typeof raw === "string" ? Number(String(raw).split(":").pop())
+          : (raw && raw.id);
+        const send = (i, message) => {
+          const fn = callbacks.get(chId);
+          if (fn) fn({ index: i, message: { type: "notice", message } });
+        };
+        send(0, "阶段 1/3 · Claude 正在设计 Sculta-Pipe 建模脚本…");
+        send(1, "Sculta 建模完成：2 个部件（base、flange）");
+        send(2, "阶段 2/3 · Claude 正在设计 BoneDry 绑骨 / 动画脚本…");
+        send(3, "BoneDry 绑骨 / 动画完成（已输出 animated.glb 与 8 帧分镜）");
+        send(4, "阶段 3/3 · Jolteon 灯光渲染（快速 · 1024×1024）…");
+        send(5, "Jolteon 渲染完成：strict=PASS");
+        const dir = "/Users/demo/Downloads/ForgeSculta/20261218-120000-demo";
+        const work = {
+          id: "20261218-120000-demo",
+          title: "带安装孔的法兰盘",
+          prompt: args.prompt || "",
+          dir,
+          previewPath: `${dir}/render.png`,
+          modelPreviewPath: `${dir}/preview.png`,
+          blueprintPath: `${dir}/blueprint.svg`,
+          modelPath: `${dir}/model.glb`,
+          scultaScriptPath: `${dir}/model.sculta`,
+          animate: !!args.animate,
+          animatedModelPath: `${dir}/animated.glb`,
+          motionPreviewPath: `${dir}/motion.png`,
+          bonedryScriptPath: `${dir}/rig.bd`,
+          render: !!args.render,
+          renderPath: `${dir}/render.png`,
+          renderMode: args.renderMode || "fast",
+          resolution: args.resolution || 1024,
+          parts: ["base", "flange"],
+          elapsedMs: 12345,
+          createdAt: 1766000100000,
+          warnings: [],
+        };
+        window.__scultaWorks = [work];
+        window.__scultaGenerateArgs = args;
+        return work;
+      }
+      case "sculta_history": {
+        const works = window.__scultaWorks || [];
+        return { dir: "/Users/demo/Downloads/ForgeSculta", exists: true, works, count: works.length };
+      }
+      case "sculta_preview":
+        return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
       case "creator_history": {
         const dir = "/Users/demo/Downloads/ForgeCreators";
         return { dir, reports: window.__creatorReports || [
@@ -3551,6 +3641,44 @@ def main():
         assert "测试创作者" in page.inner_text("#ctDetail .vt-md"), "归纳完成应直接打开创作者画像"
         shot(page, "27e-工具库-UP主作品解析")
         page.click("#ctBackBtn")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
+        # ---- 第四个工具：Sculta 3D 工坊 ----
+        tbox4 = page.evaluate("""() => {
+          const b = document.getElementById('toolboxSculta');
+          return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim() };
+        }""")
+        assert tbox4["has"] and "Sculta 3D 工坊" in tbox4["name"], tbox4
+        assert "BoneDry" in tbox4["desc"] and "Jolteon" in tbox4["desc"], tbox4
+        page.click("#toolboxSculta")
+        page.wait_for_selector("#scPage", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#scDock .vt-engines')?.textContent.includes('Sculta') && !document.querySelector('#scDock .vt-engines .spinner')", timeout=2000)
+        assert "0.4.7" not in page.inner_text("#scDock .vt-engines"), "未安装时 chip 不应显示版本"
+        assert page.is_visible('[data-act="scInstall"]'), "缺少引擎时应显示一键安装环境"
+        assert page.is_disabled("#scGenerateBtn"), "环境未就绪时生成按钮应禁用"
+        page.fill("#scInput", "一个带安装孔的法兰盘")
+        assert page.is_disabled("#scGenerateBtn"), "缺少引擎时即使有输入也禁用生成"
+        page.click('[data-act="scInstall"]')
+        page.wait_for_function("() => !!window.__scultaInstalled && !document.querySelector('[data-act=\"scInstall\"]')", timeout=3000)
+        assert "Sculta · 0.4.7" in page.inner_text("#scDock .vt-engines")
+        assert "BoneDry · 0.2.0" in page.inner_text("#scDock .vt-engines")
+        assert "Jolteon · 0.1.0" in page.inner_text("#scDock .vt-engines")
+        assert "cargo build --release --bin jolteon" in page.inner_text("#scProcessLog"), "安装日志应实时回显"
+        assert page.is_enabled("#scGenerateBtn"), "环境装好后生成按钮应可用"
+        assert page.is_checked("#scAnimate") and page.is_checked("#scRender"), "默认勾选 BoneDry 与 Jolteon"
+        page.click("#scGenerateBtn")
+        page.wait_for_selector("#scDetail .bt-preview-img", timeout=3000)
+        gen_args = page.evaluate("() => window.__scultaGenerateArgs")
+        assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
+        assert "阶段 1/3" in page.inner_text("#scProcessLog") and "Jolteon 渲染完成" in page.inner_text("#scProcessLog")
+        assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 4"), "详情应有渲染 / 动画 / 四视图 / 蓝图 4 个页签"
+        page.click('#scDetail [data-act="scTab"][data-kind="blueprint"]')
+        page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'blueprint'", timeout=2000)
+        shot(page, "27f-工具库-Sculta3D工坊")
+        page.click('[data-act="scBackHistory"]')
+        page.wait_for_function("() => document.querySelectorAll('#scHistory .vt-history-item').length === 1", timeout=2000)
+        assert "带安装孔的法兰盘" in page.inner_text("#scHistory .vt-history-item")
+        page.click("#scBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         page.click("#toolboxBack")
         page.wait_for_function("() => !document.querySelector('.toolbox-page') && !document.querySelector('.main').classList.contains('toolbox-main')", timeout=2000)

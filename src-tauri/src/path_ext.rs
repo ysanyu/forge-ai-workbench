@@ -30,6 +30,8 @@ pub fn candidate_dirs() -> Vec<PathBuf> {
         // npm 全局安装（用户机器上 claude 就在这里）
         dirs.push(home.join(".npm-global/bin"));
         dirs.push(home.join(".npm-global"));
+        // Rust / cargo（Jolteon 等引擎从源码构建时用）
+        dirs.push(home.join(".cargo/bin"));
         // 其它常见 Node 版本管理器
         dirs.push(home.join(".volta/bin"));
         dirs.push(home.join(".bun/bin"));

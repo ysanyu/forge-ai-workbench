@@ -542,27 +542,136 @@ pub fn douyin_login_status() -> serde_json::Value {
     })
 }
 
+/// CLI 只接受「用户主页 / 单视频」链接，直接传 https://www.douyin.com/ 会在启动浏览器前
+/// 报「链接未解析到抖音用户主页或单视频」。优先复用用户输入里的抖音作品 / 主页链接，
+/// 没有时退回到一个语法合法的用户主页占位 URL：resolve_target 会放行，随后 CLI
+/// 先用有头浏览器打开抖音首页等待扫码，登录态保存后才会尝试抓取该主页。
+fn login_target(input: Option<&str>) -> String {
+    if let Some(raw) = input {
+        for token in raw.split_whitespace() {
+            let t = token.trim_matches(|c: char| "，。；！？,.;!?）)】]".contains(c));
+            if (t.contains("douyin.com") || t.contains("iesdouyin.com"))
+                && (t.contains("/user/") || t.contains("/video/") || t.contains("v.douyin.com"))
+            {
+                return t.to_string();
+            }
+        }
+    }
+    "https://www.douyin.com/user/self".to_string()
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn spawn_reader<R: std::io::Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > 64 * 1024 {
+                        let start = buf.len() - 32 * 1024;
+                        buf.drain(..start);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    })
+}
+
 /// 打开 douyin-ingest 的有头扫码登录窗口。
 /// CLI 会在抖音自己的页面里显示二维码；Forge 不读取、不保存、不回传 Cookie / storage_state。
-/// 这里用一个短链触发一次有头采集：`--force-login` 会强制重新登录并保存 CLI 自己的登录态。
-pub fn open_login_window() -> Result<String, String> {
+/// 用一个合法的用户主页 URL 触发有头登录：`--force-login` 会强制重新登录并保存 CLI 自己的登录态。
+pub fn open_login_window(profile_url: Option<&str>) -> Result<String, String> {
     let bin = find_douyin_crawl().ok_or_else(|| {
         "还没有安装 douyin-ingest CLI。请点「扫码登录」弹窗里的「一键安装环境」由 Forge 自动安装；也可以在终端手动执行：python -m pip install 'douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0'，然后执行 douyin-ingest setup --profile core".to_string()
     })?;
+    let target = login_target(profile_url);
     let mut cmd = Command::new(bin);
-    cmd.arg("https://www.douyin.com/")
+    cmd.arg(&target)
         .args(["--force-login", "--json", "--limit", "0", "--login-timeout", "180"])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     for key in [
         "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_CODE_SSE_PORT",
-        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_SESSION",
     ] {
         cmd.env_remove(key);
     }
-    let child = cmd.spawn().map_err(|e| format!("打开抖音登录窗口失败：{}", e))?;
-    Ok(format!("已打开抖音登录窗口（进程 {}）。请在抖音页面扫码登录；完成后回到 Forge 点「登录完成」。", child.id()))
+    let mut child = cmd.spawn().map_err(|e| format!("打开抖音登录窗口失败：{}", e))?;
+    let out_thread = child.stdout.take().map(spawn_reader);
+    let err_thread = child.stderr.take().map(spawn_reader);
+
+    // 等一小会儿看进程是否立刻死掉（链接解析失败 / Chromium 启动失败等），
+    // 否则会骗用户「已打开」但浏览器根本没出现。
+    let deadline = std::time::Instant::now() + Duration::from_millis(1800);
+    let mut exited: Option<std::process::ExitStatus> = None;
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                exited = Some(st);
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(_) => break,
+        }
+    }
+    if let Some(status) = exited {
+        let stdout = out_thread.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+        let stderr = err_thread.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+        if !status.success() {
+            let detail = first_json_object(&stdout)
+                .and_then(|v| v.get("error").cloned())
+                .and_then(|e| {
+                    e.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.to_string())
+                })
+                .or_else(|| {
+                    let e = stderr.trim();
+                    if e.is_empty() { None } else { Some(tail_chars(e, 600)) }
+                })
+                .unwrap_or_else(|| "未知错误".to_string());
+            let detail = strip_ansi(&detail);
+            let hint = if detail.contains("chromium")
+                || detail.contains("Chromium")
+                || detail.contains("浏览器")
+            {
+                "。请点「一键安装环境 / 修复环境」重新执行 douyin-ingest setup --profile core 安装 Playwright Chromium"
+            } else {
+                "。请点「一键安装环境 / 修复环境」重试，或检查本机 douyin-ingest 是否完整安装"
+            };
+            return Err(format!("打开抖音登录窗口失败：{}{}", detail.trim(), hint));
+        }
+    }
+    // 进程还活着：stdout/stderr 线程会继续排空管道，避免子进程写满缓冲区卡住
+    Ok(format!(
+        "已打开抖音登录窗口（进程 {}）。如果浏览器没有自动弹出，请检查是否被其他窗口遮挡或浏览器未安装。在打开的抖音页面扫码登录后，回到这里点「我已登录，继续」。",
+        child.id()
+    ))
 }
 
 /// 用本机 `douyin-crawl`（douyin-ingest CLI）把创作者主页展开成 Top N 单作品链接。
@@ -950,6 +1059,21 @@ mod tests {
             "douyin-ingest @ git+https://github.com/ltppp/douyin-ingest.git@v0.3.0"
         );
         assert_eq!(DOUYIN_MIN_PYTHON, (3, 12));
+    }
+
+    #[test]
+    fn login_target_uses_valid_douyin_url() {
+        assert_eq!(login_target(None), "https://www.douyin.com/user/self");
+        assert_eq!(
+            login_target(Some("看看这个 https://www.douyin.com/user/MS4wLjABAAAAabc 的主页")),
+            "https://www.douyin.com/user/MS4wLjABAAAAabc"
+        );
+        assert_eq!(
+            login_target(Some("https://v.douyin.com/pK8uHAXwaHQ/")),
+            "https://v.douyin.com/pK8uHAXwaHQ/"
+        );
+        // 只有首页链接时退回占位主页，不能把 https://www.douyin.com/ 传给 CLI
+        assert_eq!(login_target(Some("https://www.douyin.com/")), "https://www.douyin.com/user/self");
     }
 
     #[test]
