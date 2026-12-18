@@ -132,6 +132,7 @@ export default function StatusBar() {
           tapdConfigured: false, tapdNick: "", tapdWorkspaceId: "", tapdWorkspaceName: "",
           tapdFilter: null, uiLanhuConfigured: false, uiCodesignConfigured: false,
           uiFigmaMode: "remote", theme: "light",
+          recordingShortcut: "CommandOrControl+Alt+R",
           wechatDevtoolsPath: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
           hbuilderxPath: "/Applications/HBuilderX.app/Contents/MacOS/cli",
         };
@@ -148,6 +149,16 @@ export default function StatusBar() {
       case "recording_permission":
         window.__recordingPermissionCalls = (window.__recordingPermissionCalls || 0) + 1;
         return { granted: window.__recordingPermissionGranted !== false, platform: "macos" };
+      case "recording_countdown":
+        window.__recordingCountdownCalls = (window.__recordingCountdownCalls || 0) + 1;
+        return { waitMs: 60 };
+      case "tray_set_recording":
+        window.__trayRecording = args;
+        (window.__trayRecordingHistory = window.__trayRecordingHistory || []).push(args);
+        return null;
+      case "show_main_window":
+        window.__showMainWindowCalls = (window.__showMainWindowCalls || 0) + 1;
+        return null;
       case "open_screen_recording_settings":
         window.__screenSettingsOpened = (window.__screenSettingsOpened || 0) + 1;
         return null;
@@ -2822,31 +2833,15 @@ def main():
         page.wait_for_function("() => !document.querySelector('.code-tree-row.file[data-code-file=\"frontend/src/Renamed.vue\"]')", timeout=4000)
         print("  · 代码页: 一键启动拉起终端、命令写入与右键菜单重命名/删除正常")
 
-        # 侧栏全局录制小部件：不绑定项目，空闲 / 录制中两种状态；再点停止并弹保存位置
+        # 状态栏工具（系统托盘 / 菜单栏）+ 全局快捷键：应用内不再放录制按钮
         rec_head = page.evaluate("""() => [...document.querySelectorAll('.head-actions .icon-btn')].map((b) => b.id)""")
-        assert rec_head == ["themeBtn", "settingsBtn"], f"顶部不再放项目录制图标: {rec_head}"
-        rec_pos = page.evaluate("""() => {
-          const w = document.getElementById('recWidget');
-          const foot = document.querySelector('.sidebar-foot');
-          return { inFoot: !!w && foot?.contains(w), state: w?.dataset.state || '', html: w?.innerHTML || '', label: document.getElementById('recToggleLabel')?.textContent || '' };
-        }""")
-        assert rec_pos["inFoot"] and rec_pos["state"] == "off", f"录制应作为侧栏全局小组件: {rec_pos}"
-        assert "录制屏幕" in rec_pos["label"], rec_pos
-        idle_html = rec_pos["html"]
-        # 授权时先全屏 3 → 2 → 1 倒计时，倒计时结束前不能开始录制；Esc 可取消
-        page.click("#recToggleBtn")
-        page.wait_for_selector(".record-countdown-overlay", timeout=3000)
-        assert page.eval_on_selector("#rcNum", "el => el.textContent.trim()") == "3", "倒计时应从 3 开始"
-        page.wait_for_function("() => document.getElementById('rcNum')?.textContent.trim() === '2'", timeout=2500)
-        assert page.evaluate("window.__recordingActive === true") is False, "倒计时期间不应提前开始录制"
-        page.keyboard.press("Escape")
-        page.wait_for_function("() => !document.querySelector('.record-countdown-overlay')", timeout=2000)
-        page.wait_for_timeout(120)
-        assert page.evaluate("window.__recordingActive === true") is False, "Esc 取消后不应开始录制"
-        # 第一次未授权：弹出授权引导，可打开系统设置 / 重启重试
+        assert rec_head == ["themeBtn", "settingsBtn"], f"顶部不放项目录制图标: {rec_head}"
+        assert page.evaluate("() => !document.getElementById('recWidget') && !document.getElementById('recordBtn')"), "录制不再放侧栏小组件，应走系统状态栏工具"
+        # 第一次未授权：从状态栏/菜单触发后弹出授权引导，并显示主窗口
         page.evaluate("window.__recordingPermissionGranted = false")
-        page.click("#recToggleBtn")
+        page.evaluate("() => window.__forge.emit('forge://menu', 'record-toggle')")
         page.wait_for_selector(".rec-perm-overlay", timeout=3000)
+        assert page.evaluate("window.__showMainWindowCalls >= 1"), "权限引导前应显示主窗口"
         perm_text = page.eval_on_selector(".rec-perm-overlay", "el => el.textContent")
         assert "屏幕录制" in perm_text and "打开系统设置" in perm_text and "我已授权" in perm_text, perm_text
         page.click("#rpOpen")
@@ -2856,60 +2851,55 @@ def main():
         assert not page.eval_on_selector("#rpRestart", "el => el.hidden"), "权限未生效时应提供重启 Forge 入口"
         page.evaluate("window.__recordingPermissionGranted = true")
         page.click("#rpRetry")
-        page.wait_for_selector(".record-countdown-overlay", timeout=3000)
         page.wait_for_function("window.__recordingActive === true", timeout=8000)
-        page.wait_for_timeout(150)
+        page.wait_for_timeout(120)
+        assert page.evaluate("window.__recordingCountdownCalls >= 1"), "开始录制前应弹出系统级 3-2-1 倒计时窗口"
         rec_on = page.evaluate("""() => ({
-          state: document.getElementById('recWidget').dataset.state,
-          active: document.getElementById('recWidget').classList.contains('active'),
-          label: document.getElementById('recToggleLabel').textContent,
-          time: document.getElementById('recToggleTime').textContent,
-          title: document.getElementById('recToggleBtn').title,
-          args: window.__recordingStartArgs || {},
+          startArgs: window.__recordingStartArgs || {},
+          tray: window.__trayRecording || {},
         })""")
-        assert rec_on["state"] == "on" and rec_on["active"], "录制中应切换为激活状态"
-        assert rec_on["label"] == "录制中" and "00:0" in rec_on["time"], rec_on
-        assert "正在录制屏幕" in rec_on["title"], rec_on["title"]
-        assert "project" not in rec_on["args"] or not rec_on["args"].get("project"), f"全局录制不应传项目路径: {rec_on['args']}"
+        assert rec_on["tray"].get("active") is True, f"录制中应同步状态栏工具: {rec_on}"
+        assert isinstance(rec_on["tray"].get("elapsed"), str) and len(rec_on["tray"]["elapsed"]) == 5, rec_on
+        assert "project" not in rec_on["startArgs"], f"全局录制不应传项目路径: {rec_on['startArgs']}"
         shot(page, "26-侧栏-高清录制中")
-        # 录制是全局状态：切到别的项目仍保持录制中，且不绑定任何项目
+        # 录制是全局状态：切到别的项目仍保持录制中，不绑定任何项目
         page.click('.project-row[data-path="/Users/demo/Projects/tool"] .project-item')
         page.wait_for_function(
             """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/tool"] .project-item.active')""",
             timeout=4000,
         )
         page.wait_for_timeout(150)
-        rec_other = page.evaluate("""() => ({
-          state: document.getElementById('recWidget').dataset.state,
-          active: document.getElementById('recWidget').classList.contains('active'),
-          title: document.getElementById('recToggleBtn').title,
-        })""")
-        assert rec_other["state"] == "on" and rec_other["active"], f"切换项目后录制状态不应丢失: {rec_other}"
-        assert "正在录制屏幕" in rec_other["title"] and "示例商城" not in rec_other["title"], f"录制不应绑定项目: {rec_other}"
+        assert page.evaluate("window.__recordingActive === true"), "切换项目不应中断录制"
+        assert page.evaluate("window.__trayRecording && window.__trayRecording.active === true"), "切换项目后状态栏仍应显示录制中"
         shot(page, "26b-侧栏-切换项目录制仍高亮")
-        page.click("#recToggleBtn")
+        page.evaluate("() => window.__forge.emit('forge://menu', 'record-toggle')")
         page.wait_for_function("window.__recordingSaved && window.__recordingSaved.target", timeout=5000)
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(180)
         saved_rec = page.evaluate("window.__recordingSaved")
         assert saved_rec["src"].endswith(".mov"), saved_rec
         assert saved_rec["target"] == "/Users/demo/Downloads/forge-录制-测试.mov", saved_rec
         assert "project" not in saved_rec, f"保存录制不应依赖项目: {saved_rec}"
         dlg = page.evaluate("window.__saveDialogArgs || null")
         assert dlg and "forge-录制-" in dlg["options"]["defaultPath"] and "Downloads" in dlg["options"]["defaultPath"], f"默认保存到 Downloads 并给默认文件名: {dlg}"
-        rec_off = page.evaluate("""() => ({
-          state: document.getElementById('recWidget').dataset.state,
-          active: document.getElementById('recWidget').classList.contains('active'),
-          label: document.getElementById('recToggleLabel').textContent,
-        })""")
-        assert rec_off["state"] == "off" and not rec_off["active"] and rec_off["label"] == "录制屏幕", "停止后应回到空闲状态"
-        assert page.evaluate("() => !!document.getElementById('recWidget')"), "录制小组件应常驻侧栏"
+        assert page.evaluate("window.__trayRecording && window.__trayRecording.active === false"), "停止后状态栏应回到空闲"
         # 切回原项目继续后续测试
         page.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
         page.wait_for_function(
             """() => document.querySelector('.project-row[data-path="/Users/demo/Projects/shop"] .project-item.active')""",
             timeout=4000,
         )
-        print("  · 侧栏录制: 全局小组件 3-2-1 倒计时/取消、授权引导、开始/停止、保存位置弹窗正常")
+        # 设置页可修改录制全局快捷键
+        page.click("#settingsBtn")
+        page.wait_for_selector("#setRecordShortcut", timeout=2000)
+        assert "⌘" in page.input_value("#setRecordShortcut") or "Ctrl" in page.input_value("#setRecordShortcut"), "设置页应显示录制快捷键"
+        page.click("#captureRecordShortcut")
+        page.keyboard.down("Meta")
+        page.keyboard.press("KeyJ")
+        page.keyboard.up("Meta")
+        assert page.eval_on_selector("#setRecordShortcut", "el => el.dataset.accel") == "CommandOrControl+J", "应捕获新的组合键"
+        page.click("#saveSettings")
+        page.wait_for_function("() => (window.__updateSettingsCalls || []).some(c => c.recordingShortcut === 'CommandOrControl+J')", timeout=2000)
+        print("  · 状态栏录制/全局快捷键: 3-2-1 系统倒计时、授权引导、开始/停止、保存位置弹窗、快捷键修改正常")
 
         # 日志页：只看当前项目，且最新一条在最上面；用户输入单行显示、时间列加宽
         page.click('.tab[data-tab="logs"]')

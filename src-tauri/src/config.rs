@@ -74,6 +74,9 @@ pub struct Config {
     /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
     #[serde(default)]
     pub tool_export_dir: Option<String>,
+    /// 全局录制快捷键（tauri accelerator，例如 CommandOrControl+Alt+R）。空 = 默认值。
+    #[serde(default)]
+    pub recording_shortcut: Option<String>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {

@@ -141,8 +141,48 @@ pub fn install(app: &AppHandle<Wry>) -> tauri::Result<()> {
 
 /// 菜单事件统一出口：能自己做的就地做（刷新/开发者工具/关窗），
 /// 其余交给前端——前端掌握页面状态，Rust 侧不该知道当前在哪个页签。
+fn show_main(app: &AppHandle<Wry>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 pub fn on_event(app: &AppHandle<Wry>, id: &str) {
     match id {
+        // 状态栏工具：常用工作入口（先显示主窗口再通知前端打开对应界面）
+        "tray-show-window" => show_main(app),
+        "tray-quit" => {
+            show_main(app);
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.close();
+            }
+        }
+        "tray-record-toggle" => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, "record-toggle");
+        }
+        "tray-new-project" => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, "new-project");
+        }
+        "tray-import-project" => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, "import-project");
+        }
+        "tray-open-toolbox" => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, "open-toolbox");
+        }
+        "tray-check-update" => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, "check-update");
+        }
+        id @ ("tool-video" | "tool-blender" | "tool-sculta" | "tool-creator" | "tool-radar") => {
+            show_main(app);
+            let _ = app.emit(MENU_EVENT, id);
+        }
         "reload" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval("location.reload()");

@@ -2,6 +2,7 @@ mod architect;
 mod blender_tool;
 mod sculta_tool;
 mod radar_tool;
+mod status_bar;
 mod creator_tool;
 mod builtin_skills;
 mod busy;
@@ -50,6 +51,7 @@ pub fn run() {
         // 应用内更新：下载 → 校验签名 → 替换 → 重启，全部由插件完成
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Logger::new())
         // 菜单项一律走这里：自己能做到就地做掉，剩下的转给前端
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
@@ -73,6 +75,9 @@ pub fn run() {
             // 覆盖 Tauri 的默认英文菜单（File / Edit / View / Window / Help）
             if let Err(e) = menu::install(app.handle()) {
                 logger.log("WARN", "app", &format!("中文菜单创建失败，回落到默认菜单: {}", e));
+            }
+            if let Err(e) = status_bar::install(app.handle()) {
+                logger.log("WARN", "app", &format!("状态栏工具创建失败: {}", e));
             }
             Ok(())
         })
@@ -151,9 +156,12 @@ pub fn run() {
             commands::recording_permission,
             commands::open_screen_recording_settings,
             commands::recording_default_dir,
+            commands::recording_countdown,
             commands::recording_start,
             commands::recording_stop,
             commands::recording_save,
+            commands::tray_set_recording,
+            commands::show_main_window,
             commands::code_git_info,
             commands::code_preflight,
             commands::code_git_push,

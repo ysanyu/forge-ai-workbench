@@ -5,6 +5,14 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.28.0] - 2026-12-18
+
+### 新增
+- 
+
+### 修复
+- 
+
 ## [2.27.1] - 2026-12-18
 
 ### 修复

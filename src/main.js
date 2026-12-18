@@ -267,6 +267,21 @@ async function handleMenuAction(id) {
   if (id === "new-project") return openGenerator();
   if (id === "import-project") return openImport();
   if (id === "record-toggle") return toggleRecording();
+  if (id === "open-toolbox") {
+    S.toolsOpen = true;
+    S.toolPage = "";
+    renderApp();
+    return;
+  }
+  if (id.startsWith("tool-")) {
+    const tool = id.slice(5);
+    if (["video", "blender", "sculta", "creator", "radar"].includes(tool)) {
+      S.toolsOpen = true;
+      S.toolPage = tool;
+      renderApp();
+      return;
+    }
+  }
   if (id === "settings") return openSettings();
   if (id === "about") return openAbout();
   if (id === "check-update") return checkUpdateManually();
@@ -891,8 +906,20 @@ function isScreenPermissionError(e) {
   return s.includes(SCREEN_PERMISSION_MARKER) || s.includes("屏幕录制权限");
 }
 
-/** 全屏蒙版 3 → 2 → 1 → 开始，倒计时结束才真正开始录制；Esc 可取消。 */
-function runRecordCountdown() {
+/** 系统级录制倒计时：置顶小窗在任何应用前台时都可见；后端失败时退回应用内蒙版。 */
+async function runRecordCountdown() {
+  try {
+    const r = await invoke("recording_countdown");
+    const wait = Math.max(80, Number(r?.waitMs) || 3650);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    return true;
+  } catch (_) {
+    return runLocalRecordCountdown();
+  }
+}
+
+/** 兜底：应用内全屏蒙版 3 → 2 → 1 → 开始，Esc 可取消。 */
+function runLocalRecordCountdown() {
   return new Promise((resolve) => {
     const ov = document.createElement("div");
     ov.className = "record-countdown-overlay";
@@ -1025,30 +1052,16 @@ function recElapsed(ms) {
   return `${mm}:${ss}`;
 }
 
-/** 按全局录制状态同步侧栏录制小部件：空闲（录制屏幕）/ 录制中（计时 + 点击停止）。 */
+/** 把全局录制状态同步给系统状态栏工具（图标 / 计时标题 / 菜单文案）。
+ *  由状态栏菜单或全局快捷键触发录制开关；应用内不再单独放录制按钮。 */
+let lastTrayRecSig = "";
 function syncRecordBtn() {
-  const widget = document.getElementById("recWidget");
-  const btn = document.getElementById("recToggleBtn");
-  if (!widget || !btn) return;
-  const label = document.getElementById("recToggleLabel");
-  const timeEl = document.getElementById("recToggleTime");
-  const tag = document.getElementById("recToggleTag");
-  widget.classList.toggle("active", REC.active);
-  widget.classList.toggle("busy", REC.busy);
-  btn.disabled = REC.busy;
-  const state = REC.active ? "on" : "off";
-  widget.dataset.state = state;
-  const labelEl = document.getElementById("recToggleLabel");
-  const timeNow = document.getElementById("recToggleTime");
-  const tagEl = document.getElementById("recToggleTag");
-  if (labelEl) labelEl.textContent = REC.busy ? (REC.active ? "正在停止…" : "准备录制…") : (REC.active ? "录制中" : "录制屏幕");
-  if (timeNow) timeNow.textContent = REC.active ? recElapsed(Date.now() - REC.startedAt) : "";
-  if (tagEl) tagEl.textContent = REC.active ? "点击停止" : "高清";
-  btn.title = REC.busy
-    ? "请稍候…"
-    : REC.active
-      ? `正在录制屏幕 ${recElapsed(Date.now() - REC.startedAt)}，点击停止并选择保存位置`
-      : "开始高清录制屏幕（不绑定项目；菜单「文件 → 开始 / 停止录制」也可切换）";
+  const active = !!REC.active;
+  const elapsed = active ? recElapsed(Date.now() - REC.startedAt) : "";
+  const sig = `${REC.busy ? 1 : 0}|${active ? 1 : 0}|${elapsed}`;
+  if (sig === lastTrayRecSig) return;
+  lastTrayRecSig = sig;
+  invoke("tray_set_recording", { active, elapsed, busy: !!REC.busy }).catch(() => {});
 }
 
 async function beginRecordingStart() {
@@ -1062,6 +1075,7 @@ async function beginRecordingStart() {
       recordingPermissionPrompted = true;
       REC.busy = false;
       syncRecordBtn();
+      invoke("show_main_window").catch(() => {});
       openRecordingPermissionGuide(() => beginRecordingStart());
       return;
     }
@@ -1085,6 +1099,7 @@ async function beginRecordingStart() {
     REC.busy = false;
     syncRecordBtn();
     if (isScreenPermissionError(e)) {
+      invoke("show_main_window").catch(() => {});
       openRecordingPermissionGuide(() => beginRecordingStart());
       return;
     }
@@ -1125,6 +1140,7 @@ async function stopRecording() {
       : `forge-录制-${stamp}.${ext}`;
     let target = null;
     try {
+      await invoke("show_main_window").catch(() => {});
       target = await save({
         title: "保存录制视频",
         defaultPath: suggested,
@@ -1167,7 +1183,6 @@ function renderApp() {
   // 「玩法」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
-  const recOn = !!REC.active;
   app.innerHTML = `
     <div class="app">
       <aside class="sidebar">
@@ -1185,14 +1200,6 @@ function renderApp() {
         <div class="project-label">项目列表</div>
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
-          <div class="rec-widget ${recOn ? "active" : ""}" id="recWidget" data-state="${recOn ? "on" : "off"}">
-            <button class="rec-widget-btn" id="recToggleBtn" type="button" title="开始高清录制屏幕（不绑定项目）" ${REC.busy ? "disabled" : ""}>
-              <span class="rec-widget-dot"></span>
-              <span class="rec-widget-label" id="recToggleLabel">${recOn ? "录制中" : "录制屏幕"}</span>
-              <span class="rec-widget-time" id="recToggleTime">${recOn ? recElapsed(Date.now() - REC.startedAt) : ""}</span>
-              <span class="rec-widget-tag" id="recToggleTag">${recOn ? "点击停止" : "高清"}</span>
-            </button>
-          </div>
           <div class="tool-lib">
             <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
               ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">5 个工具</span>
@@ -1238,7 +1245,6 @@ function renderApp() {
   renderProjectList();
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
-  document.getElementById("recToggleBtn").onclick = toggleRecording;
   syncRecordBtn();
   document.getElementById("settingsBtn").onclick = openSettings;
   document.getElementById("themeBtn").onclick = () => {
@@ -15942,6 +15948,30 @@ function mountRadarToolPage(host) {
   loadHistory();
 }
 
+/** 把 Tauri accelerator 显示成 macOS / Windows 友好写法。 */
+function fmtRecordShortcut(accel) {
+  const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
+  const parts = String(accel || "").split("+").map((x) => x.trim()).filter(Boolean);
+  const map = {
+    CommandOrControl: isMac ? "⌘" : "Ctrl",
+    CmdOrCtrl: isMac ? "⌘" : "Ctrl",
+    Command: "⌘",
+    Cmd: "⌘",
+    Control: "Ctrl",
+    Ctrl: "Ctrl",
+    Alt: isMac ? "⌥" : "Alt",
+    Option: "⌥",
+    Shift: isMac ? "⇧" : "Shift",
+    Super: "Win",
+    Space: "空格",
+    Up: "↑",
+    Down: "↓",
+    Left: "←",
+    Right: "→",
+  };
+  return parts.map((p) => map[p] || (p.length === 1 ? p.toUpperCase() : p)).join(isMac ? "" : "+");
+}
+
 function openSettings() {
   const overlay = document.createElement("div");
   overlay.className = "overlay";
@@ -15973,6 +16003,14 @@ function openSettings() {
         <div class="field">
           <label>Claude CLI 路径（留空自动检测）</label>
           <input type="text" id="setClaude" placeholder="自动检测" value="${esc(S.boot.claudeBin || "")}" />
+        </div>
+        <div class="field">
+          <label>录制全局快捷键</label>
+          <div class="dir-row">
+            <input type="text" id="setRecordShortcut" readonly data-accel="${esc(S.boot.recordingShortcut || "CommandOrControl+Alt+R")}" value="${esc(fmtRecordShortcut(S.boot.recordingShortcut || "CommandOrControl+Alt+R"))}" placeholder="点击右侧「修改」后按下组合键" />
+            <button class="btn-sm" id="captureRecordShortcut" type="button">修改</button>
+          </div>
+          <div class="field-hint" id="recordShortcutHint">全局生效（Forge 不在前台也能触发）；组合键需包含修饰键，修改后点「保存」生效</div>
         </div>
 
         <div class="field">
@@ -16053,7 +16091,56 @@ function openSettings() {
       </div>
     </div>`;
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+  // 录制全局快捷键：点击「修改」后按下组合键捕获
+  let capturingShortcut = false;
+  const shortcutInput = overlay.querySelector("#setRecordShortcut");
+  const shortcutHint = overlay.querySelector("#recordShortcutHint");
+  const captureBtn = overlay.querySelector("#captureRecordShortcut");
+  const stopShortcutCapture = (msg) => {
+    capturingShortcut = false;
+    if (captureBtn) captureBtn.textContent = "修改";
+    if (shortcutHint && msg) shortcutHint.textContent = msg;
+  };
+  const onShortcutKey = (e) => {
+    if (!capturingShortcut) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      stopShortcutCapture("全局生效（Forge 不在前台也能触发）；组合键需包含修饰键，修改后点「保存」生效");
+      return;
+    }
+    if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
+    const mods = [];
+    if (e.metaKey || e.ctrlKey) mods.push("CommandOrControl");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+    if (!mods.length) {
+      stopShortcutCapture("快捷键至少需要包含一个修饰键（⌘ / Ctrl / Alt / Shift）");
+      capturingShortcut = true;
+      if (captureBtn) captureBtn.textContent = "按下组合键…";
+      return;
+    }
+    let key = e.key;
+    if (key === " ") key = "Space";
+    else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(key)) key = key.slice(5);
+    else if (key.length === 1) key = key.toUpperCase();
+    const accel = [...mods, key].join("+");
+    if (shortcutInput) {
+      shortcutInput.dataset.accel = accel;
+      shortcutInput.value = fmtRecordShortcut(accel);
+    }
+    stopShortcutCapture("全局生效（Forge 不在前台也能触发）；修改后点「保存」生效");
+  };
+  document.addEventListener("keydown", onShortcutKey, true);
+  captureBtn?.addEventListener("click", () => {
+    capturingShortcut = true;
+    captureBtn.textContent = "按下组合键…";
+    if (shortcutHint) shortcutHint.textContent = "请按下新的组合键（需包含 ⌘ / Ctrl / Alt / Shift，Esc 取消）";
+  });
+  const close = () => {
+    document.removeEventListener("keydown", onShortcutKey, true);
+    overlay.remove();
+  };
   document.getElementById("closeSettings").onclick = close;
   document.getElementById("cancelSettings").onclick = close;
   // 版本号与检查更新：不关设置页，更新弹窗浮在上面，关掉后未保存的输入还在
@@ -16165,6 +16252,7 @@ function openSettings() {
         theme: themeMode,
         wechatDevtoolsPath: document.getElementById("setWechatDevtools").value.trim(),
         hbuilderxPath: document.getElementById("setHbuilderx").value.trim(),
+        recordingShortcut: document.getElementById("setRecordShortcut")?.dataset.accel || "",
       });
       S.boot = await invoke("bootstrap");
       close();

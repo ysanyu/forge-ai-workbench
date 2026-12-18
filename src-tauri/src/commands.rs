@@ -125,6 +125,11 @@ pub fn bootstrap(
         "uiFigmaMode": c.ui_figma_mode.clone().unwrap_or_else(|| "remote".into()),
         // 主题：system | light | dark（脏值一律回落 system）
         "theme": config::normalize_theme(c.theme.as_deref()),
+        "recordingShortcut": c
+            .recording_shortcut
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| crate::status_bar::DEFAULT_RECORDING_SHORTCUT.to_string()),
         // 开发者工具路径：优先用已保存的，留空时自动探测常见安装位置
         "wechatDevtoolsPath": c
             .wechat_devtools_path
@@ -3223,6 +3228,7 @@ pub fn update_settings(
     theme: Option<String>,
     wechat_devtools_path: Option<String>,
     hbuilderx_path: Option<String>,
+    recording_shortcut: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut c = cfg(&app);
     if let Some(m) = model { c.model = Some(m); }
@@ -3238,11 +3244,16 @@ pub fn update_settings(
         let t = p.trim();
         c.hbuilderx_path = if t.is_empty() { None } else { Some(t.to_string()) };
     }
+    if let Some(sc) = recording_shortcut {
+        let applied = crate::status_bar::set_shortcut(&app, &sc)?;
+        c.recording_shortcut = Some(applied);
+    }
     config::save(&app, &c)?;
     Ok(serde_json::json!({
         "model": c.model,
         "claudeBin": c.claude_bin,
         "theme": config::normalize_theme(c.theme.as_deref()),
+        "recordingShortcut": c.recording_shortcut.unwrap_or_else(|| crate::status_bar::DEFAULT_RECORDING_SHORTCUT.to_string()),
     }))
 }
 
@@ -4194,6 +4205,72 @@ pub fn open_screen_recording_settings() -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Err("当前平台请在系统隐私设置中授权屏幕录制".to_string())
+    }
+}
+
+static COUNTDOWN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 显示系统级录制倒计时窗口（置顶、无边框、不抢焦点，任何应用前台时都可见）。
+#[tauri::command]
+pub fn recording_countdown(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    use std::sync::atomic::Ordering;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    if let Some(w) = app.get_webview_window("recording-countdown") {
+        let _ = w.close();
+    }
+    let gen = COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "recording-countdown",
+        WebviewUrl::App("countdown.html".into()),
+    )
+    .title("Forge 录制倒计时")
+    .inner_size(210.0, 210.0)
+    .decorations(false)
+    .always_on_top(true)
+    .focused(false)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .center()
+    .build()
+    .map_err(|e| format!("显示录制倒计时窗口失败：{}", e))?;
+    drop(win);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(3450));
+        if COUNTDOWN_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let app3 = app2.clone();
+        let _ = app2.run_on_main_thread(move || {
+            if let Some(w) = app3.get_webview_window("recording-countdown") {
+                let _ = w.close();
+            }
+        });
+    });
+    // 等倒计时窗口关掉后再真正开始录制，避免把「开始」画面录进去
+    Ok(serde_json::json!({ "waitMs": 3650 }))
+}
+
+/// 前端同步录制状态到状态栏工具（图标 / 计时标题 / 菜单文案）。
+#[tauri::command]
+pub fn tray_set_recording(
+    app: tauri::AppHandle,
+    active: bool,
+    elapsed: String,
+    busy: bool,
+) {
+    crate::status_bar::set_recording(&app, active, &elapsed, busy);
+}
+
+/// 显示并聚焦主窗口（全局快捷键触发权限引导 / 保存录制时用）。
+#[tauri::command]
+pub fn show_main_window(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
     }
 }
 
