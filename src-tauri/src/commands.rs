@@ -5521,6 +5521,12 @@ pub fn task_clear_history() -> usize {
     crate::tasks::clear_history()
 }
 
+/// 重新启动已结束的任务后，把旧的失败 / 取消记录从任务历史移出（已移入待办执行）。
+#[tauri::command]
+pub fn task_remove(id: String) -> bool {
+    crate::tasks::remove_finished(&id)
+}
+
 // ---------- 设计规范预设与反模板化检查 ----------
 
 fn presets_config_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {

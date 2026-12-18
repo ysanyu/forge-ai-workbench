@@ -267,6 +267,7 @@ pub fn run() {
             commands::task_progress,
             commands::task_diagnostic,
             commands::task_clear_history,
+            commands::task_remove,
             commands::design_presets_list,
             commands::design_presets_save_custom,
             commands::design_presets_delete_custom,

@@ -349,6 +349,16 @@ impl TaskCenter {
         }
         0
     }
+
+    /// 移除一条已结束的任务（重新启动后把旧失败 / 取消记录移出历史，避免重复出现）。
+    fn remove_finished_inner(&self, id: &str) -> bool {
+        if let Ok(mut list) = self.records.lock() {
+            let before = list.len();
+            list.retain(|r| !(r.id == id && r.status != "running"));
+            return list.len() < before;
+        }
+        false
+    }
 }
 
 static GLOBAL: OnceLock<TaskCenter> = OnceLock::new();
@@ -426,6 +436,10 @@ pub fn get(id: &str) -> Option<TaskRecord> {
 
 pub fn clear_history() -> usize {
     global().clear_history_inner()
+}
+
+pub fn remove_finished(id: &str) -> bool {
+    global().remove_finished_inner(id)
 }
 
 fn kill_pid(pid: u32) -> bool {
@@ -550,4 +564,17 @@ mod tests {
         let (_, pids_b) = c.cancel_inner(&b.id).unwrap();
         assert_eq!(pids_b, vec![21]);
     }
+    #[test]
+    fn remove_finished_moves_retried_task_out_of_history() {
+        let c = TaskCenter::new();
+        let running = c.begin_inner("video", "运行中", "", None);
+        let failed = c.begin_inner("sculta", "失败任务", "", None);
+        c.fail_inner(&failed.id, "未检测到 Sculta CLI");
+        assert!(!c.remove_finished_inner(&running.id), "运行中的任务不能移除");
+        assert!(c.remove_finished_inner(&failed.id), "已结束任务应可移除");
+        let left = c.list_inner(50);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, running.id);
+    }
+
 }

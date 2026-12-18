@@ -1241,14 +1241,14 @@ function renderApp() {
           <button class="new-project-btn" id="newProjectBtn" title="新建项目">${icon("plus", 16)}<span>新建项目</span></button>
           <button class="side-action" id="importProjectBtn" title="导入已有项目，自动识别架构">${icon("upload", 15)}<span>导入项目</span></button>
         </div>
-        <button class="side-task-btn" id="taskCenterBtn" type="button" title="任务中心：统一查看工具任务进度、取消、重试与诊断">
-          ${icon("list-tree", 15)}<span>任务中心</span><span class="side-task-count" id="taskCenterCount" hidden></span>
-        </button>
         <div class="project-label">项目列表</div>
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
           <div class="tool-lib">
-            <button class="tool-lib-head ${S.toolsOpen ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
+            <button class="tool-lib-head ${S.toolsOpen && S.toolPage === "tasks" ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与嗅探日志">
+              ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
+            </button>
+            <button class="tool-lib-head ${S.toolsOpen && S.toolPage !== "tasks" ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && S.toolPage !== "tasks" ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
               ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">5 个工具</span>
             </button>
           </div>
@@ -1292,7 +1292,10 @@ function renderApp() {
   renderProjectList();
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
-  document.getElementById("taskCenterBtn")?.addEventListener("click", () => openTaskCenter(!taskCenter.open));
+  document.getElementById("taskCenterBtn")?.addEventListener("click", () => {
+    if (S.toolsOpen && S.toolPage === "tasks") openTaskCenter(false);
+    else openTaskCenter(true);
+  });
   updateTaskCenterUi();
   document.getElementById("recordBtn").onclick = toggleRecording;
   syncRecordBtn();
@@ -1323,7 +1326,9 @@ function renderApp() {
   if (S.toolsOpen) {
     const host = document.getElementById("viewContainer");
     if (host) {
-      if (S.toolPage === "video") {
+      if (S.toolPage === "tasks") {
+        mountTaskCenterPage(host);
+      } else if (S.toolPage === "video") {
         mountVideoToolPage(host);
       } else if (S.toolPage === "blender") {
         mountBlenderToolPage(host);
@@ -1369,6 +1374,7 @@ function bindSidebarFooter() {
     toolBtn.onclick = () => {
       if (S.toolsOpen && S.toolPage) {
         // 在工具应用内再次点「工具库」：回到工具箱首页
+        if (S.toolPage === "tasks") taskCenter.open = false;
         S.toolPage = "";
       } else {
         S.toolsOpen = !S.toolsOpen;
@@ -9201,12 +9207,55 @@ function handleUiAuditMessage(d) {
   }
 }
 
-// ---------- 5. 工具任务中心 ----------
-const taskCenter = { open: false, items: [], el: null, mask: null, unlisten: null, timer: null, sig: "" };
+// ---------- 5. 任务中心（右侧主面板：待办 / 已办 / 失败&取消 + 工具任务 + 嗅探日志归档 + 自升级开关） ----------
+const taskCenter = {
+  open: false,
+  items: [],
+  seen: false,
+  renderQueued: false,
+  view: "tasks", // tasks | logs
+  tab: "todo", // todo | done | failed
+  pageEl: null,
+  mountSeq: 0,
+  busy: false,
+  logs: [],
+  logsDir: "",
+  logsLoading: false,
+  logsLoaded: false,
+  logsError: "",
+  selectedLogId: "",
+  logData: null,
+};
 const TASK_KIND_LABEL = { video: "短视频", blender: "Blender 3D", sculta: "Sculta 3D", creator: "UP 主解析", radar: "技能 / 工具嗅探" };
+const TODO_CATEGORY_LABEL = { feature: "功能类", tool: "工具类", bugfix: "Bug 类", optimize: "优化类" };
+const TOOL_CATEGORY_LABEL = {
+  video: "工具任务 · 短视频",
+  blender: "工具任务 · Blender 3D",
+  sculta: "工具任务 · Sculta 3D",
+  creator: "工具任务 · UP 主解析",
+  radar: "工具任务 · 技能嗅探",
+  other: "工具任务 · 其他",
+};
+const TC_CATEGORY_ORDER = [
+  "todo-feature", "todo-tool", "todo-bugfix", "todo-optimize",
+  "tool-video", "tool-blender", "tool-sculta", "tool-creator", "tool-radar", "tool-other",
+];
 const taskProgressThrottle = {};
+
 function taskSort(list) {
   return [...list].sort((a, b) => (Number(b.seq) || 0) - (Number(a.seq) || 0));
+}
+function scheduleTaskCenterRender() {
+  if (taskCenter.renderQueued) return;
+  if (!(S.toolsOpen && S.toolPage === "tasks" && taskCenter.pageEl?.isConnected)) return;
+  taskCenter.renderQueued = true;
+  requestAnimationFrame(() => {
+    taskCenter.renderQueued = false;
+    if (S.toolsOpen && S.toolPage === "tasks" && taskCenter.pageEl?.isConnected) {
+      renderTaskCenterDynamic();
+      renderTaskCenterSelfExtras();
+    }
+  });
 }
 function upsertTask(rec) {
   if (!rec || !rec.id) return;
@@ -9215,6 +9264,7 @@ function upsertTask(rec) {
   else taskCenter.items.unshift(rec);
   taskCenter.items = taskSort(taskCenter.items).slice(0, 80);
   updateTaskCenterUi();
+  scheduleTaskCenterRender();
 }
 async function refreshTaskCenter() {
   try {
@@ -9222,6 +9272,7 @@ async function refreshTaskCenter() {
     if (Array.isArray(list)) {
       taskCenter.items = taskSort(list);
       updateTaskCenterUi();
+      scheduleTaskCenterRender();
     }
   } catch (e) {
     /* 读取失败沿用本地缓存 */
@@ -9237,143 +9288,786 @@ function taskElapsed(t) {
   if (t.status !== "running") return fmtMs(t.durationMs || 0);
   return `${Math.max(0, Math.round((Date.now() - (Number(t.startedAt) || Date.now())) / 1000))}s`;
 }
+function taskCenterUnifiedItems() {
+  const out = [];
+  const todos = Array.isArray(selfUpgradeUi.todos?.todos) ? selfUpgradeUi.todos.todos : [];
+  for (const t of todos) {
+    const cat = suTodoCategory(t);
+    const st = t.status || "todo";
+    const group = st === "done" ? "done" : st === "failed" ? "failed" : "todo";
+    const statusLabel = st === "todo" ? "未开始" : st === "running" ? "进行中" : st === "done" ? "已完成" : "失败";
+    out.push({
+      source: "todo",
+      id: t.id,
+      raw: t,
+      title: t.title || "未命名待办",
+      summary: t.summary || "",
+      features: Array.isArray(t.features) ? t.features : [],
+      categoryKey: `todo-${cat}`,
+      categoryLabel: TODO_CATEGORY_LABEL[cat] || "功能类",
+      group,
+      status: st,
+      statusLabel,
+      createdAt: Number(t.createdAt) || 0,
+    });
+  }
+  for (const t of taskCenter.items) {
+    const status = t.status || "running";
+    const group = status === "done" ? "done" : (status === "failed" || status === "cancelled") ? "failed" : "todo";
+    const statusLabel = status === "running" ? "进行中" : status === "done" ? "已完成" : status === "cancelled" ? "已取消" : "失败";
+    const kind = ["video", "blender", "sculta", "creator", "radar"].includes(t.kind) ? t.kind : "other";
+    out.push({
+      source: "tool",
+      id: t.id,
+      raw: t,
+      title: t.label || t.kind || "工具任务",
+      summary: t.summary || "",
+      features: [],
+      categoryKey: `tool-${kind}`,
+      categoryLabel: TOOL_CATEGORY_LABEL[kind] || TOOL_CATEGORY_LABEL.other,
+      group,
+      status,
+      statusLabel,
+      createdAt: Number(t.seq) || 0,
+    });
+  }
+  return out;
+}
+function taskCenterSelectedTodoIds() {
+  return (Array.isArray(selfUpgradeUi.todos?.todos) ? selfUpgradeUi.todos.todos : [])
+    .filter((t) => (t.status || "todo") === "todo" && t.selected)
+    .map((t) => t.id);
+}
 function updateTaskCenterUi() {
-  const running = taskCenter.items.filter((t) => t.status === "running").length;
-  const failed = taskCenter.items.filter((t) => t.status === "failed").length;
+  const todos = Array.isArray(selfUpgradeUi.todos?.todos) ? selfUpgradeUi.todos.todos : [];
+  let pending = 0;
+  let failed = 0;
+  for (const t of todos) {
+    if (t.status === "failed") failed += 1;
+    else if (t.status !== "done") pending += 1;
+  }
+  for (const t of taskCenter.items) {
+    if (t.status === "running") pending += 1;
+    else if (t.status === "failed" || t.status === "cancelled") failed += 1;
+  }
   const badge = document.getElementById("taskCenterCount");
   if (badge) {
-    const n = running + failed;
-    badge.textContent = n ? String(n) : "";
-    badge.hidden = !n;
-    badge.classList.toggle("bad", failed > 0 && running === 0);
+    if (pending) badge.textContent = `待办 ${pending}`;
+    else if (failed) badge.textContent = `失败 ${failed}`;
+    else badge.textContent = "0 待办";
+    badge.classList.toggle("bad", failed > 0 && pending === 0);
+    badge.title = `待办 ${pending} · 失败/取消 ${failed}`;
   }
-  if (taskCenter.open) renderTaskDrawer();
 }
-function filterTasks(filter) {
-  if (filter === "running") return taskCenter.items.filter((t) => t.status === "running");
-  if (filter === "failed") return taskCenter.items.filter((t) => t.status === "failed" || t.status === "cancelled");
-  return taskCenter.items;
-}
-function renderTaskDrawer() {
-  const el = taskCenter.el;
-  if (!el) return;
-  const filter = el.dataset.filter || "all";
-  const list = filterTasks(filter);
-  const body = el.querySelector("#taskDrawerBody");
-  if (!body) return;
-  if (!list.length) {
-    body.innerHTML = `<div class="task-empty">${icon("list-tree", 26)}<p>${filter === "all" ? "还没有工具任务记录" : "当前筛选下没有任务"}</p><small>短视频解析导出流程 / Blender / Sculta / UP 主解析 / 嗅探运行时会自动出现在这里</small></div>`;
-    return;
+
+function taskCenterGrouped(items) {
+  const groups = new Map();
+  for (const it of items) {
+    if (!groups.has(it.categoryKey)) groups.set(it.categoryKey, { key: it.categoryKey, label: it.categoryLabel, items: [] });
+    groups.get(it.categoryKey).items.push(it);
   }
-  body.innerHTML = list.map((t) => {
-    const status = t.status || "running";
-    const ico = status === "running" ? '<span class="spinner"></span>' : status === "done" ? icon("circle-check", 14) : status === "cancelled" ? icon("square", 13) : icon("circle-x", 14);
-    const err = t.error;
-    const canRetry = (status === "failed" || status === "cancelled") && t.retry && err?.retryable !== false;
-    const pct = t.progress != null ? Math.max(0, Math.min(100, Number(t.progress) || 0)) : null;
-    return `<div class="task-item ${esc(status)}" data-task-id="${esc(t.id)}">
-      <div class="task-ico">${ico}</div>
-      <div class="task-main">
-        <div class="task-title-row">
-          <b>${esc(t.label || t.kind || "任务")}</b>
-          <span class="task-kind">${esc(TASK_KIND_LABEL[t.kind] || t.kind || "")}</span>
-          <span class="task-time" data-task-time="${esc(t.id)}">${esc(taskElapsed(t))}</span>
+  const ordered = [...groups.values()].sort((a, b) => {
+    const ia = TC_CATEGORY_ORDER.indexOf(a.key);
+    const ib = TC_CATEGORY_ORDER.indexOf(b.key);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  for (const g of ordered) g.items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return ordered;
+}
+
+function taskCenterTodoRow(it, tab) {
+  const t = it.raw || {};
+  const status = it.status;
+  const feats = it.features || [];
+  const canCheck = tab === "todo" && status === "todo";
+  return `<div class="tc-row todo status-${esc(status)} ${t.selected && canCheck ? "selected" : ""}" data-todo-id="${esc(it.id)}">
+    ${tab === "todo" ? `<input type="checkbox" class="tc-check" data-todo-id="${esc(it.id)}" ${t.selected ? "checked" : ""} ${canCheck ? "" : "disabled"} />` : ""}
+    <div class="tc-row-main">
+      <div class="tc-row-head">
+        <b>${esc(it.title)}</b>
+        <span class="tc-status-badge ${esc(status)}">${esc(it.statusLabel)}</span>
+        <span class="tc-tag">${esc(it.categoryLabel)}</span>
+        ${t.effort ? `<span class="tc-tag subtle">${esc(t.effort)}</span>` : ""}
+        ${Number(t.attempts) > 0 ? `<span class="tc-attempts">已尝试 ${Number(t.attempts)} 次</span>` : ""}
+      </div>
+      ${it.summary ? `<div class="tc-summary">${esc(it.summary)}</div>` : ""}
+      ${feats.length ? `<ul class="tc-feats">${feats.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
+      ${status === "failed" && t.lastError ? `<div class="tc-error">失败原因：${esc(t.lastError)}</div>` : ""}
+      ${status === "running" ? `<div class="tc-running-line"><span class="spinner"></span> 正在本机实现 / 构建…</div>` : ""}
+      ${status === "done" ? `<div class="tc-done-line">已完成${t.newVersion ? ` · v${esc(t.newVersion)}` : ""}${t.completedAt ? ` · ${esc(fmtSuLogDate(t.completedAt))}` : ""}${t.result ? ` · ${esc(String(t.result).split("\n")[0].slice(0, 120))}` : ""}</div>` : ""}
+    </div>
+    ${status === "failed" ? `<button class="btn-sm tc-restart" type="button" data-tc-act="retry-todo" data-id="${esc(it.id)}">${icon("rotate-ccw", 12)} 重新启动</button>` : ""}
+  </div>`;
+}
+
+function taskCenterToolRow(it) {
+  const t = it.raw || {};
+  const status = it.status || "running";
+  const ico = status === "running" ? '<span class="spinner"></span>' : status === "done" ? icon("circle-check", 14) : status === "cancelled" ? icon("square", 13) : icon("circle-x", 14);
+  const err = t.error;
+  const pct = t.progress != null ? Math.max(0, Math.min(100, Number(t.progress) || 0)) : null;
+  const canRestart = status === "failed" || status === "cancelled";
+  return `<div class="tc-row tool status-${esc(status)}" data-task-id="${esc(it.id)}">
+    <div class="tc-row-ico">${ico}</div>
+    <div class="tc-row-main">
+      <div class="tc-row-head">
+        <b>${esc(it.title)}</b>
+        <span class="tc-status-badge ${esc(status)}">${esc(it.statusLabel)}</span>
+        <span class="tc-tag subtle">${esc(TASK_KIND_LABEL[t.kind] || t.kind || "任务")}</span>
+        <span class="tc-time" data-task-time="${esc(it.id)}">${esc(taskElapsed(t))}</span>
+      </div>
+      <div class="tc-stage">${esc(taskStatusText(t))}</div>
+      ${status === "running" ? `<div class="task-prog"><div class="task-prog-fill" style="width:${pct ?? 35}%"></div></div>` : ""}
+      ${err ? `<div class="task-err"><b>${esc(err.title || "失败")}</b><span class="task-code">${esc(err.code || "")}</span><div>${esc(err.message || "")}</div><div class="task-sug">建议：${esc(err.suggestion || "")}</div></div>` : ""}
+      ${t.summary ? `<div class="tc-summary">${esc(t.summary)}</div>` : ""}
+      <div class="tc-row-actions">
+        ${status === "running" ? `<button class="btn-sm danger" type="button" data-tc-act="cancel-task" data-id="${esc(it.id)}">${icon("square", 11)} 取消</button>` : ""}
+        ${canRestart ? `<button class="btn-sm primary" type="button" data-tc-act="retry-task" data-id="${esc(it.id)}">${icon("rotate-ccw", 12)} 重新启动</button>` : ""}
+        ${status !== "running" ? `<button class="btn-sm" type="button" data-tc-act="diag" data-id="${esc(it.id)}">复制诊断</button>` : ""}
+        <button class="btn-sm" type="button" data-tc-act="open" data-id="${esc(it.id)}">${icon("arrow-right", 12)} 打开工具</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function taskCenterTasksHtml() {
+  const all = taskCenterUnifiedItems();
+  const counts = {
+    todo: all.filter((x) => x.group === "todo").length,
+    done: all.filter((x) => x.group === "done").length,
+    failed: all.filter((x) => x.group === "failed").length,
+  };
+  const tab = ["todo", "done", "failed"].includes(taskCenter.tab) ? taskCenter.tab : "todo";
+  const st = selfUpgradeUi.state || {};
+  const list = all.filter((x) => x.group === tab);
+  const groups = taskCenterGrouped(list);
+  const selected = taskCenterSelectedTodoIds();
+  const active = ["sniffing", "implementing", "building", "updating"].includes(st.phase);
+  const startDisabled = !selected.length || !st.enabled || active || taskCenter.busy;
+  let toolbar = "";
+  if (tab === "todo") {
+    toolbar = `
+      <button class="btn-sm" type="button" data-tc-act="select-all-todo">全选待办</button>
+      <button class="btn-sm" type="button" data-tc-act="clear-sel">清空勾选</button>
+      <span class="tc-sel-count">已选 ${selected.length} 项</span>
+      <button class="btn btn-primary btn-sm" id="tcStartBtn" type="button" data-tc-act="start-todo" ${startDisabled ? "disabled" : ""}>${icon("play", 12)} 开始迭代所选${selected.length ? `（${selected.length} 项）` : ""}</button>
+      <span class="tc-toolbar-note">${!st.enabled ? "请先开启上方「开启自升级」开关" : active ? "自升级任务进行中…" : "勾选要更新的嗅探项（可跨分类多选），点「开始迭代所选」在本机实现并构建"}</span>`;
+  } else if (tab === "done") {
+    toolbar = `<span class="tc-toolbar-note">已完成的自升级待办与工具任务；待办完成后会保留结果与版本号</span>
+      <button class="btn-sm" type="button" data-tc-act="clear-history">${icon("trash-2", 12)} 清空工具任务历史</button>`;
+  } else {
+    toolbar = `<span class="tc-toolbar-note">失败 & 取消项可点「重新启动」移回待办重新执行；自升级失败项会保留失败原因</span>`;
+  }
+  const emptyText = tab === "todo"
+    ? "待办为空：开启自升级后嗅探到的候选会自动全部进入这里；工具运行中的任务也会出现在这里。"
+    : tab === "done"
+      ? "还没有已办项：待办完成实现并构建后会自动标记为「已完成」。"
+      : "没有失败或取消的任务。";
+  const sections = groups.length ? groups.map((g) => `
+    <section class="tc-group" data-cat="${esc(g.key)}">
+      <div class="tc-group-head"><b>${esc(g.label)}</b><span class="tc-group-count">${g.items.length}</span></div>
+      <div class="tc-group-body">${g.items.map((it) => it.source === "todo" ? taskCenterTodoRow(it, tab) : taskCenterToolRow(it)).join("")}</div>
+    </section>`).join("") : `<div class="tc-empty">${icon("list-tree", 26)}<p>${emptyText}</p></div>`;
+  return `
+    <div class="tc-status-tabs" role="tablist">
+      <button class="tc-ftab ${tab === "todo" ? "active" : ""}" type="button" data-tc-act="ftab" data-id="todo">待办<span class="tc-ftab-count">${counts.todo}</span></button>
+      <button class="tc-ftab ${tab === "done" ? "active" : ""}" type="button" data-tc-act="ftab" data-id="done">已办<span class="tc-ftab-count">${counts.done}</span></button>
+      <button class="tc-ftab ${tab === "failed" ? "active" : ""}" type="button" data-tc-act="ftab" data-id="failed">失败 &amp; 取消<span class="tc-ftab-count ${counts.failed ? "bad" : ""}">${counts.failed}</span></button>
+    </div>
+    <div class="tc-toolbar">${toolbar}</div>
+    <div class="tc-list">${sections}</div>`;
+}
+
+function taskCenterLogsHtml() {
+  const logs = Array.isArray(taskCenter.logs) ? taskCenter.logs : [];
+  const sel = taskCenter.selectedLogId;
+  const data = taskCenter.logData;
+  const listHtml = logs.length ? logs.map((l) => `
+    <div class="su-log-row ${l.id === sel ? "active" : ""}" role="button" tabindex="0" data-tc-act="log-select" data-id="${esc(l.id)}">
+      <div class="su-log-row-top">
+        <span class="su-log-title">${esc(l.title || "自升级记录")}</span>
+        <span class="su-log-status ${esc(l.status || "")}">${esc(SU_LOG_STATUS_LABEL[l.status] || l.status || "")}</span>
+      </div>
+      <div class="su-log-row-meta">${esc(fmtSuLogDate(l.createdAt))}${l.newVersion ? ` · v${esc(l.newVersion)}` : ""} · ${Number(l.eventCount) || 0} 条记录</div>
+      ${l.summary ? `<div class="su-log-row-sum">${esc(l.summary)}</div>` : ""}
+      ${l.status === "error" ? `<button class="btn-sm su-log-row-retry" type="button" data-tc-act="retry-log" data-id="${esc(l.id)}">重新推进</button>` : ""}
+    </div>`).join("") : `<div class="su-log-empty">${taskCenter.logsLoading ? "加载中…" : "还没有嗅探日志。开启自升级并开始嗅探 / 迭代后，完整过程会归档在这里。"}</div>`;
+  let detailHtml = `<div class="su-log-empty">选择左侧一条日志查看详细过程。</div>`;
+  if (data) {
+    const meta = data.meta || {};
+    const events = Array.isArray(data.events) ? data.events : [];
+    const head = `<div class="su-log-detail-head">
+      <div class="su-log-detail-title">
+        <b>${esc(meta.title || "自升级记录")}</b>
+        <span class="su-log-status ${esc(meta.status || "")}">${esc(SU_LOG_STATUS_LABEL[meta.status] || meta.status || "")}</span>
+      </div>
+      <div class="su-log-detail-meta">${esc(fmtSuLogDate(meta.createdAt))}${meta.oldVersion ? ` · v${esc(meta.oldVersion)}${meta.newVersion ? ` → v${esc(meta.newVersion)}` : ""}` : ""} · ${events.length} 条过程记录</div>
+      ${meta.summary ? `<div class="su-log-detail-sum">${esc(meta.summary)}</div>` : ""}
+      ${meta.status === "error" ? `<div class="su-log-detail-actions"><button class="btn-sm primary su-log-retry" type="button" data-tc-act="retry-log" data-id="${esc(meta.id)}">重新推进失败项</button></div>` : ""}
+    </div>`;
+    detailHtml = head + (events.length ? `<div class="su-log-events">${events.map((ev) => `
+      <div class="su-log-ev ${esc(ev.kind || "")}">
+        <div class="su-log-ev-head">
+          <span class="su-log-ev-time">${esc(fmtSuLogDate(ev.at))}</span>
+          <span class="su-log-ev-phase">${esc(SU_LOG_PHASE_LABEL[ev.phase] || ev.phase || "")}</span>
+          <span class="su-log-ev-kind k-${esc(ev.kind || "")}">${esc(SU_LOG_KIND_LABEL[ev.kind] || ev.kind || "")}</span>
         </div>
-        <div class="task-stage">${esc(taskStatusText(t))}</div>
-        ${status === "running" ? `<div class="task-prog"><div class="task-prog-fill" style="width:${pct ?? 35}%"></div></div>` : ""}
-        ${err ? `<div class="task-err"><b>${esc(err.title || "失败")}</b><span class="task-code">${esc(err.code || "")}</span><div>${esc(err.message || "")}</div><div class="task-sug">建议：${esc(err.suggestion || "")}</div></div>` : ""}
-        ${t.summary ? `<div class="task-sum">${esc(t.summary)}</div>` : ""}
-        <div class="task-actions">
-          ${status === "running" ? `<button class="btn-sm danger" data-task-act="cancel" data-id="${esc(t.id)}">${icon("square", 11)} 取消</button>` : ""}
-          ${canRetry ? `<button class="btn-sm" data-task-act="retry" data-id="${esc(t.id)}">${icon("rotate-ccw", 12)} 重试</button>` : ""}
-          ${(status !== "running") ? `<button class="btn-sm" data-task-act="diag" data-id="${esc(t.id)}">复制诊断</button>` : ""}
-          <button class="btn-sm" data-task-act="open" data-id="${esc(t.id)}">${icon("arrow-right", 12)} 打开工具</button>
-        </div>
+        <pre class="su-log-ev-text">${esc(ev.text || "")}</pre>
+      </div>`).join("")}</div>` : `<div class="su-log-empty">这条日志还没有过程记录。</div>`);
+  } else if (taskCenter.logsError) {
+    detailHtml = `<div class="su-log-empty">读取日志失败：${esc(taskCenter.logsError)}</div>`;
+  } else if (sel && taskCenter.logsLoading) {
+    detailHtml = `<div class="su-log-empty">加载中…</div>`;
+  }
+  return `
+    <div class="tc-logs-view">
+      <div class="su-logs-toolbar">
+        <span class="su-logs-note">${icon("lock", 12)} 日志归档在任务中心 · 仅保存在本机应用数据目录，不进版本包、不上传 GitHub</span>
+        <button class="btn-sm" type="button" data-tc-act="logs-refresh">${icon("refresh-cw", 12)} 刷新</button>
+        <button class="btn-sm" type="button" data-tc-act="logs-open-dir">打开日志目录</button>
+      </div>
+      <div class="su-logs-layout">
+        <div class="su-logs-list" id="tcLogsList">${listHtml}</div>
+        <div class="su-log-detail" id="tcLogDetail">${detailHtml}</div>
       </div>
     </div>`;
-  }).join("");
 }
-function initTaskCenter() {
-  if (taskCenter.el) return;
-  const mask = document.createElement("div");
-  mask.className = "task-mask";
-  mask.id = "taskMask";
-  const el = document.createElement("aside");
-  el.className = "task-drawer";
-  el.id = "taskDrawer";
-  el.setAttribute("aria-label", "任务中心");
-  el.innerHTML = `<div class="task-head">
-      <div class="task-head-title">${icon("list-tree", 16)}<b>任务中心</b><span class="task-head-sub">统一进度 · 取消 · 重试 · 诊断</span></div>
-      <div class="task-head-actions">
-        <button class="icon-btn" id="taskClearBtn" title="清空已结束的历史记录">${icon("trash-2", 15)}</button>
-        <button class="icon-btn" id="taskCloseBtn" title="关闭">${icon("x", 16)}</button>
+
+function renderTaskCenterDynamic() {
+  const host = taskCenter.pageEl;
+  if (!host || !host.isConnected) return;
+  const main = host.querySelector("#tcMain");
+  if (!main) return;
+  const prevScroll = main.scrollTop;
+  main.innerHTML = taskCenter.view === "logs" ? taskCenterLogsHtml() : taskCenterTasksHtml();
+  main.scrollTop = prevScroll;
+}
+
+function renderTaskCenterSelfExtras() {
+  const host = taskCenter.pageEl;
+  if (!host || !host.isConnected) return;
+  const st = selfUpgradeUi.state || {};
+  const dismissBtn = host.querySelector("#tcDismissBtn");
+  if (dismissBtn) {
+    dismissBtn.hidden = st.phase !== "pending_confirm";
+    dismissBtn.disabled = !st.enabled;
+  }
+  const nb = host.querySelector("#tcNewVersionBox");
+  if (nb) {
+    if (st.phase === "pending_update") {
+      const sel = Array.isArray(st.selectedIds) ? st.selectedIds : [];
+      const items = (Array.isArray(st.items) ? st.items : []).filter((it) => sel.includes(it.id));
+      const shown = items.length
+        ? items
+        : (Array.isArray(st.intro) ? st.intro : []).map((t) => ({ title: t, summary: "", features: [] }));
+      nb.hidden = false;
+      nb.innerHTML = `<div class="tc-newver-head">${icon("sparkles", 15)}<b>新版本${st.newVersion ? ` v${esc(st.newVersion)}` : ""} 已在本机构建完成</b><span>确认后才替换本地 Forge.app，不上传 GitHub</span></div>
+        <div class="tc-newver-list">${shown.map((it) => `<div class="tc-newver-item">
+          <div class="tc-newver-title"><b>${esc(it.title || "")}</b></div>
+          ${it.summary ? `<div class="tc-newver-sum">${esc(it.summary)}</div>` : ""}
+          ${Array.isArray(it.features) && it.features.length ? `<ul class="tc-feats">${it.features.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
+        </div>`).join("")}</div>
+        ${st.result ? `<details class="tc-newver-result"><summary>查看实现摘要</summary><pre>${esc(st.result)}</pre></details>` : ""}
+        <div class="tc-newver-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-tc-act="confirm-update" id="tcUpdateConfirm">${icon("circle-check", 13)} 确认并更新版本</button>
+          <span>更新后应用会自动重启；对应待办已标记为已完成</span>
+        </div>`;
+    } else {
+      nb.hidden = true;
+      nb.innerHTML = "";
+    }
+  }
+  const logsToggle = host.querySelector("#tcLogsToggle");
+  if (logsToggle) {
+    logsToggle.classList.toggle("primary", taskCenter.view === "logs");
+    logsToggle.innerHTML = `${icon("scroll-text", 14)} ${taskCenter.view === "logs" ? "返回任务列表" : "嗅探日志"}`;
+  }
+}
+
+async function refreshTaskCenterLogs(forceDetail = false) {
+  if (taskCenter.logsLoading) return;
+  taskCenter.logsLoading = true;
+  taskCenter.logsError = "";
+  try {
+    const r = await invoke("self_upgrade_logs");
+    const logs = Array.isArray(r?.logs) ? r.logs : [];
+    taskCenter.logs = logs;
+    if (r?.dir) taskCenter.logsDir = r.dir;
+    taskCenter.logsLoaded = true;
+    if (!taskCenter.selectedLogId || !logs.some((l) => l.id === taskCenter.selectedLogId)) {
+      taskCenter.selectedLogId = logs[0]?.id || "";
+      taskCenter.logData = null;
+      forceDetail = true;
+    }
+    if (taskCenter.selectedLogId) await loadTaskCenterLog(taskCenter.selectedLogId, forceDetail);
+    else taskCenter.logData = null;
+  } catch (e) {
+    taskCenter.logsError = String(e);
+  } finally {
+    taskCenter.logsLoading = false;
+    if (S.toolsOpen && S.toolPage === "tasks" && taskCenter.view === "logs") scheduleTaskCenterRender();
+  }
+}
+async function loadTaskCenterLog(id, force = false) {
+  if (!id) return;
+  const meta = (taskCenter.logs || []).find((l) => l.id === id);
+  if (!force && taskCenter.logData?.meta?.id === id && meta && taskCenter.logData.meta.updatedAt === meta.updatedAt) return;
+  try {
+    const data = await invoke("self_upgrade_log_read", { id });
+    if (taskCenter.selectedLogId === id) taskCenter.logData = data;
+  } catch (e) {
+    if (taskCenter.selectedLogId === id) taskCenter.logData = { meta: meta || { id }, events: [], error: String(e) };
+  }
+}
+
+function confirmSelfUpgradeToggle(want) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "overlay tc-confirm-overlay";
+    const title = want ? "开启自升级？" : "关闭自升级？";
+    const msg = want
+      ? "开启后会在本机持续嗅探新技术 / 新功能，嗅探结果自动全部进入任务中心「待办」，由你自主勾选；只有你确认后才会在本机修改代码并构建新版本，再确认后才替换本地应用。全程不上传 GitHub。"
+      : "关闭自升级后，后台不再自动嗅探新技术 / 新功能；如果正在嗅探或自我迭代，会立即停止并把进行中的待办标为失败。更新待办和嗅探日志会继续保留在任务中心。";
+    const okText = want ? "确认开启" : "确认关闭";
+    const okCls = want ? "btn btn-primary" : "btn btn-danger";
+    overlay.innerHTML = `<div class="modal" style="width:440px">
+      <div class="modal-head"><h2>${title}</h2><button class="icon-btn" id="tcConfirmX">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="cf-msg">${msg}</div>
       </div>
-    </div>
-    <div class="task-tabs">
-      <button class="task-tab active" data-task-filter="all" type="button">全部</button>
-      <button class="task-tab" data-task-filter="running" type="button">运行中</button>
-      <button class="task-tab" data-task-filter="failed" type="button">失败 / 取消</button>
-    </div>
-    <div class="task-drawer-body" id="taskDrawerBody"></div>
-    <div class="task-foot">任务事件由后端实时推送，切换页面后进度不会丢失</div>`;
-  document.body.appendChild(mask);
-  document.body.appendChild(el);
-  taskCenter.el = el;
-  taskCenter.mask = mask;
-  const close = () => openTaskCenter(false);
-  mask.onclick = close;
-  el.querySelector("#taskCloseBtn").onclick = close;
-  el.querySelector("#taskClearBtn").onclick = async () => {
+      <div class="modal-foot">
+        <button class="btn" id="tcConfirmCancel" type="button">取消</button>
+        <button class="${okCls}" id="tcConfirmOk" type="button">${okText}</button>
+      </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = (v) => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    overlay.querySelector("#tcConfirmX").onclick = () => close(false);
+    overlay.querySelector("#tcConfirmCancel").onclick = () => close(false);
+    overlay.querySelector("#tcConfirmOk").onclick = () => close(true);
+    overlay.onclick = (e) => { if (e.target === overlay) close(false); };
+    overlay.querySelector("#tcConfirmCancel").focus();
+  });
+}
+
+async function toggleTaskCenterTodo(id, selected, cb) {
+  if (taskCenter.busy) {
+    if (cb) cb.checked = !selected;
+    return;
+  }
+  taskCenter.busy = true;
+  if (cb) cb.disabled = true;
+  try {
+    const r = await invoke("self_upgrade_todo_toggle", { id, selected: !!selected });
+    if (r && typeof r === "object" && Array.isArray(r.todos)) selfUpgradeUi.todos = r;
+    renderSelfUpgradeCard();
+    updateTaskCenterUi();
+    renderTaskCenterDynamic();
+  } catch (e) {
+    if (cb) {
+      cb.checked = !selected;
+      cb.disabled = false;
+    }
+    toast(`保存勾选失败：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+  }
+}
+
+async function taskCenterStartSelected() {
+  const ids = taskCenterSelectedTodoIds();
+  if (!ids.length || taskCenter.busy) return;
+  taskCenter.busy = true;
+  try {
+    const next = await invoke("self_upgrade_todo_start", { ids });
+    if (next && typeof next === "object") handleSelfUpgradeState(next);
+    await refreshSelfUpgradeTodos();
+    renderTaskCenterDynamic();
+    updateTaskCenterUi();
+    toast(`已开始迭代所选 ${ids.length} 项待办，可在上方进度条查看`, "success");
+  } catch (e) {
+    toast(`无法开始迭代：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+    renderTaskCenterDynamic();
+  }
+}
+
+async function taskCenterRetryTodo(id) {
+  if (taskCenter.busy) return;
+  taskCenter.busy = true;
+  try {
+    const next = await invoke("self_upgrade_todo_retry", { id });
+    if (next && typeof next === "object") handleSelfUpgradeState(next);
+    taskCenter.tab = "todo";
+    await refreshSelfUpgradeTodos();
+    renderTaskCenterDynamic();
+    updateTaskCenterUi();
+    toast("已重新启动失败待办，移入待办并开始迭代", "success");
+  } catch (e) {
+    toast(`重新启动失败：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+    renderTaskCenterDynamic();
+  }
+}
+
+async function taskCenterRetryTool(id) {
+  const task = taskCenter.items.find((t) => t.id === id);
+  if (!task) return;
+  const cmd = task.retry?.command || "";
+  const supported = ["video_parse", "video_export", "blender_generate", "sculta_generate", "creator_analyze", "radar_search"].includes(cmd);
+  const exportReady = cmd !== "video_export" || !!task.retry?.info;
+  if (supported && exportReady) {
+    // 重新启动：旧失败 / 取消记录移出历史，新任务会出现在「待办 → 进行中」
+    const rec = await retryCenterTask(task);
+    if (rec !== false) {
+      taskCenter.items = taskCenter.items.filter((t) => t.id !== id);
+      taskCenter.tab = "todo";
+      invoke("task_remove", { id }).catch(() => {});
+      updateTaskCenterUi();
+      toast("已重新启动，移入待办执行", "success");
+    }
+  } else {
+    await retryCenterTask(task);
+  }
+}
+
+async function taskCenterRetryLog(id, btn) {
+  if (!id) return;
+  const oldText = btn?.textContent || "重新推进";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "正在重新推进…";
+  }
+  try {
+    const next = await invoke("self_upgrade_retry_log", { id });
+    if (next && typeof next === "object") handleSelfUpgradeState(next);
+    await refreshSelfUpgradeTodos();
+    toast("已重新推进失败项，开始新的本地尝试", "success");
+    await refreshTaskCenterLogs(true);
+    scheduleTaskCenterRender();
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+    toast(`重新推进失败：${e}`, "error");
+  }
+}
+
+async function handleTaskCenterAction(act, id, el) {
+  const st = selfUpgradeUi.state || {};
+  if (act === "close") {
+    taskCenter.open = false;
+    S.toolsOpen = false;
+    S.toolPage = "";
+    renderApp();
+  } else if (act === "refresh") {
+    await Promise.all([refreshSelfUpgradeState(), refreshSelfUpgradeTodos(), refreshLocalInsights(), refreshTaskCenter()]);
+    if (taskCenter.view === "logs") await refreshTaskCenterLogs(true);
+    renderTaskCenterDynamic();
+    renderTaskCenterSelfExtras();
+  } else if (act === "toggle-logs") {
+    taskCenter.view = taskCenter.view === "logs" ? "tasks" : "logs";
+    renderTaskCenterSelfExtras();
+    renderTaskCenterDynamic();
+    if (taskCenter.view === "logs") void refreshTaskCenterLogs(true);
+  } else if (act === "ftab") {
+    taskCenter.tab = ["todo", "done", "failed"].includes(id) ? id : "todo";
+    renderTaskCenterDynamic();
+  } else if (act === "select-all-todo") {
+    if (taskCenter.busy) return;
+    taskCenter.busy = true;
+    try {
+      const todos = (selfUpgradeUi.todos?.todos || []).filter((t) => (t.status || "todo") === "todo");
+      for (const t of todos) {
+        if (!t.selected) {
+          const r = await invoke("self_upgrade_todo_toggle", { id: t.id, selected: true });
+          if (r && Array.isArray(r.todos)) selfUpgradeUi.todos = r;
+        }
+      }
+    } catch (e) {
+      toast(`全选失败：${e}`, "error");
+    } finally {
+      taskCenter.busy = false;
+      await refreshSelfUpgradeTodos();
+      renderTaskCenterDynamic();
+    }
+  } else if (act === "clear-sel") {
+    if (taskCenter.busy) return;
+    taskCenter.busy = true;
+    try {
+      for (const t of (selfUpgradeUi.todos?.todos || [])) {
+        if (t.selected && (t.status === "todo" || t.status === "failed")) {
+          const r = await invoke("self_upgrade_todo_toggle", { id: t.id, selected: false });
+          if (r && Array.isArray(r.todos)) selfUpgradeUi.todos = r;
+        }
+      }
+    } catch (e) {
+      toast(`清空勾选失败：${e}`, "error");
+    } finally {
+      taskCenter.busy = false;
+      await refreshSelfUpgradeTodos();
+      renderTaskCenterDynamic();
+    }
+  } else if (act === "start-todo") {
+    void taskCenterStartSelected();
+  } else if (act === "retry-todo") {
+    void taskCenterRetryTodo(id);
+  } else if (act === "dismiss-pending") {
+    if (taskCenter.busy) return;
+    taskCenter.busy = true;
+    try {
+      const next = await invoke("self_upgrade_dismiss");
+      if (next && typeof next === "object") handleSelfUpgradeState(next);
+      await refreshSelfUpgradeTodos();
+      toast("已保留待办，稍后将继续嗅探");
+    } catch (e) {
+      toast(`操作失败：${e}`, "error");
+    } finally {
+      taskCenter.busy = false;
+      renderTaskCenterDynamic();
+      renderTaskCenterSelfExtras();
+    }
+  } else if (act === "confirm-update") {
+    if (el) {
+      el.disabled = true;
+      el.textContent = "正在准备更新…";
+    }
+    try {
+      const next = await invoke("self_upgrade_install_update");
+      if (next && typeof next === "object") handleSelfUpgradeState(next);
+      toast("正在本机替换新版本并重启…", "success");
+      setTimeout(() => { invoke("quit_app").catch(() => {}); }, 650);
+    } catch (e) {
+      if (el) {
+        el.disabled = false;
+        el.textContent = "确认并更新版本";
+      }
+      toast(`更新失败：${e}`, "error");
+    }
+  } else if (act === "cancel-task") {
+    await cancelCenterTask(id);
+    renderTaskCenterDynamic();
+  } else if (act === "retry-task") {
+    await taskCenterRetryTool(id);
+  } else if (act === "diag") {
+    await copyTaskDiagnostic(id);
+  } else if (act === "open") {
+    const task = taskCenter.items.find((t) => t.id === id);
+    if (task) openTaskTool(task);
+  } else if (act === "clear-history") {
     try {
       await invoke("task_clear_history");
       taskCenter.items = taskCenter.items.filter((t) => t.status === "running");
-      renderTaskDrawer();
       updateTaskCenterUi();
-      toast("已清空已结束的任务历史", "success");
+      renderTaskCenterDynamic();
+      toast("已清空已结束的工具任务历史", "success");
     } catch (e) {
       toast(`清空历史失败：${e}`, "error");
     }
+  } else if (act === "logs-refresh") {
+    await refreshTaskCenterLogs(true);
+    renderTaskCenterDynamic();
+  } else if (act === "logs-open-dir") {
+    if (!taskCenter.logsDir) return toast("还没有日志目录可打开", "error");
+    invoke("open_path", { path: taskCenter.logsDir }).catch((e) => toast(`打开日志目录失败：${e}`, "error"));
+  } else if (act === "log-select") {
+    taskCenter.selectedLogId = id;
+    renderTaskCenterDynamic();
+    await loadTaskCenterLog(id, false);
+    if (taskCenter.selectedLogId === id) renderTaskCenterDynamic();
+  } else if (act === "retry-log") {
+    await taskCenterRetryLog(id, el);
+  }
+}
+
+function mountTaskCenterPage(host) {
+  const session = ++taskCenter.mountSeq;
+  host.dataset.tcSession = String(session);
+  taskCenter.pageEl = host;
+  taskCenter.open = true;
+  selfUpgradeUi.card = host;
+  const backLabel = S.active ? "返回项目" : "返回工作台";
+  host.innerHTML = `
+    <div class="tc-page">
+      <div class="toolbox-head tc-head">
+        <div>
+          <div class="toolbox-title">${icon("list-tree", 21)}<span>任务中心</span></div>
+          <div class="toolbox-sub">自升级待办 / 已办 / 失败&取消 · 工具任务统一进度 · 本地嗅探日志归档</div>
+        </div>
+        <div class="tc-head-actions">
+          <button class="btn-sm" id="tcLogsToggle" type="button" data-tc-act="toggle-logs">${icon("scroll-text", 14)} 嗅探日志</button>
+          <button class="btn-sm" id="tcRefresh" type="button" data-tc-act="refresh">${icon("refresh-cw", 13)} 刷新</button>
+          <button class="toolbox-back" id="taskCenterBack" type="button" data-tc-act="close" title="关闭任务中心，${backLabel}">${icon("arrow-left", 14)}<span>${backLabel}</span></button>
+        </div>
+      </div>
+      <div class="su-card tc-selfup" id="suCard">
+        <div class="su-row">
+          <label class="su-switch">
+            <input type="checkbox" id="setSelfUpgrade" />
+            <span class="su-switch-ui"></span>
+            <b>开启自升级</b>
+          </label>
+          <span class="su-badge" id="suPhase">检测中…</span>
+        </div>
+        <div class="su-progress" id="suProgress" hidden>
+          <div class="su-progress-head">
+            <span class="su-progress-label" id="suProgressLabel"></span>
+            <span class="su-progress-pct" id="suProgressPct"></span>
+          </div>
+          <div class="su-progress-track"><div class="su-progress-bar" id="suProgressBar"></div></div>
+        </div>
+        <div class="su-msg" id="suMsg">开启后会在本机持续嗅探新技术 / 新功能，发现候选自动全部进入下方「待办」，由你勾选后确认开始迭代。</div>
+        <pre class="su-detail" id="suDetail" hidden></pre>
+        <div class="su-error" id="suError" hidden></div>
+        <div class="su-source" id="suSource"></div>
+        <div class="su-actions">
+          <button class="btn-sm" id="suSniffNow" type="button" hidden>${icon("search", 12)} 立即嗅探</button>
+          <button class="btn-sm" id="tcDismissBtn" type="button" data-tc-act="dismiss-pending" hidden>稍后 / 继续嗅探</button>
+        </div>
+        <div class="tc-newver" id="tcNewVersionBox" hidden></div>
+        <details class="tc-insights-details">
+          <summary>本地洞察（默认开启，仅本机，不上传 GitHub）</summary>
+          <div class="su-insights">
+            <label class="su-check"><input type="checkbox" id="setBugCollect" checked /> 本地 bug 收集（默认开启）</label>
+            <label class="su-check"><input type="checkbox" id="setWheelCollect" checked /> 优秀轮子沉淀（默认开启）</label>
+            <div class="su-insights-count" id="suInsightsCount">本机已记录 0 条 bug · 已沉淀 0 个优秀轮子（仅本机，不上传）</div>
+            <div class="field-hint">只写本机应用数据目录，绝不上传 GitHub；自升级嗅探时会结合这些记录自主提出修复与项目 / 工具流程优化候选。</div>
+          </div>
+        </details>
+      </div>
+      <div class="tc-main" id="tcMain"></div>
+    </div>`;
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "tasks" && host.dataset.tcSession === String(session);
+  const box = host.querySelector("#setSelfUpgrade");
+  box?.addEventListener("change", async () => {
+    const want = !!box.checked;
+    // 开启 / 关闭都做二次确认防误触：先恢复开关原状态，确认后再真正切换
+    box.checked = !want;
+    const ok = await confirmSelfUpgradeToggle(want);
+    if (!ok || !alive()) return;
+    box.checked = want;
+    selfUpgradeUi.toggleBusy = true;
+    box.disabled = true;
+    try {
+      const next = await invoke("self_upgrade_set_enabled", { enabled: want });
+      selfUpgradeUi.toggleBusy = false;
+      box.disabled = false;
+      handleSelfUpgradeState(next);
+      toast(want ? "已开启自升级：将在本机嗅探新技术 / 新功能（不上传 GitHub）" : "已关闭自升级", "success");
+      if (want) refreshLocalInsights();
+      await refreshSelfUpgradeTodos();
+      renderTaskCenterSelfExtras();
+    } catch (e) {
+      selfUpgradeUi.toggleBusy = false;
+      box.checked = !want;
+      box.disabled = false;
+      toast(`切换自升级失败：${e}`, "error");
+    }
+  });
+  host.querySelector("#suSniffNow")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const next = await invoke("self_upgrade_sniff_now");
+      handleSelfUpgradeState(next);
+      toast("已开始嗅探新技术 / 新功能…");
+    } catch (err) {
+      toast(`无法开始嗅探：${err}`, "error");
+      renderSelfUpgradeCard();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  const bugBox = host.querySelector("#setBugCollect");
+  const wheelBox = host.querySelector("#setWheelCollect");
+  const saveInsights = async () => {
+    const wantBug = !!bugBox?.checked;
+    const wantWheel = !!wheelBox?.checked;
+    selfUpgradeUi.insightsBusy = true;
+    try {
+      const r = await invoke("local_insights_set", { bugCollect: wantBug, wheelCollect: wantWheel });
+      selfUpgradeUi.insightsBusy = false;
+      if (r && typeof r === "object") selfUpgradeUi.insights = r;
+      renderLocalInsightsCard();
+      toast("本地洞察设置已保存（仅本机，不上传）", "success");
+    } catch (e) {
+      selfUpgradeUi.insightsBusy = false;
+      if (bugBox) bugBox.checked = !wantBug;
+      if (wheelBox) wheelBox.checked = !wantWheel;
+      toast(`保存失败：${e}`, "error");
+    }
   };
-  el.querySelectorAll(".task-tab").forEach((tab) => {
-    tab.onclick = () => {
-      el.dataset.filter = tab.dataset.taskFilter;
-      el.querySelectorAll(".task-tab").forEach((x) => x.classList.toggle("active", x === tab));
-      renderTaskDrawer();
-    };
+  bugBox?.addEventListener("change", saveInsights);
+  wheelBox?.addEventListener("change", saveInsights);
+  host.addEventListener("click", (e) => {
+    const actEl = e.target.closest("[data-tc-act]");
+    if (!actEl || !host.contains(actEl)) return;
+    if (actEl.dataset.tcAct === "confirm-update" && !alive()) return;
+    void handleTaskCenterAction(actEl.dataset.tcAct, actEl.dataset.id || "", actEl);
   });
-  el.querySelector("#taskDrawerBody").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-task-act]");
-    if (!btn) return;
-    const task = taskCenter.items.find((t) => t.id === btn.dataset.id);
-    if (!task) return;
-    const act = btn.dataset.taskAct;
-    if (act === "cancel") void cancelCenterTask(task.id);
-    else if (act === "retry") void retryCenterTask(task);
-    else if (act === "diag") void copyTaskDiagnostic(task.id);
-    else if (act === "open") openTaskTool(task);
+  host.addEventListener("change", (e) => {
+    const cb = e.target.closest(".tc-check");
+    if (cb && cb.dataset.todoId) void toggleTaskCenterTodo(cb.dataset.todoId, cb.checked, cb);
   });
+  renderSelfUpgradeCard();
+  renderLocalInsightsCard();
+  renderTaskCenterDynamic();
+  renderTaskCenterSelfExtras();
+  refreshSelfUpgradeState();
+  refreshSelfUpgradeTodos();
+  refreshLocalInsights();
+  void refreshTaskCenter();
+  if (taskCenter.view === "logs") void refreshTaskCenterLogs(true);
+}
+
+function initTaskCenter() {
+  if (taskCenter.seen) return;
+  taskCenter.seen = true;
   listen("forge://task", (e) => {
     if (e.payload) upsertTask(e.payload);
   }).catch(() => {});
   taskCenter.timer = setInterval(() => {
-    if (taskCenter.open) {
-      el.querySelectorAll("[data-task-time]").forEach((n) => {
-        const t = taskCenter.items.find((x) => x.id === n.dataset.taskTime);
-        if (t && t.status === "running") n.textContent = taskElapsed(t);
-      });
+    if (S.toolsOpen && S.toolPage === "tasks" && taskCenter.pageEl?.isConnected) {
+      if (taskCenter.view === "tasks") {
+        taskCenter.pageEl.querySelectorAll("[data-task-time]").forEach((n) => {
+          const t = taskCenter.items.find((x) => x.id === n.dataset.taskTime);
+          if (t && t.status === "running") n.textContent = taskElapsed(t);
+        });
+      } else if (taskCenter.view === "logs") {
+        void refreshTaskCenterLogs(false);
+      }
     }
     if (taskCenter.items.some((t) => t.status === "running")) void refreshTaskCenter();
   }, 1500);
   void refreshTaskCenter();
 }
 function openTaskCenter(open) {
-  if (!taskCenter.el) initTaskCenter();
-  taskCenter.open = open !== false;
-  taskCenter.el.classList.toggle("open", taskCenter.open);
-  taskCenter.mask.classList.toggle("open", taskCenter.open);
-  if (taskCenter.open) {
-    renderTaskDrawer();
-    void refreshTaskCenter();
+  const want = open !== false;
+  taskCenter.open = want;
+  if (want) {
+    if (!selfUpgradeUi.todos) refreshSelfUpgradeTodos();
+    S.toolsOpen = true;
+    S.toolPage = "tasks";
+    renderApp();
+  } else if (S.toolPage === "tasks") {
+    S.toolsOpen = false;
+    S.toolPage = "";
+    renderApp();
   }
 }
 async function cancelCenterTask(id) {
@@ -9406,28 +10100,36 @@ async function copyTaskDiagnostic(id) {
 function openTaskTool(task) {
   const kind = task?.kind || "";
   const page = kind === "video" ? "video" : kind === "blender" ? "blender" : kind === "sculta" ? "sculta" : kind === "creator" ? "creator" : "radar";
-  openTaskCenter(false);
   S.toolsOpen = true;
   S.toolPage = page;
   renderApp();
 }
+/** 重新启动工具任务。返回 false 表示没有真正重新启动（缺少参数 / 不支持）。 */
 async function retryCenterTask(task) {
-  const r = task.retry;
+  const r = task?.retry;
   if (!r || !r.command) {
-    toast("这条任务没有保存可重试的输入参数", "info");
-    return;
+    toast("这条任务没有保存可重试的输入参数，请打开对应工具重新发起", "info");
+    return false;
   }
-  openTaskCenter(false);
   const cmd = r.command;
+  const startTool = (page) => {
+    S.toolsOpen = true;
+    S.toolPage = page;
+    renderApp();
+  };
   if (cmd === "video_parse") {
-    S.toolsOpen = true; S.toolPage = "video"; renderApp();
+    startTool("video");
     const s = videoUiState();
     s.input = r.input || "";
     s.retryFn?.();
+    return true;
   } else if (cmd === "video_export") {
     const info = r.info || null;
-    if (!info) return toast("重试导出缺少解析信息，请重新解析链接", "info");
-    S.toolsOpen = true; S.toolPage = "video"; renderApp();
+    if (!info) {
+      toast("重试导出缺少解析信息，请重新解析链接", "info");
+      return false;
+    }
+    startTool("video");
     const ch = new Channel();
     ch.onmessage = (e) => {
       if (e?.type === "progress") {
@@ -9444,8 +10146,9 @@ async function retryCenterTask(task) {
       .catch((e) => {
         toast(`导出重试失败：${String(e).split("\n")[0]}`, "error");
       });
+    return true;
   } else if (cmd === "blender_generate") {
-    S.toolsOpen = true; S.toolPage = "blender"; renderApp();
+    startTool("blender");
     const s = blenderUiState();
     const a = r.args || {};
     Object.assign(s, {
@@ -9461,8 +10164,9 @@ async function retryCenterTask(task) {
       direct: a.direct ?? s.direct,
     });
     s.retryFn?.();
+    return true;
   } else if (cmd === "sculta_generate") {
-    S.toolsOpen = true; S.toolPage = "sculta"; renderApp();
+    startTool("sculta");
     const s = scultaUiState();
     const a = r.args || {};
     Object.assign(s, {
@@ -9474,20 +10178,23 @@ async function retryCenterTask(task) {
       style: a.style || s.style,
     });
     s.retryFn?.();
+    return true;
   } else if (cmd === "creator_analyze") {
-    S.toolsOpen = true; S.toolPage = "creator"; renderApp();
+    startTool("creator");
     const s = creatorUiState();
     s.inputs = Array.isArray(r.inputs) ? r.inputs : s.inputs;
     if (Array.isArray(r.inputs)) s.input = r.inputs.join("\n");
     s.retryFn?.();
+    return true;
   } else if (cmd === "radar_search") {
-    S.toolsOpen = true; S.toolPage = "radar"; renderApp();
+    startTool("radar");
     const s = radarUiState();
     s.input = r.query || s.input;
     s.retryFn?.();
-  } else {
-    toast("不支持直接重试该类型任务，请打开对应工具重新发起", "info");
+    return true;
   }
+  toast("不支持直接重试该类型任务，请打开对应工具重新发起", "info");
+  return false;
 }
 function reportTaskProgress(kind, stage, percent) {
   if (!stage) return;
@@ -9506,7 +10213,7 @@ function reportTaskProgress(kind, stage, percent) {
   taskProgressThrottle[kind] = now;
   item.stage = String(stage).slice(0, 160);
   if (percent != null) item.progress = Math.max(0, Math.min(100, Number(percent) || 0));
-  if (taskCenter.open) renderTaskDrawer();
+  scheduleTaskCenterRender();
   invoke("task_progress", { id: item.id, stage: item.stage, percent: percent ?? null }).catch(() => {});
 }
 
@@ -17789,6 +18496,10 @@ function renderSelfUpgradeCard() {
     errEl.hidden = !err;
     errEl.textContent = err;
   }
+  if (S.toolsOpen && S.toolPage === "tasks") {
+    scheduleTaskCenterRender();
+    renderTaskCenterSelfExtras();
+  }
 }
 
 function renderLocalInsightsCard() {
@@ -17844,13 +18555,13 @@ function handleSelfUpgradeState(st) {
     const n = Array.isArray(st.items) ? st.items.length : 0;
     if (selfUpgradeUi.lastPickNotified !== st.proposalId) {
       selfUpgradeUi.lastPickNotified = st.proposalId;
-      notifyDone(`自升级发现 ${n} 项新候选`, "已加入「更新待办」并暂停嗅探，请到 设置 → 更新待办 勾选要更新的功能");
+      notifyDone(`自升级发现 ${n} 项新候选`, "已加入「更新待办」并暂停嗅探，请到左侧「任务中心 → 待办」勾选要更新的功能");
     }
   } else if (st.phase === "pending_update") {
     const v = st.newVersion || "新版本";
     if (selfUpgradeUi.lastUpdateNotified !== v) {
       selfUpgradeUi.lastUpdateNotified = v;
-      notifyDone(`自升级新版本 v${v} 已就绪`, "相关待办已标记为已办；到 设置 → 更新待办 查看并确认更新");
+      notifyDone(`自升级新版本 v${v} 已就绪`, "相关待办已标记为已办；请到左侧「任务中心 → 待办」查看并确认更新");
     }
   } else if (st.phase === "error" && st.error) {
     const key = `${st.proposalId || ""}|${st.error}`;
@@ -17885,6 +18596,12 @@ async function refreshSelfUpgradeTodos() {
     if (r && typeof r === "object") {
       selfUpgradeUi.todos = r;
       renderSelfUpgradeCard();
+      updateTaskCenterUi();
+      if (!(S.toolsOpen && S.toolPage === "tasks")) {
+        // 任务中心未打开时也刷新侧栏徽标，但不重绘页面
+      }
+      scheduleTaskCenterRender();
+      renderTaskCenterSelfExtras();
       if (selfUpgradeUi.todoModal?.overlay?.isConnected) selfUpgradeUi.todoModal.refresh();
     }
   } catch (_) {
@@ -18724,47 +19441,6 @@ function openSettings() {
         </div>
 
         <div class="field">
-          <label>自升级（仅本机，不上传 GitHub）</label>
-          <div class="su-card" id="suCard">
-            <div class="su-row">
-              <label class="su-switch">
-                <input type="checkbox" id="setSelfUpgrade" />
-                <span class="su-switch-ui"></span>
-                <b>开启自升级</b>
-              </label>
-              <span class="su-badge" id="suPhase">检测中…</span>
-            </div>
-            <div class="su-progress" id="suProgress" hidden>
-              <div class="su-progress-head">
-                <span class="su-progress-label" id="suProgressLabel"></span>
-                <span class="su-progress-pct" id="suProgressPct"></span>
-              </div>
-              <div class="su-progress-track"><div class="su-progress-bar" id="suProgressBar"></div></div>
-            </div>
-            <div class="su-msg" id="suMsg">开启后会在本机持续嗅探新技术 / 新功能，发现候选会加入「更新待办」并暂停嗅探，等你勾选后确认。</div>
-            <pre class="su-detail" id="suDetail" hidden></pre>
-            <div class="su-error" id="suError" hidden></div>
-            <div class="su-source" id="suSource"></div>
-            <div class="su-actions">
-              <button class="btn-sm primary" id="suTodoBtn" type="button">更新待办（0）</button>
-              <button class="btn-sm" id="suViewBtn" type="button" hidden>查看新版本</button>
-              <button class="btn-sm" id="suSniffNow" type="button" hidden>立即嗅探</button>
-              <button class="btn-sm" id="suLogsBtn" type="button">查看嗅探日志</button>
-            </div>
-            <div class="su-flow">
-              开启后持续嗅探新技术 / 新功能 → 列出多项候选供你多选 → 确认后在本机修改代码并构建 →
-              弹窗介绍新功能 → 再次确认后才替换本地版本。等待确认期间自动停止嗅探；全程只在本机进行，不上传 GitHub。
-            </div>
-          </div>
-          <div class="su-insights">
-            <label class="su-check"><input type="checkbox" id="setBugCollect" checked /> 本地 bug 收集（默认开启）</label>
-            <label class="su-check"><input type="checkbox" id="setWheelCollect" checked /> 优秀轮子沉淀（默认开启）</label>
-            <div class="su-insights-count" id="suInsightsCount">本机已记录 0 条 bug · 已沉淀 0 个优秀轮子（仅本机，不上传）</div>
-            <div class="field-hint">bug 收集与轮子沉淀只写本机应用数据目录，绝不上传 GitHub；自升级嗅探时会结合这些记录自主提出修复与项目 / 工具流程优化候选。</div>
-          </div>
-        </div>
-
-        <div class="field">
           <label>对话验收（本地离线检查）</label>
           <label class="su-check"><input type="checkbox" id="setVerifyAuto" ${S.boot && S.boot.verifyAuto === false ? "" : "checked"} /> 每轮对话 / 原型生成后自动运行构建、测试与 lint</label>
           <div class="dir-row" style="margin-top:8px">
@@ -18861,7 +19537,6 @@ function openSettings() {
       </div>
     </div>`;
   document.body.appendChild(overlay);
-  setupSelfUpgradeSettings(overlay);
   // 录制全局快捷键：点击「修改」后按下组合键捕获
   let capturingShortcut = false;
   const shortcutInput = overlay.querySelector("#setRecordShortcut");

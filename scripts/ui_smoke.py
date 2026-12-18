@@ -1616,6 +1616,11 @@ export default router;`],
         return t || null;
       }
       case "task_diagnostic": return "任务诊断：\ncode=missing_dependency\n建议：检查依赖";
+      case "task_remove": {
+        (window.__taskRemoved ||= []).push(args.id);
+        window.__taskList = (window.__taskList || []).filter((t) => t.id !== args.id);
+        return true;
+      }
       case "run_verification":
         return window.__verifyReport || {
           ok: true, projectType: "node", projectTypeLabel: "Node / Vite",
@@ -1819,11 +1824,11 @@ def main():
             print("  ! 自动更新弹窗测试失败:", repr(e))
             raise
 
-        # 自升级 + 本地洞察（默认开启 bug 收集 / 优秀轮子沉淀；持久化分类更新待办；进度条；嗅探日志与失败重新推进；仅本机）
+        # 任务中心（右侧主页面，不是弹窗）：自升级开关 / 待办 / 已办 / 失败&取消 / 分类 / 日志归档 / 失败项重新启动
         page.evaluate("""() => {
           window.__localBugs = []; window.__selfUpgradeCalls = []; window.__localInsightCalls = []; window.__todoCalls = [];
           window.__localInsightsOverride = { bugCollect: true, wheelCollect: true };
-          window.__todos = [];
+          window.__todos = []; window.__taskList = []; window.__taskRemoved = [];
           window.__selfUpgradeState = {
             available: true, enabled: false, phase: "idle", message: "", detail: "",
             sourceDir: "/Users/demo/forge-app", items: [], proposalId: "", selectedIds: [],
@@ -1833,89 +1838,170 @@ def main():
         page.evaluate("window.dispatchEvent(new ErrorEvent('error', { message: '桩错误：本地收集测试', filename: 'stub.js', lineno: 1 }))")
         page.wait_for_function("() => (window.__localBugs || []).some(b => b.kind === 'js-error' && b.message.includes('本地收集测试'))", timeout=2000)
         assert page.evaluate("window.__localBugs.some(b => b.context && b.context.includes('stub.js:1'))"), "bug 收集应记录上下文"
-        page.click("#settingsBtn")
-        page.wait_for_selector("#setSelfUpgrade", state="attached", timeout=2000)
-        assert not page.eval_on_selector("#setSelfUpgrade", "el => el.checked"), "自升级默认关闭"
-        assert page.is_checked("#setBugCollect"), "bug 收集默认开启"
-        assert page.is_checked("#setWheelCollect"), "轮子沉淀默认开启"
+        # 入口在侧栏底部「工具库」上方，内容在右侧主页面渲染，不再是抽屉/弹窗
+        entry_ok = page.evaluate("""() => {
+          const t = document.getElementById('taskCenterBtn');
+          const l = document.getElementById('toolLibBtn');
+          if (!t || !l) return { ok: false, reason: 'missing' };
+          const tr = t.getBoundingClientRect(), lr = l.getBoundingClientRect();
+          return {
+            ok: !!t.closest('.sidebar-foot') && tr.bottom <= lr.top + 2 && tr.width > 100,
+            taskTop: Math.round(tr.top), toolTop: Math.round(lr.top),
+            oldTopBtn: !!document.querySelector('.side-project .side-task-btn, .sidebar-actions + .side-task-btn'),
+          };
+        }""")
+        assert entry_ok["ok"], f"任务中心入口应在侧栏底部工具库上方: {entry_ok}"
+        page.click("#taskCenterBtn")
+        page.wait_for_selector(".tc-page", timeout=3000)
+        assert page.query_selector("#taskDrawer") is None and page.query_selector("#taskMask") is None, "任务中心不应再使用弹窗/抽屉"
+        assert "任务中心" in page.inner_text("#viewContainer"), "任务中心应显示在右侧主面板"
+        assert page.query_selector(".tc-selfup #setSelfUpgrade") is not None, "自升级开关应在任务中心内"
+        assert page.query_selector("#settingsBtn") is not None
+        # 设置页不再保留自升级开关
+        page.wait_for_timeout(200)
+        assert not page.eval_on_selector(
+            ".tc-selfup #setSelfUpgrade", "el => el.checked"
+        ), "自升级默认关闭"
+        assert page.is_checked(".tc-selfup #setBugCollect"), "bug 收集默认开启"
+        assert page.is_checked(".tc-selfup #setWheelCollect"), "轮子沉淀默认开启"
         page.wait_for_function("() => document.querySelector('#suInsightsCount')?.textContent.includes('1 条 bug')", timeout=3000)
-        page.click("#setBugCollect")
+        page.click(".tc-insights-details > summary")
+        page.wait_for_timeout(150)
+        page.click(".tc-selfup #setBugCollect")
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.bugCollect === false)", timeout=2000)
-        page.click("#setBugCollect")
+        page.click(".tc-selfup #setBugCollect")
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.bugCollect === true)", timeout=2000)
-        page.click("#setWheelCollect")
+        page.click(".tc-selfup #setWheelCollect")
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === false)", timeout=2000)
-        page.click("#setWheelCollect")
+        page.click(".tc-selfup #setWheelCollect")
         page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === true)", timeout=2000)
-        # 开启自升级 → 立即嗅探：显示进度条
-        page.click("#suCard .su-switch")
+        # 开启自升级同样需要二次确认防误触：点一次弹确认，取消保持关闭；再次确认才开启
+        page.click(".tc-selfup .su-switch")
+        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
+        assert "开启自升级" in page.inner_text(".tc-confirm-overlay")
+        assert page.evaluate("document.activeElement?.id === 'tcConfirmCancel'"), "开启确认框默认焦点应在取消"
+        assert not page.evaluate("(window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)"), "确认前不应开启自升级"
+        page.click("#tcConfirmCancel")
+        page.wait_for_function("() => !document.querySelector('.tc-confirm-overlay')", timeout=2000)
+        assert not page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "取消确认后应保持关闭"
+        page.click(".tc-selfup .su-switch")
+        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
+        page.click("#tcConfirmOk")
         page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)", timeout=2000)
         page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('待嗅探')", timeout=2000)
         page.wait_for_selector("#suSniffNow", timeout=2000)
         page.click("#suSniffNow")
         page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('嗅探中')", timeout=2000)
         page.wait_for_function("() => { const el = document.querySelector('#suProgress'); return el && !el.hidden && document.querySelector('#suProgressBar')?.style.width === '18%'; }", timeout=2000)
-        assert "嗅探" in page.inner_text("#suProgressLabel"), "嗅探阶段应展示进度条与说明"
-        page.click("#suCard .su-switch")
+        # 关闭自升级需要确认，防误触：点一次先弹确认，取消后保持开启；确认后才关闭
+        page.click(".tc-selfup .su-switch")
+        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
+        assert page.evaluate("!!document.querySelector('#tcConfirmCancel') && document.activeElement?.id === 'tcConfirmCancel'"), "关闭确认框默认焦点应在取消"
+        assert not page.evaluate("(window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)"), "确认前不应关闭自升级"
+        page.click("#tcConfirmCancel")
+        page.wait_for_function("() => !document.querySelector('.tc-confirm-overlay')", timeout=2000)
+        assert page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "取消确认后自升级应保持开启"
+        page.click(".tc-selfup .su-switch")
+        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
+        page.click("#tcConfirmOk")
         page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)", timeout=2000)
+        assert not page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "确认关闭后开关应关闭"
         page.wait_for_timeout(150)
-        page.evaluate("document.querySelector('.overlay')?.remove()")
-        # 持久化更新待办（分类 tab / 待办已办失败状态）；不再自动弹旧的选择弹窗
+        # 再开启，准备看板数据（同样需要确认）
+        page.click(".tc-selfup .su-switch")
+        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
+        page.click("#tcConfirmOk")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).filter(c => c.cmd === 'set_enabled' && c.enabled === true).length >= 2", timeout=2000)
+        # 模拟：自升级待办（跨分类 + 未开始/进行中）+ 工具任务（运行中/失败/取消/已完成）
         page.evaluate("""() => {
           const now = Date.now();
           window.__todos = [
             { id: "t1", title: "新功能 A", summary: "修复高频超时", category: "feature", features: ["显示心跳", "自动重试"], changes: ["src/main.js"], source: "find-skills", effort: "small", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 4000, updatedAt: now - 1 },
-            { id: "t2", title: "工具 B", summary: "统一工具任务中心", category: "tool", features: ["任务抽屉"], changes: ["src-tauri"], source: "本地 bug", effort: "medium", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 3000, updatedAt: now - 2 },
+            { id: "t2", title: "工具 B", summary: "统一工具任务中心", category: "tool", features: ["任务面板"], changes: ["src-tauri"], source: "本地 bug", effort: "medium", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 3000, updatedAt: now - 2 },
             { id: "t3", title: "修复 C", summary: "修复自我迭代超时", category: "bugfix", features: ["显示进度条"], changes: ["src-tauri"], source: "本地 bug", effort: "small", status: "failed", selected: false, attempts: 1, lastError: "自我迭代超时（超过 60 分钟），已停止", logId: "log-fail-1", createdAt: now - 2000, updatedAt: now - 3 },
             { id: "t4", title: "优化 D", summary: "优化构建流程", category: "optimize", features: ["更细日志"], changes: ["src-tauri"], source: "find-skills", effort: "small", status: "todo", selected: false, attempts: 0, lastError: "", logId: "", createdAt: now - 1000, updatedAt: now - 4 },
             { id: "t5", title: "已办 E", summary: "上一轮完成", category: "feature", features: [], changes: [], source: "", effort: "small", status: "done", selected: false, attempts: 1, lastError: "", logId: "", newVersion: "2.32.1", result: "已完成并构建", completedAt: now - 5, createdAt: now - 5000, updatedAt: now - 5 },
+            { id: "t6", title: "进行中 F", summary: "正在实现中", category: "tool", features: [], changes: [], source: "", effort: "small", status: "running", selected: true, attempts: 1, lastError: "", logId: "log-live-1", createdAt: now - 500, updatedAt: now - 6 },
+          ];
+          window.__taskList = [
+            { id: "tr-run", seq: 13, kind: "blender", label: "渲染台灯白模对比", project: "", status: "running", stage: "正在渲染第 2/4 帧", progress: 42, startedAt: now - 8000, updatedAt: now, progressLabel: "渲染中" },
+            { id: "tr-fail", seq: 12, kind: "sculta", label: "Sculta 建模", project: "", status: "failed", stage: "失败", startedAt: now - 30000, durationMs: 21000, error: { code: "missing_dependency", title: "缺少依赖", message: "未检测到 Sculta CLI", suggestion: "点「打开工具」安装 Sculta 引擎后再重试", retryable: true }, retry: { command: "sculta_generate", args: { prompt: "台灯" } } },
+            { id: "tr-cancel", seq: 11, kind: "video", label: "短视频解析导出", project: "", status: "cancelled", stage: "已取消", startedAt: now - 40000, durationMs: 5000, retry: { command: "video_parse", input: "https://example.com/v" } },
+            { id: "tr-done", seq: 10, kind: "video", label: "短视频解析导出", project: "", status: "done", stage: "已完成", summary: "导出 1 个视频到 Downloads/ForgeVideos", startedAt: now - 60000, durationMs: 12000 },
           ];
           window.__selfUpgradeState = {
             available: true, enabled: true, phase: "pending_confirm", proposalId: "su-todo-1",
-            message: "嗅探到 2 项新候选，已加入更新待办并暂停嗅探", detail: "", sourceDir: "/Users/demo/forge-app",
+            message: "嗅探到 2 项新候选，已自动加入待办并暂停嗅探", detail: "", sourceDir: "/Users/demo/forge-app",
             items: [], selectedIds: [], oldVersion: "2.32.0", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
-            phaseStartedAt: Date.now() - 3000,
+            phaseStartedAt: now - 3000,
           };
         }""")
-        page.wait_for_timeout(1400)
-        assert page.query_selector(".su-todo-overlay") is None and page.query_selector(".su-pick-overlay") is None, "去掉旧的自动弹窗提醒：不应自动弹候选/更新弹窗"
-        page.click("#settingsBtn")
-        page.wait_for_selector("#suTodoBtn", timeout=2000)
-        page.wait_for_function("() => document.querySelector('#suTodoBtn')?.textContent.includes('待办 3')", timeout=3000)
-        page.click("#suTodoBtn")
-        page.wait_for_selector(".su-todo-overlay", timeout=3000)
-        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 5", timeout=3000)
-        tabs = page.eval_on_selector_all(".su-todo-overlay .su-todo-tab", "els => els.map(e => e.textContent.replace(/\\s+/g,' ').trim())")
-        assert len(tabs) == 5 and any("新功能" in t for t in tabs) and any("工具" in t for t in tabs) and any("Bug 修复" in t for t in tabs) and any("优化" in t for t in tabs), f"待办应按分类分 tab: {tabs}"
-        todo_text = page.inner_text(".su-todo-overlay")
-        assert "待办" in todo_text and "已办" in todo_text and "失败" in todo_text, todo_text
-        assert "自我迭代超时" in todo_text and "重新推进" in todo_text, "失败项应在待办中显示失败状态与原因"
-        assert not page.is_hidden("#suTodoProgress"), "待确认阶段也应显示流程进度条"
-        page.wait_for_timeout(250)
-        shot(page, "02b-自升级-更新待办")
-        # tab 过滤
-        page.click('.su-todo-overlay .su-todo-tab[data-tab="tool"]')
-        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 1", timeout=2000)
-        page.click('.su-todo-overlay .su-todo-tab[data-tab="all"]')
-        page.wait_for_function("() => document.querySelectorAll('.su-todo-overlay .su-todo-row').length === 5", timeout=2000)
-        # 勾选两项待办（勾选结果持久化）
-        page.click('.su-todo-overlay .su-todo-check[data-id="t1"]')
+        page.wait_for_timeout(1700)
+        page.click("#tcRefresh")
+        page.wait_for_timeout(300)
+        # 不再自动弹窗
+        assert page.query_selector(".su-todo-overlay") is None and page.query_selector(".su-pick-overlay") is None and page.query_selector(".su-intro-overlay") is None, "不应自动弹旧弹窗"
+        # 任务中心 tab：待办 / 已办 / 失败 & 取消
+        tabs = page.eval_on_selector_all(".tc-ftab", "els => els.map(e => e.textContent.replace(/\\s+/g,' ').trim())")
+        assert len(tabs) == 3 and "待办" in tabs[0] and "已办" in tabs[1] and "失败" in tabs[2] and "取消" in tabs[2], f"任务中心 tab 应为 待办/已办/失败&取消: {tabs}"
+        assert tabs[0].endswith("5") and tabs[1].endswith("2") and tabs[2].endswith("3"), f"tab 数量不对: {tabs}"
+        # 待办 tab：按分类分组，未开始 / 进行中 状态
+        todo_view = page.inner_text("#tcMain")
+        for want in ["功能类", "工具类", "优化类", "工具任务 · Blender 3D"]:
+            assert want in todo_view, f"待办 tab 缺少分类「{want}」: {todo_view[:400]}"
+        assert "未开始" in todo_view and "进行中" in todo_view, "待办中应区分未开始 / 进行中状态"
+        assert page.query_selector('.tc-check[data-todo-id="t6"]:disabled') is not None, "进行中的待办不应可勾选"
+        page.wait_for_function("() => document.querySelector('#tcStartBtn') && document.querySelector('#tcStartBtn').disabled", timeout=2000)
+        page.click('.tc-check[data-todo-id="t1"]')
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'toggle' && c.id === 't1' && c.selected === true)", timeout=2000)
-        page.click('.su-todo-overlay .su-todo-check[data-id="t4"]')
-        page.wait_for_function("() => document.querySelector('#suTodoStart')?.textContent.includes('2 项')", timeout=2000)
-        page.click("#suTodoStart")
+        page.click('.tc-check[data-todo-id="t4"]')
+        page.wait_for_function("() => document.querySelector('#tcStartBtn')?.textContent.includes('2 项')", timeout=3000)
+        page.wait_for_timeout(200)
+        shot(page, "02b-任务中心-待办分类与勾选")
+        page.click("#tcStartBtn")
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'start' && JSON.stringify([...c.ids].sort()) === JSON.stringify(['t1','t4']))", timeout=2000)
-        page.wait_for_function("() => document.querySelector('.su-todo-overlay')?.textContent.includes('自我迭代中')", timeout=3000)
-        page.wait_for_function("() => document.querySelector('#suTodoProgressBar')?.style.width === '55%'", timeout=3000)
-        # 失败项重新推进
-        page.evaluate("""() => {
-          for (const t of window.__todos) { if (t.id === 't3') { t.status = 'failed'; t.lastError = '自我迭代超时（超过 60 分钟），已停止'; t.selected = false; } if (t.id === 't1' || t.id === 't4') { t.status = 'todo'; t.selected = false; t.attempts = 1; } }
-          window.__selfUpgradeState = { ...window.__selfUpgradeState, phase: 'error', error: '自我迭代超时', phaseStartedAt: Date.now() - 1000 };
-        }""")
-        page.wait_for_function("() => document.querySelector('.su-todo-overlay .su-todo-retry')", timeout=3000)
-        page.click('.su-todo-overlay .su-todo-retry')
+        page.wait_for_function("() => document.querySelector('.tc-selfup')?.textContent.includes('自我迭代中')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#suProgressBar')?.style.width === '55%'", timeout=3000)
+        # 已办 tab：已完成 + 结果 / 版本号，按分类
+        page.click('.tc-ftab[data-id="done"]')
+        page.wait_for_function("() => document.querySelector('#tcMain')?.textContent.includes('已完成')", timeout=2000)
+        done_view = page.inner_text("#tcMain")
+        assert "功能类" in done_view and "已办 E" in done_view and "2.32.1" in done_view, f"已办 tab 应显示已完成结果: {done_view[:300]}"
+        assert "工具任务 · 短视频" in done_view and "短视频解析导出" in done_view, f"已办应包含已完成工具任务: {done_view[:400]}"
+        shot(page, "02b2-任务中心-已办")
+        # 失败 & 取消 tab：分类 + 失败原因 + 重新启动
+        page.click('.tc-ftab[data-id="failed"]')
+        page.wait_for_function("() => document.querySelector('#tcMain')?.textContent.includes('失败原因')", timeout=2000)
+        fail_view = page.inner_text("#tcMain")
+        for want in ["Bug 类", "工具任务 · Sculta 3D", "工具任务 · 短视频"]:
+            assert want in fail_view, f"失败 tab 缺少分类「{want}」: {fail_view[:400]}"
+        assert "失败" in fail_view and "已取消" in fail_view and "自我迭代超时" in fail_view, "失败&取消 tab 应显示状态与原因"
+        assert page.query_selector('.tc-row.todo.status-failed .tc-restart') is not None, "失败待办应有重新启动按钮"
+        assert page.query_selector('.tc-row.tool.status-failed [data-tc-act="retry-task"]') is not None, "失败工具任务应有重新启动按钮"
+        assert page.query_selector('.tc-row.tool.status-cancelled [data-tc-act="retry-task"]') is not None, "取消任务应有重新启动按钮"
+        shot(page, "02b3-任务中心-失败与取消")
+        page.click('.tc-row.todo.status-failed .tc-restart')
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry' && c.id === 't3')", timeout=2000)
-        # 构建完成后在待办中提示查看新功能并确认更新（不自动弹窗）
+        page.wait_for_function('() => document.querySelector(`.tc-ftab[data-id="todo"]`)?.classList.contains("active")', timeout=3000)
+        page.wait_for_function("() => document.querySelector('#tcMain')?.textContent.includes('修复 C')", timeout=3000)
+        # 日志归档在任务中心内（内嵌视图，不是弹窗）
+        page.click("#tcLogsToggle")
+        page.wait_for_selector(".tc-logs-view .su-log-row", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('.tc-logs-view .su-log-row').length >= 2", timeout= 3000)
+        detail_text = page.inner_text("#tcLogDetail")
+        for want in ["触发原因", "思考过程", "工具调用", "发现候选", "用户选择", "改进总结"]:
+            assert want in detail_text, f"任务中心日志详情应包含「{want}」: {detail_text[:300]}"
+        assert page.evaluate("document.querySelectorAll('#tcLogDetail script').length === 0"), "日志里的 HTML 必须转义"
+        assert "<script>" in page.inner_text("#tcLogDetail .su-log-ev.thinking"), "思考内容里的脚本标签应以文本显示"
+        page.wait_for_timeout(200)
+        shot(page, "02d-任务中心-嗅探日志")
+        page.click('.tc-logs-view .su-log-row[data-id="log-fail-1"]')
+        page.wait_for_function("() => document.querySelector('#tcLogDetail .su-log-retry')", timeout= 3000)
+        page.click("#tcLogDetail .su-log-retry")
+        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry_log' && c.id === 'log-fail-1')", timeout= 2000)
+        # 回到任务列表，新版本构建完成后在任务中心内联确认更新（不弹窗）
+        page.click("#tcLogsToggle")
+        page.wait_for_selector(".tc-status-tabs", timeout=2000)
         page.evaluate("""() => {
           for (const t of window.__todos) { if (t.id === 't1' || t.id === 't4') { t.status = 'done'; t.newVersion = '2.33.0'; t.result = '已实现并构建'; t.completedAt = Date.now(); } }
           window.__selfUpgradeState = {
@@ -1930,41 +2016,19 @@ def main():
             message: "新版本 v2.33.0 已在本机构建完成，等待确认更新", phaseStartedAt: Date.now(),
           };
         }""")
-        page.wait_for_function("() => document.querySelector('#suTodoIntroBtn')", timeout= 4000)
-        page.click("#suTodoIntroBtn")
-        page.wait_for_selector(".su-intro-overlay", timeout=2000)
-        intro_text = page.inner_text(".su-intro-overlay")
-        assert "v2.32.0 → v2.33.0" in intro_text, intro_text
-        assert "新功能 A" in intro_text and "优化 D" in intro_text and "工具 B" not in intro_text, f"新功能弹窗应只介绍本轮勾选的新功能: {intro_text}"
-        assert "不会上传 GitHub" in intro_text
-        shot(page, "02c-自升级-新功能介绍")
-        page.click("#suIntroConfirm")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'install_update')", timeout=2000)
-        page.wait_for_function("() => !document.querySelector('.su-intro-overlay')", timeout=2000)
-        # 嗅探日志：完整过程（原因/思考/工具/发现/选择/改进）可查看；失败日志可重新推进
-        page.evaluate("document.querySelector('#suTodoBtn')?.click()")
-        page.wait_for_selector(".su-todo-overlay", timeout=2000)
-        page.click("#suTodoClose")
-        page.wait_for_function("() => !document.querySelector('.su-todo-overlay')", timeout=2000)
-        page.click("#suLogsBtn")
-        page.wait_for_selector(".su-logs-overlay", timeout=3000)
-        page.wait_for_function("() => document.querySelectorAll('.su-logs-overlay .su-log-row').length >= 2", timeout= 3000)
-        detail_text = page.inner_text("#suLogDetail")
-        for want in ["触发原因", "思考过程", "工具调用", "发现候选", "用户选择", "改进总结"]:
-            assert want in detail_text, f"日志详情应包含「{want}」: {detail_text[:300]}"
-        assert page.evaluate("document.querySelectorAll('#suLogDetail script').length === 0"), "日志里的 HTML 必须转义，不能注入脚本"
-        assert "<script>" in page.inner_text("#suLogDetail .su-log-ev.thinking"), "思考内容里的脚本标签应以文本显示"
-        page.wait_for_timeout(250)
-        shot(page, "02d-自升级-嗅探日志")
-        page.click('.su-logs-overlay .su-log-row[data-log-id="log-fail-1"]')
-        page.wait_for_function("() => document.querySelector('#suLogRetry')", timeout= 3000)
-        page.click("#suLogRetry")
-        page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry_log' && c.id === 'log-fail-1')", timeout= 2000)
-        page.click("#suLogsOk")
-        page.wait_for_function("() => !document.querySelector('.su-logs-overlay')", timeout= 2000)
+        page.wait_for_function("() => { const b = document.querySelector('#tcNewVersionBox'); return b && !b.hidden && b.textContent.includes('v2.33.0'); }", timeout=4000)
+        nv_text = page.inner_text("#tcNewVersionBox")
+        assert "新功能 A" in nv_text and "优化 D" in nv_text and "工具 B" not in nv_text, f"任务中心新版本说明应只介绍本轮勾选功能: {nv_text}"
+        assert page.query_selector(".su-intro-overlay") is None, "确认更新不应弹窗，应在任务中心内联展示"
         page.wait_for_timeout(200)
-        page.evaluate("() => { document.querySelectorAll('.overlay').forEach(el => el.remove()); window.__todos = []; window.__selfUpgradeState = { available: true, enabled: false, phase: 'idle', message: '', detail: '', sourceDir: '/Users/demo/forge-app', items: [], proposalId: '', selectedIds: [], oldVersion: '', newVersion: '', intro: [], result: '', error: '', bundlePath: '', phaseStartedAt: 0 }; }")
-        print("  · 自升级: 开关、默认本地 bug 收集 / 优秀轮子沉淀、进度条、持久化分类更新待办（待办/已办/失败）、失败项重新推进、新功能确认更新、详细嗅探日志与失败日志重新推进、去掉自动弹窗、仅本机不上传 GitHub 正常")
+        shot(page, "02c-任务中心-新版本确认")
+        page.click("#tcUpdateConfirm")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'install_update')", timeout=2000)
+        page.wait_for_timeout(200)
+        page.evaluate("document.querySelectorAll('.overlay').forEach(el => el.remove()); window.__todos = []; window.__taskList = []; window.__selfUpgradeState = { available: true, enabled: false, phase: 'idle', message: '', detail: '', sourceDir: '/Users/demo/forge-app', items: [], proposalId: '', selectedIds: [], oldVersion: '', newVersion: '', intro: [], result: '', error: '', bundlePath: '', phaseStartedAt: 0 };")
+        page.click("#taskCenterBack")
+        page.wait_for_function("() => !document.querySelector('.tc-page')", timeout=3000)
+        print("  · 任务中心: 右侧主页面不弹窗、入口在工具库上方、自升级开关移入并防误触确认、嗅探自动进待办、待办/已办/失败&取消分 tab + 分类、未开始/进行中/已完成状态、失败&取消重新启动、日志内嵌归档、新版本内联确认更新正常")
 
         # 从菜单触发手动检查，验证无新版时也弹（这里桩仍返回有新版，看的是入口通不通）
         page.evaluate("window.__forge.emit('forge://menu', 'check-update')")
@@ -4464,30 +4528,32 @@ def main():
         shot(np, "31-项目速览卡")
         np.click("#briefCancel")
         np.wait_for_function("() => !document.querySelector('.brief-overlay')", timeout=2000)
-        # 任务中心抽屉：点击可打开、可见、样式正常，关闭正常
+        # 任务中心：右侧主页面（不是弹窗/抽屉），可打开、显示工具任务分类与自升级面板，返回正常
+        np.click("#tcRefresh") if np.query_selector("#tcRefresh") else None
         np.click("#taskCenterBtn")
-        np.wait_for_selector("#taskDrawer.open", timeout=3000)
-        np.wait_for_timeout(350)
+        np.wait_for_selector(".tc-page", timeout=3000)
+        np.wait_for_timeout(450)
         task_style = np.evaluate("""() => {
-          const d = document.querySelector('#taskDrawer');
-          const r = d.getBoundingClientRect();
-          const m = document.querySelector('#taskMask');
+          const page = document.querySelector('.tc-page');
+          const r = page.getBoundingClientRect();
+          const tabs = [...document.querySelectorAll('.tc-ftab')].map(e => e.textContent.replace(/\\s+/g, ' ').trim());
           return {
-            right: Math.round(r.right), width: Math.round(r.width), left: Math.round(r.left),
-            viewport: window.innerWidth,
-            pos: getComputedStyle(d).position,
-            maskOpen: m?.classList.contains('open'),
-            items: document.querySelectorAll('#taskDrawer .task-item').length,
-            text: d.innerText.slice(0, 200),
+            w: Math.round(r.width), h: Math.round(r.height), viewport: window.innerWidth,
+            drawer: !!document.querySelector('#taskDrawer'),
+            hasSelfUp: !!document.querySelector('.tc-selfup #setSelfUpgrade'),
+            tabs,
+            text: page.innerText.slice(0, 300),
           };
         }""")
-        assert task_style["pos"] == "fixed" and task_style["right"] == task_style["viewport"] and task_style["width"] >= 380, f"任务中心应以右侧抽屉形式打开: {task_style}"
-        assert task_style["maskOpen"] and task_style["items"] == 3, f"任务中心应显示任务列表与遮罩: {task_style}"
-        assert "渲染台灯白模对比" in task_style["text"] and "缺少依赖" in task_style["text"], task_style["text"]
+        assert not task_style["drawer"] and task_style["hasSelfUp"], f"任务中心应是右侧主页面并包含自升级开关: {task_style}"
+        assert task_style["w"] > 700 and task_style["h"] > 400, f"任务中心应占满右侧主区域: {task_style}"
+        assert len(task_style["tabs"]) == 3 and "待办" in task_style["tabs"][0] and "已办" in task_style["tabs"][1] and "失败" in task_style["tabs"][2], f"任务中心 tab 不对: {task_style['tabs']}"
+        assert "渲染台灯白模对比" in task_style["text"], task_style["text"]
         np.wait_for_timeout(200)
         shot(np, "32-任务中心")
-        np.click("#taskCloseBtn")
-        np.wait_for_function("() => !document.querySelector('#taskDrawer')?.classList.contains('open')", timeout=2000)
+        np.click("#taskCenterBack")
+        np.wait_for_function("() => !document.querySelector('.tc-page')", timeout=3000)
+        np.wait_for_selector(".project-item", timeout=3000)
         # 原型页：设计规范预设选择器与 UI 审查面板样式
         np.click('.tab[data-tab="proto"]')
         np.wait_for_timeout(700)
