@@ -1131,7 +1131,7 @@ export default router;`],
       }
       case "blender_generate": {
         const dir = window.__blenderOutDir || "/Users/demo/Downloads/Forge3D";
-        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig, style: args.style };
+        window.__blenderGenerateArgs = { prompt: args.prompt, aspect: args.aspect, quality: args.quality, mode: args.mode, seconds: args.seconds, fps: args.fps, device: args.device, rig: args.rig, style: args.style, direct: args.direct };
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
           : typeof raw === "string" ? Number(String(raw).split(":").pop())
@@ -1178,6 +1178,7 @@ export default router;`],
             blendPath: `${dir}/3d-test-new/scene.blend`,
             kind: args.mode === "video" ? "video" : "still",
             style: args.style || "standard",
+            direct: !!args.direct,
             aspect: args.aspect || "9:16",
             quality: args.quality || "standard",
             width: args.aspect === "16:9" ? 1280 : 720,
@@ -1308,6 +1309,9 @@ export default router;`],
           renderPath: `${dir}/render.png`,
           renderMode: args.renderMode || "fast",
           resolution: args.resolution || 1024,
+          style: args.style || "standard",
+          clayPreviewPath: args.style === "clay_compare" ? `${dir}/clay.png` : "",
+          clayScriptPath: args.style === "clay_compare" ? `${dir}/model_clay.sculta` : "",
           parts: ["base", "flange"],
           elapsedMs: 12345,
           createdAt: 1766000100000,
@@ -3671,6 +3675,16 @@ def main():
         assert clay_args["style"] == "clay_compare" and clay_args["seconds"] == 8 and clay_args["fps"] == 24 and clay_args["aspect"] == "9:16", f"白模对比参数应传给后端: {clay_args}"
         page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
         page.click('#btPreview [data-act="closePreview"]')
+        # 直接写 bpy（精细建模）：可与白模对比同时开启
+        page.check("#btDirect")
+        assert "直接 bpy" in page.inner_text(".bt-short-hint"), "应显示直接 bpy 提示"
+        page.fill("#btInput", "直接 bpy 测试")
+        page.click("#btGenerateBtn")
+        page.wait_for_function("() => window.__blenderGenerateArgs && window.__blenderGenerateArgs.prompt === '直接 bpy 测试'", timeout=2000)
+        direct_args = page.evaluate("() => window.__blenderGenerateArgs")
+        assert direct_args["direct"] is True and direct_args["style"] == "clay_compare", f"直接 bpy 与白模对比应同时传给后端: {direct_args}"
+        page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
+        page.click('#btPreview [data-act="closePreview"]')
         page.click("#btBack")
         page.wait_for_function("() => !document.querySelector('#btPage') && !!document.querySelector('.toolbox-page')", timeout=2000)
 
@@ -3751,6 +3765,7 @@ def main():
         assert page.is_checked("#scAnimate") and page.is_checked("#scRender"), "默认勾选 BoneDry 与 Jolteon"
         # ---- 后台运行浮窗：切走后自动收起 → 悬停展开列表 / 可拖拽 / 点击打开并续上进度 ----
         page.evaluate("() => { window.__scultaHold = true; }")
+        page.check("#scStyle")
         page.click("#scGenerateBtn")
         page.wait_for_function("() => document.querySelector('#scProcessLog')?.textContent.includes('阶段 1/3')", timeout=2000)
         page.click("#scBack")
@@ -3789,9 +3804,11 @@ def main():
         page.wait_for_selector("#scDetail .bt-preview-img", timeout=3000)
         assert page.input_value("#scInput") == "", "生成完成后输入框应清空"
         gen_args = page.evaluate("() => window.__scultaGenerateArgs")
-        assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
+        assert gen_args["animate"] is True and gen_args["render"] is True and gen_args["style"] == "clay_compare" and gen_args["prompt"] == "一个带安装孔的法兰盘", gen_args
         assert "阶段 1/3" in page.inner_text("#scProcessLog") and "Jolteon 渲染完成" in page.inner_text("#scProcessLog")
-        assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 4"), "详情应有渲染 / 动画 / 四视图 / 蓝图 4 个页签"
+        assert page.evaluate("() => document.querySelectorAll('#scDetail .sc-tabs .bt-seg-btn').length === 5"), "详情应有渲染 / 动画 / 白模 / 四视图 / 蓝图 5 个页签"
+        page.click('#scDetail [data-act="scTab"][data-kind="clay"]')
+        page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'clay'", timeout=2000)
         page.click('#scDetail [data-act="scTab"][data-kind="blueprint"]')
         page.wait_for_function("() => document.querySelector('#scDetail [data-act=\"scTab\"].on')?.dataset.kind === 'blueprint'", timeout=2000)
         shot(page, "27f-工具库-Sculta3D工坊")

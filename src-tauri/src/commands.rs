@@ -4733,6 +4733,7 @@ pub async fn blender_generate(
     device: Option<String>,
     rig: Option<bool>,
     style: Option<String>,
+    direct: Option<bool>,
     channel: Channel<crate::blender_tool::BlenderEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
@@ -4741,9 +4742,10 @@ pub async fn blender_generate(
     let device = device.unwrap_or_else(|| "auto".to_string());
     let rig = rig.unwrap_or(false);
     let style = style.unwrap_or_else(|| "standard".to_string());
+    let direct = direct.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         crate::blender_tool::generate(
-            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, &channel,
+            &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, direct, &channel,
         )
         .map(|w| serde_json::to_value(w).unwrap_or_default())
     })
@@ -4826,11 +4828,13 @@ pub async fn sculta_generate(
     render: bool,
     render_mode: String,
     resolution: u32,
+    style: Option<String>,
     channel: Channel<StreamEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
+    let style = style.unwrap_or_else(|| "standard".to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &channel)
+        crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &style, &channel)
             .map(|w| serde_json::to_value(w).unwrap_or_default())
     })
     .await

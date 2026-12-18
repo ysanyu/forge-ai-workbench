@@ -47,6 +47,13 @@ pub struct ScultaWork {
     pub model_preview_path: String,
     #[serde(default)]
     pub blueprint_path: String,
+    /// 白模 vs 渲染对比风格：白模预览图（clay.png）与去材质脚本
+    #[serde(default)]
+    pub clay_preview_path: String,
+    #[serde(default)]
+    pub clay_script_path: String,
+    #[serde(default)]
+    pub style: String,
     #[serde(default)]
     pub model_path: String,
     #[serde(default)]
@@ -1082,8 +1089,17 @@ fn create_work_dir(root: &Path, prompt: &str) -> Result<(String, PathBuf), Strin
     Err("创建作品目录失败：同名目录太多，请稍后重试".into())
 }
 
-fn build_sculta_prompt(prompt: &str, spec: &str, previous: Option<(&str, &str)>) -> String {
+fn build_sculta_prompt(prompt: &str, spec: &str, style: &str, previous: Option<(&str, &str)>) -> String {
     let desc = prompt.replace("```", " ");
+    let style_block = if style == "clay_compare" {
+        "\n额外风格要求（参考 NINE STEAK_ 的「白模 vs 渲染」8 秒对比片）：\n\
+- 单一主色 + 一个高饱和跳色锚点：大部分部件用相近主色的 mat，只给关键小部件（如苹果 / 灯 / 花 / 猫眼）一个高饱和跳色。\n\
+- 主体造型要有精细轮廓与辨识度：灰模状态下剪影也要一眼看懂主体；主部件可用多层结构（底座 / 框景 / 立柱 / 拱形 / 前景叶片）制造前中后层次。\n\
+- 竖屏强构图：整体高度明显大于宽度（如 9:16 比例），主体居中偏下或位于对角线一侧；可在主体前方加一个较低的框景/前景部件形成暗前景与框景感。\n\
+- 画面不要依赖文字；报告会用「白模」与「着色渲染」两种预览对比，所以几何与材质都要各自成立。\n"
+    } else {
+        ""
+    };
     let mut p = format!(
         "你是 3D 建模工程师。请根据用户描述，只输出一段可直接运行的 Sculta-Pipe 脚本（不要 markdown 代码块、不要任何解释文字）。\n\
 要求：\n\
@@ -1096,6 +1112,9 @@ Sculta-Pipe 语言参考：\n{}\n\n用户描述：{}\n",
         truncate_chars(spec.trim(), 12000),
         desc
     );
+    if !style_block.is_empty() {
+        p.push_str(style_block);
+    }
     if let Some((raw, err)) = previous {
         p.push_str("\n上一次脚本执行失败，请修正后重新输出完整脚本（仍然只输出脚本）：\n错误：\n");
         p.push_str(&truncate_chars(err, 1500));
@@ -1104,6 +1123,68 @@ Sculta-Pipe 语言参考：\n{}\n\n用户描述：{}\n",
         p.push('\n');
     }
     p
+}
+
+/// 去掉 Sculta-Pipe 脚本里的 `| mat(...)` 材质赋值，用来渲染「白模」预览。
+/// 只处理管道调用（支持括号嵌套和字符串），没找到材质调用时返回 None。
+fn strip_material_pipes(script: &str) -> Option<String> {
+    let chars: Vec<char> = script.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(script.len());
+    let mut i = 0usize;
+    let mut removed = false;
+    while i < n {
+        if chars[i] == '|' {
+            let mut j = i + 1;
+            while j < n && chars[j].is_whitespace() && chars[j] != '\n' {
+                j += 1;
+            }
+            if j + 4 <= n && chars[j..j + 4].iter().collect::<String>() == "mat(" {
+                let mut depth = 0usize;
+                let mut k = j;
+                let mut quote: Option<char> = None;
+                let mut escape = false;
+                let mut end: Option<usize> = None;
+                while k < n {
+                    let c = chars[k];
+                    if let Some(q) = quote {
+                        if escape {
+                            escape = false;
+                        } else if c == '\\' {
+                            escape = true;
+                        } else if c == q {
+                            quote = None;
+                        }
+                    } else if c == '"' || c == '\'' {
+                        quote = Some(c);
+                    } else if c == '(' {
+                        depth += 1;
+                    } else if c == ')' {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = Some(k + 1);
+                            break;
+                        }
+                    }
+                    k += 1;
+                }
+                if let Some(e) = end {
+                    if out.ends_with(' ') && i > 0 && chars[i - 1] == ' ' {
+                        out.pop();
+                    }
+                    removed = true;
+                    i = e;
+                    while i < n && chars[i] == ' ' {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if removed { Some(out) } else { None }
 }
 
 fn build_bonedry_prompt(
@@ -1150,6 +1231,8 @@ fn refresh_paths(w: &mut ScultaWork, dir: &Path) {
     fix(&mut w.model_path, "model.glb");
     fix(&mut w.model_preview_path, "preview.png");
     fix(&mut w.blueprint_path, "blueprint.svg");
+    fix(&mut w.clay_preview_path, "clay.png");
+    fix(&mut w.clay_script_path, "model_clay.sculta");
     fix(&mut w.sculta_script_path, "model.sculta");
     fix(&mut w.animated_model_path, "animated.glb");
     fix(&mut w.motion_preview_path, "motion.png");
@@ -1172,6 +1255,7 @@ pub fn generate(
     render: bool,
     render_mode: &str,
     resolution: u32,
+    style: &str,
     channel: &Channel<crate::claude_runner::StreamEvent>,
 ) -> Result<ScultaWork, String> {
     let prompt = prompt.trim();
@@ -1209,6 +1293,7 @@ pub fn generate(
         "realtime" => "realtime",
         _ => "fast",
     };
+    let style = if style == "clay_compare" { "clay_compare" } else { "standard" };
     let res = resolution.clamp(512, 2048);
     let started = Instant::now();
 
@@ -1238,6 +1323,7 @@ pub fn generate(
         let p = build_sculta_prompt(
             prompt,
             &spec,
+            style,
             previous.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
         );
         let raw = run_claude(&claude, cfg.model.as_deref(), &p, &tmp, "Claude 设计 Sculta 建模脚本")?;
@@ -1310,6 +1396,40 @@ pub fn generate(
             MAX_ATTEMPTS - 1,
             tail_chars(last_err.trim(), 800)
         ));
+    }
+
+    // ---- 白模预览（白模 vs 渲染对比风格）----
+    let clay_script = tmp.join("model_clay.sculta");
+    let clay_preview = tmp.join("clay.png");
+    let mut clay_ok = false;
+    if style == "clay_compare" {
+        let src = std::fs::read_to_string(&script_path).unwrap_or_default();
+        if let Some(clay_src) = strip_material_pipes(&src) {
+            if std::fs::write(&clay_script, &clay_src).is_ok() {
+                emit(channel, "正在渲染白模预览（去掉材质后的对比图）…");
+                let size_arg = format!("{}", res);
+                let args: Vec<String> = vec![
+                    "render".into(),
+                    "--strict".into(),
+                    "--scene".into(),
+                    "--size".into(),
+                    size_arg,
+                    "--out".into(),
+                    clay_preview.to_string_lossy().to_string(),
+                    clay_script.to_string_lossy().to_string(),
+                ];
+                match run_engine(&sculta, &args, &tmp, 180, "Sculta 白模渲染") {
+                    Ok((true, _, _)) if clay_preview.is_file() => clay_ok = true,
+                    Ok((_, stdout, stderr)) => emit(
+                        channel,
+                        format!("白模预览渲染失败（不影响主流程）：{}", tail_chars(format!("{}{}", stdout, stderr).trim(), 200)),
+                    ),
+                    Err(e) => emit(channel, format!("白模预览渲染失败（不影响主流程）：{}", e)),
+                }
+            }
+        } else {
+            emit(channel, "当前脚本没有 mat() 材质调用，白模与着色预览一致");
+        }
     }
 
     // ---- 阶段 2：BoneDry 绑骨 / 动画（可选）----
@@ -1481,6 +1601,16 @@ pub fn generate(
     } else {
         String::new()
     };
+    let clay_preview_path = if clay_ok && clay_preview.is_file() {
+        copy_into(&clay_preview, "clay.png")?
+    } else {
+        String::new()
+    };
+    let clay_script_path = if clay_ok && clay_script.is_file() {
+        copy_into(&clay_script, "model_clay.sculta")?
+    } else {
+        String::new()
+    };
     let mut warnings: Vec<String> = Vec::new();
     if !blueprint.is_file() {
         warnings.push("Sculta 未生成工程蓝图".to_string());
@@ -1516,6 +1646,9 @@ pub fn generate(
         preview_path,
         model_preview_path,
         blueprint_path,
+        clay_preview_path,
+        clay_script_path,
+        style: style.to_string(),
         model_path,
         sculta_script_path,
         animate,
@@ -1606,6 +1739,18 @@ mod tests {
         assert_eq!(extract_script("```sculta\nbox(1,1,1)\n```"), "box(1,1,1)");
         assert_eq!(extract_script("```\na = box(1,1,1)\n```\n说明"), "a = box(1,1,1)");
         assert_eq!(extract_script("raw = box(1,1,1)"), "raw = box(1,1,1)");
+    }
+
+    #[test]
+    fn strips_material_pipes_for_clay_preview() {
+        let src = "part = box(1,1,1)\n  | bevel(top_rim, 2)\n  | mat(\"steel\", color=(0.5,0.5,0.5))\nother = cyl(1,2) | mat(\"red\", color=(1,0,0))\n";
+        let clay = strip_material_pipes(src).expect("应能去掉 mat");
+        assert!(!clay.contains("mat("), "{}", clay);
+        assert!(clay.contains("bevel(top_rim, 2)"), "{}", clay);
+        assert!(clay.contains("other = cyl(1,2)"), "{}", clay);
+        assert!(strip_material_pipes("part = box(1,1,1)\n").is_none());
+        let p = build_sculta_prompt("草坡少女", "spec", "clay_compare", None);
+        assert!(p.contains("白模") && p.contains("跳色") && p.contains("NINE STEAK_"), "{}", p);
     }
 
     #[test]

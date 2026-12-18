@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.30.0] - 2026-12-18
+
+### 新增
+- **Blender 3D 渲染新增「直接写 bpy（精细）」模式**：不再局限于 16 种基础形状的 JSON 模板，改为让 Claude 直接编写完整 Blender Python（bpy）脚本（倒角、细分、阵列、镜像、实体化、曲线、文字、bmesh、节点材质、复杂灯光与相机构图），由本机 Blender 执行；脚本只允许导入 bpy / bmesh / mathutils / math / random / json，静态拦截 open / eval / exec / 渲染与保存调用；Blender 执行报错会把错误回给 Claude 自动修正，最多重试 3 轮。可与「白模 vs 渲染」组合使用，作品记录 / 预览标注「Claude 直接 bpy」。
+- **Sculta 3D 工坊新增「白模 vs 渲染」对比风格**：勾选后按 NINE STEAK_ 文档优化 Sculta 提示词（单主色 + 一个高饱和跳色锚点、框景与前景层次、竖屏强构图），并自动生成去掉 `| mat(...)` 材质的白模脚本 `model_clay.sculta` 与白模预览 `clay.png`；作品预览新增「白模预览」页签，可与模型四视图 / 灯光渲染 / 动画分镜 / 工程蓝图对比查看。
+
 ## [2.29.0] - 2026-12-18
 
 ### 新增

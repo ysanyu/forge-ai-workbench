@@ -13544,6 +13544,7 @@ function blenderUiState() {
       device: "auto",
       rig: false,
       style: "standard",
+      direct: false,
       generating: false,
       progressNotice: "",
       frame: null,
@@ -13630,6 +13631,7 @@ function mountBlenderToolPage(host) {
                   <li>渲染完成后左侧直接显示作品预览，同时保存到默认目录下每次新建的子目录：render.png / render.mp4、scene.py、scene.blend、meta.json，绝不覆盖已有文件。</li>
                   <li>「作品记录」与「运行过程」左右等分展示；右侧过程面板可点「收起」向右折叠，再点竖条即可展开。</li>
                   <li>勾选「白模 vs 渲染」可生成 NINE STEAK_ 风格对比短片：前约 2.5 秒自动用灰模渲染，之后硬切成最终材质渲染；自动切到 9:16 竖屏 8 秒 24fps，提示词会按「单一主色 + 一个跳色物件、暗前景亮主体框景、只设计一个清晰事件」优化构图。</li>
+                  <li>勾选「直接写 bpy（精细）」后不再走受限的 16 种基础形状 JSON 模板，而是让 Claude 直接写完整 Blender Python：可用倒角、细分、阵列、曲线、修改器、节点材质、复杂灯光；本机 Blender 执行失败会把报错回给 Claude 自动修正，最多重试 3 轮（脚本只允许 bpy/bmesh/mathutils 等安全模块）。可与「白模 vs 渲染」同时开启。</li>
                 </ol>
                 <span class="vt-tip-note">需要本机安装 Blender 与 Claude CLI；短动画还需要 ffmpeg。默认输出目录：${esc(outputDirNow())}。渲染使用 Cycles，设备可选自动 / CPU / GPU（GPU 不可用自动回退 CPU）。</span>
               </span>
@@ -13686,6 +13688,7 @@ function mountBlenderToolPage(host) {
     const metaBits = [
       kindText(w.kind),
       w.style === "clay_compare" ? "白模 vs 渲染" : "",
+      w.direct ? "Claude 直接 bpy" : "",
       w.aspect,
       w.width && w.height ? `${w.width}×${w.height}` : "",
       w.samples ? `${w.samples} 采样` : "",
@@ -13776,7 +13779,7 @@ function mountBlenderToolPage(host) {
             </span>
             <span class="vt-history-main">
               <span class="vt-history-name" title="${esc(w.prompt || w.title || "")}">${esc(w.title || "未命名场景")}</span>
-              <span class="vt-history-meta">${esc(kindText(w.kind))}${w.style === "clay_compare" ? " · 白模 vs 渲染" : ""} · ${esc(w.aspect || "")} · ${w.width || 0}×${w.height || 0} · ${w.samples || 0} 采样 · ${esc(fmtBytes(w.bytes || 0))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
+              <span class="vt-history-meta">${esc(kindText(w.kind))}${w.style === "clay_compare" ? " · 白模 vs 渲染" : ""}${w.direct ? " · 直接 bpy" : ""} · ${esc(w.aspect || "")} · ${w.width || 0}×${w.height || 0} · ${w.samples || 0} 采样 · ${esc(fmtBytes(w.bytes || 0))}${w.createdAt ? ` · ${esc(fmtTime(w.createdAt))}` : ""}</span>
               <span class="vt-history-sub">
                 <span class="vt-history-state parsed">${icon("circle-check", 10)} Cycles</span>
                 <span class="vt-history-mini-title">${esc(
@@ -13949,6 +13952,9 @@ function mountBlenderToolPage(host) {
               <label class="bt-option-group bt-clay-toggle" title="NINE STEAK_ 风格「白模 vs 渲染」对比短片：前约 2.5 秒灰模、之后硬切成片；勾选后自动切到 9:16 竖屏 8 秒 24fps">
                 <input type="checkbox" id="btClay" ${st.style === "clay_compare" ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">白模 vs 渲染</span>
               </label>
+              <label class="bt-option-group bt-direct-toggle" title="精细建模：让 Claude 直接编写完整 Blender Python（bpy）脚本（倒角/修改器/曲线/节点材质/灯光等），再由本机 Blender 执行并自动重试修正；比结构化场景更精细但更慢">
+                <input type="checkbox" id="btDirect" ${st.direct ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">直接写 bpy（精细）</span>
+              </label>
             </div>
             <div class="vt-actions vt-dock-actions">
               <button class="btn btn-primary" type="button" data-act="generate" id="btGenerateBtn" ${canGenerate ? "" : "disabled"}>${
@@ -13957,7 +13963,7 @@ function mountBlenderToolPage(host) {
               <button class="btn-sm" type="button" data-act="useSampleNext" ${locked ? "disabled" : ""} title="填入一条示例场景描述">${icon("sparkles", 13)} 试试示例</button>
               <button class="btn-sm" type="button" data-act="clear" ${locked ? "disabled" : ""}>清空</button>
               <span class="vt-actions-spacer"></span>
-              <span class="vt-hint bt-short-hint">${st.mode === "video" ? `${st.style === "clay_compare" ? "白模 2.5s → 渲染 · " : ""}${st.seconds}s · ${Math.min(Math.round(st.seconds * st.fps), 3600)} 帧 @ ${st.fps}fps` : "静态渲染"}</span>
+              <span class="vt-hint bt-short-hint">${st.direct ? "直接 bpy · " : ""}${st.mode === "video" ? `${st.style === "clay_compare" ? "白模 2.5s → 渲染 · " : ""}${st.seconds}s · ${Math.min(Math.round(st.seconds * st.fps), 3600)} 帧 @ ${st.fps}fps` : "静态渲染"}</span>
             </div>
           </div>
           ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
@@ -14242,6 +14248,7 @@ function mountBlenderToolPage(host) {
         device: st.device,
         rig: st.rig,
         style: st.style,
+        direct: st.direct,
         channel,
       });
       st.highlightId = work?.id || "";
@@ -14285,7 +14292,11 @@ function mountBlenderToolPage(host) {
 
   bodyEl.addEventListener("change", (e) => {
     if (e.target.id === "btRig") st.rig = !!e.target.checked;
-    else if (e.target.id === "btClay") {
+    else if (e.target.id === "btDirect") {
+      st.direct = !!e.target.checked;
+      st.error = "";
+      render();
+    } else if (e.target.id === "btClay") {
       st.style = e.target.checked ? "clay_compare" : "standard";
       if (st.style === "clay_compare") {
         st.mode = "video";
@@ -14922,6 +14933,7 @@ function scultaUiState() {
       render: true,
       renderMode: "fast",
       resolution: 1024,
+      style: "standard",
       generating: false,
       installing: false,
       messages: [],
@@ -15003,6 +15015,7 @@ function mountScultaToolPage(host) {
                   <li>勾选「BoneDry 绑骨 / 动画」后，Claude 继续写 BoneDry-Pipe 脚本，为模型建立关节与动画，输出 8 帧分镜和 animated.glb；脚本不通过会自动用转台动画兜底。</li>
                   <li>勾选「Jolteon 灯光渲染」后，Jolteon 用零 GPU PBR 渲染器对最终模型做灯光渲染，输出 render.png。</li>
                   <li>有引擎缺失时，点右上角「一键安装环境」自动下载 Sculta / BoneDry 并构建 Jolteon（Jolteon 首次需要 Rust，缺 Rust 时自动装 rustup minimal）。</li>
+                  <li>勾选「白模 vs 渲染」会按 NINE STEAK_ 文档优化建模提示词（单主色 + 跳色锚点、框景与前景层次），并额外渲染去掉材质的白模预览 <code>clay.png</code>，在作品预览里可切换「白模预览 / 模型四视图 / 灯光渲染 / 动画分镜 / 工程蓝图」对比效果。</li>
                 </ol>
                 <span class="vt-tip-note">与工具库的 Blender 工具互不影响：Sculta 3D 工坊专注 AI 原生建模、绑骨动画与 PBR 灯光渲染，不需要安装 1GB 的 Blender。输出目录：${esc(outputDirNow())}。</span>
               </span>
@@ -15019,6 +15032,7 @@ function mountScultaToolPage(host) {
     const tabs = [];
     if (w.renderPath) tabs.push({ id: "render", label: "灯光渲染", path: w.renderPath });
     if (w.motionPreviewPath) tabs.push({ id: "motion", label: "动画分镜", path: w.motionPreviewPath });
+    if (w.clayPreviewPath) tabs.push({ id: "clay", label: "白模预览", path: w.clayPreviewPath });
     if (w.modelPreviewPath) tabs.push({ id: "model", label: "模型四视图", path: w.modelPreviewPath });
     if (w.blueprintPath) tabs.push({ id: "blueprint", label: "工程蓝图", path: w.blueprintPath });
     return tabs;
@@ -15129,6 +15143,7 @@ function mountScultaToolPage(host) {
     const metaBits = [
       w.render && w.renderPath ? `Jolteon ${w.renderMode || "fast"}` : "",
       w.animate && w.animatedModelPath ? "BoneDry 动画" : "",
+      w.style === "clay_compare" ? "白模 vs 渲染" : "",
       "Sculta 建模",
       (w.parts || []).length ? `${w.parts.length} 个部件：${(w.parts || []).slice(0, 4).join(" / ")}` : "",
       w.resolution ? `${w.resolution}px` : "",
@@ -15175,6 +15190,7 @@ function mountScultaToolPage(host) {
           const thumbPath = w.modelPreviewPath || w.previewPath || "";
           const thumbSrc = st.thumbs[thumbPath] || "";
           const bits = [
+            w.style === "clay_compare" ? "白模 vs 渲染" : "",
             w.animate && w.animatedModelPath ? "BoneDry 动画" : "",
             w.render && w.renderPath ? `Jolteon ${w.renderMode || "fast"}` : "",
             (w.parts || []).length ? `${w.parts.length} 个部件` : "",
@@ -15305,6 +15321,9 @@ function mountScultaToolPage(host) {
                      <div class="bt-option-group"><span class="bt-option-label">分辨率</span><div class="bt-seg">${segHtml("scResolution", String(st.resolution), resList, locked)}</div></div>`
                   : ""
               }
+              <label class="bt-option-group" title="NINE STEAK_ 风格「白模 vs 渲染」：提示词强化单主色 + 跳色 + 框景层次；额外渲染去掉材质的白模预览图 clay.png 供对比">
+                <input type="checkbox" id="scStyle" ${st.style === "clay_compare" ? "checked" : ""} ${locked ? "disabled" : ""} /><span class="bt-option-label">白模 vs 渲染</span>
+              </label>
             </div>
             <div class="vt-actions vt-dock-actions">
               <button class="btn btn-primary" type="button" data-act="scGenerate" id="scGenerateBtn" ${canGen ? "" : "disabled"} title="${esc(reason)}">${st.generating ? '<span class="spinner"></span> 生成中…' : `${icon("wand-sparkles", 14)} 生成 3D 作品`}</button>
@@ -15481,6 +15500,7 @@ function mountScultaToolPage(host) {
         render: st.render,
         renderMode: st.renderMode,
         resolution: st.resolution,
+        style: st.style,
         channel,
       });
       created = work || null;
@@ -15560,6 +15580,9 @@ function mountScultaToolPage(host) {
       render();
     } else if (e.target.id === "scRender") {
       st.render = !!e.target.checked;
+      render();
+    } else if (e.target.id === "scStyle") {
+      st.style = e.target.checked ? "clay_compare" : "standard";
       render();
     }
   });
