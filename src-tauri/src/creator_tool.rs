@@ -756,6 +756,34 @@ fn build_crawl_cmd(bin: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// douyin-ingest 的 JSON 里作品链接字段叫 `page_url`（不是 source_url / url），
+/// 老版本 / 其它格式可能用 source_url / url / aweme_url；都兜底一遍，最后还能用 aweme_id 拼出来。
+fn profile_video_links(videos: &[Value]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    for v in videos {
+        let mut url = v
+            .get("page_url")
+            .and_then(|s| s.as_str())
+            .or_else(|| v.get("source_url").and_then(|s| s.as_str()))
+            .or_else(|| v.get("url").and_then(|s| s.as_str()))
+            .or_else(|| v.get("aweme_url").and_then(|s| s.as_str()))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if url.is_empty() {
+            if let Some(id) = v.get("aweme_id").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()) {
+                url = format!("https://www.douyin.com/video/{}", id.trim());
+            }
+        }
+        if !url.is_empty() && !seen.contains(&url) {
+            seen.push(url.clone());
+            out.push(url);
+        }
+    }
+    out
+}
+
 /// 用本机 `douyin-crawl`（douyin-ingest CLI）把创作者主页展开成 Top N 单作品链接。
 /// 这是可选依赖：没装 CLI 时给出明确安装路径；不尝试用 HTTP 硬爬主页（抖音风控拿不到）。
 fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<Vec<String>, String> {
@@ -830,13 +858,7 @@ fn expand_douyin_profile(url: &str, channel: &Channel<CreatorEvent>) -> Result<V
     let videos = value.get("videos").and_then(|v| v.as_array()).ok_or_else(|| {
         "douyin-crawl 返回结果里没有 videos 列表，请更新 douyin-ingest 后重试".to_string()
     })?;
-    let links: Vec<String> = videos.iter().filter_map(|v| {
-        let url = v.get("source_url").and_then(|s| s.as_str())
-            .or_else(|| v.get("url").and_then(|s| s.as_str()))
-            .or_else(|| v.get("aweme_url").and_then(|s| s.as_str()))
-            .unwrap_or("").trim().to_string();
-        if url.is_empty() { None } else { Some(url) }
-    }).collect();
+    let links = profile_video_links(videos);
     if links.is_empty() {
         return Err("主页作品列表为空或没有可解析的链接；请确认该主页公开可见，或直接粘贴具体作品链接".to_string());
     }
@@ -1182,6 +1204,22 @@ mod tests {
         );
         // 只有首页链接时退回占位主页，不能把 https://www.douyin.com/ 传给 CLI
         assert_eq!(login_target(Some("https://www.douyin.com/")), "https://www.douyin.com/user/self");
+    }
+
+    #[test]
+    fn profile_links_support_page_url_and_aweme_id() {
+        let videos = vec![
+            serde_json::json!({"aweme_id": "7692070253899507945", "page_url": "https://www.douyin.com/video/7692070253899507945"}),
+            serde_json::json!({"aweme_id": "7123456789012345678"}),
+            serde_json::json!({"source_url": "https://www.douyin.com/video/7999999999999999999"}),
+            serde_json::json!({"page_url": "https://www.douyin.com/video/7692070253899507945"}),
+        ];
+        let links = profile_video_links(&videos);
+        assert_eq!(links, vec![
+            "https://www.douyin.com/video/7692070253899507945".to_string(),
+            "https://www.douyin.com/video/7123456789012345678".to_string(),
+            "https://www.douyin.com/video/7999999999999999999".to_string(),
+        ]);
     }
 
     #[test]

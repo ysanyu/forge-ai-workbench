@@ -5,6 +5,11 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.26.1] - 2026-12-18
+
+### 修复
+- **创作主页解析提示「主页作品列表为空」**：douyin-ingest 的 JSON 里作品链接字段实际叫 `page_url`，此前只认 `source_url` / `url` / `aweme_url`，导致成功拿到 Top 6 却提取出 0 条链接。现在优先读取 `page_url`，并可用 `aweme_id` 兜底拼出视频链接。
+
 ## [2.26.0] - 2026-12-18
 
 ### 新增
