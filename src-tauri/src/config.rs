@@ -77,6 +77,15 @@ pub struct Config {
     /// 全局录制快捷键（tauri accelerator，例如 CommandOrControl+Alt+R）。空 = 默认值。
     #[serde(default)]
     pub recording_shortcut: Option<String>,
+    /// 自升级开关：开启后持续在本机嗅探新技术 / 新功能并按确认流程自我迭代（不上传 GitHub）。
+    #[serde(default)]
+    pub self_upgrade: Option<bool>,
+    /// 本地 bug 收集（默认开启，仅存本机，绝不上传）。
+    #[serde(default)]
+    pub bug_collect: Option<bool>,
+    /// 运行期间优秀轮子 / 技能沉淀（默认开启，仅存本机，绝不上传）。
+    #[serde(default)]
+    pub wheel_collect: Option<bool>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {
@@ -305,6 +314,14 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
         assert!(c.tool_redfox_key.is_none());
         assert!(c.tool_export_dir.is_none());
+    }
+
+    #[test]
+    fn old_config_without_local_insights_loads() {
+        let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
+        assert!(c.bug_collect.is_none());
+        assert!(c.wheel_collect.is_none());
+        assert!(c.self_upgrade.is_none());
     }
 
     #[test]

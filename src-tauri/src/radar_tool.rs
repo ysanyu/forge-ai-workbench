@@ -261,6 +261,8 @@ pub fn search(
     let meta = serde_json::to_string_pretty(&work).unwrap_or_else(|_| "{}".to_string());
     std::fs::write(dir.join("meta.json"), meta)
         .map_err(|e| format!("写入雷达元数据失败：{}", e))?;
+    // 运行期间发现的优秀技能 / 工具沉淀到本地轮子库（仅本机，不上传）
+    crate::self_upgrade::record_wheels_from_report(app, &markdown);
     work.markdown = markdown;
     emit(format!("✓ 嗅探报告已保存：{}（耗时 {:.1}s）", work.dir, elapsed_ms as f64 / 1000.0));
     Ok(work)

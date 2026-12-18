@@ -4890,6 +4890,90 @@ pub async fn radar_report(path: String) -> Result<String, String> {
         .map_err(|e| format!("读取雷达报告异常: {}", e))?
 }
 
+// ---------- 自升级（仅本机）与本地洞察（bug 收集 / 优秀轮子沉淀，默认开启，不上传 GitHub） ----------
+
+#[tauri::command]
+pub fn self_upgrade_state(app: tauri::AppHandle) -> crate::self_upgrade::SelfUpgradeState {
+    crate::self_upgrade::snapshot(&app)
+}
+
+#[tauri::command]
+pub async fn self_upgrade_set_enabled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::set_enabled(&app2, enabled))
+        .await
+        .map_err(|e| format!("切换自升级开关异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_sniff_now(
+    app: tauri::AppHandle,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::sniff_now(&app2))
+        .await
+        .map_err(|e| format!("立即嗅探异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_confirm(
+    app: tauri::AppHandle,
+    selected_ids: Vec<String>,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::confirm(&app2, &selected_ids))
+        .await
+        .map_err(|e| format!("确认自我迭代异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_dismiss(
+    app: tauri::AppHandle,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::dismiss(&app2))
+        .await
+        .map_err(|e| format!("跳过自升级候选异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn self_upgrade_install_update(
+    app: tauri::AppHandle,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::install_update(&app2))
+        .await
+        .map_err(|e| format!("启动本地版本更新异常: {}", e))?
+}
+
+#[tauri::command]
+pub fn local_insights_state(app: tauri::AppHandle) -> serde_json::Value {
+    crate::self_upgrade::local_insights_state(&app)
+}
+
+#[tauri::command]
+pub fn local_insights_set(
+    app: tauri::AppHandle,
+    bug_collect: Option<bool>,
+    wheel_collect: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    crate::self_upgrade::set_local_insights(&app, bug_collect, wheel_collect)
+}
+
+/// 前端 / 后端把本地遇到的 bug 记进本机文件（默认开启，仅本机，绝不上传 GitHub）。
+#[tauri::command]
+pub fn local_record_bug(
+    app: tauri::AppHandle,
+    kind: String,
+    message: String,
+    context: Option<String>,
+) -> Result<(), String> {
+    crate::self_upgrade::record_bug(&app, &kind, &message, context.as_deref().unwrap_or(""))
+}
+
 /// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。
 #[tauri::command]
 pub async fn creator_douyin_login(profile_url: Option<String>) -> Result<String, String> {

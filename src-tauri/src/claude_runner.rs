@@ -291,6 +291,7 @@ pub fn run_chat(
         mcp,
         Some(("chat", project_path)),
         &|e| { let _ = channel.send(e); },
+        &[],
     )
 }
 
@@ -356,6 +357,52 @@ pub fn run_chat_collect_mcp(
             }
             let _ = channel.send(e);
         },
+        &[],
+    )?;
+    let collected = text.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok((session, collected))
+}
+
+/// 供「自升级」这类需要改仓库代码的后台任务使用：事件走闭包、不经过 Tauri Channel，
+/// 额外预授权一组只读 / 本地构建命令（绝不含 git push / gh / 上传类命令）。
+pub fn run_chat_agent(
+    claude_bin: &str,
+    project_path: &str,
+    prompt: &str,
+    model: Option<&str>,
+    task: Option<(&str, &str)>,
+    extra_allowed: &[String],
+    emit: &dyn Fn(StreamEvent),
+) -> Result<(String, String), String> {
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let text2 = text.clone();
+    let session = run_chat_inner(
+        claude_bin,
+        project_path,
+        prompt,
+        None,
+        model,
+        None,
+        task,
+        &|e| {
+            match &e {
+                StreamEvent::Text { text: t } => {
+                    if let Ok(mut g) = text2.lock() {
+                        g.push_str(t);
+                    }
+                }
+                StreamEvent::Result { text: t, .. } => {
+                    if let Ok(mut g) = text2.lock() {
+                        if g.is_empty() {
+                            g.push_str(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            emit(e);
+        },
+        extra_allowed,
     )?;
     let collected = text.lock().map(|g| g.clone()).unwrap_or_default();
     Ok((session, collected))
@@ -371,11 +418,12 @@ fn run_chat_inner(
     mcp: Option<&McpOptions>,
     task: Option<(&str, &str)>,
     emit: &dyn Fn(StreamEvent),
+    extra_allowed: &[String],
 ) -> Result<String, String> {
     let sid = session_id.unwrap_or("");
 
     // 第一次尝试：按传入的 session_id 续接（或新建）
-    match run_once(claude_bin, project_path, prompt, sid, model, mcp, task, emit, false) {
+    match run_once(claude_bin, project_path, prompt, sid, model, mcp, task, emit, false, extra_allowed) {
         Ok(final_sid) => return Ok(final_sid),
         Err((msg, recoverable)) => {
             if recoverable && !sid.is_empty() {
@@ -383,7 +431,7 @@ fn run_chat_inner(
                 emit(StreamEvent::Notice {
                     message: "检测到原会话已失效，已自动为你开启新会话继续对话。".to_string(),
                 });
-                match run_once(claude_bin, project_path, prompt, "", model, mcp, task, emit, true) {
+                match run_once(claude_bin, project_path, prompt, "", model, mcp, task, emit, true, extra_allowed) {
                     Ok(new_sid) => return Ok(new_sid),
                     Err((msg2, _)) => return Err(msg2),
                 }
@@ -418,6 +466,7 @@ fn run_once(
     task: Option<(&str, &str)>,
     emit: &dyn Fn(StreamEvent),
     emit_error: bool,
+    extra_allowed: &[String],
 ) -> Result<String, (String, bool)> {
     let mut cmd = Command::new(claude_bin);
     cmd.arg("-p")
@@ -444,6 +493,7 @@ fn run_once(
     // -p 非交互模式没人能点「允许」：Skill 与 `npx skills` 必须预授权，
     // 否则内置的 grilling / find-skills 实际调不起来。
     let mut allowed = base_allowed_tools();
+    allowed.extend(extra_allowed.iter().cloned());
     // MCP 注入：配置从文件读，工具按前缀预授权。
     // --strict-mcp-config 保证只加载我们给的那一份，不吃用户全局 ~/.claude.json 里
     // 已有的 MCP 配置——否则同一台机器上跑出来的行为会随用户环境漂移。
@@ -717,6 +767,7 @@ mod tests {
             None,
             None,
             &|e| { events.lock().unwrap().push(e); },
+            &[],
         );
 
         std::fs::remove_dir_all(&tmp).ok();

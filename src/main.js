@@ -69,6 +69,22 @@ const stoppingTasks = new Set();
 function esc(s = "") {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+// 本地 bug 收集（默认开启）：只写本机应用数据目录，绝不上传 GitHub。
+// 同一类错误前端先去重，后端再按 1 小时窗口去重；关闭收集开关后后端直接忽略。
+const localBugSeen = new Set();
+function reportLocalBug(kind, message, context = "") {
+  const msg = String(message || "").trim().slice(0, 400);
+  if (!msg) return;
+  const sig = `${kind}|${msg}`;
+  if (localBugSeen.has(sig)) return;
+  if (localBugSeen.size > 100) localBugSeen.clear();
+  localBugSeen.add(sig);
+  invoke("local_record_bug", {
+    kind: String(kind || "ui-error"),
+    message: msg,
+    context: String(context || "").slice(0, 400),
+  }).catch(() => {});
+}
 function toast(msg, type = "") {
   document.querySelector(".toast")?.remove();
   const el = document.createElement("div");
@@ -77,6 +93,7 @@ function toast(msg, type = "") {
   el.innerHTML = `<span class="toast-ico">${icon(toastIco, 16)}</span><span>${esc(msg)}</span>`;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3200);
+  if (type === "error") reportLocalBug("ui-error", msg, "toast");
 }
 function fmtDate(iso) {
   if (!iso) return "";
@@ -845,6 +862,7 @@ async function boot() {
     }
     bindNativeMenu();
     initBackgroundDock();
+    initSelfUpgrade();
     render();
     // 恢复上次项目的对话历史（消息跟着项目走，不跨项目串）
     if (S.active) await loadChatHistory(S.active.path);
@@ -16086,6 +16104,492 @@ function fmtRecordShortcut(accel) {
   return parts.map((p) => map[p] || (p.length === 1 ? p.toUpperCase() : p)).join(isMac ? "" : "+");
 }
 
+// ---------- 自升级（仅本机，不上传 GitHub） + 本地洞察（bug 收集 / 优秀轮子沉淀，默认开启） ----------
+// 流程：开启开关 → 后台持续嗅探新技术 / 新功能 → 列出多项候选供用户多选（此时暂停嗅探）
+// → 确认后本机 Claude 修改代码 + 升版本号 + 本地构建 → 弹窗介绍新功能 → 再次确认才替换本地版本并重启。
+// 全程只在本机进行：不 push、不上传 GitHub / Gitee。
+const SELF_UPGRADE_PHASES = {
+  idle: { label: "已开启 · 待嗅探", tone: "ok" },
+  sniffing: { label: "嗅探中…", tone: "busy" },
+  pending_confirm: { label: "待确认候选（已暂停嗅探）", tone: "warn" },
+  implementing: { label: "自我迭代中…", tone: "busy" },
+  building: { label: "本地构建中…", tone: "busy" },
+  pending_update: { label: "新版本待确认", tone: "warn" },
+  updating: { label: "正在更新…", tone: "busy" },
+  error: { label: "出错", tone: "err" },
+};
+const selfUpgradeUi = {
+  started: false,
+  state: null,
+  insights: null,
+  card: null,
+  polling: false,
+  timer: null,
+  insightsTimer: null,
+  lastPhase: "",
+  lastPickNotified: "",
+  lastPickOpened: "",
+  lastUpdateNotified: "",
+  lastUpdateOpened: "",
+  lastErrorNotified: "",
+  toggleBusy: false,
+  insightsBusy: false,
+};
+const SU_DISMISSED_UPDATE_KEY = "forge.selfUpg.dismissedUpdate";
+
+function suPhaseInfo(st) {
+  if (!st) return { label: "检测中…", tone: "" };
+  if (!st.available) return { label: "本机源码不可用", tone: "err" };
+  if (!st.enabled) return { label: "未开启", tone: "" };
+  return SELF_UPGRADE_PHASES[st.phase] || { label: st.phase || "未知状态", tone: "" };
+}
+
+function fmtSuFeatureList(item) {
+  const feats = Array.isArray(item?.features) ? item.features : [];
+  if (!feats.length) return "";
+  return `<ul class="su-feats">${feats.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`;
+}
+
+function renderSelfUpgradeCard() {
+  const overlay = selfUpgradeUi.card;
+  if (!overlay || !overlay.isConnected) return;
+  const st = selfUpgradeUi.state;
+  const box = overlay.querySelector("#setSelfUpgrade");
+  const phase = overlay.querySelector("#suPhase");
+  const msg = overlay.querySelector("#suMsg");
+  const detail = overlay.querySelector("#suDetail");
+  const source = overlay.querySelector("#suSource");
+  const viewBtn = overlay.querySelector("#suViewBtn");
+  const sniffBtn = overlay.querySelector("#suSniffNow");
+  if (!box) return;
+  if (!st) {
+    if (phase) phase.textContent = "检测中…";
+    return;
+  }
+  if (!selfUpgradeUi.toggleBusy) {
+    box.checked = !!st.enabled;
+    box.disabled = !st.available;
+  }
+  const info = suPhaseInfo(st);
+  if (phase) {
+    phase.textContent = info.label;
+    phase.className = `su-badge ${info.tone || ""}`;
+  }
+  if (msg) {
+    msg.textContent = st.message || (st.available
+      ? "开启后会在本机持续嗅探新技术 / 新功能，发现候选会暂停嗅探并提示你确认。"
+      : "未检测到本地 Forge 源码目录：自升级只支持在本机源码构建的 Forge 中使用。");
+  }
+  if (detail) {
+    const d = String(st.detail || "").trim();
+    detail.hidden = !d;
+    detail.textContent = d;
+  }
+  if (source) {
+    source.textContent = st.available && st.sourceDir ? `本机源码：${st.sourceDir}` : "";
+  }
+  if (viewBtn) {
+    const n = Array.isArray(st.items) ? st.items.length : 0;
+    if (st.phase === "pending_confirm" && n) {
+      viewBtn.hidden = false;
+      viewBtn.textContent = `查看候选（${n} 项）`;
+    } else if (st.phase === "pending_update") {
+      viewBtn.hidden = false;
+      viewBtn.textContent = `查看新版本${st.newVersion ? ` v${st.newVersion}` : ""}`;
+    } else {
+      viewBtn.hidden = true;
+    }
+  }
+  if (sniffBtn) {
+    const show = !!st.enabled && !!st.available && ["idle", "error"].includes(st.phase);
+    sniffBtn.hidden = !show;
+    sniffBtn.disabled = !show;
+  }
+  const errEl = overlay.querySelector("#suError");
+  if (errEl) {
+    const err = String(st.error || "").trim();
+    errEl.hidden = !err;
+    errEl.textContent = err;
+  }
+}
+
+function renderLocalInsightsCard() {
+  const overlay = selfUpgradeUi.card;
+  if (!overlay || !overlay.isConnected) return;
+  const ins = selfUpgradeUi.insights;
+  const bug = overlay.querySelector("#setBugCollect");
+  const wheel = overlay.querySelector("#setWheelCollect");
+  const count = overlay.querySelector("#suInsightsCount");
+  if (!ins) return;
+  if (!selfUpgradeUi.insightsBusy) {
+    if (bug) bug.checked = ins.bugCollect !== false;
+    if (wheel) wheel.checked = ins.wheelCollect !== false;
+  }
+  if (count) {
+    count.textContent = `本机已记录 ${ins.bugsCount || 0} 条 bug · 已沉淀 ${ins.wheelsCount || 0} 个优秀轮子（仅本机，不上传）`;
+  }
+}
+
+async function refreshLocalInsights() {
+  try {
+    const r = await invoke("local_insights_state");
+    if (r && typeof r === "object") {
+      selfUpgradeUi.insights = r;
+      renderLocalInsightsCard();
+    }
+  } catch (_) {}
+}
+
+/** 阶段变化时发通知 / 自动弹窗；确认前（pending_*）绝不继续嗅探，由后端状态机保证。 */
+function handleSelfUpgradeState(st) {
+  if (!st || typeof st !== "object") return;
+  selfUpgradeUi.state = st;
+  renderSelfUpgradeCard();
+  const prevPhase = selfUpgradeUi.lastPhase;
+  selfUpgradeUi.lastPhase = st.phase || "";
+  // 嗅探 / 迭代 / 构建 / 更新各阶段切换都发系统通知，方便在后台时也知道进度
+  if (st.phase !== prevPhase) {
+    if (st.phase === "sniffing") {
+      notifyDone("自升级开始嗅探", "正在本机嗅探新技术 / 新功能，发现候选后会提示你确认（不会上传 GitHub）");
+    } else if (st.phase === "implementing") {
+      const n = Array.isArray(st.selectedIds) ? st.selectedIds.length : 0;
+      notifyDone("自升级开始自我迭代", `正在本机实现选中的 ${n || "新"} 项新功能并构建，完成后会弹窗介绍（不会上传 GitHub）`);
+    } else if (st.phase === "building") {
+      notifyDone("自升级开始本地构建", `正在本机构建新版本${st.newVersion ? ` v${st.newVersion}` : ""}…`);
+    } else if (st.phase === "updating") {
+      notifyDone("自升级正在更新版本", "正在本机替换应用并重启…");
+    }
+  }
+  if (st.phase === "pending_confirm" && st.proposalId) {
+    const n = Array.isArray(st.items) ? st.items.length : 0;
+    if (selfUpgradeUi.lastPickNotified !== st.proposalId) {
+      selfUpgradeUi.lastPickNotified = st.proposalId;
+      notifyDone(`自升级发现 ${n} 项可迭代新功能`, "已暂停嗅探，请打开确认窗口勾选要做的新功能");
+    }
+    if (selfUpgradeUi.lastPickOpened !== st.proposalId && !document.querySelector(".overlay")) {
+      selfUpgradeUi.lastPickOpened = st.proposalId;
+      showSelfUpgradePickModal(st);
+    }
+  } else if (st.phase === "pending_update") {
+    const v = st.newVersion || "新版本";
+    if (selfUpgradeUi.lastUpdateNotified !== v) {
+      selfUpgradeUi.lastUpdateNotified = v;
+      notifyDone(`自升级新版本 v${v} 已就绪`, "已暂停嗅探，确认新功能介绍后才会更新本地版本");
+    }
+    let dismissed = "";
+    try { dismissed = localStorage.getItem(SU_DISMISSED_UPDATE_KEY) || ""; } catch (_) {}
+    if (
+      selfUpgradeUi.lastUpdateOpened !== v &&
+      dismissed !== v &&
+      !document.querySelector(".overlay")
+    ) {
+      selfUpgradeUi.lastUpdateOpened = v;
+      showSelfUpgradeIntroModal(st);
+    }
+  } else if (st.phase === "error" && st.error) {
+    const key = `${st.proposalId || ""}|${st.error}`;
+    if (selfUpgradeUi.lastErrorNotified !== key) {
+      selfUpgradeUi.lastErrorNotified = key;
+      notifyDone("自升级失败", String(st.error).split("\n")[0]);
+    }
+  } else if (st.phase === "idle" && prevPhase && prevPhase !== "idle") {
+    // 接着继续嗅探（如果已开启且到时间）
+    if (st.enabled) refreshLocalInsights();
+  }
+}
+
+async function refreshSelfUpgradeState() {
+  if (selfUpgradeUi.polling) return;
+  selfUpgradeUi.polling = true;
+  try {
+    const st = await invoke("self_upgrade_state");
+    if (st && typeof st === "object") handleSelfUpgradeState(st);
+  } catch (_) {
+    /* 浏览器预览 / 桩缺失：静默跳过，不影响其它功能 */
+  } finally {
+    selfUpgradeUi.polling = false;
+  }
+}
+
+function showSelfUpgradePickModal(st) {
+  if (!st || st.phase !== "pending_confirm" || !Array.isArray(st.items) || !st.items.length) return;
+  document.querySelector(".su-pick-overlay")?.remove();
+  const items = st.items;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay su-pick-overlay";
+  overlay.innerHTML = `
+    <div class="modal su-modal">
+      <div class="modal-head">
+        <h2>自升级 · 选择要迭代的新功能</h2>
+        <button class="icon-btn" id="suPickClose">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="su-lead">
+          嗅探到以下新技术 / 新功能候选，<b>已暂停嗅探</b>。请勾选要交给本地 Claude 实现的项目（可多选）；
+          确认后只会在本机修改代码并构建，构建完成后会弹窗介绍新功能，再次经你确认后才更新版本。
+          <b>全程不上传 GitHub。</b>
+        </div>
+        <div class="su-pick-tools">
+          <button class="btn-sm" type="button" id="suPickAll">全选</button>
+          <button class="btn-sm" type="button" id="suPickNone">清空</button>
+          <span class="su-pick-hint">共 ${items.length} 项候选</span>
+        </div>
+        <div class="su-item-list">
+          ${items.map((it) => `
+            <label class="su-item">
+              <input type="checkbox" class="su-pick" value="${esc(it.id)}" />
+              <div class="su-item-main">
+                <div class="su-item-head">
+                  <b>${esc(it.title)}</b>
+                  ${it.effort ? `<span class="su-tag">${esc(it.effort)}</span>` : ""}
+                  ${it.source ? `<span class="su-tag subtle">${esc(it.source)}</span>` : ""}
+                </div>
+                ${it.summary ? `<div class="su-item-summary">${esc(it.summary)}</div>` : ""}
+                ${fmtSuFeatureList(it)}
+                ${Array.isArray(it.changes) && it.changes.length ? `<div class="su-item-changes">预计改动：${it.changes.map((c) => esc(c)).join("；")}</div>` : ""}
+              </div>
+            </label>
+          `).join("")}
+        </div>
+      </div>
+      <div class="modal-foot su-foot">
+        <span class="su-foot-info" id="suPickCount">已选 0 / ${items.length} 项</span>
+        <div class="su-foot-right">
+          <button class="btn" id="suPickDismiss" type="button">暂不迭代</button>
+          <button class="btn btn-primary" id="suPickConfirm" type="button" disabled>确认迭代</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const boxes = Array.from(overlay.querySelectorAll(".su-pick"));
+  const confirmBtn = overlay.querySelector("#suPickConfirm");
+  const countEl = overlay.querySelector("#suPickCount");
+  const selectedIds = () => boxes.filter((b) => b.checked).map((b) => b.value);
+  const sync = () => {
+    const n = selectedIds().length;
+    if (countEl) countEl.textContent = `已选 ${n} / ${items.length} 项`;
+    if (confirmBtn) {
+      confirmBtn.disabled = n === 0;
+      confirmBtn.textContent = n ? `确认迭代（${n} 项）` : "确认迭代";
+    }
+  };
+  boxes.forEach((b) => b.addEventListener("change", sync));
+  overlay.querySelector("#suPickAll")?.addEventListener("click", () => {
+    boxes.forEach((b) => { b.checked = true; });
+    sync();
+  });
+  overlay.querySelector("#suPickNone")?.addEventListener("click", () => {
+    boxes.forEach((b) => { b.checked = false; });
+    sync();
+  });
+  const close = () => overlay.remove();
+  overlay.querySelector("#suPickClose").onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  overlay.querySelector("#suPickDismiss").onclick = async () => {
+    const btn = overlay.querySelector("#suPickDismiss");
+    btn.disabled = true;
+    try {
+      const next = await invoke("self_upgrade_dismiss");
+      close();
+      handleSelfUpgradeState(next);
+      toast("已跳过本次候选，稍后会继续嗅探新技术 / 新功能", "success");
+    } catch (e) {
+      btn.disabled = false;
+      toast(`跳过失败：${e}`, "error");
+    }
+  };
+  confirmBtn.onclick = async () => {
+    const ids = selectedIds();
+    if (!ids.length) return;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "正在确认…";
+    try {
+      const next = await invoke("self_upgrade_confirm", { selectedIds: ids });
+      close();
+      handleSelfUpgradeState(next);
+      toast(`已确认 ${ids.length} 项，开始本机自我迭代（完成后会弹窗介绍新功能）`, "success");
+    } catch (e) {
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = `确认迭代（${ids.length} 项）`;
+      toast(`确认失败：${e}`, "error");
+    }
+  };
+  sync();
+}
+
+function showSelfUpgradeIntroModal(st) {
+  if (!st || st.phase !== "pending_update") return;
+  document.querySelector(".su-intro-overlay")?.remove();
+  const sel = Array.isArray(st.selectedIds) ? st.selectedIds : [];
+  const items = (Array.isArray(st.items) ? st.items : []).filter((it) => sel.includes(it.id));
+  const shown = items.length ? items : (Array.isArray(st.intro) ? st.intro.map((t) => ({ title: t, summary: "", features: [] })) : []);
+  const overlay = document.createElement("div");
+  overlay.className = "overlay su-intro-overlay";
+  overlay.innerHTML = `
+    <div class="modal su-modal">
+      <div class="modal-head">
+        <h2>自升级 · 新功能已就绪</h2>
+        <button class="icon-btn" id="suIntroClose">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="su-intro-head">
+          <span class="su-ver-badge">v${esc(st.oldVersion || "?")} → v${esc(st.newVersion || "?")}</span>
+          <span class="su-intro-sub">本机实现并构建完成 · 尚未替换当前版本</span>
+        </div>
+        <div class="su-lead">
+          以下新功能已在本机实现并构建完成。确认后才会替换本地 Forge.app 并重启；
+          <b>不会上传 GitHub</b>。点「稍后」可暂时保留当前版本，之后在设置里仍可查看并确认更新。
+        </div>
+        <div class="su-intro-list">
+          ${shown.map((it) => `
+            <div class="su-feature-card">
+              <div class="su-feature-title">${icon("sparkles", 14)}<span>${esc(it.title)}</span></div>
+              ${it.summary ? `<div class="su-feature-sum">${esc(it.summary)}</div>` : ""}
+              ${fmtSuFeatureList(it)}
+            </div>
+          `).join("")}
+        </div>
+        ${st.result ? `<details class="su-result"><summary>查看实现摘要</summary><pre>${esc(st.result)}</pre></details>` : ""}
+        ${st.error ? `<div class="su-error">${esc(st.error)}</div>` : ""}
+      </div>
+      <div class="modal-foot su-foot">
+        <span class="su-foot-info">只在本机替换应用并重启，不上传任何内容</span>
+        <div class="su-foot-right">
+          <button class="btn" id="suIntroLater" type="button">稍后</button>
+          <button class="btn btn-primary" id="suIntroConfirm" type="button">确认并更新版本</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelector("#suIntroClose").onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  overlay.querySelector("#suIntroLater").onclick = () => {
+    try {
+      if (st.newVersion) localStorage.setItem(SU_DISMISSED_UPDATE_KEY, st.newVersion);
+    } catch (_) {}
+    close();
+    toast("已暂缓更新，可在设置 → 自升级里再次查看新版本");
+  };
+  overlay.querySelector("#suIntroConfirm").onclick = async () => {
+    const btn = overlay.querySelector("#suIntroConfirm");
+    btn.disabled = true;
+    btn.textContent = "正在准备更新…";
+    try {
+      const next = await invoke("self_upgrade_install_update");
+      close();
+      handleSelfUpgradeState(next);
+      toast("正在本机替换新版本并重启…", "success");
+      setTimeout(() => {
+        invoke("quit_app").catch(() => {});
+      }, 650);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "确认并更新版本";
+      toast(`更新失败：${e}`, "error");
+    }
+  };
+}
+
+function setupSelfUpgradeSettings(overlay) {
+  selfUpgradeUi.card = overlay;
+  const box = overlay.querySelector("#setSelfUpgrade");
+  const viewBtn = overlay.querySelector("#suViewBtn");
+  const sniffBtn = overlay.querySelector("#suSniffNow");
+  const bugBox = overlay.querySelector("#setBugCollect");
+  const wheelBox = overlay.querySelector("#setWheelCollect");
+  renderSelfUpgradeCard();
+  renderLocalInsightsCard();
+  refreshSelfUpgradeState();
+  refreshLocalInsights();
+  box?.addEventListener("change", async () => {
+    const want = !!box.checked;
+    selfUpgradeUi.toggleBusy = true;
+    box.disabled = true;
+    try {
+      const next = await invoke("self_upgrade_set_enabled", { enabled: want });
+      selfUpgradeUi.toggleBusy = false;
+      box.disabled = false;
+      handleSelfUpgradeState(next);
+      toast(want ? "已开启自升级：将在本机嗅探新技术 / 新功能（不上传 GitHub）" : "已关闭自升级", "success");
+      if (want) refreshLocalInsights();
+    } catch (e) {
+      selfUpgradeUi.toggleBusy = false;
+      box.checked = !want;
+      box.disabled = false;
+      toast(`切换自升级失败：${e}`, "error");
+    }
+  });
+  viewBtn?.addEventListener("click", () => {
+    const st = selfUpgradeUi.state;
+    if (!st) return;
+    const closeFn = typeof overlay.__suClose === "function" ? overlay.__suClose : () => closeSettingsOverlay(overlay);
+    if (st.phase === "pending_confirm") {
+      closeFn();
+      showSelfUpgradePickModal(st);
+    } else if (st.phase === "pending_update") {
+      closeFn();
+      showSelfUpgradeIntroModal(st);
+    }
+  });
+  sniffBtn?.addEventListener("click", async () => {
+    sniffBtn.disabled = true;
+    try {
+      const next = await invoke("self_upgrade_sniff_now");
+      handleSelfUpgradeState(next);
+      toast("已开始嗅探新技术 / 新功能…");
+    } catch (e) {
+      toast(`无法开始嗅探：${e}`, "error");
+      renderSelfUpgradeCard();
+    }
+  });
+  const saveInsights = async () => {
+    const wantBug = !!bugBox?.checked;
+    const wantWheel = !!wheelBox?.checked;
+    selfUpgradeUi.insightsBusy = true;
+    try {
+      const r = await invoke("local_insights_set", { bugCollect: wantBug, wheelCollect: wantWheel });
+      selfUpgradeUi.insightsBusy = false;
+      if (r && typeof r === "object") selfUpgradeUi.insights = r;
+      renderLocalInsightsCard();
+      toast("本地洞察设置已保存（仅本机，不上传）", "success");
+    } catch (e) {
+      selfUpgradeUi.insightsBusy = false;
+      if (bugBox) bugBox.checked = !wantBug;
+      if (wheelBox) wheelBox.checked = !wantWheel;
+      toast(`保存失败：${e}`, "error");
+    }
+  };
+  bugBox?.addEventListener("change", saveInsights);
+  wheelBox?.addEventListener("change", saveInsights);
+}
+
+/** 从设置里的「查看候选 / 查看新版本」跳到弹窗时把设置窗关掉（不必保存未改的输入）。 */
+function closeSettingsOverlay(overlay) {
+  if (selfUpgradeUi.card === overlay) selfUpgradeUi.card = null;
+  overlay?.remove();
+}
+
+function initSelfUpgrade() {
+  if (selfUpgradeUi.started) return;
+  selfUpgradeUi.started = true;
+  window.addEventListener("error", (e) => {
+    reportLocalBug("js-error", e.message || "脚本错误", `${e.filename || ""}:${e.lineno || 0}:${e.colno || 0}`);
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    const r = e.reason;
+    reportLocalBug(
+      "unhandled-rejection",
+      (r && (r.message || String(r))) || "未处理的 Promise 异常",
+      ""
+    );
+  });
+  refreshSelfUpgradeState();
+  refreshLocalInsights();
+  selfUpgradeUi.timer = setInterval(refreshSelfUpgradeState, 1200);
+  selfUpgradeUi.insightsTimer = setInterval(refreshLocalInsights, 5000);
+}
+
 function openSettings() {
   const overlay = document.createElement("div");
   overlay.className = "overlay";
@@ -16125,6 +16629,38 @@ function openSettings() {
             <button class="btn-sm" id="captureRecordShortcut" type="button">修改</button>
           </div>
           <div class="field-hint" id="recordShortcutHint">全局生效（Forge 不在前台也能触发）；组合键需包含修饰键，修改后点「保存」生效</div>
+        </div>
+
+        <div class="field">
+          <label>自升级（仅本机，不上传 GitHub）</label>
+          <div class="su-card" id="suCard">
+            <div class="su-row">
+              <label class="su-switch">
+                <input type="checkbox" id="setSelfUpgrade" />
+                <span class="su-switch-ui"></span>
+                <b>开启自升级</b>
+              </label>
+              <span class="su-badge" id="suPhase">检测中…</span>
+            </div>
+            <div class="su-msg" id="suMsg">开启后会在本机持续嗅探新技术 / 新功能，发现候选会暂停嗅探并提示你确认。</div>
+            <pre class="su-detail" id="suDetail" hidden></pre>
+            <div class="su-error" id="suError" hidden></div>
+            <div class="su-source" id="suSource"></div>
+            <div class="su-actions">
+              <button class="btn-sm" id="suViewBtn" type="button" hidden>查看候选</button>
+              <button class="btn-sm" id="suSniffNow" type="button" hidden>立即嗅探</button>
+            </div>
+            <div class="su-flow">
+              开启后持续嗅探新技术 / 新功能 → 列出多项候选供你多选 → 确认后在本机修改代码并构建 →
+              弹窗介绍新功能 → 再次确认后才替换本地版本。等待确认期间自动停止嗅探；全程只在本机进行，不上传 GitHub。
+            </div>
+          </div>
+          <div class="su-insights">
+            <label class="su-check"><input type="checkbox" id="setBugCollect" checked /> 本地 bug 收集（默认开启）</label>
+            <label class="su-check"><input type="checkbox" id="setWheelCollect" checked /> 优秀轮子沉淀（默认开启）</label>
+            <div class="su-insights-count" id="suInsightsCount">本机已记录 0 条 bug · 已沉淀 0 个优秀轮子（仅本机，不上传）</div>
+            <div class="field-hint">bug 收集与轮子沉淀只写本机应用数据目录，绝不上传 GitHub；自升级嗅探时会结合这些记录自主提出修复与项目 / 工具流程优化候选。</div>
+          </div>
         </div>
 
         <div class="field">
@@ -16205,6 +16741,7 @@ function openSettings() {
       </div>
     </div>`;
   document.body.appendChild(overlay);
+  setupSelfUpgradeSettings(overlay);
   // 录制全局快捷键：点击「修改」后按下组合键捕获
   let capturingShortcut = false;
   const shortcutInput = overlay.querySelector("#setRecordShortcut");
@@ -16253,8 +16790,10 @@ function openSettings() {
   });
   const close = () => {
     document.removeEventListener("keydown", onShortcutKey, true);
+    if (selfUpgradeUi.card === overlay) selfUpgradeUi.card = null;
     overlay.remove();
   };
+  overlay.__suClose = close;
   document.getElementById("closeSettings").onclick = close;
   document.getElementById("cancelSettings").onclick = close;
   // 版本号与检查更新：不关设置页，更新弹窗浮在上面，关掉后未保存的输入还在

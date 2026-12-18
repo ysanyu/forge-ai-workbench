@@ -2,6 +2,7 @@ mod architect;
 mod blender_tool;
 mod sculta_tool;
 mod radar_tool;
+mod self_upgrade;
 mod status_bar;
 mod creator_tool;
 mod builtin_skills;
@@ -79,6 +80,8 @@ pub fn run() {
             if let Err(e) = status_bar::install(app.handle()) {
                 logger.log("WARN", "app", &format!("状态栏工具创建失败: {}", e));
             }
+            // 自升级 + 本地洞察（bug 收集 / 优秀轮子沉淀）：恢复状态并启动后台线程；全程仅本机
+            self_upgrade::init(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -221,6 +224,15 @@ pub fn run() {
             commands::radar_search,
             commands::radar_history,
             commands::radar_report,
+            commands::self_upgrade_state,
+            commands::self_upgrade_set_enabled,
+            commands::self_upgrade_sniff_now,
+            commands::self_upgrade_confirm,
+            commands::self_upgrade_dismiss,
+            commands::self_upgrade_install_update,
+            commands::local_insights_state,
+            commands::local_insights_set,
+            commands::local_record_bug,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,

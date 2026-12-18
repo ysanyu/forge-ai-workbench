@@ -1,6 +1,6 @@
 [package]
 name = "forge-app"
-version = "2.31.2"
+version = "2.32.0"
 description = "Forge - AI-powered desktop project workbench (Tauri 2 + Claude Code CLI)"
 authors = ["ysanyu"]
 license = "MIT"

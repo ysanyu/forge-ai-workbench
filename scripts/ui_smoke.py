@@ -1410,6 +1410,90 @@ export default router;`],
           resolve(r);
         }, 350));
       }
+      // ---- 自升级（仅本机） + 本地洞察（bug 收集 / 优秀轮子沉淀，默认开启，不上传） ----
+      case "self_upgrade_state":
+        if (!window.__selfUpgradeState) {
+          window.__selfUpgradeState = {
+            available: true, enabled: false, phase: "idle", message: "", detail: "",
+            sourceDir: "/Users/demo/forge-app", items: [], proposalId: "", selectedIds: [],
+            oldVersion: "", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+          };
+        }
+        return window.__selfUpgradeState;
+      case "self_upgrade_set_enabled": {
+        (window.__selfUpgradeCalls ||= []).push({ cmd: "set_enabled", enabled: !!args.enabled });
+        window.__selfUpgradeState = {
+          ...(window.__selfUpgradeState || { available: true, sourceDir: "/Users/demo/forge-app" }),
+          available: true, enabled: !!args.enabled,
+          phase: args.enabled ? "idle" : "idle",
+          message: args.enabled ? "已开启自升级，准备嗅探新技术 / 新功能…" : "已关闭自升级",
+          detail: "", error: "",
+          items: args.enabled ? (window.__selfUpgradeState?.items || []) : [],
+          proposalId: args.enabled ? (window.__selfUpgradeState?.proposalId || "") : "",
+        };
+        return window.__selfUpgradeState;
+      }
+      case "self_upgrade_sniff_now":
+        (window.__selfUpgradeCalls ||= []).push({ cmd: "sniff_now" });
+        window.__selfUpgradeState = {
+          ...(window.__selfUpgradeState || { available: true, enabled: true, sourceDir: "/Users/demo/forge-app" }),
+          enabled: true, phase: "sniffing", message: "正在嗅探新技术 / 新功能…", detail: "",
+        };
+        return window.__selfUpgradeState;
+      case "self_upgrade_confirm":
+        (window.__selfUpgradeCalls ||= []).push({ cmd: "confirm", selectedIds: args.selectedIds || [] });
+        window.__selfUpgradeState = {
+          ...(window.__selfUpgradeState || {}),
+          phase: "implementing", selectedIds: args.selectedIds || [],
+          message: "已确认新功能，准备在本机实现并构建（不会上传 GitHub）…",
+        };
+        return window.__selfUpgradeState;
+      case "self_upgrade_dismiss":
+        (window.__selfUpgradeCalls ||= []).push({ cmd: "dismiss" });
+        window.__selfUpgradeState = {
+          ...(window.__selfUpgradeState || {}),
+          phase: "idle", items: [], selectedIds: [], proposalId: "",
+          message: "已跳过本次候选，稍后会继续嗅探新技术 / 新功能…",
+        };
+        return window.__selfUpgradeState;
+      case "self_upgrade_install_update":
+        (window.__selfUpgradeCalls ||= []).push({ cmd: "install_update" });
+        window.__selfUpgradeState = {
+          ...(window.__selfUpgradeState || {}),
+          phase: "updating", message: "正在本机替换为新版本并重启（不会上传 GitHub）…",
+        };
+        return window.__selfUpgradeState;
+      case "local_insights_state": {
+        const ov = window.__localInsightsOverride || {};
+        return {
+          bugCollect: ov.bugCollect !== false,
+          wheelCollect: ov.wheelCollect !== false,
+          bugsCount: ov.bugsCount != null ? ov.bugsCount : (window.__localBugs || []).length,
+          wheelsCount: ov.wheelsCount != null ? ov.wheelsCount : (window.__localWheels || []).length,
+          recentBugs: [], recentWheels: [],
+          storageDir: "/Users/demo/Library/Application Support/com.forge.workbench/local-insights",
+          localOnly: true,
+        };
+      }
+      case "local_insights_set": {
+        (window.__localInsightCalls ||= []).push(args);
+        window.__localInsightsOverride = {
+          ...(window.__localInsightsOverride || {}),
+          ...(args.bugCollect !== undefined ? { bugCollect: !!args.bugCollect } : {}),
+          ...(args.wheelCollect !== undefined ? { wheelCollect: !!args.wheelCollect } : {}),
+        };
+        const ov = window.__localInsightsOverride;
+        return {
+          bugCollect: ov.bugCollect !== false,
+          wheelCollect: ov.wheelCollect !== false,
+          bugsCount: (window.__localBugs || []).length,
+          wheelsCount: (window.__localWheels || []).length,
+          recentBugs: [], recentWheels: [], storageDir: "", localOnly: true,
+        };
+      }
+      case "local_record_bug":
+        (window.__localBugs ||= []).push(args);
+        return null;
       default: return null;
     }
   }
@@ -1564,6 +1648,113 @@ def main():
         except Exception as e:
             print("  ! 自动更新弹窗测试失败:", repr(e))
             raise
+
+        # 自升级 + 本地洞察（默认开启 bug 收集 / 优秀轮子沉淀；多选候选；新功能弹窗确认更新；仅本机）
+        page.evaluate("""() => {
+          window.__localBugs = []; window.__selfUpgradeCalls = []; window.__localInsightCalls = [];
+          window.__localInsightsOverride = { bugCollect: true, wheelCollect: true };
+          window.__selfUpgradeState = {
+            available: true, enabled: false, phase: "idle", message: "", detail: "",
+            sourceDir: "/Users/demo/forge-app", items: [], proposalId: "", selectedIds: [],
+            oldVersion: "2.31.2", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+          };
+        }""")
+        page.evaluate("window.dispatchEvent(new ErrorEvent('error', { message: '桩错误：本地收集测试', filename: 'stub.js', lineno: 1 }))")
+        page.wait_for_function("() => (window.__localBugs || []).some(b => b.kind === 'js-error' && b.message.includes('本地收集测试'))", timeout=2000)
+        assert page.evaluate("window.__localBugs.some(b => b.context && b.context.includes('stub.js:1'))"), "bug 收集应记录上下文"
+        page.click("#settingsBtn")
+        page.wait_for_selector("#setSelfUpgrade", state="attached", timeout=2000)
+        assert not page.eval_on_selector("#setSelfUpgrade", "el => el.checked"), "自升级默认关闭"
+        assert page.is_checked("#setBugCollect"), "bug 收集默认开启"
+        assert page.is_checked("#setWheelCollect"), "轮子沉淀默认开启"
+        page.wait_for_function("() => document.querySelector('#suInsightsCount')?.textContent.includes('1 条 bug')", timeout=3000)
+        page.click("#setBugCollect")
+        page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.bugCollect === false)", timeout=2000)
+        page.click("#setBugCollect")
+        page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.bugCollect === true)", timeout=2000)
+        page.click("#setWheelCollect")
+        page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === false)", timeout=2000)
+        page.click("#setWheelCollect")
+        page.wait_for_function("() => (window.__localInsightCalls || []).some(c => c.wheelCollect === true)", timeout=2000)
+        page.click("#suCard .su-switch")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('待嗅探')", timeout=2000)
+        page.wait_for_selector("#suSniffNow", timeout=2000)
+        page.click("#suSniffNow")
+        page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('嗅探中')", timeout=2000)
+        page.click("#suCard .su-switch")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)", timeout=2000)
+        page.wait_for_timeout(150)
+        page.evaluate("document.querySelector('.overlay')?.remove()")
+        page.evaluate("""() => {
+          window.__selfUpgradeState = {
+            available: true, enabled: true, phase: "pending_confirm", proposalId: "su-pick-1",
+            message: "嗅探到 3 项候选，已暂停嗅探", detail: "", sourceDir: "/Users/demo/forge-app",
+            items: [
+              { id: "a", title: "新功能 A", summary: "修复高频超时", features: ["显示心跳", "自动重试"], changes: ["src/main.js"], source: "find-skills", effort: "small" },
+              { id: "b", title: "新功能 B", summary: "整理项目流程", features: ["一键验收"], changes: ["src-tauri"], source: "本地 bug", effort: "medium" },
+              { id: "c", title: "新功能 C", summary: "沉淀优秀轮子", features: ["轮子列表"], changes: ["src/main.js"], source: "pdfjs", effort: "small" },
+            ],
+            selectedIds: [], oldVersion: "2.31.2", newVersion: "", intro: [], result: "", error: "", bundlePath: "",
+          };
+        }""")
+        page.wait_for_selector(".su-pick-overlay", timeout=4000)
+        page.wait_for_function("() => document.querySelector('.su-pick-overlay')?.textContent.includes('已暂停嗅探')", timeout=2000)
+        assert page.eval_on_selector_all(".su-pick-overlay .su-pick", "els => els.length") == 3
+        assert page.is_disabled("#suPickConfirm"), "未选择时确认按钮应禁用"
+        page.click("#suPickAll")
+        assert "已选 3 / 3" in page.inner_text("#suPickCount")
+        page.click("#suPickNone")
+        page.click('.su-pick-overlay .su-pick[value="a"]')
+        page.click('.su-pick-overlay .su-pick[value="c"]')
+        assert "已选 2 / 3" in page.inner_text("#suPickCount")
+        assert "确认迭代（2 项）" in page.inner_text("#suPickConfirm")
+        shot(page, "02b-自升级-候选多选")
+        page.click("#suPickConfirm")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'confirm' && JSON.stringify(c.selectedIds) === JSON.stringify(['a','c']))", timeout=2000)
+        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
+        assert page.evaluate("window.__selfUpgradeState.phase") == "implementing", "确认后应进入自我迭代"
+        page.evaluate("""() => {
+          window.__selfUpgradeState = {
+            ...window.__selfUpgradeState,
+            phase: "pending_update", newVersion: "2.32.0", selectedIds: ["a", "c"],
+            result: "已实现 A / C 并构建完成", message: "新版本 v2.32.0 已构建完成",
+            intro: ["新功能 A：修复高频超时", "新功能 C：沉淀优秀轮子"],
+          };
+        }""")
+        page.wait_for_selector(".su-intro-overlay", timeout=4000)
+        intro_text = page.inner_text(".su-intro-overlay")
+        assert "v2.31.2 → v2.32.0" in intro_text, intro_text
+        assert "新功能 A" in intro_text and "新功能 C" in intro_text and "新功能 B" not in intro_text, f"新功能弹窗应只介绍勾选的新功能: {intro_text}"
+        assert "不会上传 GitHub" in intro_text
+        shot(page, "02c-自升级-新功能介绍")
+        page.click("#suIntroConfirm")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'install_update')", timeout=2000)
+        page.wait_for_function("() => !document.querySelector('.su-intro-overlay')", timeout=2000)
+        page.evaluate("""() => {
+          window.__selfUpgradeState = {
+            ...window.__selfUpgradeState,
+            enabled: true, phase: "pending_confirm", proposalId: "su-pick-2", selectedIds: [], newVersion: "",
+            items: [
+              { id: "a", title: "新功能 A", summary: "修复高频超时", features: ["显示心跳"], changes: [], source: "", effort: "small" },
+              { id: "b", title: "新功能 B", summary: "整理项目流程", features: ["一键验收"], changes: [], source: "", effort: "medium" },
+            ],
+          };
+        }""")
+        page.wait_for_selector(".su-pick-overlay", timeout=4000)
+        page.click("#suPickClose")
+        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
+        page.click("#settingsBtn")
+        page.wait_for_selector("#suViewBtn", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#suViewBtn')?.textContent.includes('查看候选（2 项）')", timeout=3000)
+        page.click("#suViewBtn")
+        page.wait_for_selector(".su-pick-overlay", timeout=2000)
+        page.click("#suPickDismiss")
+        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'dismiss')", timeout=2000)
+        page.wait_for_function("() => !document.querySelector('.su-pick-overlay')", timeout=2000)
+        page.wait_for_timeout(200)
+        page.evaluate("() => { window.__selfUpgradeState = { available: true, enabled: false, phase: 'idle', message: '', detail: '', sourceDir: '/Users/demo/forge-app', items: [], proposalId: '', selectedIds: [], oldVersion: '', newVersion: '', intro: [], result: '', error: '', bundlePath: '' }; }")
+        print("  · 自升级: 开关、默认本地 bug 收集 / 优秀轮子沉淀、多项候选多选、确认后本机迭代、新功能弹窗二次确认更新、跳过候选、仅本机不上传 GitHub 正常")
 
         # 从菜单触发手动检查，验证无新版时也弹（这里桩仍返回有新版，看的是入口通不通）
         page.evaluate("window.__forge.emit('forge://menu', 'check-update')")
