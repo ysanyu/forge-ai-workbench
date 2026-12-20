@@ -141,6 +141,14 @@ impl BusyTracker {
         crate::busy::take_stopped(pid)
     }
 
+    /// 仍在运行的子进程 PID（重启前确认旧进程是否真的退出）。
+    pub fn live_child_pids(&self) -> Vec<u32> {
+        self.pids
+            .lock()
+            .map(|g| g.iter().copied().filter(|pid| pid_is_alive(*pid)).collect())
+            .unwrap_or_default()
+    }
+
     /// 结束所有还在跑的 claude 子进程。
     ///
     /// 用系统命令而不是 `Child::kill()`：真正的 `Child` 所有权在读取循环的那个线程里，
@@ -157,6 +165,34 @@ impl BusyTracker {
             g.clear();
         }
         killed
+    }
+}
+
+/// PID 是否仍存活：重启前用它确认旧进程已退出，不再靠固定 sleep 猜。
+fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 }
 

@@ -1,4 +1,12 @@
 mod architect;
+mod artifact_manifest;
+mod acceptance_evidence;
+mod acceptance_report;
+mod animation_gate;
+mod blender_quality_gate;
+mod motion_gate;
+mod motion_import_gate;
+mod character_qa;
 mod blender_tool;
 mod sculta_tool;
 mod radar_tool;
@@ -6,6 +14,8 @@ mod self_upgrade;
 mod status_bar;
 mod creator_tool;
 mod builtin_skills;
+mod recipes;
+mod recovery_actions;
 mod busy;
 mod canvas;
 mod code;
@@ -14,18 +24,22 @@ mod claude_runner;
 mod commands;
 mod config;
 mod context;
+mod agent_gate;
 mod design_presets;
 mod design_review;
 mod diagnostics;
 mod verification;
 mod tasks;
+mod task_flight;
 mod ui_audit;
 mod devtools;
 mod doctor;
 mod generator;
 mod hook_recipes;
+mod jobs;
 mod game_assets;
 mod import;
+mod import_preflight;
 mod installer;
 mod logger;
 mod mcp_probe;
@@ -33,16 +47,26 @@ mod memory_skill;
 mod menu;
 mod path_ext;
 mod preview;
+mod project_readiness;
 mod prototype;
 mod recording;
+mod restart_flow;
 mod spec;
+mod state_guard;
 mod tapd;
 mod terminal;
 mod ui_design;
 mod update;
+mod upgrade_gate;
 mod upgrade_lock;
+mod upgrade_state;
 mod verify;
 mod video_tool;
+mod beat_grid;
+mod transcript_chapters;
+mod transcript_export;
+mod transcript_pack;
+mod transcript_qa;
 
 use logger::Logger;
 use tauri::Manager;
@@ -69,6 +93,11 @@ pub fn run() {
         // 关窗前拦一次：还有对话/解析在跑时不能直接退出（会留下后台进程继续烧 token）
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 录制倒计时是独立置顶小窗，它每轮自动关闭不应触发「还有任务没跑完」。
+                // 只有主窗口的关闭请求才需要拦截退出。
+                if window.label() != "main" {
+                    return;
+                }
                 if busy::should_block_exit() {
                     api.prevent_close();
                     let list = busy::global().snapshot();
@@ -101,7 +130,19 @@ pub fn run() {
             commands::plan_architecture,
             commands::generate_project,
             commands::detect_project,
+            commands::preflight_project_import,
+            commands::scan_import_target,
+            commands::preflight_diagnostic_text,
+            commands::save_preflight_note,
+            commands::save_preflight_json,
+            commands::get_preflight_json,
+            commands::get_preflight_note,
+            commands::create_local_snapshot,
+            commands::list_local_snapshots,
+            commands::rollback_snapshot,
+            commands::verify_import_result,
             commands::import_project,
+            commands::check_project_readiness,
             commands::bind_project_tapd,
             commands::analyze_project,
             commands::project_specs,
@@ -227,6 +268,29 @@ pub fn run() {
             commands::blender_preview,
             commands::blender_live_artifacts,
             commands::blender_live_image,
+            commands::animation_gate_state,
+            commands::animation_gate_check,
+            commands::animation_gate_export,
+            commands::run_blender_quality_gate,
+            commands::animation_gate_recipe,
+            commands::animation_gate_report_html,
+            commands::mocap_health_state,
+            commands::mocap_health_check,
+            commands::mocap_cleanup_preview,
+            commands::mocap_cleanup_apply,
+            commands::mocap_follow_up_prompt,
+            commands::mocap_report_html,
+            commands::motion_gate_state,
+            commands::motion_gate_inspect,
+            commands::motion_gate_apply,
+            commands::motion_gate_export,
+            commands::motion_gate_summary,
+            commands::motion_import_gate_state,
+            commands::motion_import_gate_inspect,
+            commands::motion_import_gate_preview,
+            commands::motion_import_gate_export,
+            commands::character_qa_catalog,
+            commands::character_qa_run,
             commands::sculta_tool_state,
             commands::sculta_install_engines,
             commands::sculta_history,
@@ -237,19 +301,60 @@ pub fn run() {
             commands::radar_history,
             commands::radar_report,
             commands::self_upgrade_state,
+            commands::get_upgrade_status,
+            commands::start_upgrade,
+            commands::retry_upgrade,
+            commands::cancel_upgrade,
+            commands::cleanup_upgrade_lock,
+            commands::begin_upgrade_verification,
+            commands::finish_upgrade,
+            commands::get_upgrade_failures,
+            commands::upgrade_run_summary,
             commands::upgrade_status,
             commands::upgrade_cancel,
             commands::upgrade_queue_restart,
             commands::upgrade_force_restart,
+            commands::upgrade_release_lock,
+            commands::acquire_upgrade_lock,
+            commands::release_upgrade_task_lock,
+            commands::cancel_upgrade_task,
+            commands::retry_upgrade_step,
+            commands::upgrade_recovery_actions,
+            commands::save_verification_evidence,
+            commands::get_verification_evidence,
+            commands::upgrade_gate_status,
+            commands::upgrade_task_state,
+            commands::release_stale_lock,
+            commands::task_flight_status,
+            commands::task_flight_start,
+            commands::task_flight_heartbeat,
+            commands::task_flight_finish,
+            commands::task_flight_stop,
+            commands::task_flight_recover,
+            commands::get_restart_status,
+            commands::get_restart_diagnostics,
+            commands::release_self_upgrade_lock,
+            commands::restart_self_upgrade,
+            commands::tick_restart_countdown,
             commands::hook_recipes_recommend,
+            commands::hook_recipes_from_sniff,
+            commands::hook_recipes_apply_sniff,
+            commands::hook_recipes_restore_sniff,
             commands::hook_recipes_preview,
             commands::hook_recipes_apply,
             commands::hook_recipes_rollback,
+            commands::recipe_create,
+            commands::recipe_run,
+            commands::recipe_score,
+            commands::list_local_recipes,
+            commands::recipe_promote,
             commands::self_upgrade_set_enabled,
             commands::self_upgrade_sniff_now,
             commands::self_upgrade_confirm,
             commands::self_upgrade_dismiss,
             commands::self_upgrade_install_update,
+            commands::self_upgrade_release_start,
+            commands::self_upgrade_updates,
             commands::self_upgrade_logs,
             commands::self_upgrade_log_read,
             commands::self_upgrade_todos,
@@ -260,6 +365,14 @@ pub fn run() {
             commands::local_insights_state,
             commands::local_insights_set,
             commands::local_record_bug,
+            commands::record_render_error,
+            commands::record_local_error_context,
+            commands::record_ui_state_diagnostic,
+            commands::record_ui_error_event,
+            commands::list_ui_error_events,
+            commands::validate_state_snapshot,
+            commands::check_ui_state_epoch,
+            commands::resolve_recovery_actions,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,
@@ -267,6 +380,14 @@ pub fn run() {
             commands::creator_analyze,
             commands::creator_report,
             commands::run_verification,
+            commands::run_local_acceptance,
+            commands::retry_acceptance_item,
+            commands::acceptance_report,
+            commands::acceptance_gate_from_report,
+            commands::acceptance_failure_evidence,
+            commands::acceptance_failure_details,
+            commands::acceptance_failure_history,
+            commands::acceptance_failure_compare,
             commands::acceptance_check_detail,
             commands::acceptance_last_report,
             commands::acceptance_gate,
@@ -287,11 +408,30 @@ pub fn run() {
             commands::task_clear_history,
             commands::task_remove,
             commands::task_events,
+            commands::tool_job_events,
+            commands::tool_job_cancel,
+            commands::tool_job_diagnostic,
+            commands::tool_job_log,
+            commands::tool_job_open_dir,
+            commands::tool_job_open_log_dir,
             commands::export_diagnostics,
+            commands::diagnostics_system_info,
+            commands::diagnostics_record_error,
+            commands::diagnostics_view,
+            commands::diagnostics_attach_to_failure,
             commands::verify_failure_snapshot,
             commands::verify_save_failure_snapshot,
             commands::verify_attach_failure_context,
             commands::verify_clear_failure_snapshot,
+            commands::verify_failure_clusters,
+            commands::verify_gate_check,
+            commands::verify_fix_context,
+            commands::verify_ignore_list,
+            commands::verify_item_fix_context,
+            commands::verify_ignore_add,
+            commands::verify_ignore_remove,
+            commands::verify_whitelist_set,
+            commands::verify_pass_checklist,
             commands::run_design_review,
             commands::design_review_tracks,
             commands::inspect_design_review,
@@ -301,14 +441,36 @@ pub fn run() {
             commands::recheck_design_review_category,
             commands::video_subtitle_generate,
             commands::video_subtitle_save,
+            commands::video_transcript_chapters,
+            commands::video_transcript_export,
+            commands::video_transcript_structure,
+            commands::video_transcript_export_categories,
+            commands::video_transcript_pack_build,
+            commands::video_transcript_pack_export,
+            commands::video_transcript_qa_check,
+            commands::video_transcript_qa_fix_export,
             commands::video_detect_silence,
+            commands::video_import_subtitle,
             commands::video_timeline_preview,
             commands::video_cut_export,
+            commands::video_export_cut_bundle,
+            commands::video_probe_media,
+            commands::video_segment_thumbnail,
+            commands::video_export_templates,
+            commands::video_normalize_segments,
+            commands::video_segment_preview,
+            commands::video_segments_from_silence,
+            commands::video_export_plan,
+            commands::video_template_export,
+            commands::analyze_audio_beats,
+            commands::export_beat_segments,
             commands::design_presets_list,
             commands::design_presets_save_custom,
             commands::design_presets_delete_custom,
             commands::design_preset_prompt,
             commands::check_design_presets,
+            commands::artifact_manifest,
+            commands::verify_artifacts,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

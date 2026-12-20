@@ -3,6 +3,32 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use tauri::ipc::Channel;
 
+/// 退出码 143 = 128 + SIGTERM。自定义模型网关在会话被中断后会顺手打一行
+/// `unrecognized_model`，把它当主因会误导用户；这里单独识别中断退出。
+fn is_sigterm_exit(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(15) || status.code() == Some(143)
+    }
+    #[cfg(not(unix))]
+    {
+        status.code() == Some(143)
+    }
+}
+
+fn format_claude_exit(status: std::process::ExitStatus, stderr: &str) -> String {
+    if is_sigterm_exit(status) {
+        return "claude 进程被中断（SIGTERM）；可能是任务被停止、应用重启或外部进程结束，可重新推进该项".into();
+    }
+    let msg = format!("claude 退出码 {:?}", status.code());
+    if stderr.trim().is_empty() {
+        msg
+    } else {
+        format!("{}: {}", msg, stderr.trim())
+    }
+}
+
 /// 要注入给 Claude 的 MCP 配置。
 ///
 /// 只在需要 Claude 自己去读写外部系统（如 TAPD 缺陷）时传。普通对话传 None，
@@ -626,16 +652,10 @@ fn run_once(
         return Err(("已停止当前任务".to_string(), false));
     }
     if !status.success() {
-        let recoverable = startup_resume_not_found || is_session_not_found(&stderr);
-        let msg = format!(
-            "claude 退出码 {:?}{}",
-            status.code(),
-            if stderr.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", stderr.trim())
-            }
-        );
+        let recoverable = startup_resume_not_found
+            || is_session_not_found(&stderr)
+            || is_sigterm_exit(status);
+        let msg = format_claude_exit(status, &stderr);
         if emit_error && !recoverable {
             emit(StreamEvent::Error { message: msg.clone() });
         }
@@ -649,6 +669,26 @@ fn run_once(
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn sigterm_exit_is_not_blamed_on_model() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let status = std::process::ExitStatus::from_raw(15);
+            assert!(is_sigterm_exit(status));
+            let msg = format_claude_exit(status, "[claude-code:unrecognized_model] {\"model\":\"cn:hy4flash[1m]\"}");
+            assert!(msg.contains("SIGTERM"), "{}", msg);
+            assert!(!msg.contains("unrecognized_model"), "{}", msg);
+        }
+        let code143 = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 143")
+            .status()
+            .unwrap();
+        assert!(is_sigterm_exit(code143));
+        assert!(format_claude_exit(code143, "").contains("SIGTERM"));
+    }
 
     #[test]
     fn detects_missing_session_errors() {

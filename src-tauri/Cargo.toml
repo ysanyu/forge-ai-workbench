@@ -1,6 +1,6 @@
 [package]
 name = "forge-app"
-version = "2.33.4"
+version = "2.33.82"
 description = "Forge - AI-powered desktop project workbench (Tauri 2 + Claude Code CLI)"
 authors = ["ysanyu"]
 license = "MIT"
@@ -26,6 +26,8 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 # 对话区粘贴截图：前端传 base64，后端落盘为 .forge/paste/ 下的临时文件
 base64 = "0.22"
+# 本地诊断包 zip：只写本机目录，用已在锁文件里的纯 Rust 压缩后端，不新增原生依赖
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 which = "6"
 # 用 rustls 而不是系统 OpenSSL：桌面端分发时不用附带/依赖本机 openssl
 reqwest = { version = "0.12", default-features = false, features = [

@@ -1333,6 +1333,11 @@ pub fn parse_with_key(
 
 // ---------- 导出到本地 ----------
 
+/// 供章节化导出复用的排序 + 重编号（不改变现有字幕保存逻辑）。
+pub fn normalize_cues_for_export(subs: Vec<SubtitleCue>) -> Vec<SubtitleCue> {
+    normalize_cues(subs)
+}
+
 fn emit_progress(
     channel: Option<&Channel<VideoEvent>>,
     index: usize,
@@ -3241,10 +3246,28 @@ pub struct SilenceReport {
     pub duration_ms: u64,
     pub noise_db: f64,
     pub min_silence_ms: u64,
+    /// 静音段两端各保留的边距（毫秒），可在界面里调整，避免吞掉字首 / 字尾。
+    #[serde(default = "default_margin_ms")]
+    pub margin_ms: u64,
     pub silences: Vec<SilenceSegment>,
     pub cut_segments: Vec<CutSegment>,
+    /// 当前剪除选择（startMs/endMs）；前端可以逐段切换保留 / 剪除，结果可撤销。
+    #[serde(default)]
+    pub selected_cuts: Vec<TimeRange>,
     pub local_only: bool,
     pub note: String,
+}
+
+fn default_margin_ms() -> u64 {
+    120
+}
+
+/// 用户允许设置的保留边距上限（毫秒），避免误填超大值把静音段全部吃掉。
+pub const MAX_MARGIN_MS: u64 = 2000;
+
+/// 归一化保留边距：空值 / 超范围值都夹到 0..=2000ms。
+pub fn normalize_margin_ms(margin_ms: Option<u64>) -> u64 {
+    margin_ms.unwrap_or(default_margin_ms()).min(MAX_MARGIN_MS)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3763,6 +3786,7 @@ pub fn detect_silence(
     path: &str,
     noise_db: Option<f64>,
     min_silence_ms: Option<u64>,
+    margin_ms: Option<u64>,
 ) -> Result<SilenceReport, String> {
     let (_dir, canon) = resolve_history_media(path)?;
     let ext = canon
@@ -3777,6 +3801,7 @@ pub fn detect_silence(
     })?;
     let noise_db = noise_db.unwrap_or(-35.0).clamp(-80.0, -5.0);
     let min_silence_ms = min_silence_ms.unwrap_or(500).clamp(100, 10_000);
+    let margin_ms = normalize_margin_ms(margin_ms);
     let dur_ms = probe_local_media(&canon).map(|p| p.0 * 1000).unwrap_or(0);
     let filter = format!("silencedetect=noise={}dB:d={}", noise_db, min_silence_ms as f64 / 1000.0);
     let mut cmd = Command::new(&ffmpeg);
@@ -3801,19 +3826,25 @@ pub fn detect_silence(
     let stderr = String::from_utf8_lossy(&out.stderr);
     let raw = parse_silencedetect(&stderr, dur_ms);
     let silences = merge_silences(&raw, 250, dur_ms);
-    let cut_segments = build_cut_segments(&silences, 120, 300, dur_ms);
+    let cut_segments = build_cut_segments(&silences, margin_ms, 300, dur_ms);
+    let selected_cuts = cut_segments
+        .iter()
+        .map(|c| TimeRange { start_ms: c.start_ms, end_ms: c.end_ms })
+        .collect();
     let final_dur = dur_ms.max(cut_segments.iter().map(|c| c.end_ms).max().unwrap_or(0));
     Ok(SilenceReport {
         path: path.to_string(),
         duration_ms: final_dur,
         noise_db,
         min_silence_ms,
+        margin_ms,
         silences,
         cut_segments,
+        selected_cuts,
         local_only: true,
         note: format!(
-            "本地 ffmpeg 静音检测完成：阈值 {}dB，最短 {}ms；全程不调用云端服务",
-            noise_db, min_silence_ms
+            "本地 ffmpeg 静音检测完成：阈值 {}dB，最短 {}ms，保留边距 {}ms；全程不调用云端服务",
+            noise_db, min_silence_ms, margin_ms
         ),
     })
 }
@@ -3977,6 +4008,1097 @@ pub fn cut_export(
         kept_ms: preview.kept_ms,
         subtitle_count: preview.subtitles.len(),
         local_only: true,
+    })
+}
+
+// ---------- 时间轴粗剪：SRT/VTT / 已有转写导入、ffmpeg concat 清单、字幕平移导出 ----------
+
+/// 外部字幕 / 转写导入结果：保留来源与条数，方便界面给出可读提示。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedTimeline {
+    pub path: String,
+    /// srt | vtt | transcript
+    pub source: String,
+    pub subtitles: Vec<SubtitleCue>,
+    pub count: usize,
+    pub local_only: bool,
+    pub note: String,
+}
+
+/// 粗剪附带的本地导出文件（视频 / 字幕 / concat 清单）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CutArtifact {
+    pub kind: String,
+    pub path: String,
+    pub format: String,
+}
+
+/// 粗剪导出清单：可只包含字幕 / 清单，不强制重新编码视频。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CutBundleResult {
+    pub artifacts: Vec<CutArtifact>,
+    pub kept_segments: Vec<TimeRange>,
+    pub kept_ms: u64,
+    pub removed_ms: u64,
+    pub subtitle_count: usize,
+    pub local_only: bool,
+    pub note: String,
+}
+
+/// 解析 WebVTT 字幕（支持 `WEBVTT` 头、序号、时间标记尾部的 position/align 参数）。
+/// 时间轴与 SRT 共用 `SubtitleCue`，后续平移逻辑完全复用。
+pub fn parse_vtt(text: &str) -> Vec<SubtitleCue> {
+    let mut cues = Vec::new();
+    let body = text.replace("\r\n", "\n").replace("\r", "\n");
+    for block in body.split("\n\n") {
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let time_idx = lines.iter().position(|l| l.contains("-->"));
+        let Some(time_idx) = time_idx else { continue };
+        let Some((a, b)) = lines[time_idx].split_once("-->") else { continue };
+        // VTT 的时间可以是 mm:ss.mmm 或 hh:mm:ss.mmm，parse_srt_time 只吃三段，这里补齐小时位。
+        let normalize_time = |v: &str| -> Option<u64> {
+            let head = v.trim().split_whitespace().next().unwrap_or("");
+            if head.matches(':').count() == 1 {
+                parse_srt_time(&format!("00:{}", head))
+            } else {
+                parse_srt_time(head)
+            }
+        };
+        let (Some(start_ms), Some(end_ms)) = (normalize_time(a), normalize_time(b)) else { continue };
+        let subtitle = lines[time_idx + 1..].join("\n");
+        if subtitle.trim().is_empty() || subtitle.trim() == "NOTE" {
+            continue;
+        }
+        cues.push(SubtitleCue {
+            id: (cues.len() + 1) as u64,
+            start_ms,
+            end_ms,
+            text: subtitle,
+        });
+    }
+    normalize_cues(cues)
+}
+
+pub fn format_vtt(subs: &[SubtitleCue]) -> String {
+    let mut out = String::from("WEBVTT\n\n");
+    for cue in subs {
+        let to_vtt = |ms: u64| format_srt_time(ms).replace(',', ".");
+        out.push_str(&format!("{} --> {}\n{}\n\n", to_vtt(cue.start_ms), to_vtt(cue.end_ms), cue.text.trim()));
+    }
+    out
+}
+
+/// 判断外部字幕文件类型，未知扩展名返回明确错误，绝不猜测内容覆盖现有字幕。
+fn subtitle_format(path: &Path) -> Result<&'static str, String> {
+    match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("srt") => Ok("srt"),
+        Some("vtt") => Ok("vtt"),
+        Some("json") => Ok("transcript"),
+        _ => Err("只支持导入 .srt / .vtt 字幕或本地 transcript.json 转写结果（UTF-8 文本）".to_string()),
+    }
+}
+
+/// 直接从已有本地转写 JSON 提取字幕：兼容 `{"subtitles":[...]}`、`{"cues":[...]}` 与裸数组。
+/// 不会读取令牌、Cookie，也不会写回该文件。
+pub fn cues_from_transcript_json(raw: &str) -> Vec<SubtitleCue> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else { return Vec::new() };
+    let arr = value.get("subtitles").or_else(|| value.get("cues"))
+        .and_then(|v| v.as_array())
+        .or_else(|| value.as_array());
+    let Some(arr) = arr else { return Vec::new() };
+    let mut out = Vec::new();
+    for (i, item) in arr.iter().enumerate() {
+        let get_ms = |keys: &[&str]| -> Option<u64> {
+            for key in keys {
+                if let Some(v) = item.get(*key) {
+                    if let Some(n) = v.as_u64() { return Some(n) }
+                    if let Some(s) = v.as_str() {
+                        if let Ok(n) = s.parse::<u64>() { return Some(n) }
+                    }
+                }
+            }
+            None
+        };
+        let start_ms = get_ms(&["startMs", "start_ms", "start", "begin"]);
+        let end_ms = get_ms(&["endMs", "end_ms", "end", "finish"]);
+        let text = item.get("text").or_else(|| item.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim().to_string();
+        if let (Some(start_ms), Some(end_ms)) = (start_ms, end_ms) {
+            if !text.is_empty() {
+                out.push(SubtitleCue { id: (i + 1) as u64, start_ms, end_ms, text });
+            }
+        }
+    }
+    normalize_cues(out)
+}
+
+/// 读取用户选择的本地 SRT / VTT / transcript.json（只读，不移动、不删除原文件）。
+pub fn import_subtitle_file(path: &str) -> Result<ImportedTimeline, String> {
+    let raw_path = Path::new(path.trim());
+    let canon = raw_path.canonicalize().map_err(|_| {
+        format!("找不到字幕文件「{}」：请确认路径正确，且文件在本机可读取。", path)
+    })?;
+    if !canon.is_file() {
+        return Err("选择的不是文件：请选 .srt / .vtt / transcript.json 文件本身。".to_string());
+    }
+    let format = subtitle_format(&canon)?;
+    let text = std::fs::read_to_string(&canon).map_err(|e| {
+        format!("读取字幕文件失败：{}。请确认文件是 UTF-8 文本；SRT / VTT 可用文本编辑器另存为 UTF-8 后重试。", e)
+    })?;
+    let subtitles = match format {
+        "srt" => parse_srt(&text),
+        "vtt" => parse_vtt(&text),
+        _ => cues_from_transcript_json(&text),
+    };
+    if subtitles.is_empty() {
+        return Err("这个文件里没有识别到带时间轴的字幕：请检查时间格式（SRT: 00:00:01,000 --> 00:00:02,000；VTT: 00:01.000 --> 00:02.000），或换一个文件。".to_string());
+    }
+    let count = subtitles.len();
+    Ok(ImportedTimeline {
+        path: canon.to_string_lossy().to_string(),
+        source: format.to_string(),
+        subtitles,
+        count,
+        local_only: true,
+        note: format!("已从本机 {} 导入 {} 条字幕时间轴；原文件未被修改。", format.to_uppercase(), count),
+    })
+}
+
+/// 生成 ffmpeg concat demuxer 清单：每段一行 `file '/path'`/`inpoint`/`outpoint`。
+/// 是无损粗剪的可执行配方，用户可自行在本机 ffmpeg 中执行；Forge 不自动执行清单。
+pub fn build_concat_manifest(source: &str, kept: &[TimeRange]) -> String {
+    let mut out = String::from("ffconcat version 1.0\n");
+    for (i, r) in kept.iter().enumerate() {
+        let s = r.start_ms as f64 / 1000.0;
+        let e = r.end_ms as f64 / 1000.0;
+        out.push_str(&format!("# 片段 {} · {:.3}s → {:.3}s\n", i + 1, s, e));
+        out.push_str(&format!("file '{}'\n", source.replace('\\', "/").replace('\'', "'\\''")));
+        out.push_str(&format!("inpoint {:.3}\noutpoint {:.3}\n", s, e));
+    }
+    out
+}
+
+/// 供界面复制的 ffmpeg 命令：用 concat demuxer 配合清单快速粗剪（不执行）。
+pub fn concat_manifest_command(manifest: &str, output: &str) -> String {
+    format!(
+        "ffmpeg -hide_banner -f concat -safe 0 -i '{}' -c copy '{}'",
+        manifest.replace('\'', "'\\''"),
+        output.replace('\'', "'\\''")
+    )
+}
+
+/// 导出清单 + 按新时间轴平移后的字幕；不重编码视频，不做任何删除操作。
+pub fn export_cut_bundle(
+    app: &tauri::AppHandle,
+    path: &str,
+    cuts: Vec<TimeRange>,
+    subtitles: Vec<SubtitleCue>,
+    subtitle_format: &str,
+) -> Result<CutBundleResult, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let duration_ms = probe_local_media(&canon).map(|p| p.0 * 1000).unwrap_or(0);
+    if duration_ms == 0 {
+        return Err("无法读取视频时长（可能文件损坏或缺少 ffprobe）；请先确认文件可播放。".to_string());
+    }
+    let preview = timeline_preview(duration_ms, &cuts, &subtitles);
+    if preview.kept_segments.is_empty() {
+        return Err("所有片段都被剪除了：请至少保留一段再导出。".to_string());
+    }
+    let out_dir = canon.parent().unwrap_or_else(|| Path::new("."));
+    let stem = canon.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "video".into());
+    let manifest_path = unique_path(out_dir, &format!("{}-粗剪-concat.txt", stem));
+    let command = concat_manifest_command(
+        &manifest_path.to_string_lossy(),
+        &out_dir.join(format!("{}-粗剪-copy.mp4", stem)).to_string_lossy(),
+    );
+    let manifest_text = format!(
+        "# Forge 本地粗剪 concat 清单（不联网、不覆盖源文件）\n# 播放/导出命令：{}\n{}",
+        command,
+        build_concat_manifest(&canon.to_string_lossy(), &preview.kept_segments)
+    );
+    std::fs::write(&manifest_path, manifest_text)
+        .map_err(|e| format!("写入 concat 清单失败：{}。请检查输出目录是否可写。", e))?;
+    let mut artifacts = vec![CutArtifact {
+        kind: "manifest".into(),
+        path: manifest_path.to_string_lossy().to_string(),
+        format: "ffconcat".into(),
+    }];
+
+    let fmt = match subtitle_format {
+        "vtt" => "vtt",
+        _ => "srt",
+    };
+    if !subtitles.is_empty() {
+        let sub_path = unique_path(out_dir, &format!("{}-粗剪.{}", stem, fmt));
+        let body = if fmt == "vtt" { format_vtt(&preview.subtitles) } else { format_srt(&preview.subtitles) };
+        std::fs::write(&sub_path, body)
+            .map_err(|e| format!("写入平移后的字幕失败：{}。请检查输出目录是否可写。", e))?;
+        artifacts.push(CutArtifact {
+            kind: "subtitle".into(),
+            path: sub_path.to_string_lossy().to_string(),
+            format: fmt.into(),
+        });
+    }
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log("INFO", "video_tool", &format!(
+        "粗剪清单导出：保留 {}/{}ms，字幕 {} 条，产物 {} 个",
+        preview.kept_ms, duration_ms, preview.subtitles.len(), artifacts.len()
+    ));
+    Ok(CutBundleResult {
+        artifacts,
+        kept_segments: preview.kept_segments,
+        kept_ms: preview.kept_ms,
+        removed_ms: preview.removed_ms,
+        subtitle_count: preview.subtitles.len(),
+        local_only: true,
+        note: "已在本机生成 concat 清单与平移后的字幕；源文件未被修改。".into(),
+    })
+}
+
+// ---------- 可视化分段预览 / 时间轴导出模板 ----------
+
+/// 单个时间轴分段：动作决定该段在导出结果里保留、剪除还是静音。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineSegment {
+    #[serde(default)]
+    pub id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// keep | cut | mute
+    #[serde(default = "default_segment_action")]
+    pub action: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+fn default_segment_action() -> String {
+    "keep".to_string()
+}
+
+/// 播放头 / 分段边界处的缩略图（data:image/jpeg;base64）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentThumbnail {
+    pub time_ms: u64,
+    pub data_url: String,
+}
+
+/// 本地媒体探测结果：时长、分辨率、音轨与帧率。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProbe {
+    pub path: String,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub has_audio: bool,
+    pub ffmpeg_available: bool,
+    pub ffprobe_available: bool,
+}
+
+/// 导出模板执行的结果（视频 + 对齐后的 SRT / JSON）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateExportResult {
+    pub output_path: String,
+    pub srt_path: String,
+    pub json_path: String,
+    pub duration_ms: u64,
+    pub kept_ms: u64,
+    pub segment_count: usize,
+    pub subtitle_count: usize,
+    pub local_only: bool,
+}
+
+/// 导出前给用户确认的预估：ffmpeg 命令、输出时长与分段动作汇总。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPlan {
+    pub template_id: String,
+    pub template_name: String,
+    pub ffmpeg_command: String,
+    pub estimated_duration_ms: u64,
+    pub original_duration_ms: u64,
+    pub segments: Vec<TimelineSegment>,
+    pub subtitle_count: usize,
+    pub output_suffix: String,
+    pub note: String,
+}
+
+/// 内置模板（全部本机执行，不联网）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTemplate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub aspect: String,
+    /// 9:16 等目标尺寸；空字符串表示保持原分辨率
+    pub target_size: String,
+    pub mute: bool,
+    pub burn_subtitles: bool,
+    pub align_srt: bool,
+    pub source: String,
+}
+
+pub fn export_templates() -> Vec<ExportTemplate> {
+    vec![
+        ExportTemplate {
+            id: "short-9x16".into(),
+            name: "短视频 9:16".into(),
+            description: "居中裁切成竖屏 1080x1920，保留原声音与字幕轨".into(),
+            aspect: "9:16".into(),
+            target_size: "1080:1920".into(),
+            mute: false,
+            burn_subtitles: false,
+            align_srt: true,
+            source: "builtin".into(),
+        },
+        ExportTemplate {
+            id: "silence-srt".into(),
+            name: "静音裁剪 + SRT 对齐".into(),
+            description: "剪除标记段后按新时间轴重排 SRT，适合口播 / 教程".into(),
+            aspect: "原比例".into(),
+            target_size: String::new(),
+            mute: false,
+            burn_subtitles: false,
+            align_srt: true,
+            source: "builtin".into(),
+        },
+        ExportTemplate {
+            id: "up-master".into(),
+            name: "UP 主作品解析复刻".into(),
+            description: "套用 UP 主拆解报告的片段节奏：按保留段拼接、烧录对齐字幕".into(),
+            aspect: "9:16".into(),
+            target_size: "1080:1920".into(),
+            mute: false,
+            burn_subtitles: true,
+            align_srt: true,
+            source: "creator".into(),
+        },
+    ]
+}
+
+fn valid_segment_action(action: &str) -> bool {
+    matches!(action, "keep" | "cut" | "mute")
+}
+
+/// 规范化分段：夹到媒体时长内、丢弃空段、按开始时间排序并合并重叠段。
+/// 重叠时后段优先（用户后画的边界覆盖旧段），相邻同动作段合并，便于拖拽微调。
+pub fn normalize_segments(segments: &[TimelineSegment], duration_ms: u64) -> Vec<TimelineSegment> {
+    let mut list: Vec<TimelineSegment> = segments
+        .iter()
+        .filter_map(|s| {
+            let action = if valid_segment_action(&s.action) {
+                s.action.clone()
+            } else {
+                "keep".to_string()
+            };
+            let mut start = s.start_ms;
+            let mut end = s.end_ms;
+            if duration_ms > 0 {
+                start = start.min(duration_ms);
+                end = end.min(duration_ms);
+            }
+            (end > start).then_some(TimelineSegment {
+                id: s.id.clone(),
+                start_ms: start,
+                end_ms: end,
+                action,
+                label: s.label.clone(),
+            })
+        })
+        .collect();
+    list.sort_by_key(|s| (s.start_ms, s.end_ms));
+    // 扫描线：每个边界切成最小区间，后画的段（排序靠后）覆盖先画的段。
+    let mut bounds: Vec<u64> = list.iter().flat_map(|s| [s.start_ms, s.end_ms]).collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut out: Vec<TimelineSegment> = Vec::new();
+    let mut cursor = 0u64;
+    let full_end = bounds.last().copied().unwrap_or(0);
+    for pair in bounds.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if end <= start {
+            continue;
+        }
+        // 未被任何分段覆盖的空隙按「保留」处理。
+        if start > cursor {
+            push_segment(&mut out, cursor, start, "keep");
+        }
+        let covering = list.iter().rev().find(|s| s.start_ms <= start && s.end_ms >= end);
+        let seg = covering.cloned();
+        match seg {
+            Some(s) => push_segment(&mut out, start, end, &s.action),
+            None => push_segment(&mut out, start, end, "keep"),
+        }
+        cursor = end;
+    }
+    if cursor < full_end {
+        push_segment(&mut out, cursor, full_end, "keep");
+    }
+    out
+}
+
+fn push_segment(out: &mut Vec<TimelineSegment>, start: u64, end: u64, action: &str) {
+    if end <= start {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.end_ms == start && last.action == action {
+            last.end_ms = end;
+            return;
+        }
+    }
+    out.push(TimelineSegment {
+        id: format!("seg-{}", out.len() + 1),
+        start_ms: start,
+        end_ms: end,
+        action: action.to_string(),
+        label: String::new(),
+    });
+}
+
+/// 将分段动作折算成裁剪段（cut）与静音段（mute），用于时间轴预览与 SRT 对齐。
+fn split_actions(segments: &[TimelineSegment], duration_ms: u64) -> (Vec<TimeRange>, Vec<TimeRange>) {
+    let normalized = normalize_segments(segments, duration_ms);
+    let mut cuts = Vec::new();
+    let mut mutes = Vec::new();
+    for s in normalized {
+        let r = TimeRange { start_ms: s.start_ms, end_ms: s.end_ms };
+        match s.action.as_str() {
+            "cut" => cuts.push(r),
+            "mute" => mutes.push(r),
+            _ => {}
+        }
+    }
+    (cuts, mutes)
+}
+
+/// 预览分段编辑结果：保留时长、剪辑后字幕与分段明细（纯计算，不读写文件）。
+pub fn segment_preview(
+    duration_ms: u64,
+    segments: &[TimelineSegment],
+    subtitles: &[SubtitleCue],
+) -> CutPreview {
+    let (cuts, _) = split_actions(segments, duration_ms);
+    timeline_preview(duration_ms, &cuts, subtitles)
+}
+
+/// 从已有静音检测结果生成可编辑分段（静音→cut，其余→keep）。
+pub fn segments_from_silence(report: &SilenceReport) -> Vec<TimelineSegment> {
+    let duration = report.duration_ms;
+    let mut out = Vec::new();
+    let mut cursor = 0u64;
+    for (i, s) in report.silences.iter().enumerate() {
+        if s.start_ms > cursor {
+            out.push(TimelineSegment {
+                id: format!("seg-keep-{}", out.len() + 1),
+                start_ms: cursor,
+                end_ms: s.start_ms,
+                action: "keep".into(),
+                label: "保留".into(),
+            });
+        }
+        out.push(TimelineSegment {
+            id: format!("seg-cut-{}", i + 1),
+            start_ms: s.start_ms,
+            end_ms: s.end_ms,
+            action: "cut".into(),
+            label: format!("静音 {:.1}s", s.duration_ms as f64 / 1000.0),
+        });
+        cursor = cursor.max(s.end_ms);
+    }
+    if cursor < duration {
+        out.push(TimelineSegment {
+            id: format!("seg-keep-{}", out.len() + 1),
+            start_ms: cursor,
+            end_ms: duration,
+            action: "keep".into(),
+            label: "保留".into(),
+        });
+    }
+    out
+}
+
+/// 读取本地媒体元数据（ffprobe），供时间轴按真实时长与分辨率绘制。
+pub fn probe_media(path: &str) -> Result<MediaProbe, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let probe = probe_local_media(&canon).unwrap_or((0, 0, 0));
+    let has_audio = has_audio_stream(&canon);
+    let default_ffmpeg = find_ffmpeg();
+    let default_ffprobe = find_ffprobe().or_else(|| {
+        default_ffmpeg.as_ref().and_then(|f| {
+            let name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+            let sibling = f.with_file_name(name);
+            sibling.is_file().then_some(sibling)
+        })
+    });
+    Ok(MediaProbe {
+        path: path.to_string(),
+        duration_ms: probe.0 * 1000,
+        width: probe.1,
+        height: probe.2,
+        fps: 0.0,
+        has_audio,
+        ffmpeg_available: default_ffmpeg.is_some(),
+        ffprobe_available: default_ffprobe.is_some(),
+    })
+}
+
+/// 抽取指定时间点的缩略图（播放头 / 拖拽边界实时预览用）。结果缓存到导出目录的
+/// `.forge-thumbs/`，只写应用产物，不删除任何用户文件。
+pub fn segment_thumbnail(path: &str, time_ms: u64) -> Result<SegmentThumbnail, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (dir, canon) = resolve_history_media(path)?;
+    let ffmpeg = find_ffmpeg().ok_or_else(|| {
+        "本机没有检测到 ffmpeg，无法生成预览缩略图；请先安装 ffmpeg 后重试".to_string()
+    })?;
+    let meta = std::fs::metadata(&canon).map_err(|e| format!("读取视频信息失败：{}", e))?;
+    let base = cache_key(&canon, file_modified_ms(&meta), meta.len());
+    let cache_dir = dir.join(THUMB_DIR);
+    let cache_file = cache_dir.join(format!("{}-t{}.jpg", base, time_ms));
+    if let Ok(bytes) = std::fs::read(&cache_file) {
+        if !bytes.is_empty() {
+            return Ok(SegmentThumbnail {
+                time_ms,
+                data_url: format!("data:image/jpeg;base64,{}", STANDARD.encode(&bytes)),
+            });
+        }
+    }
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("创建缩略图缓存目录失败：{}", e))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = cache_dir.join(format!("{}-{}-t{}.tmp.jpg", std::process::id(), stamp, time_ms));
+    let out = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-ss"])
+        .arg(format!("{:.3}", time_ms as f64 / 1000.0))
+        .arg("-i")
+        .arg(&canon)
+        .args(["-frames:v", "1", "-vf", "scale=240:-2:force_original_aspect_ratio=decrease", "-q:v", "5"])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("调用 ffmpeg 抽取预览帧失败：{}", e))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("抽取预览帧失败：这个时间点可能超出视频范围，试试把播放头往回拖一点".to_string());
+    }
+    let bytes = std::fs::read(&tmp).map_err(|e| format!("读取预览帧失败：{}", e))?;
+    if bytes.is_empty() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("抽取预览帧失败：ffmpeg 没有输出图片，请换一个时间点重试".to_string());
+    }
+    if std::fs::rename(&tmp, &cache_file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(SegmentThumbnail {
+        time_ms,
+        data_url: format!("data:image/jpeg;base64,{}", STANDARD.encode(&bytes)),
+    })
+}
+
+/// 生成 ffmpeg 参数序列（值和开关分开，调用方可直接 `Command::args()`），
+/// 预览与真实导出共用，避免用户确认的命令和实际执行的不一致。
+fn ffmpeg_args(
+    canon: &Path,
+    filter: &str,
+    audio: bool,
+    mute: bool,
+    srt: Option<&Path>,
+    target: &Path,
+) -> Vec<String> {
+    let mut parts: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-i".into(),
+        canon.to_string_lossy().to_string(),
+        "-filter_complex".into(),
+        filter.to_string(),
+        "-map".into(),
+        "[vout]".into(),
+    ];
+    let silence_track = !audio || mute;
+    if !silence_track {
+        parts.extend(["-map".into(), "[aout]".into()]);
+    }
+    parts.extend([
+        "-c:v".into(), "libx264".into(),
+        "-preset".into(), "veryfast".into(),
+        "-crf".into(), "20".into(),
+    ]);
+    if silence_track {
+        parts.push("-an".into());
+    } else {
+        parts.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "160k".into()]);
+    }
+    if let Some(srt) = srt {
+        parts.extend(["-i".into(), srt.to_string_lossy().to_string(), "-map".into(), "2:0".into(), "-c:s".into(), "mov_text".into()]);
+    }
+    parts.push(target.to_string_lossy().to_string());
+    parts
+}
+
+/// 把参数序列渲染成可在终端直接粘贴的命令（只给界面预览，不用于 spawn）。
+fn preview_command(args: &[String]) -> String {
+    let quote = |s: &str| {
+        if s.starts_with('-') || s == "[vout]" || s == "[aout]" {
+            s.to_string()
+        } else if s.contains('\'') {
+            format!("\"{}\"", s.replace('"', "\\\""))
+        } else if s.contains(char::is_whitespace) || s.contains('"') {
+            format!("'{}'", s)
+        } else {
+            s.to_string()
+        }
+    };
+    std::iter::once("ffmpeg".to_string())
+        .chain(args.iter().map(|a| quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 只生成计划（不执行 ffmpeg），供用户在导出前确认命令与预估时长。
+pub fn build_export_plan(
+    path: &str,
+    template_id: &str,
+    duration_ms: u64,
+    segments: &[TimelineSegment],
+    subtitles: &[SubtitleCue],
+) -> Result<ExportPlan, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let tpl = export_templates()
+        .into_iter()
+        .find(|t| t.id == template_id)
+        .ok_or_else(|| "没有找到这个导出模板，请重新选择后再试".to_string())?;
+    let preview = segment_preview(duration_ms, segments, subtitles);
+    let audio = has_audio_stream(&canon);
+    let filter = build_segment_filter(&preview.kept_segments, &tpl, audio);
+    let command = preview_command(&ffmpeg_args(
+        &canon,
+        &filter,
+        audio,
+        tpl.mute,
+        None,
+        Path::new("输出.mp4"),
+    ));
+    Ok(ExportPlan {
+        template_id: tpl.id.clone(),
+        template_name: tpl.name.clone(),
+        ffmpeg_command: command,
+        estimated_duration_ms: preview.kept_ms,
+        original_duration_ms: duration_ms,
+        segments: normalize_segments(segments, duration_ms),
+        subtitle_count: preview.subtitles.len(),
+        output_suffix: template_suffix(&tpl.id).to_string(),
+        note: format!(
+            "本地预估：保留 {:.1}s / 原 {:.1}s，字幕 {} 条。命令只在本机执行，不会上传文件。",
+            preview.kept_ms as f64 / 1000.0,
+            duration_ms as f64 / 1000.0,
+            preview.subtitles.len()
+        ),
+    })
+}
+
+fn template_suffix(id: &str) -> &'static str {
+    match id {
+        "short-9x16" => "-竖屏",
+        "silence-srt" => "-静音裁剪",
+        "up-master" => "-UP主复刻",
+        _ => "-模板导出",
+    }
+}
+
+/// 按保留段 + 目标尺寸 + 静音动作拼 ffmpeg filter_complex（可复用于命令预览与真实执行）。
+fn build_segment_filter(kept: &[TimeRange], tpl: &ExportTemplate, audio: bool) -> String {
+    let mut filter = String::new();
+    let mut concat_v = String::new();
+    let mut concat_a = String::new();
+    for (i, r) in kept.iter().enumerate() {
+        let s = r.start_ms as f64 / 1000.0;
+        let e = r.end_ms as f64 / 1000.0;
+        filter.push_str(&format!(
+            "[0:v]trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS[v{}];",
+            s, e, i
+        ));
+        let mut tail = format!("[v{}]", i);
+        if !tpl.target_size.is_empty() {
+            let parts: Vec<&str> = tpl.target_size.split(':').collect();
+            if parts.len() == 2 {
+                tail = format!(
+                    "[v{}]scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},setsar=1[v{}out]",
+                    i, parts[0], parts[1], parts[0], parts[1], i
+                );
+                filter.push_str(&tail);
+                filter.push(';');
+                tail = format!("[v{}out]", i);
+            }
+        }
+        concat_v.push_str(&tail);
+        if audio && !tpl.mute {
+            filter.push_str(&format!(
+                "[0:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS[a{}];",
+                s, e, i
+            ));
+            concat_a.push_str(&format!("[a{}]", i));
+        }
+    }
+    let n = kept.len().max(1);
+    filter.push_str(&format!("{}concat=n={}:v=1:a=0[vout]", concat_v, n));
+    if audio && !tpl.mute {
+        filter.push_str(&format!(";{}concat=n={}:v=0:a=1[aout]", concat_a, n));
+    } else {
+        filter.push_str(";anullsrc=r=44100:cl=stereo,atrim=duration=1,asetpts=PTS-STARTPTS[aout]");
+    }
+    filter
+}
+
+/// 按模板执行导出：本地 ffmpeg 拼接 + 对齐后的 SRT / JSON 落盘，不覆盖同名文件。
+pub fn export_with_template(
+    app: &tauri::AppHandle,
+    path: &str,
+    template_id: &str,
+    duration_ms: u64,
+    segments: &[TimelineSegment],
+    subtitles: &[SubtitleCue],
+) -> Result<TemplateExportResult, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let ext = canon
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi") {
+        return Err("目前只支持对本地视频执行模板导出".to_string());
+    }
+    let tpl = export_templates()
+        .into_iter()
+        .find(|t| t.id == template_id)
+        .ok_or_else(|| "没有找到这个导出模板，请重新选择后再试".to_string())?;
+    let ffmpeg = find_ffmpeg().ok_or_else(|| {
+        "本机没有检测到 ffmpeg，无法执行模板导出；请先安装 ffmpeg 后重试".to_string()
+    })?;
+    let preview = segment_preview(duration_ms, segments, subtitles);
+    if preview.kept_segments.is_empty() {
+        return Err("所有片段都被标记为剪除：请至少保留一段再导出".to_string());
+    }
+    let out_dir = canon.parent().unwrap_or_else(|| Path::new("."));
+    let stem = canon
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video".into());
+    let target = unique_path(out_dir, &format!("{}{}.mp4", stem, template_suffix(&tpl.id)));
+    let out_stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video".into());
+    let srt_path = out_dir.join(format!("{}.srt", out_stem));
+    let json_path = out_dir.join(format!("{}.subtitles.json", out_stem));
+    // SRT 时间轴始终按剪辑结果重排，保证字幕与导出视频对齐。
+    std::fs::write(&srt_path, format_srt(&preview.subtitles))
+        .map_err(|e| format!("写入对齐字幕失败：{}", e))?;
+    std::fs::write(
+        &json_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "localOnly": true,
+            "template": tpl.id,
+            "durationMs": preview.kept_ms,
+            "segments": normalize_segments(segments, duration_ms),
+            "keptSegments": preview.kept_segments,
+            "subtitles": preview.subtitles,
+        }))
+        .map_err(|e| format!("序列化字幕 JSON 失败：{}", e))?,
+    )
+    .map_err(|e| format!("写入对齐字幕 JSON 失败：{}", e))?;
+
+    let audio = has_audio_stream(&canon);
+    let filter = build_segment_filter(&preview.kept_segments, &tpl, audio);
+    // 软封装字幕轨：不依赖本机字体 / libass，播放器可随时开关。
+    // 计划预览里用「输出.mp4」占位；真实执行时换成唯一路径。
+    let embed_srt = !preview.subtitles.is_empty() && !tpl.burn_subtitles;
+    let args = ffmpeg_args(&canon, &filter, audio, tpl.mute, embed_srt.then_some(&srt_path), &target);
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(1800), "模板导出")?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&target);
+        let tail: String = String::from_utf8_lossy(&out.stderr)
+            .chars().rev().take(260).collect::<String>().chars().rev().collect();
+        return Err(format!("模板导出失败：{}", tail.trim()));
+    }
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log(
+        "INFO",
+        "video_tool",
+        &format!(
+            "模板导出完成：模板={} 保留 {:.1}s / 原 {:.1}s，字幕 {} 条，输出 {}",
+            tpl.id,
+            preview.kept_ms as f64 / 1000.0,
+            duration_ms as f64 / 1000.0,
+            preview.subtitles.len(),
+            target.display()
+        ),
+    );
+    Ok(TemplateExportResult {
+        output_path: target.to_string_lossy().to_string(),
+        srt_path: srt_path.to_string_lossy().to_string(),
+        json_path: json_path.to_string_lossy().to_string(),
+        duration_ms,
+        kept_ms: preview.kept_ms,
+        segment_count: preview.kept_segments.len(),
+        subtitle_count: preview.subtitles.len(),
+        local_only: true,
+    })
+}
+
+/// 从本地 ffmpeg 解码出的 WAV 里读取单声道 i16 样本与采样率。
+/// 只接受标准 PCM WAV（ffmpeg 的 `pcm_s16le` 输出），不联网。
+fn read_wav_pcm(path: &Path) -> Result<(Vec<i16>, u32), String> {
+    let data = std::fs::read(path).map_err(|e| format!("读取本地音频失败：{}", e))?;
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("本机解码出的音频不是标准 WAV，无法分析节拍；请换一个视频重试".to_string());
+    }
+    let mut pos = 12usize;
+    let mut sample_rate = 0u32;
+    let mut bits = 0u16;
+    let mut channels = 1u16;
+    let mut pcm: Option<&[u8]> = None;
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body_start = pos + 8;
+        if body_start + size > data.len() { break; }
+        let body = &data[body_start..body_start + size];
+        if id == b"fmt " && body.len() >= 16 {
+            channels = u16::from_le_bytes(body[2..4].try_into().unwrap());
+            sample_rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            bits = u16::from_le_bytes(body[14..16].try_into().unwrap());
+            if channels != 1 && channels != 2 {
+                return Err("只支持单声道或立体声的本地音频，无法分析节拍".to_string());
+            }
+        } else if id == b"data" {
+            pcm = Some(body);
+        }
+        pos = body_start + size + (size % 2);
+    }
+    let Some(pcm) = pcm else {
+        return Err("本地音频里没有 PCM 数据，无法分析节拍".to_string());
+    };
+    if bits != 16 || sample_rate == 0 {
+        return Err("本地音频不是 16-bit PCM，无法分析节拍".to_string());
+    }
+    let samples: Vec<i16> = if channels == 2 {
+        // 立体声取左右声道平均，统一成单声道
+        pcm.chunks_exact(4).map(|b| {
+            let l = i16::from_le_bytes([b[0], b[1]]) as i32;
+            let r = i16::from_le_bytes([b[2], b[3]]) as i32;
+            ((l + r) / 2) as i16
+        }).collect()
+    } else {
+        pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    };
+    Ok((samples, sample_rate))
+}
+
+/// 从 PCM 样本计算 RMS 能量包络（每帧一个值）。
+fn energy_envelope(samples: &[i16], sample_rate: u32, frame_ms: u64) -> Vec<f64> {
+    let frame = (frame_ms as u64 * sample_rate as u64 / 1000).max(1) as usize;
+    samples.chunks(frame).map(|chunk| {
+        let sum: f64 = chunk.iter().map(|s| (*s as f64 / i16::MAX as f64).powi(2)).sum();
+        (sum / chunk.len().max(1) as f64).sqrt()
+    }).collect()
+}
+
+/// 本地音频节拍分析：ffmpeg 解码 → PCM → 波形 / BPM / 拍点，全程不上传音频。
+pub fn analyze_audio_beats(path: &str, bpm_hint: Option<f64>) -> Result<crate::beat_grid::BeatAnalysis, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let ext = canon.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "mp3" | "m4a" | "wav" | "aac" | "flac" | "ogg") {
+        return Err("这个文件不是可用于节拍分析的视频 / 音频，请换一个文件重试".to_string());
+    }
+    let ffmpeg = find_ffmpeg().ok_or_else(|| {
+        "本机没有检测到 ffmpeg，无法分析音频节拍；请先安装 ffmpeg（brew install ffmpeg / 官网下载）后重试".to_string()
+    })?;
+    let dur_ms = probe_local_media(&canon).map(|p| p.0 * 1000).unwrap_or(0);
+    if dur_ms == 0 {
+        return Err("没能读取这个视频的时长，无法分析节拍；请确认文件可正常播放后重试".to_string());
+    }
+    // 解码成单声道 16-bit PCM WAV（只写系统临时目录，用完立即删除）
+    let tmp = std::env::temp_dir().join(format!("forge-beat-{}.wav", uuid::Uuid::new_v4().simple()));
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&canon)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav"])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(300), "本地音频解码")?;
+    let result = (|| -> Result<crate::beat_grid::BeatAnalysis, String> {
+        if !out.status.success() {
+            let tail: String = String::from_utf8_lossy(&out.stderr).chars().rev().take(200).collect::<String>().chars().rev().collect();
+            return Err(format!("本地音频解码失败：{}", tail.trim()));
+        }
+        let (samples, sr) = read_wav_pcm(&tmp)?;
+        if samples.is_empty() {
+            return Err("这个视频没有可分析的音轨，无法检测节拍；请换一个带声音的视频重试".to_string());
+        }
+        let actual_ms = (samples.len() as u64 * 1000 / sr.max(1) as u64).clamp(1, dur_ms.max(1));
+        let frame_ms = 20u64;
+        let energy = energy_envelope(&samples, sr, frame_ms);
+        let hint = bpm_hint.unwrap_or(0.0);
+        let has_hint = hint >= 60.0 && hint <= 200.0;
+        // 节拍强度：拍点位置的平均能量 / 全局平均能量。弱节拍 / 无人声时接近 1，明确降级提示。
+        let peak = energy.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mean = energy.iter().sum::<f64>() / energy.len().max(1) as f64;
+        let raw_strength = if peak > 0.0 && mean > 0.0 { (peak - mean) / peak } else { 0.0 };
+        let strength = raw_strength.clamp(0.0, 1.0);
+        let autocorr = crate::beat_grid::estimate_bpm(&energy, frame_ms);
+        // 用户显式给了 BPM 提示时以提示为准，自相关只用于兜底与界面展示；
+        // 否则自相关可能锁到半速 / 倍速，拍点与切段一起错位。
+        let effective_bpm = if has_hint { hint } else if autocorr > 0.0 { autocorr } else { 120.0 };
+        let beats = crate::beat_grid::detect_beats(&energy, frame_ms, actual_ms, effective_bpm);
+        let waveform = crate::beat_grid::build_waveform(&samples, sr, actual_ms, 240);
+        let marks = crate::beat_grid::to_beat_marks(&beats);
+        let degradation = crate::beat_grid::degradation_note(strength, marks.len(), has_hint);
+        Ok(crate::beat_grid::BeatAnalysis {
+            path: path.to_string(),
+            duration_ms: actual_ms,
+            bpm: effective_bpm,
+            beat_count: marks.len(),
+            beats: marks,
+            waveform,
+            local_only: true,
+            note: format!("本地 ffmpeg 解码 + 能量包络分析：约 {:.1} BPM，{} 个拍点；音频未上传，无需 API Key", effective_bpm, beats.len()),
+            beat_strength: strength,
+            degradation_note: degradation,
+        })
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+/// 按拍切段导出：生成切段清单 / 剪辑点 SRT / FFmpeg 清单与转场节奏模板（本地文件），不修改 / 删除源视频。
+pub fn export_beat_segments(
+    app: &tauri::AppHandle,
+    path: &str,
+    analysis: &crate::beat_grid::BeatAnalysis,
+    beats_per_segment: Option<u64>,
+    cut_indices: Vec<usize>,
+    snap_to_beats: bool,
+    manual_cut_points: Vec<u64>,
+) -> Result<crate::beat_grid::BeatExport, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let n = beats_per_segment.unwrap_or(4).clamp(1, 32);
+    let plain: Vec<u64> = analysis.beats.iter().map(|b| b.time_ms).collect();
+    let cut_segs = crate::beat_grid::cut_indices_to_segment_indices(&cut_indices, n);
+    // 按拍网格生成基础边界；可选用手动剪辑点替换（边界吸附到最近拍点，半拍容差）。
+    let grid_boundaries: Vec<u64> = if cut_indices.is_empty() {
+        let mut b = vec![0u64];
+        let mut k = n as usize;
+        while k < plain.len() { b.push(plain[k]); k += n as usize; }
+        b.push(analysis.duration_ms);
+        b
+    } else {
+        cut_indices.iter().filter_map(|i| plain.get(*i).copied()).collect()
+    };
+    let mut user_points = manual_cut_points;
+    user_points.extend(grid_boundaries.iter().copied());
+    let boundaries = if snap_to_beats {
+        crate::beat_grid::snap_boundaries_to_beats(&user_points, &plain, analysis.bpm)
+    } else {
+        let mut b = user_points;
+        b.sort_unstable();
+        b.dedup();
+        b
+    };
+    let mut segments = crate::beat_grid::segments_from_boundaries(analysis.duration_ms, &boundaries);
+    // 按拍网格原有拍序号范围填充（尽力按每 N 拍标注，切点模式下按实际覆盖估算）。
+    for (i, seg) in segments.iter_mut().enumerate() {
+        let first = (i as u64 * n) + 1;
+        seg.beat_range = format!("{}-{}", first, first + n - 1);
+    }
+    segments = crate::beat_grid::apply_segment_actions(segments, &cut_segs);
+    if segments.is_empty() {
+        return Err("没有生成任何切段，请检查拍点与切点设置后重试".to_string());
+    }
+    let cut_points = crate::beat_grid::cut_points_from_indices(&plain, &cut_indices);
+    let out_dir = canon.parent().unwrap_or_else(|| Path::new("."));
+    let stem = canon.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "video".into());
+    let manifest = unique_path(out_dir, &format!("{}-节拍切段清单.json", stem));
+    let template = unique_path(out_dir, &format!("{}-转场节奏模板.json", stem));
+    let srt = unique_path(out_dir, &format!("{}-剪辑点.srt", stem));
+    let ffmpeg_manifest = unique_path(out_dir, &format!("{}-ffmpeg剪辑清单.json", stem));
+    let kept_count = segments.iter().filter(|s| s.action == "keep").count();
+    let kept_ms: u64 = segments.iter().filter(|s| s.action == "keep").map(|s| s.duration_ms).sum();
+    let transition = crate::beat_grid::transition_template(analysis.bpm, n, segments.len());
+
+    std::fs::write(&srt, crate::beat_grid::build_cut_points_srt(&cut_points))
+        .map_err(|e| format!("写入剪辑点 SRT 失败：{}（请检查导出目录是否可写）", e))?;
+
+    // FFmpeg 清单：给出本地可直接执行的 select / concat 命令（不执行、不覆盖源文件）。
+    let kept_ranges: Vec<TimeRange> = segments.iter().filter(|s| s.action == "keep")
+        .map(|s| TimeRange { start_ms: s.start_ms, end_ms: s.end_ms }).collect();
+    let filter = build_segment_filter(&kept_ranges, &export_templates()[0], false);
+    let ffmpeg_cmd = format!("ffmpeg -hide_banner -y -i '{}' -filter_complex '{}' '{}'",
+        canon.to_string_lossy(), filter, out_dir.join(format!("{}-按拍剪辑.mp4", stem)).to_string_lossy());
+    let ffmpeg_json = serde_json::to_string_pretty(&crate::beat_grid::build_ffmpeg_manifest(
+        &canon.to_string_lossy(), analysis.bpm, &segments, &cut_points, &filter, &ffmpeg_cmd,
+    )).map_err(|e| format!("生成 FFmpeg 剪辑清单失败：{}", e))?;
+    std::fs::write(&ffmpeg_manifest, ffmpeg_json).map_err(|e| format!("写入 FFmpeg 剪辑清单失败：{}（请检查导出目录是否可写）", e))?;
+
+    let manifest_json = serde_json::to_string_pretty(&serde_json::json!({
+        "localOnly": true,
+        "sourcePath": canon.to_string_lossy().to_string(),
+        "bpm": analysis.bpm,
+        "beatsPerSegment": n,
+        "snapToBeats": snap_to_beats,
+        "durationMs": analysis.duration_ms,
+        "segments": segments,
+        "cutPoints": cut_points,
+        "srtPath": srt.to_string_lossy().to_string(),
+        "ffmpegManifestPath": ffmpeg_manifest.to_string_lossy().to_string(),
+    })).map_err(|e| format!("生成切段清单失败：{}", e))?;
+    std::fs::write(&manifest, manifest_json).map_err(|e| format!("写入切段清单失败：{}（请检查导出目录是否可写）", e))?;
+    let template_json = serde_json::to_string_pretty(&transition).map_err(|e| format!("生成转场节奏模板失败：{}", e))?;
+    std::fs::write(&template, template_json).map_err(|e| format!("写入转场节奏模板失败：{}（请检查导出目录是否可写）", e))?;
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log("INFO", "video_tool", &format!(
+        "节拍切段导出：{} 段（保留 {}），BPM {:.1}，清单 {}，SRT {}，FFmpeg {}",
+        segments.len(), kept_count, analysis.bpm, manifest.display(), srt.display(), ffmpeg_manifest.display()
+    ));
+    Ok(crate::beat_grid::BeatExport {
+        source_path: canon.to_string_lossy().to_string(),
+        output_dir: out_dir.to_string_lossy().to_string(),
+        manifest_path: manifest.to_string_lossy().to_string(),
+        template_path: template.to_string_lossy().to_string(),
+        bpm: analysis.bpm,
+        beats_per_segment: n,
+        segment_count: segments.len(),
+        kept_count,
+        kept_ms,
+        segments,
+        transition_template: transition,
+        local_only: true,
+        note: format!("本地生成 {} 段切段清单与转场节奏模板，源视频未被修改", kept_count),
+        cut_points,
+        srt_path: srt.to_string_lossy().to_string(),
+        ffmpeg_manifest_path: ffmpeg_manifest.to_string_lossy().to_string(),
+        degradation_note: analysis.degradation_note.clone(),
     })
 }
 
@@ -4530,6 +5652,113 @@ mod tests {
     }
 
     #[test]
+    fn segment_normalize_fills_gaps_and_clips_to_duration() {
+        let segs = vec![
+            TimelineSegment { id: "a".into(), start_ms: 2000, end_ms: 4000, action: "cut".into(), label: "".into() },
+            TimelineSegment { id: "b".into(), start_ms: 9000, end_ms: 20_000, action: "mute".into(), label: "".into() },
+        ];
+        let normalized = normalize_segments(&segs, 10_000);
+        assert_eq!(normalized.len(), 4, "空隙补 keep，静音段被夹到时长内");
+        assert_eq!((normalized[0].start_ms, normalized[0].end_ms, normalized[0].action.as_str()), (0, 2000, "keep"));
+        assert_eq!((normalized[1].start_ms, normalized[1].end_ms, normalized[1].action.as_str()), (2000, 4000, "cut"));
+        assert_eq!((normalized[2].start_ms, normalized[2].end_ms, normalized[2].action.as_str()), (4000, 9000, "keep"));
+        assert_eq!((normalized[3].start_ms, normalized[3].end_ms, normalized[3].action.as_str()), (9000, 10_000, "mute"));
+        // 静音段被夹到媒体时长内，且保留动作可覆盖重叠区。
+        let overlap = vec![
+            TimelineSegment { id: "x".into(), start_ms: 0, end_ms: 6000, action: "keep".into(), label: "".into() },
+            TimelineSegment { id: "y".into(), start_ms: 2000, end_ms: 4000, action: "mute".into(), label: "".into() },
+        ];
+        let n = normalize_segments(&overlap, 6000);
+        assert_eq!(n.len(), 3, "相邻 keep 合并：keep/mute/keep 三段");
+        assert_eq!((n[1].start_ms, n[1].end_ms, n[1].action.as_str()), (2000, 4000, "mute"));
+        assert_eq!((n[2].start_ms, n[2].end_ms, n[2].action.as_str()), (4000, 6000, "keep"));
+    }
+
+    #[test]
+    fn segment_preview_counts_mute_as_kept_and_aligns_srt() {
+        let segs = vec![
+            TimelineSegment { id: "1".into(), start_ms: 0, end_ms: 2000, action: "keep".into(), label: "".into() },
+            TimelineSegment { id: "2".into(), start_ms: 2000, end_ms: 3000, action: "cut".into(), label: "".into() },
+            TimelineSegment { id: "3".into(), start_ms: 3000, end_ms: 5000, action: "mute".into(), label: "".into() },
+        ];
+        let subs = vec![
+            SubtitleCue { id: 1, start_ms: 100, end_ms: 1800, text: "前".into() },
+            SubtitleCue { id: 2, start_ms: 2200, end_ms: 2800, text: "被剪".into() },
+            SubtitleCue { id: 3, start_ms: 3500, end_ms: 4500, text: "静音段字幕".into() },
+        ];
+        let preview = segment_preview(5000, &segs, &subs);
+        assert_eq!(preview.kept_ms, 4000, "静音段仍属于保留时长");
+        assert_eq!(preview.removed_ms, 1000);
+        assert_eq!(preview.subtitles.len(), 2);
+        // 静音段字幕跟随时轴前移 1000ms（剪除段在 2000..3000）
+        assert_eq!((preview.subtitles[1].start_ms, preview.subtitles[1].end_ms), (2500, 3500));
+    }
+
+    #[test]
+    fn segments_from_silence_marks_silence_as_cut_and_fills_keep() {
+        let report = SilenceReport {
+            path: "x.mp4".into(),
+            duration_ms: 6000,
+            noise_db: -35.0,
+            min_silence_ms: 500,
+            margin_ms: 120,
+            silences: vec![SilenceSegment { start_ms: 2000, end_ms: 3000, duration_ms: 1000 }],
+            cut_segments: vec![],
+            selected_cuts: vec![],
+            local_only: true,
+            note: "".into(),
+        };
+        let segs = segments_from_silence(&report);
+        assert_eq!(segs.len(), 3);
+        assert_eq!((segs[0].start_ms, segs[0].end_ms, segs[0].action.as_str()), (0, 2000, "keep"));
+        assert_eq!(segs[1].action, "cut");
+        assert_eq!((segs[2].start_ms, segs[2].end_ms), (3000, 6000));
+    }
+
+    #[test]
+    fn templates_cover_9x16_silence_srt_and_creator_styles() {
+        let tpls = export_templates();
+        assert_eq!(tpls.len(), 3);
+        assert!(tpls.iter().any(|t| t.id == "short-9x16" && t.target_size == "1080:1920"));
+        assert!(tpls.iter().any(|t| t.id == "silence-srt" && t.target_size.is_empty() && t.align_srt));
+        assert!(tpls.iter().any(|t| t.id == "up-master" && t.source == "creator" && t.burn_subtitles));
+    }
+
+    #[test]
+    fn filter_builder_crops_vertical_and_keeps_audio_when_requested() {
+        let tpl = export_templates().into_iter().find(|t| t.id == "short-9x16").unwrap();
+        let kept = vec![TimeRange { start_ms: 0, end_ms: 4000 }];
+        let filter = build_segment_filter(&kept, &tpl, true);
+        assert!(filter.contains("scale=1080:1920"), "{}", filter);
+        assert!(filter.contains("crop=1080:1920"), "{}", filter);
+        assert!(filter.contains("concat=n=1"), "{}", filter);
+        assert!(filter.contains("[aout]"), "{}", filter);
+        let muted = ExportTemplate { mute: true, ..tpl };
+        let filter2 = build_segment_filter(&kept, &muted, true);
+        assert!(!filter2.contains("atrim=start"), "静音模板不应拼音频裁剪");
+        assert!(filter2.contains("anullsrc"), "静音模板仍需占位音轨");
+    }
+
+    #[test]
+    fn ffmpeg_args_keep_preview_and_execution_consistent() {
+        let canon = Path::new("/tmp/测试 视频.mp4");
+        let target = Path::new("/tmp/测试 视频-竖屏.mp4");
+        let srt = Path::new("/tmp/测试 视频-竖屏.srt");
+        let normal = ffmpeg_args(canon, "[0:v]trim=start=0:end=1[vout]", true, false, Some(srt), target);
+        assert!(normal.windows(2).any(|w| w[0] == "-map" && w[1] == "[aout]"));
+        assert!(normal.windows(2).any(|w| w[0] == "-c:s" && w[1] == "mov_text"));
+        assert!(normal.iter().any(|a| a == &srt.to_string_lossy().to_string()));
+        let text = preview_command(&normal);
+        assert!(text.starts_with("ffmpeg -hide_banner"));
+        assert!(text.contains("'/tmp/测试 视频.mp4'"), "{}", text);
+
+        // 静音 / 无音轨模板：只 map 视频，必须带 -an，不能再 map [aout] 导致 ffmpeg 报错。
+        let silent = ffmpeg_args(canon, "[0:v]trim=start=0:end=1[vout]", true, true, None, target);
+        assert!(silent.iter().any(|a| a == "-an"));
+        assert!(!silent.iter().any(|a| a == "[aout]"));
+    }
+
+    #[test]
     fn silence_parsing_merging_and_cut_segments_are_stable() {
         let stderr = "frame=1\n[silencedetect @ 0x1] silence_start: 1.2\n\
 [silencedetect @ 0x1] silence_end: 2.4 | silence_duration: 1.2\n\
@@ -4598,6 +5827,173 @@ mod tests {
         assert_eq!(p.kept_segments, vec![TimeRange { start_ms: 0, end_ms: 5000 }]);
         assert_eq!(p.kept_ms, 5000);
         assert_eq!(p.subtitles, subs);
+    }
+
+    /// 固定 SRT 回归样本：验证多语言 / CRLF / 序号不连续 / 逗号与点两种毫秒写法。
+    const FIXED_SRT_FIXTURE: &str = "2\r\n00:00:01.200 --> 00:00:02,400\r\n第一句 你好\r\n\r\n5\r\n00:00:03.000 --> 00:00:04.500\r\nSecond line\r\n\r\n";
+
+    #[test]
+    fn fixed_srt_fixture_roundtrips_through_local_timeline() {
+        let cues = parse_srt(FIXED_SRT_FIXTURE);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].id, cues[0].start_ms, cues[0].end_ms), (1, 1200, 2400));
+        assert_eq!(cues[0].text, "第一句 你好");
+        assert_eq!((cues[1].start_ms, cues[1].end_ms), (3000, 4500));
+        // 写出的 SRT 必须是规范的逗号毫秒格式，且序号连续。
+        let text = format_srt(&cues);
+        assert!(text.contains("00:00:01,200 --> 00:00:02,400"), "{}", text);
+        assert!(text.contains("\n2\n00:00:03,000"), "{}", text);
+        let again = parse_srt(&text);
+        assert_eq!(again, cues);
+
+        // 本地字幕 JSON / SRT 落盘只在临时目录进行，不碰用户文件。
+        let dir = std::env::temp_dir().join(format!("forge-srt-fixture-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("fixture.mp4");
+        let (srt_path, json_path) = save_subtitles_to_disk(&media, &cues).unwrap();
+        assert_eq!(std::fs::read_to_string(&srt_path).unwrap(), text);
+        let json_value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(json_value["localOnly"], true);
+        assert_eq!(json_value["subtitles"][1]["text"], "Second line");
+        // 再读一次确认可恢复（generate_timeline 的本地 SRT 分支依赖此格式）。
+        assert_eq!(parse_srt(&std::fs::read_to_string(&srt_path).unwrap()), cues);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn vtt_import_and_shifted_vtt_keep_timings_aligned() {
+        let vtt = "WEBVTT\n\n00:01.200 --> 00:02.400 line:10%\n第一句\n\n\
+                   00:02.500 --> 00:04.500\n第二句\n";
+        let cues = parse_vtt(vtt);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1200, 2400));
+        assert_eq!(cues[0].text, "第一句");
+        // 剪掉 2000..3000 后，跨段字幕应被裁掉重合部分并整体前移 1 秒。
+        let shifted = shift_subtitles_for_kept(&cues, &[
+            TimeRange { start_ms: 0, end_ms: 2000 },
+            TimeRange { start_ms: 3000, end_ms: 6000 },
+        ]);
+        assert_eq!((shifted[0].start_ms, shifted[0].end_ms), (1200, 2000));
+        // 第二句在剪除段内开始的 500ms 被裁掉，剩余部分前移 1 秒到 2.0s。
+        assert_eq!((shifted[1].start_ms, shifted[1].end_ms), (2000, 3500));
+        let out = format_vtt(&shifted);
+        assert!(out.starts_with("WEBVTT\n\n"));
+        assert!(out.contains("00:00:02.000 --> 00:00:03.500"), "{}", out);
+        assert_eq!(parse_vtt(&out).len(), 2, "导出的 VTT 应能重新导入");
+    }
+
+    #[test]
+    fn transcript_json_import_accepts_common_cue_shapes() {
+        let raw = r#"{"subtitles":[{"startMs":500,"endMs":1500,"text":"你好"},{"start_ms":2000,"end_ms":3000,"content":"世界"}]}"#;
+        let cues = cues_from_transcript_json(raw);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].start_ms, cues[0].end_ms, cues[0].text.as_str()), (500, 1500, "你好"));
+        assert_eq!(cues[1].text, "世界");
+        assert!(cues_from_transcript_json("{oops").is_empty());
+    }
+
+    #[test]
+    fn concat_manifest_lists_kept_ranges_in_order_without_touching_source() {
+        let manifest = build_concat_manifest("/tmp/demo video.mp4", &[
+            TimeRange { start_ms: 0, end_ms: 2200 },
+            TimeRange { start_ms: 3200, end_ms: 5000 },
+        ]);
+        assert!(manifest.starts_with("ffconcat version 1.0\n"));
+        assert_eq!(manifest.matches("file '/tmp/demo video.mp4'").count(), 2);
+        assert!(manifest.contains("inpoint 0.000\noutpoint 2.200"), "{}", manifest);
+        assert!(manifest.contains("inpoint 3.200\noutpoint 5.000"), "{}", manifest);
+        let cmd = concat_manifest_command("/tmp/list.txt", "/tmp/out.mp4");
+        assert!(cmd.contains("-f concat -safe 0 -i '/tmp/list.txt'"));
+        assert!(cmd.contains("-c copy '/tmp/out.mp4'"));
+    }
+
+    #[test]
+    fn retention_margin_is_clamped_and_changes_cut_segments() {
+        assert_eq!(normalize_margin_ms(None), 120);
+        assert_eq!(normalize_margin_ms(Some(5000)), MAX_MARGIN_MS);
+        let silences = [SilenceSegment { start_ms: 2000, end_ms: 4000, duration_ms: 2000 }];
+        let tight = build_cut_segments(&silences, 120, 300, 8000);
+        let wide = build_cut_segments(&silences, 800, 300, 8000);
+        assert_eq!((tight[0].start_ms, tight[0].end_ms), (2120, 3880));
+        assert_eq!((wide[0].start_ms, wide[0].end_ms), (2800, 3200), "边距变大应缩小剪除范围");
+    }
+
+    /// 固定静音日志样本：覆盖未闭合尾部静音、极短静音被过滤、重叠段合并。
+    #[test]
+    fn fixed_silence_log_fixture_generates_stable_cut_segments() {
+        let stderr = "[silencedetect @ 0x1] silence_start: 0.000\n\
+[silencedetect @ 0x1] silence_end: 0.180 | silence_duration: 0.180\n\
+[silencedetect @ 0x1] silence_start: 2.000\n\
+[silencedetect @ 0x1] silence_end: 3.100 | silence_duration: 1.100\n\
+[silencedetect @ 0x1] silence_start: 3.250\n\
+[silencedetect @ 0x1] silence_end: 4.000 | silence_duration: 0.750\n\
+[silencedetect @ 0x1] silence_start: 7.400\n";
+        let raw = parse_silencedetect(stderr, 8_000);
+        assert_eq!(raw.len(), 4);
+        assert_eq!(raw[0].duration_ms, 180);
+        assert_eq!(raw[3].end_ms, 8_000, "未闭合的尾部静音应夹到媒体末尾");
+        // 间隔 150ms < 合并阈值 250ms，2.000~4.000 需要合并成一段。
+        let merged = merge_silences(&raw, 250, 8_000);
+        assert_eq!(merged.len(), 3);
+        assert_eq!((merged[1].start_ms, merged[1].end_ms), (2000, 4000));
+        let cuts = build_cut_segments(&merged, 120, 300, 8_000);
+        assert_eq!(cuts.len(), 2, "180ms 的静音太短，不应生成裁剪建议");
+        assert_eq!((cuts[0].start_ms, cuts[0].end_ms), (2120, 3880));
+        assert_eq!((cuts[1].start_ms, cuts[1].end_ms), (7520, 8000), "尾部静音不留右侧 padding");
+
+        // 导出预览：保留区间必须是裁剪区间的补集，且字幕按时间轴前移。
+        let ranges: Vec<TimeRange> = cuts.iter().map(|c| TimeRange { start_ms: c.start_ms, end_ms: c.end_ms }).collect();
+        let subs = vec![
+            SubtitleCue { id: 1, start_ms: 1000, end_ms: 1800, text: "开头".into() },
+            SubtitleCue { id: 2, start_ms: 4300, end_ms: 5000, text: "中段".into() },
+            SubtitleCue { id: 3, start_ms: 7600, end_ms: 8000, text: "尾部".into() },
+        ];
+        let preview = timeline_preview(8_000, &ranges, &subs);
+        assert_eq!(preview.kept_segments.len(), 2, "尾部裁剪贴到媒体末尾时不产生空保留段");
+        assert_eq!(preview.kept_segments, vec![
+            TimeRange { start_ms: 0, end_ms: 2120 },
+            TimeRange { start_ms: 3880, end_ms: 7520 },
+        ]);
+        assert_eq!(preview.kept_ms, 8_000 - 1760 - 480);
+        assert_eq!(preview.removed_ms, 1760 + 480);
+        assert_eq!(preview.subtitles.len(), 2, "完全落在尾部裁剪区内的字幕应被丢弃");
+        assert_eq!((preview.subtitles[0].start_ms, preview.subtitles[0].end_ms), (1000, 1800));
+        // 4300 前的裁剪总长 1760ms，所以中段字幕前移到 2540ms。
+        assert_eq!((preview.subtitles[1].start_ms, preview.subtitles[1].end_ms), (2540, 3240));
+    }
+
+    /// 可选真机回归：用固定参数的静音 WAV 验证本机 ffmpeg silencedetect 全链路。
+    /// 手动运行：cargo test --lib video_tool::tests::fixed_audio_silencedetect_e2e -- --ignored
+    #[test]
+    #[ignore]
+    fn fixed_audio_silencedetect_e2e() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("跳过：本机未安装 ffmpeg");
+            return;
+        };
+        let dir = PathBuf::from(default_export_dir());
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("forge-silence-fixture.wav");
+        // 0.5s 正弦 + 1.0s 静音 + 0.5s 正弦：固定、可复现、无需外部素材。
+        let status = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                   "sine=frequency=440:duration=0.5", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=1.0",
+                   "-f", "lavfi", "-i", "sine=frequency=880:duration=0.5"])
+            .args(["-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]", "-map", "[a]", "-c:a", "pcm_s16le"])
+            .arg(&wav)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "生成固定测试音频失败");
+        let report = detect_silence(&wav.to_string_lossy(), Some(-35.0), Some(300), None).unwrap();
+        assert!(report.duration_ms >= 1900, "{:?}", report.duration_ms);
+        assert!(!report.silences.is_empty(), "应检测到中间 1 秒静音：{:?}", report.silences);
+        assert!(!report.cut_segments.is_empty(), "应给出可勾选裁剪片段");
+        let cut = &report.cut_segments[0];
+        assert!(cut.start_ms >= 400 && cut.start_ms <= 800, "{:?}", cut);
+        assert!(cut.end_ms >= 1200 && cut.end_ms <= 1600, "{:?}", cut);
+        let _ = std::fs::remove_file(&wav);
     }
 
     #[test]

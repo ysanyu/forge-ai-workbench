@@ -30,6 +30,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_NAME: &str = "forge://self-upgrade";
+/// 待办状态变化单独推给前端：任务中心的「完成」不能只靠 1.5s 轮询，
+/// 长任务期间一次 IPC 卡住就会一直显示旧状态，直到重启后重新读取才正确。
+pub const TODOS_EVENT_NAME: &str = "forge://self-upgrade-todos";
+/// 待确认更新列表变化（新增构建 / 用户确认安装）时推送。
+pub const UPDATES_EVENT_NAME: &str = "forge://self-upgrade-updates";
 const DISMISS_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 const SNIFF_TIMEOUT_SECS: u64 = 900;
 // 单个待办只做一次聚焦迭代；勾选多项时由 todo_queue 排队逐个处理，不再设 60 分钟上限。
@@ -87,6 +92,13 @@ pub struct LocalBug {
     pub message: String,
     #[serde(default)]
     pub context: String,
+    /// 未捕获异常的 JS 调用栈（换行保留，已脱敏）。
+    #[serde(default)]
+    pub stack: String,
+    /// 前端错误边界附带的组件栈 / 渲染路径（换行保留，便于定位是哪一层渲染崩了）。
+    /// 老记录没有这个字段，反序列化时用默认值，读旧 bugs.jsonl 不会失败。
+    #[serde(default)]
+    pub component_stack: String,
 }
 
 /// 一次自升级流程（嗅探 → 选择 → 实现 → 构建 → 更新）的本地日志元信息。
@@ -171,6 +183,57 @@ pub struct TodoItem {
     pub new_version: String,
     #[serde(default)]
     pub result: String,
+    /// 构建状态：todo | running | done | failed，用于「待发布」流水线。
+    #[serde(default = "default_ready_status")]
+    pub build_status: String,
+    /// 发布状态：todo | running | done | failed，用于「待发布」发布流水线。
+    #[serde(default = "default_ready_status")]
+    pub release_status: String,
+    /// 可独立标识一次构建/发布产物，发布时据此生成版本号。
+    #[serde(default)]
+    pub ready_id: String,
+    /// 对应构建产物是否已替换到本机应用（等待用户确认时为 false）。
+    #[serde(default)]
+    pub installed: bool,
+}
+
+fn default_ready_status() -> String {
+    "todo".into()
+}
+
+/// 一次已完成实现、等待发布（生成版本号 + 本地构建 + 替换应用）的产物。批量迭代时每项完成都会留下这样一条，
+/// 队列继续推进；用户可以在任务中心逐条确认安装，避免「完成一项就卡住后面的」。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdate {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub old_version: String,
+    #[serde(default)]
+    pub new_version: String,
+    #[serde(default)]
+    pub bundle_path: String,
+    #[serde(default)]
+    pub intro: Vec<String>,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub log_id: String,
+    #[serde(default)]
+    pub todo_ids: Vec<String>,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub installed_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -226,6 +289,27 @@ pub struct SelfUpgradeState {
     /// 失败重试嗅探时沿用原日志 id（不新建日志）
     #[serde(default)]
     pub resume_log_id: String,
+    /// 构建流水线是否正在运行（与嗅探开关无关）。
+    #[serde(default)]
+    pub build_running: bool,
+    /// 当前构建流水线对应的 proposal，避免嗅探改写 phase 后误判。
+    #[serde(default)]
+    pub build_current_id: String,
+    /// 发布流水线是否正在运行（与嗅探开关无关）。
+    #[serde(default)]
+    pub release_running: bool,
+    /// 构建流水线待启动队列（持久化）：关闭打断 / 重启后从这里继续。
+    #[serde(default)]
+    pub build_queue: Vec<String>,
+    /// 构建队列初始总数，仅用于界面提示。
+    #[serde(default)]
+    pub build_queue_total: usize,
+    /// 已完成数量（界面显示 已完成+1 / 总数）。
+    #[serde(default)]
+    pub build_queue_done: usize,
+    /// 当前正在实现的待办标题。
+    #[serde(default)]
+    pub build_current_title: String,
     /// 用户勾选的待办队列（FIFO）：每次只取第一项开始迭代，完成后自动接下一项。
     /// 与 selected_ids 分开持久化，重启 / 更新应用后也不会丢失排队项。
     #[serde(default)]
@@ -237,6 +321,8 @@ pub struct SelfUpgradeState {
 
 static STATE: OnceLock<Mutex<SelfUpgradeState>> = OnceLock::new();
 static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
+/// 发布流水线全局互斥：同一时刻只允许一次发布，避免重复点击生成多个版本号。
+static RELEASE_BUSY: AtomicBool = AtomicBool::new(false);
 static NOTES_LOCK: Mutex<()> = Mutex::new(());
 const MAX_NOTES: usize = 200;
 
@@ -337,33 +423,30 @@ fn refresh_derived(st: &mut SelfUpgradeState) {
         .unwrap_or_default();
 }
 
-fn emit_state(app: &AppHandle, st: &SelfUpgradeState) {
+/// `prev_phase` 必须在释放 state_lock **之前**取：原来在 emit_state 里读当前
+/// state_lock 永远拿到新阶段，导致重启状态机的 begin/end 从未触发。
+/// 同 `emit_state`：事件广播 / 重启锁 Must 在 state_lock 之外做，避免
+/// `restart_app` → `append_log_event` → `snapshot()` 再次拿同一把锁而卡死。
+fn emit_state(app: &AppHandle, st: &SelfUpgradeState, prev_phase: &str) {
     let _ = app.emit(EVENT_NAME, st);
-    // 运行中的阶段同步进重启状态机的 PID 心跳锁；阶段结束由 finish_upgrade_lock 清理。
-    if matches!(st.phase.as_str(), "sniffing" | "implementing" | "building" | "updating") {
-        let before = state_lock()
-            .lock()
-            .map(|g| g.phase.clone())
-            .unwrap_or_default();
-        if before != st.phase {
+    let running = |p: &str| matches!(p, "sniffing" | "implementing" | "building" | "updating");
+    if running(&st.phase) {
+        if running(prev_phase) && prev_phase != st.phase && prev_phase != "sniffing" {
+            // sniffing → implementing 等阶段推进属于同一个任务，保留原 task_id / started_at。
+            let _ = crate::upgrade_lock::begin(app, &st.phase, &st.proposal_id);
+        } else if !running(prev_phase) || prev_phase != st.phase {
             let _ = crate::upgrade_lock::begin(app, &st.phase, &st.proposal_id);
         } else {
             crate::upgrade_lock::heartbeat(app, Some(st.detail.clone()));
         }
-    } else {
-        let had = state_lock()
-            .lock()
-            .map(|g| matches!(g.phase.as_str(), "sniffing" | "implementing" | "building" | "updating"))
-            .unwrap_or(false);
-        if had {
-            let _ = crate::upgrade_lock::end(app, if st.phase == "error" { "failed" } else { "done" });
-        }
+    } else if running(prev_phase) {
+        let _ = crate::upgrade_lock::end(app, if st.phase == "error" { "failed" } else { "done" });
     }
 }
 
 /// 修改状态并落盘 + 广播。只在真正发生阶段/内容变化时调用，避免频繁写盘。
 fn mutate<F: FnOnce(&mut SelfUpgradeState)>(app: &AppHandle, f: F) -> SelfUpgradeState {
-    let st = {
+    let (st, prev_phase) = {
         let mut g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         let prev_phase = g.phase.clone();
         f(&mut g);
@@ -373,10 +456,10 @@ fn mutate<F: FnOnce(&mut SelfUpgradeState)>(app: &AppHandle, f: F) -> SelfUpgrad
         }
         g.updated_at = now;
         refresh_derived(&mut g);
-        g.clone()
+        (g.clone(), prev_phase)
     };
     persist(app, &st);
-    emit_state(app, &st);
+    emit_state(app, &st, &prev_phase);
     st
 }
 
@@ -386,7 +469,7 @@ fn mutate_if<F: FnOnce(&mut SelfUpgradeState)>(
     cond: impl FnOnce(&SelfUpgradeState) -> bool,
     f: F,
 ) -> Option<SelfUpgradeState> {
-    let st = {
+    let (st, prev_phase) = {
         let mut g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         if !cond(&g) {
             return None;
@@ -399,10 +482,10 @@ fn mutate_if<F: FnOnce(&mut SelfUpgradeState)>(
         }
         g.updated_at = now;
         refresh_derived(&mut g);
-        g.clone()
+        (g.clone(), prev_phase)
     };
     persist(app, &st);
-    emit_state(app, &st);
+    emit_state(app, &st, &prev_phase);
     Some(st)
 }
 
@@ -416,7 +499,8 @@ fn set_live_detail(app: &AppHandle, text: impl Into<String>) {
         g.detail = line;
         g.updated_at = now_ms();
     }
-    let _ = app; // 保留参数便于以后按需节流广播
+    // 高频输出也刷新重启锁心跳，避免长时间无阶段切换被 TTL 误判为陈旧。
+    crate::upgrade_lock::heartbeat(app, None);
 }
 
 pub fn snapshot(_app: &AppHandle) -> SelfUpgradeState {
@@ -444,7 +528,40 @@ pub fn init(app: AppHandle) {
     let mut st = load_persisted(&app);
     refresh_derived(&mut st);
     let now = now_ms();
-    let has_queue = !st.todo_queue.is_empty();
+    // 兼容旧版本：旧 todo_queue 迁移到独立构建队列 build_queue。
+    if st.build_queue.is_empty() && !st.todo_queue.is_empty() {
+        st.build_queue = st.todo_queue.clone();
+        st.build_queue_total = st.todo_queue_total.max(st.build_queue.len());
+    }
+    let has_queue = !st.build_queue.is_empty();
+    // 兼容旧版本：上一次构建完还停在 pending_update 时，把那个包转成一条待确认更新，
+    // 不再让队列卡在「等待安装」上。
+    if st.phase == "pending_update" && !st.bundle_path.trim().is_empty() {
+        let mut updates = read_updates(&app);
+        if !updates.iter().any(|u| u.new_version == st.new_version && !u.installed) {
+            updates.insert(0, PendingUpdate {
+                id: format!("update-migrated-{}", st.new_version),
+                title: st.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>().join("、"),
+                summary: truncate(&st.result, 240),
+                features: st.items.iter().flat_map(|i| i.features.clone()).collect(),
+                old_version: st.old_version.clone(),
+                new_version: st.new_version.clone(),
+                bundle_path: st.bundle_path.clone(),
+                intro: st.intro.clone(),
+                result: st.result.clone(),
+                log_id: st.log_id.clone(),
+                todo_ids: st.selected_ids.clone(),
+                created_at: now,
+                installed: false,
+                installed_at: None,
+            });
+            let _ = save_updates(&app, &updates);
+        }
+        emit_updates(&app);
+        st.phase = "idle".into();
+        st.message = format!("旧版本留下的 v{} 已移到任务中心，可自主选择安装；队列继续推进", st.new_version);
+        st.bundle_path.clear();
+    }
     if cfg_enabled {
         st.enabled = true;
         match st.phase.as_str() {
@@ -463,7 +580,7 @@ pub fn init(app: AppHandle) {
                     st.message = format!(
                         "已更新到 v{}，正在准备队列中的下一项（剩余 {} 项）…",
                         v,
-                        st.todo_queue.len()
+                        st.build_queue.len()
                     );
                     st.detail.clear();
                     st.error.clear();
@@ -537,20 +654,42 @@ pub fn init(app: AppHandle) {
     }
     st.updated_at = now;
     st.phase_started_at = now;
+    // 构建 / 发布是进程内流水线：清掉瞬态运行标记，但保留持久化的 build_queue，
+    // 应用重启后由 worker 自动从队列继续推进。
+    st.build_running = false;
+    st.build_current_id.clear();
+    st.build_queue_done = 0;
+    st.build_current_title.clear();
+    st.release_running = false;
+    let mut resume_build_queue = !st.build_queue.is_empty();
     // 恢复上次异常中断遗留的「进行中」待办，标记为失败以便重新推进
     let mut todos = read_todos(&app);
+    // 旧进程遗留的锁不可能再被心跳刷新：启动时读取一次，让 TTL / PID 陈旧判定即时回收。
+    let _reconciled = crate::upgrade_lock::status(&app);
     let mut todo_changed = false;
+    let mut interrupted_ids: Vec<String> = Vec::new();
     for t in todos.iter_mut() {
         if t.status == "running" {
+            interrupted_ids.push(t.id.clone());
             t.status = "failed".into();
-            t.last_error = "应用退出导致自升级迭代中断，可点「重新推进」重试".into();
+            t.last_error = "应用退出导致实现中断，已重新加入构建队列，重启后自动继续".into();
             t.selected = true;
             t.updated_at = now;
             todo_changed = true;
         }
     }
+    if !interrupted_ids.is_empty() {
+        for id in interrupted_ids.iter().rev() {
+            if !st.build_queue.contains(id) {
+                st.build_queue.insert(0, id.clone());
+            }
+        }
+        st.build_queue_total = st.build_queue_total.max(st.build_queue.len());
+        resume_build_queue = true;
+    }
     if todo_changed {
         let _ = save_todos(&app, &todos);
+        let _ = app.emit(TODOS_EVENT_NAME, todos_state(&app));
     }
     persist(&app, &st);
     {
@@ -563,6 +702,12 @@ pub fn init(app: AppHandle) {
     {
         let handle = app.clone();
         std::thread::spawn(move || worker_loop(handle));
+    }
+    if resume_build_queue {
+        if advance_todo_queue(&app) {
+            let app2 = app.clone();
+            std::thread::spawn(move || run_build_queue(&app2));
+        }
     }
 }
 
@@ -597,25 +742,16 @@ fn apply_enable(st: &mut SelfUpgradeState, now: u64) {
 }
 
 fn apply_disable(st: &mut SelfUpgradeState) {
-    let was_active = matches!(st.phase.as_str(), "sniffing" | "implementing");
+    let was_sniffing = st.phase == "sniffing";
     st.enabled = false;
+    // 这里只改嗅探线；构建线（build_running / todo_queue / items / selected_ids）与发布线不动。
     st.phase = "idle".into();
-    st.message = if was_active {
-        "已关闭自升级，并停止当前任务".into()
+    st.message = if was_sniffing {
+        "已关闭嗅探；构建与发布仍可正常使用".into()
     } else {
-        "已关闭自升级".into()
+        "已关闭嗅探".into()
     };
     st.detail.clear();
-    st.error.clear();
-    st.items.clear();
-    st.selected_ids.clear();
-    st.intro.clear();
-    st.proposal_id.clear();
-    st.old_version.clear();
-    st.new_version.clear();
-    st.bundle_path.clear();
-    st.result.clear();
-    st.log_id.clear();
     st.sniff_reason.clear();
     st.resume_log_id.clear();
     st.next_attempt_at = 0;
@@ -760,6 +896,59 @@ pub fn record_bug(
         kind: clean_item_string(kind, 30),
         message: msg,
         context: clean_item_string(context, 400),
+        stack: String::new(),
+        component_stack: String::new(),
+    });
+    if bugs.len() > MAX_NOTES {
+        let cut = bugs.len() - MAX_NOTES;
+        bugs.drain(0..cut);
+    }
+    write_jsonl(&path, &bugs)
+}
+
+/// 记录 WebView 错误边界捕获的渲染异常。和 `record_bug` 共用同一个本机 bugs.jsonl，
+/// 但保留换行堆栈与组件栈（`record_bug` 会把 \n 压平，不适合定位渲染路径）。
+/// 只写本机应用数据目录，脱敏后落盘；同一条错误 1 小时内去重，避免渲染循环刷屏。
+pub fn record_render_error(
+    app: &AppHandle,
+    kind: &str,
+    message: &str,
+    stack: &str,
+    component_stack: &str,
+    context: &str,
+) -> Result<(), String> {
+    if !bug_collect_enabled(app) {
+        return Ok(());
+    }
+    let msg = clean_item_string(message, 400);
+    if msg.is_empty() {
+        return Ok(());
+    }
+    let bug_kind = clean_item_string(if kind.is_empty() { "render-error" } else { kind }, 30);
+    // 堆栈按行清洗：保留换行（组件栈是一层一层的），但每行压平 + 限长，防止令牌 / 长路径刷屏
+    let clean_stack = clean_stack_lines(stack, 2000);
+    let clean_component = clean_stack_lines(component_stack, 2000);
+    let ctx = clean_item_string(context, 400);
+    let _g = NOTES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = bugs_file(app)?;
+    let now = now_ms();
+    let mut bugs = read_jsonl::<LocalBug>(&path);
+    if bugs.iter().any(|b| {
+        b.kind == bug_kind
+            && b.message == msg
+            && b.component_stack == clean_component
+            && now.saturating_sub(b.at) < 60 * 60 * 1000
+    }) {
+        return Ok(());
+    }
+    bugs.push(LocalBug {
+        id: format!("bug-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..6]),
+        at: now,
+        kind: bug_kind,
+        message: msg,
+        context: ctx,
+        stack: clean_stack,
+        component_stack: clean_component,
     });
     if bugs.len() > MAX_NOTES {
         let cut = bugs.len() - MAX_NOTES;
@@ -956,6 +1145,43 @@ fn save_todos(app: &AppHandle, todos: &[TodoItem]) -> Result<(), String> {
     write_todos_at(&path, todos)
 }
 
+// ---------- 已构建、待用户确认安装的本地版本（独立于当前迭代状态） ----------
+
+fn updates_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app_data_root(app).ok_or_else(|| "无法获取应用数据目录".to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建自升级目录失败：{}", e))?;
+    Ok(dir.join("pending-updates.json"))
+}
+
+fn read_updates(app: &AppHandle) -> Vec<PendingUpdate> {
+    updates_file(app)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<Vec<PendingUpdate>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_updates(app: &AppHandle, updates: &[PendingUpdate]) -> Result<(), String> {
+    let path = updates_file(app)?;
+    let json = serde_json::to_string_pretty(updates)
+        .map_err(|e| format!("序列化待确认更新失败：{}", e))?;
+    fs::write(path, json).map_err(|e| format!("写入待确认更新失败：{}", e))
+}
+
+pub fn updates_state(app: &AppHandle) -> serde_json::Value {
+    let updates = read_updates(app);
+    let pending = updates.iter().filter(|u| !u.installed).count();
+    serde_json::json!({
+        "updates": updates,
+        "pending": pending,
+        "localOnly": true,
+    })
+}
+
+fn emit_updates(app: &AppHandle) {
+    let _ = app.emit(UPDATES_EVENT_NAME, updates_state(app));
+}
+
 fn todo_rank(status: &str) -> u8 {
     match status {
         "running" => 0,
@@ -1064,6 +1290,10 @@ fn merge_todos_into(
             completed_at: None,
             new_version: String::new(),
             result: String::new(),
+            build_status: "todo".into(),
+            release_status: "todo".into(),
+            ready_id: String::new(),
+            installed: false,
         };
         todos.push(todo.clone());
         added.push(todo);
@@ -1096,6 +1326,7 @@ fn mark_todos_for_ids<F: FnMut(&mut TodoItem)>(app: &AppHandle, ids: &[String], 
     }
     if changed {
         let _ = save_todos(app, &todos);
+        let _ = app.emit(TODOS_EVENT_NAME, todos_state(app));
     }
 }
 
@@ -1110,15 +1341,32 @@ fn mark_todos_failed(app: &AppHandle, ids: &[String], err: &str) {
     });
 }
 
-fn mark_todos_done(app: &AppHandle, ids: &[String], version: &str, result: &str) {
+fn mark_todos_ready(app: &AppHandle, ids: &[String], result: &str) {
+    let res = truncate(result, 320);
+    let now = now_ms();
+    mark_todos_for_ids(app, ids, |t| {
+        t.status = "ready".into();
+        t.build_status = "done".into();
+        t.release_status = "todo".into();
+        t.ready_id = format!("ready-{}-{}", now, &t.id);
+        t.last_error.clear();
+        t.selected = false;
+        t.new_version.clear();
+        t.completed_at = Some(now);
+        t.result = res.clone();
+    });
+}
+
+fn mark_todos_released(app: &AppHandle, ids: &[String], version: &str, result: &str) {
     let res = truncate(result, 320);
     mark_todos_for_ids(app, ids, |t| {
         t.status = "done".into();
+        t.release_status = "done".into();
         t.last_error.clear();
         t.selected = false;
-        t.completed_at = Some(now_ms());
         t.new_version = version.to_string();
         t.result = res.clone();
+        t.installed = true;
     });
 }
 
@@ -1135,19 +1383,25 @@ fn mark_todos_running(app: &AppHandle, ids: &[String], log_id: &str) {
 fn todos_counts(todos: &[TodoItem]) -> Value {
     let mut todo = 0u32;
     let mut running = 0u32;
+    let mut ready = 0u32;
     let mut done = 0u32;
     let mut failed = 0u32;
     let mut selected = 0u32;
+    let mut selected_ready = 0u32;
     let mut cats = std::collections::BTreeMap::<String, u32>::new();
     for t in todos {
         match t.status.as_str() {
             "running" => running += 1,
+            "ready" => ready += 1,
             "done" => done += 1,
             "failed" => failed += 1,
             _ => todo += 1,
         }
-        if t.selected && (t.status == "todo" || t.status == "failed") {
+        if t.selected && matches!(t.status.as_str(), "todo" | "failed") {
             selected += 1;
+        }
+        if t.selected && t.status == "ready" {
+            selected_ready += 1;
         }
         let c = normalize_category(&t.category, &t.title, &t.summary, &t.features, &t.changes);
         *cats.entry(c).or_insert(0) += 1;
@@ -1156,9 +1410,11 @@ fn todos_counts(todos: &[TodoItem]) -> Value {
         "all": todos.len(),
         "todo": todo,
         "running": running,
+        "ready": ready,
         "done": done,
         "failed": failed,
         "selected": selected,
+        "selectedReady": selected_ready,
         "categories": cats,
     })
 }
@@ -1179,13 +1435,15 @@ pub fn todo_toggle(app: &AppHandle, id: &str, selected: bool) -> Result<Value, S
     let Some(t) = todos.iter_mut().find(|t| t.id == id) else {
         return Err("找不到这条更新待办（可能已被移除）".into());
     };
-    if !matches!(t.status.as_str(), "todo" | "failed") {
+    if !matches!(t.status.as_str(), "todo" | "failed" | "ready") {
         return Err("进行中或已办的待办不能更改勾选".into());
     }
     t.selected = selected;
     t.updated_at = now_ms();
     save_todos(app, &todos)?;
-    Ok(todos_state(app))
+    let state = todos_state(app);
+    let _ = app.emit(TODOS_EVENT_NAME, &state);
+    Ok(state)
 }
 
 /// 从勾选顺序里挑出可排队的待办 id（去重，只接受 todo / failed）。
@@ -1213,8 +1471,8 @@ fn enqueue_todos(app: &AppHandle, ids: &[String], picked: &[TodoItem]) {
     let mut ids: Vec<String> = ids.to_vec();
     ids.dedup();
     mutate(app, |st| {
-        st.todo_queue = ids;
-        st.todo_queue_total = picked.len();
+        st.build_queue = ids;
+        st.build_queue_total = picked.len();
     });
 }
 
@@ -1222,19 +1480,21 @@ fn enqueue_todos(app: &AppHandle, ids: &[String], picked: &[TodoItem]) {
 /// 返回是否还有下一项。由 worker_loop 在更新确认后调用，保证重启后也能继续排队。
 fn advance_todo_queue(app: &AppHandle) -> bool {
     let cur = snapshot(app);
-    if cur.todo_queue.is_empty() {
+    if cur.build_queue.is_empty() {
         return false;
     }
     let todos = read_todos(app);
     let next = cur
-        .todo_queue
+        .build_queue
         .iter()
-        .find(|id| todos.iter().any(|t| &t.id == *id && t.status == "todo"))
+        .find(|id| todos.iter().any(|t| {
+            &t.id == *id && matches!(t.status.as_str(), "todo" | "failed")
+        }))
         .cloned();
     let Some(next_id) = next else {
         mutate(app, |st| {
-            st.todo_queue.clear();
-            st.todo_queue_total = 0;
+            st.build_queue.clear();
+            st.build_queue_total = 0;
         });
         return false;
     };
@@ -1243,12 +1503,16 @@ fn advance_todo_queue(app: &AppHandle) -> bool {
     };
     let item = todo_to_upgrade_item(t);
     let now = now_ms();
+    let run_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
     mutate(app, |st| {
-        st.todo_queue.retain(|id| id != &next_id);
+        st.build_queue.retain(|id| id != &next_id);
         st.items = vec![item];
         st.selected_ids = vec![next_id.clone()];
         st.phase = "implementing".into();
-        st.proposal_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+        st.build_running = true;
+        st.build_current_id = run_id.clone();
+        st.build_current_title = t.title.clone();
+        st.proposal_id = run_id;
         st.detail.clear();
         st.error.clear();
         st.result.clear();
@@ -1258,7 +1522,7 @@ fn advance_todo_queue(app: &AppHandle) -> bool {
             format!(
                 "正在本机实现队列待办「{}」（剩余 {} 项）…",
                 t.title,
-                st.todo_queue.len() + 1
+                st.build_queue.len() + 1
             )
         };
         st.next_attempt_at = 0;
@@ -1269,20 +1533,32 @@ fn advance_todo_queue(app: &AppHandle) -> bool {
 
 pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, String> {
     let cur = snapshot(app);
-    if !cur.enabled {
-        return Err("请先开启自升级开关，再开始自我迭代".into());
-    }
     if !cur.available {
         return Err("未检测到本地 Forge 源码目录，无法自我迭代".into());
     }
-    if matches!(
-        cur.phase.as_str(),
-        "sniffing" | "implementing" | "building" | "updating"
-    ) {
-        return Err("自升级任务正在运行，请稍候".into());
-    }
-    if cur.phase == "pending_update" {
-        return Err("新版本已构建就绪，请先确认更新或等待完成后再开始新的迭代".into());
+    if cur.build_running {
+        let mut todos = read_todos(app);
+        let extra = pick_queue_ids(&todos, ids);
+        if extra.is_empty() {
+            return Err("没有可加入构建队列的勾选待办".into());
+        }
+        for id in &extra {
+            if let Some(t) = todos.iter_mut().find(|t| &t.id == id) {
+                t.selected = true;
+                t.updated_at = now_ms();
+            }
+        }
+        save_todos(app, &todos)?;
+        let _ = app.emit(TODOS_EVENT_NAME, todos_state(app));
+        mutate(app, |st| {
+            for id in &extra {
+                if !st.build_queue.contains(id) {
+                    st.build_queue.push(id.clone());
+                }
+            }
+            st.build_queue_total = st.build_queue_total.max(st.build_queue.len() + 1);
+        });
+        return Ok(snapshot(app));
     }
     let Some(src) = detect_source_dir() else {
         return Err("未检测到本地 Forge 源码目录，无法自我迭代".into());
@@ -1363,12 +1639,16 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
         }
     }
     save_todos(app, &todos)?;
+    let _ = app.emit(TODOS_EVENT_NAME, todos_state(app));
     enqueue_todos(app, &queued_ids, &picked[1..]);
     let total = picked.len();
     let queue_len = queued_ids.len();
     let st = mutate(app, |st| {
-        st.enabled = true;
-        st.phase = "implementing".into();
+        st.build_running = true;
+        st.build_current_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+        st.build_queue_total = picked.len();
+        st.build_queue_done = 0;
+        st.build_current_title = first.title.clone();
         st.items = items;
         st.selected_ids = vec![first_id];
         st.proposal_id = format!("todo-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
@@ -1392,14 +1672,15 @@ pub fn todo_start(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, S
         };
         st.next_attempt_at = 0;
     });
+    {
+        let app2 = app.clone();
+        std::thread::spawn(move || run_build_queue(&app2));
+    }
     Ok(st)
 }
 
 pub fn todo_retry(app: &AppHandle, id: &str) -> Result<SelfUpgradeState, String> {
     let cur = snapshot(app);
-    if !cur.enabled {
-        return Err("请先开启自升级开关，再重新推进".into());
-    }
     let todos = read_todos(app);
     let Some(t) = todos.iter().find(|t| t.id == id) else {
         return Err("找不到这条待办".into());
@@ -1451,9 +1732,6 @@ pub fn retry_log(app: &AppHandle, log_id: &str) -> Result<SelfUpgradeState, Stri
         return todo_start(app, &failed_ids);
     }
     let cur = snapshot(app);
-    if !cur.enabled {
-        return Err("请先开启自升级开关，再重新推进".into());
-    }
     if !cur.available {
         return Err("未检测到本地 Forge 源码目录，无法重新嗅探".into());
     }
@@ -1461,7 +1739,7 @@ pub fn retry_log(app: &AppHandle, log_id: &str) -> Result<SelfUpgradeState, Stri
         cur.phase.as_str(),
         "sniffing" | "implementing" | "building" | "updating"
     ) {
-        return Err("自升级任务正在运行，请稍候".into());
+        return Err(crate::upgrade_state::busy_message(&cur.phase, "重试嗅探"));
     }
     update_log_meta(app, log_id, |m| {
         m.status = "running".into();
@@ -1773,19 +2051,13 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<SelfUpgradeState, S
         });
         return Ok(state);
     }
-    // 关闭：停止正在跑的 claude 子进程
-    let (was_active, active_ids) = {
+    // 关闭嗅探：只停止嗅探线。构建线与发布线完全不受影响。
+    let was_sniffing = {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        (
-            matches!(g.phase.as_str(), "sniffing" | "implementing"),
-            g.selected_ids.clone(),
-        )
+        g.phase == "sniffing"
     };
-    if was_active {
-        crate::busy::global().stop_task("self-upgrade", "local");
-        if !active_ids.is_empty() {
-            mark_todos_failed(app, &active_ids, "用户关闭自升级，已停止当前迭代");
-        }
+    if was_sniffing {
+        crate::busy::global().stop_task("sniff", "local");
     }
     let mut cfg = crate::config::load(app);
     cfg.self_upgrade = Some(false);
@@ -1802,10 +2074,9 @@ pub fn sniff_now(app: &AppHandle) -> Result<SelfUpgradeState, String> {
         return Err("未检测到本地 Forge 源码目录，无法嗅探自升级".into());
     }
     match cur.phase.as_str() {
-        "pending_confirm" => return Err("已有候选等待确认，请先确认或跳过".into()),
         "pending_update" => return Err("新版本已构建就绪，请先确认更新".into()),
         "sniffing" | "implementing" | "building" => {
-            return Err("自升级任务正在运行，请稍候".into())
+            return Err(crate::upgrade_state::busy_message(&cur.phase, "立即嗅探"))
         }
         _ => {}
     }
@@ -1889,7 +2160,13 @@ pub fn cancel(app: &AppHandle) -> Result<(), String> {
         return Err("当前没有运行中的自升级任务，不需要取消".into());
     }
     let phase = st.phase.clone();
-    crate::busy::global().stop_task("self-upgrade", "local");
+    // 先停子进程，再改状态；`mutate` 内部会在释放 state_lock 后结束重启锁，
+    // 允许 `restart_app` 回调 `append_log_event` / `snapshot()` 重新读取状态。
+    if phase == "sniffing" {
+        crate::busy::global().stop_task("sniff", "local");
+    } else {
+        crate::busy::global().stop_task("build", "local");
+    }
     mutate(app, |st| {
         st.phase = "error".into();
         st.error = "用户取消了自升级任务".into();
@@ -1925,19 +2202,50 @@ pub fn active_phase(app: &AppHandle) -> String {
     snapshot(app).phase
 }
 
-pub fn install_update(app: &AppHandle) -> Result<SelfUpgradeState, String> {
+fn mark_ready_releasing(app: &AppHandle, ids: &[String], log_id: &str) {
+    mark_todos_for_ids(app, ids, |t| {
+        t.release_status = "running".into();
+        t.log_id = log_id.to_string();
+        t.selected = true;
+    });
+}
+
+fn mark_ready_release_failed(app: &AppHandle, ids: &[String], err: &str) {
+    let msg = truncate(err, 400);
+    mark_todos_for_ids(app, ids, |t| {
+        t.release_status = "failed".into();
+        t.last_error = msg.clone();
+        t.selected = true;
+    });
+}
+
+pub fn install_update(app: &AppHandle, id: Option<&str>) -> Result<SelfUpgradeState, String> {
     if !cfg!(target_os = "macos") {
         return Err("本机自升级目前仅支持 macOS（本地构建并替换 Forge.app）".into());
     }
-    let cur = snapshot(app);
-    if cur.phase != "pending_update" {
-        return Err("当前没有已构建、等待确认的新版本".into());
+    let updates = read_updates(app);
+    let selected = if let Some(want) = id.filter(|s| !s.trim().is_empty()) {
+        updates
+            .iter()
+            .find(|u| u.id == want)
+            .cloned()
+            .ok_or_else(|| "找不到这条待确认更新，请刷新任务中心后重试".to_string())?
+    } else {
+        // 兼容旧入口：没有传 id 时安装最近一次未安装的构建。
+        updates
+            .iter()
+            .find(|u| !u.installed)
+            .cloned()
+            .ok_or_else(|| "没有待确认的本地构建，请先完成一次迭代".to_string())?
+    };
+    if selected.installed {
+        return Err("这条更新已经安装过了，请选择另一条".into());
     }
-    if cur.bundle_path.trim().is_empty() || !Path::new(&cur.bundle_path).is_dir() {
-        return Err("找不到已构建的 Forge.app，请点「立即嗅探」重新开始".into());
+    if selected.bundle_path.trim().is_empty() || !Path::new(&selected.bundle_path).is_dir() {
+        return Err("这条更新对应的本地构建产物不存在，请重新迭代该项".into());
     }
     let dest = install_dest();
-    let script = build_install_script(Path::new(&cur.bundle_path), &dest);
+    let script = build_install_script(Path::new(&selected.bundle_path), &dest);
     let root = app_data_root(app).ok_or_else(|| "无法获取应用数据目录".to_string())?;
     fs::create_dir_all(&root).map_err(|e| format!("创建自升级目录失败：{}", e))?;
     let script_path = root.join("install.sh");
@@ -1961,29 +2269,120 @@ pub fn install_update(app: &AppHandle) -> Result<SelfUpgradeState, String> {
         .stderr(Stdio::from(log2))
         .spawn()
         .map_err(|e| format!("启动本地安装脚本失败：{}", e))?;
-    let log_id = cur.log_id.clone();
+    let log_id = selected.log_id.clone();
     append_log_event(
         app,
         &log_id,
         "update",
         "update",
         &format!(
-            "用户确认更新版本：v{} → v{}。将只在本机替换 {} 并重启，不执行 git push、不上传 GitHub / Gitee。\n待替换包：{}\n本地安装脚本：{}",
-            cur.old_version, cur.new_version, dest.to_string_lossy(), cur.bundle_path, script_path.to_string_lossy()
+            "用户确认更新版本：v{} → v{}（{}）。将只在本机替换 {} 并重启，不执行 git push、不上传 GitHub / Gitee。\n待替换包：{}\n本地安装脚本：{}",
+            selected.old_version, selected.new_version, selected.title,
+            dest.to_string_lossy(), selected.bundle_path, script_path.to_string_lossy()
         ),
     );
     update_log_meta(app, &log_id, |m| {
         m.status = "updating".into();
-        m.new_version = cur.new_version.clone();
+        m.new_version = selected.new_version.clone();
     });
+    let mut updates = read_updates(app);
+    if let Some(u) = updates.iter_mut().find(|u| u.id == selected.id) {
+        u.installed = true;
+        u.installed_at = Some(now_ms());
+    }
+    let _ = save_updates(app, &updates);
+    emit_updates(app);
     let st = mutate(app, |st| {
         st.phase = "updating".into();
         st.detail.clear();
         st.error.clear();
         st.message = format!(
             "正在本机替换为 v{} 并重启（不会上传 GitHub）…",
-            if st.new_version.is_empty() { "新版本".into() } else { st.new_version.clone() }
+            selected.new_version
         );
+    });
+    Ok(st)
+}
+
+/// 发布流水线：对勾选的「待发布」项统一生成版本号、本地构建并安装。
+/// 与嗅探/构建流水线共用 `phase` 只是给单一状态哨兵用；真正的业务状态在 todos.json 的
+/// build_status / release_status 中，发布失败不会把待办打回失败队列。
+pub fn release_ready(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("本机自升级目前仅支持 macOS（本地构建并替换 Forge.app）".into());
+    }
+    let cur = snapshot(app);
+    if cur.release_running || !RELEASE_BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        return Err("发布流水线正在运行，请不要重复点击".into());
+    }
+    let mut todos = read_todos(app);
+    let picked: Vec<TodoItem> = todos.iter()
+        .filter(|t| ids.iter().any(|id| id == &t.id) && t.status == "ready" && t.release_status == "todo")
+        .cloned()
+        .collect();
+    if picked.is_empty() {
+        return Err("请先勾选至少一项「待发布」项".into());
+    }
+    let src = detect_source_dir().ok_or_else(|| "未检测到本地 Forge 源码目录，无法发布".to_string())?;
+    let old_version = read_pkg_version(&src).unwrap_or_else(|| "0.0.0".into());
+    let root = logs_root(app)?;
+    let log_id = new_upgrade_log_at(
+        &root,
+        &format!("发布 · {} 项待发布（共 {} 项）", picked.len(), picked.len()),
+        &old_version,
+        "用户在任务中心「待发布」勾选后启动发布（此时才生成版本号并本地构建）",
+    );
+    let items: Vec<UpgradeItem> = picked.iter().map(todo_to_upgrade_item).collect();
+    append_log_event(app, &log_id, "release", "select", &format!(
+        "用户启动发布，勾选 {} 项待发布内容：\n{}",
+        picked.len(),
+        picked.iter().enumerate().map(|(i, t)| format!("{}. {}", i + 1, t.title)).collect::<Vec<_>>().join("\n")
+    ));
+    let picked_ids: Vec<String> = picked.iter().map(|t| t.id.clone()).collect();
+    mark_ready_releasing(app, &picked_ids, &log_id);
+    let new_version = match ensure_version(&src, &old_version, &items) {
+        Ok(v) => v,
+        Err(e) => {
+            mark_ready_release_failed(app, &picked_ids, &e);
+            RELEASE_BUSY.store(false, Ordering::SeqCst);
+            return Err(format!("发布时生成版本号失败：{}", e));
+        }
+    };
+    let bundle = match build_local_bundle(app, &log_id, &src, &new_version) {
+        Ok(b) => b,
+        Err(e) => {
+            mark_ready_release_failed(app, &picked_ids, &e);
+            RELEASE_BUSY.store(false, Ordering::SeqCst);
+            return Err(format!("发布时本地构建失败：{}", e));
+        }
+    };
+    let bundle_str = bundle.to_string_lossy().to_string();
+    let script = build_install_script(&bundle, &install_dest());
+    let data_root = app_data_root(app).ok_or_else(|| "无法获取应用数据目录".to_string())?;
+    let script_path = data_root.join("install.sh");
+    fs::write(&script_path, script).map_err(|e| format!("写入本地安装脚本失败：{}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755));
+    }
+    let log_path = data_root.join("install.log");
+    let log = fs::OpenOptions::new().create(true).append(true).open(&log_path)
+        .map_err(|e| format!("打开安装日志失败：{}", e))?;
+    let log2 = log.try_clone().map_err(|e| format!("复制安装日志句柄失败：{}", e))?;
+    Command::new("/bin/bash").arg(&script_path)
+        .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(log2))
+        .spawn().map_err(|e| format!("启动本地安装脚本失败：{}", e))?;
+    append_log_event(app, &log_id, "release", "update", &format!(
+        "发布完成：v{} → v{}；只在本机替换 {} 并重启，不上传 GitHub。\n产物：{}",
+        old_version, new_version, install_dest().to_string_lossy(), bundle_str
+    ));
+    mark_todos_released(app, &picked_ids, &new_version, &bundle_str);
+    let st = mutate(app, |st| {
+        st.release_running = true;
+        st.message = format!("正在本机替换为 v{} 并重启（不会上传 GitHub）…", new_version);
+        st.detail.clear();
+        st.error.clear();
     });
     Ok(st)
 }
@@ -1997,29 +2396,13 @@ fn worker_loop(app: AppHandle) {
             let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
             (g.enabled, g.phase.clone(), now_ms() >= g.next_attempt_at)
         };
+        if phase == "updating" {
+            continue;
+        }
         if !enabled {
             continue;
         }
         if phase == "idle" && due {
-            // 更新重启后先推进队列里的下一项，而不是立刻开始嗅探。
-            {
-                let is_queue = {
-                    let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-                    g.sniff_reason == "__todo_queue__"
-                };
-                if is_queue {
-                    mutate(&app, |st| {
-                        st.sniff_reason.clear();
-                    });
-                    if !advance_todo_queue(&app) {
-                        mutate(&app, |st| {
-                            st.sniff_reason = "队列已处理完，继续嗅探新技术 / 新功能".into();
-                            st.next_attempt_at = now_ms() + 2500;
-                        });
-                    }
-                    continue;
-                }
-            }
             let src = match detect_source_dir() {
                 Some(s) => s,
                 None => {
@@ -2102,8 +2485,6 @@ fn worker_loop(app: AppHandle) {
             if st.phase == "sniffing" && st.enabled {
                 run_sniff_phase(&app, &src, &log_id);
             }
-        } else if phase == "implementing" {
-            run_implement_phase(&app);
         }
     }
 }
@@ -2140,7 +2521,11 @@ fn spawn_watchdog(
                 (Vec::new(), String::new())
             }
         };
-        crate::busy::global().stop_task("self-upgrade", "local");
+        if phase == "sniffing" {
+            crate::busy::global().stop_task("sniff", "local");
+        } else {
+            crate::busy::global().stop_task("build", "local");
+        }
         if !active_ids.is_empty() {
             mark_todos_failed(&app, &active_ids, &err_msg);
         }
@@ -2152,42 +2537,78 @@ fn spawn_watchdog(
                 m.summary = truncate(&err_msg, 240);
             });
         }
+        let has_queue = {
+            let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+            !g.build_queue.is_empty()
+        };
         mutate_if(
             &app,
-            |st| st.enabled && st.phase == phase,
+            |st| st.phase == phase,
             |st| {
-                st.phase = "error".into();
-                st.detail.clear();
-                st.error = err_msg.clone();
-                st.message = format!("{}超时", label);
-                st.next_attempt_at = now_ms() + 30 * 60 * 1000;
+                if has_queue && phase == "implementing" {
+                    apply_batch_failure(st, now_ms(), &err_msg, &active_ids);
+                } else {
+                    st.phase = "error".into();
+                    st.detail.clear();
+                    st.error = err_msg.clone();
+                    st.message = format!("{}超时", label);
+                    st.next_attempt_at = now_ms() + 5000;
+                }
             },
         );
     });
 }
 
+/// 队列项失败后的状态收敛：不留 30 分钟冷却，直接回到 idle 并标记
+/// `__todo_queue__`，让 worker 立即推进下一项；失败项本身已经在 todos.json 里标记为 failed。
+fn apply_batch_failure(st: &mut SelfUpgradeState, now: u64, msg: &str, failed_ids: &[String]) {
+    st.error = truncate(msg, 1200);
+    st.message = if st.build_queue.is_empty() {
+        "本项失败，队列已清空；可在「失败 & 取消」中重新推进失败项".into()
+    } else {
+        format!(
+            "本项失败，已记录原因，正在继续队列剩余 {} 项；失败项可在「失败 & 取消」中重新推进",
+            st.build_queue.len()
+        )
+    };
+    st.detail.clear();
+    st.result.clear();
+    st.items.clear();
+    st.selected_ids.clear();
+    st.log_id.clear();
+    st.build_running = false;
+    st.build_current_id.clear();
+    st.build_queue_done = st.build_queue_done.saturating_add(1);
+    st.next_attempt_at = now + 500;
+    let _ = failed_ids;
+}
+
 fn finish_error_if(app: &AppHandle, phase: &'static str, msg: String) {
-    let active_ids = {
+    let (active_ids, has_queue) = {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if g.enabled && g.phase == phase {
-            g.selected_ids.clone()
-        } else {
-            Vec::new()
-        }
+        (
+            if g.build_running && phase == "implementing" {
+                g.selected_ids.clone()
+            } else {
+                Vec::new()
+            },
+            !g.build_queue.is_empty(),
+        )
     };
     if !active_ids.is_empty() {
         mark_todos_failed(app, &active_ids, &msg);
     }
-    mutate_if(
-        app,
-        |st| st.enabled && st.phase == phase,
-        |st| {
-            st.phase = "error".into();
-            st.error = truncate(&msg, 1200);
-            st.message = "自升级任务失败，可在更新待办中重新推进失败项".into();
-            st.next_attempt_at = now_ms() + 30 * 60 * 1000;
-        },
-    );
+    if has_queue && phase == "implementing" {
+        mutate(app, |st| apply_batch_failure(st, now_ms(), &msg, &active_ids));
+        return;
+    }
+    mutate_if(app, |st| st.phase == phase, |st| {
+        st.phase = "error".into();
+        st.error = truncate(&msg, 1200);
+        st.message = "自升级任务失败，可在更新待办中重新推进失败项".into();
+        // 非队列任务保留短冷却，避免错误风暴；不再让一次失败冻结 30 分钟。
+        st.next_attempt_at = now_ms() + 5000;
+    });
 }
 
 struct TempDirGuard(PathBuf);
@@ -2283,7 +2704,7 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
             prompt
         ),
     );
-    let _busy = crate::busy::BusyGuard::new("self-upgrade", "自升级：嗅探新技术 / 新功能", "");
+    let _busy = crate::busy::BusyGuard::new("sniff", "嗅探：新技术 / 新功能", "");
     spawn_watchdog(app.clone(), "sniffing", "", SNIFF_TIMEOUT_SECS, "嗅探");
 
     let emit = make_event_emitter(app.clone(), log_id.to_string(), "sniff");
@@ -2292,7 +2713,7 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
         &ws.to_string_lossy(),
         &prompt,
         cfg.model.as_deref(),
-        Some(("self-upgrade", "local")),
+        Some(("sniff", "local")),
         &[],
         &emit,
     );
@@ -2399,18 +2820,17 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
                         st.error.clear();
                         st.detail.clear();
                         st.result.clear();
-                        st.proposal_id = format!("su-{}-{}", now, &uuid::Uuid::new_v4().to_string()[..8]);
+                        st.proposal_id.clear();
                         st.created_at = now;
                         st.old_version = cur_version.clone();
                         st.new_version.clear();
                         st.bundle_path.clear();
-                        st.phase = "pending_confirm".into();
+                        st.phase = "idle".into();
                         st.message = format!(
-                            "嗅探到 {} 项新候选，已加入更新待办并暂停嗅探；请在更新待办中勾选要更新的功能",
+                            "嗅探到 {} 项新候选，已加入更新待办；嗅探与构建互不干扰，请按需勾选开始迭代",
                             n
                         );
-                        // 确认前停止嗅探：phase 不在 idle，worker 不会再发起嗅探
-                        st.next_attempt_at = 0;
+                        st.next_attempt_at = now_ms() + DISMISS_COOLDOWN_MS;
                     },
                 );
             }
@@ -2438,9 +2858,30 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
     }
 }
 
+fn run_build_queue(app: &AppHandle) {
+    loop {
+        let cur = snapshot(app);
+        if !cur.build_running || cur.build_current_id.trim().is_empty() {
+            return;
+        }
+        run_implement_phase(app);
+        let after = snapshot(app);
+        if after.build_running || !after.build_current_id.trim().is_empty() {
+            return;
+        }
+        if !advance_todo_queue(app) {
+            mutate(app, |st| {
+                st.build_queue.clear();
+                st.build_queue_total = 0;
+            });
+            return;
+        }
+    }
+}
+
 fn run_implement_phase(app: &AppHandle) {
     let cur = snapshot(app);
-    if !cur.enabled || cur.phase != "implementing" {
+    if !cur.build_running || cur.build_current_id.trim().is_empty() {
         return;
     }
     let mut log_id = cur.log_id.clone();
@@ -2522,8 +2963,8 @@ fn run_implement_phase(app: &AppHandle) {
         40,
     );
     let _busy = crate::busy::BusyGuard::new(
-        "self-upgrade",
-        &format!("自升级：实现 {} 项新功能（{}）", items.len(), title),
+        "build",
+        &format!("构建：实现 {} 项新功能（{}）", items.len(), title),
         "",
     );
     spawn_watchdog(
@@ -2535,7 +2976,7 @@ fn run_implement_phase(app: &AppHandle) {
     );
     mutate_if(
         app,
-        |st| st.enabled && st.phase == "implementing",
+        |st| st.build_running && st.build_current_id == cur.build_current_id,
         |st| {
             st.detail.clear();
             st.message = format!(
@@ -2551,7 +2992,7 @@ fn run_implement_phase(app: &AppHandle) {
         &src.to_string_lossy(),
         &prompt,
         cfg.model.as_deref(),
-        Some(("self-upgrade", "local")),
+        Some(("build", "local")),
         &agent_allowed_tools(),
         &emit,
     );
@@ -2576,130 +3017,59 @@ fn run_implement_phase(app: &AppHandle) {
     );
     let still_active = {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        g.enabled && g.phase == "implementing" && g.proposal_id == cur.proposal_id
+        g.build_running && g.build_current_id == cur.build_current_id
     };
     if !still_active {
         return;
     }
 
-    set_live_detail(app, "代码已修改，正在整理版本号与 CHANGELOG…");
-    append_log_event(
-        app,
-        &log_id,
-        "implement",
-        "version",
-        "代码修改完成，开始校验三处版本号并补齐 CHANGELOG（只改本地仓库，不 commit / 不 push）…",
-    );
-    let new_version = match ensure_version(&src, &old_version, &items) {
-        Ok(v) => v,
-        Err(e) => {
-            let msg = format!("自我迭代后版本校验失败：{}", e);
-            fail_log(app, &log_id, "implement", &msg);
-            finish_error_if(app, "implementing", msg);
-            return;
-        }
-    };
-    append_log_event(
-        app,
-        &log_id,
-        "implement",
-        "version",
-        &format!(
-            "版本号与 CHANGELOG 已就绪：v{} → v{}（尚未替换当前运行版本）",
-            old_version, new_version
-        ),
-    );
-    update_log_meta(app, &log_id, |m| {
-        m.old_version = old_version.clone();
-        m.new_version = new_version.clone();
-        m.status = "building".into();
-    });
-    let Some(_) = mutate_if(
-        app,
-        |st| st.enabled && st.phase == "implementing" && st.proposal_id == cur.proposal_id,
-        |st| {
-            st.old_version = old_version.clone();
-            st.new_version = new_version.clone();
-            st.result = truncate(&text, 1800);
-            st.phase = "building".into();
-            st.detail.clear();
-            st.error.clear();
-            st.message = format!(
-                "已实现选中的新功能，正在本地构建 v{}（不会上传 GitHub）…",
-                new_version
-            );
-        },
-    ) else {
-        return;
-    };
-
-    set_live_detail(app, format!("正在本地构建 v{}…", new_version));
-    let bundle = match build_local_bundle(app, &log_id, &src, &new_version) {
-        Ok(b) => b,
-        Err(e) => {
-            let msg = format!("本地构建失败：{}", e);
-            let summary = truncate(&msg, 240);
-            finish_error_if(app, "building", msg);
-            update_log_meta(app, &log_id, |m| {
-                m.status = "error".into();
-                m.summary = summary;
-            });
-            return;
-        }
-    };
-    let intro: Vec<String> = items
-        .iter()
-        .map(|it| {
-            if it.summary.trim().is_empty() {
-                it.title.clone()
-            } else {
-                format!("{}：{}", it.title, it.summary)
-            }
-        })
-        .collect();
-    let bundle_str = bundle.to_string_lossy().to_string();
-    let mut summary_text = format!(
-        "本次自升级已完成本地实现与构建：v{} → v{}（已暂停嗅探，等待用户确认后才替换本地应用；不会上传 GitHub）。\n改进了什么：\n",
-        old_version, new_version
-    );
-    for (i, it) in items.iter().enumerate() {
-        summary_text.push_str(&format!(
-            "{}. **{}**：{}\n   新功能点：{}\n",
+    // 构建流水线只负责把实现产物标为「待发布」；版本号与本地构建留给发布流水线。
+    let summary_text = format!(
+        "本机实现完成，已加入待发布清单（未生成版本号、未构建安装包）。\n改进了什么：\n{}\nClaude 实现摘要（前 800 字）：{}",
+        items.iter().enumerate().map(|(i, it)| format!(
+            "{}. **{}**：{}",
             i + 1,
             it.title,
-            it.summary,
-            if it.features.is_empty() { "（未列出）".into() } else { it.features.join("；") },
-        ));
-    }
-    summary_text.push_str(&format!(
-        "构建产物：{}\nClaude 实现摘要（前 800 字）：{}\n",
-        bundle_str,
+            if it.features.is_empty() { "（未列出）".into() } else { it.features.join("；") }
+        )).collect::<Vec<_>>().join("\n"),
         truncate(&text, 800)
-    ));
-    append_log_event(app, &log_id, "build", "summary", &summary_text);
-    mark_todos_done(app, &cur.selected_ids, &new_version, &summary_text);
+    );
+    append_log_event(app, &log_id, "implement", "result", &summary_text);
+    mark_todos_ready(app, &cur.selected_ids, &summary_text);
     update_log_meta(app, &log_id, |m| {
-        m.status = "pending_update".into();
-        m.new_version = new_version.clone();
-        m.summary = truncate(
-            &format!("v{} → v{} 已构建就绪", old_version, new_version),
-            240,
-        );
+        m.status = "ready".into();
+        m.summary = truncate("本机实现完成，等待发布（发布时再生成版本号并构建）", 240);
     });
+    let has_queue = {
+        let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        !g.build_queue.is_empty()
+    };
     mutate_if(
         app,
-        |st| st.enabled && st.phase == "building" && st.proposal_id == cur.proposal_id,
+        |st| st.build_running && st.build_current_id == cur.build_current_id && st.proposal_id == cur.proposal_id,
         |st| {
-            st.phase = "pending_update".into();
-            st.bundle_path = bundle_str.clone();
-            st.intro = intro;
+            st.build_running = false;
+            st.build_current_id.clear();
+            st.build_queue_done = st.build_queue_done.saturating_add(1);
+            st.message = if has_queue {
+                "本项已加入待发布，正在准备下一项构建任务".into()
+            } else {
+                "本项已加入待发布；请在任务中心「待发布」勾选后启动发布".into()
+            };
+            if has_queue {
+                st.sniff_reason = "__todo_queue__".into();
+                st.next_attempt_at = now_ms() + 500;
+            } else {
+                st.next_attempt_at = now_ms() + 2500;
+            }
+            st.bundle_path.clear();
+            st.intro.clear();
             st.detail.clear();
             st.error.clear();
-            st.message = format!(
-                "新版本 v{} 已在本机构建完成，已暂停嗅探，等待你确认后更新版本",
-                new_version
-            );
-            st.next_attempt_at = 0;
+            st.items.clear();
+            st.selected_ids.clear();
+            st.result.clear();
+            st.log_id.clear();
         },
     );
 }
@@ -2765,7 +3135,9 @@ fn build_implement_prompt(old_version: &str, items: &[UpgradeItem]) -> String {
    `npm run ver:check`、`cargo test --lib`（在 src-tauri 下或 `cd src-tauri && cargo test --lib`）、`cargo check`、\n\
    `git status` / `git diff`。不要安装新依赖、不要改网络配置。\n\
 6. 实现后运行 `npm run build` 和 `cd src-tauri && cargo test --lib`，失败要修复到通过；不要执行 `npx tauri build`（外层会自动本地构建）。\n\
-7. 完成后用中文简要总结：实现了哪些新功能、新版本号、验证结果。"
+7. UI 布局硬性规范：工具页统一使用 `vt-page-head + vt-page-body.vt-stack`；长报告 / 历史 / 主视图必须保持独立可见，新功能不得挤掉原有内容。内容超过一屏时优先做左右分屏（左侧历史 / 报告，右侧输入 / 工具 / 编辑区），两侧各自滚动；不得在一个窄卡片里无限堆叠。每个工具页必须保留原有主视图与返回入口，新增面板只能作为并列侧栏或可切换 tab，不能覆盖原报告。
+8. 工具箱定位硬性规范：工具库首页只放用户主动使用的功能性入口（当前固定为短视频解析导出、Blender 3D 渲染、Sculta 3D 工坊、UP 主作品解析、技能 / 工具嗅探）。闸门 / 质检 / 验收 / 证据 / 产物清单 / 任务进度属于补充质检与运维能力，禁止新增为工具箱卡片；必须收进对应工具页的「质量检查」入口，或任务中心的「质检 / 证据」子页。新增工具卡片必须使用与现有前 5 张一致的精细 SVG 插画，禁止用单行图标或占位图形糊弄。若发现自升级把闸门塞回工具箱，必须同时修正 UI 与本条提示词。
+9. 完成后用中文简要总结：实现了哪些新功能、新版本号、验证结果。"
     )
 }
 
@@ -2804,6 +3176,25 @@ fn agent_allowed_tools() -> Vec<String> {
 
 fn clean_item_string(s: &str, max: usize) -> String {
     truncate(&s.replace('\r', " ").replace('\n', " "), max)
+}
+
+/// 堆栈脱敏：逐行压平控制字符、折叠 UTF-8 中常见的密钥片段（与 diagnostics::redact 同源），
+/// 保留换行方便看组件层级；最多保留 max 个字符，超出部分直接截断。
+fn clean_stack_lines(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for line in s.lines().take(80) {
+        let one = line.trim().replace('\r', "").replace('\u{0000}', "");
+        if one.is_empty() {
+            continue;
+        }
+        if out.len() + one.len() + 1 > max {
+            break;
+        }
+        out.push_str(&one);
+        out.push('\n');
+    }
+    // 再过一遍脱敏：Bearer token / token=xxx / Cookie: xxx 等不改语义结构
+    crate::diagnostics::redact(&out)
 }
 
 fn string_list(v: Option<&Value>, max_n: usize, max_chars: usize) -> Vec<String> {
@@ -3078,6 +3469,8 @@ fn sh_quote(s: &str) -> String {
 fn build_install_script(bundle: &Path, dest: &Path) -> String {
     let bundle_q = sh_quote(&bundle.to_string_lossy());
     let dest_q = sh_quote(&dest.to_string_lossy());
+    let backup = dest.with_extension("app.forge-backup");
+    let backup_q = sh_quote(&backup.to_string_lossy());
     format!(
         "#!/bin/bash\n\
 set -euo pipefail\n\
@@ -3085,9 +3478,20 @@ set -euo pipefail\n\
 sleep 1.4\n\
 APP_DEST={dest_q}\n\
 BUNDLE={bundle_q}\n\
+BACKUP={backup_q}\n\
+rollback() {{\n\
+  if [ -d \"$BACKUP\" ]; then\n\
+    rm -rf \"$APP_DEST\"\n\
+    mv \"$BACKUP\" \"$APP_DEST\"\n\
+  fi\n\
+}}\n\
+trap rollback ERR\n\
 pkill -f \"$APP_DEST/Contents/MacOS/forge-app\" 2>/dev/null || true\n\
 sleep 0.5\n\
-rm -rf \"$APP_DEST\"\n\
+if [ -d \"$APP_DEST\" ]; then\n\
+  rm -rf \"$BACKUP\"\n\
+  mv \"$APP_DEST\" \"$BACKUP\"\n\
+fi\n\
 cp -a \"$BUNDLE\" \"$APP_DEST\"\n\
 xattr -cr \"$APP_DEST\" 2>/dev/null || true\n\
 if command -v codesign >/dev/null 2>&1; then\n\
@@ -3097,11 +3501,12 @@ if command -v codesign >/dev/null 2>&1; then\n\
   rm -f \"$REQ_FILE\"\n\
 fi\n\
 open -a \"$APP_DEST\"\n\
+trap - ERR\n\
 "
     )
 }
 
-fn install_dest() -> PathBuf {
+pub fn install_dest() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         // .../Forge.app/Contents/MacOS/forge-app → 去掉 3 级就是 .app
         if let Some(bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
@@ -3486,6 +3891,22 @@ mod tests {
     }
 
     #[test]
+    fn batch_failure_continues_queue_without_cooldown() {
+        let mut st = pending_state();
+        st.phase = "sniffing".into();
+        st.build_running = true;
+        st.build_current_id = "build-a".into();
+        st.build_queue = vec!["b".into(), "c".into()];
+        apply_batch_failure(&mut st, 1000, "任务被中断（SIGTERM）", &["a".into()]);
+        assert_eq!(st.phase, "sniffing", "构建失败不应改变嗅探阶段");
+        assert!(!st.build_running);
+        assert!(st.build_current_id.is_empty());
+        assert_eq!(st.next_attempt_at, 1500);
+        assert!(st.message.contains("继续队列剩余 2 项"), "{}", st.message);
+        assert!(st.error.contains("SIGTERM"));
+    }
+
+    #[test]
     fn dismiss_resets_to_idle_with_cooldown_not_sniffing() {
         let mut st = pending_state();
         apply_dismiss(&mut st, 1000);
@@ -3545,6 +3966,9 @@ mod tests {
         assert!(imp.contains("不上传 GitHub"));
         assert!(imp.contains("CHANGELOG"));
         assert!(imp.contains("2.31.2"));
+        assert!(imp.contains("工具库首页只放用户主动使用的功能性入口"));
+        assert!(imp.contains("禁止新增为工具箱卡片"));
+        assert!(imp.contains("精细 SVG 插画"));
     }
 
     #[test]
@@ -3554,6 +3978,9 @@ mod tests {
         assert!(s.contains("/Applications/Forge.app"));
         assert!(s.contains("codesign"));
         assert!(s.contains("open -a"));
+        assert!(s.contains("BACKUP="), "替换前必须保留旧构建备份");
+        assert!(s.contains("trap rollback ERR"), "安装失败必须能回滚");
+        assert!(!s.contains("rm -rf \"$APP_DEST\"\ncp -a"), "不能先删旧构建再复制新构建");
         let low = s.to_lowercase();
         assert!(!low.contains("github") && !low.contains("gitee"));
         assert!(!low.contains("git push") && !low.contains("curl") && !low.contains("scp"));
@@ -3765,5 +4192,49 @@ mod tests {
             let err = run_capture("/bin/sleep", &["5"], &tmp, &[], 1).unwrap_err();
             assert!(err.contains("超时"), "{}", err);
         }
+    }
+
+    #[test]
+    fn render_error_stack_keeps_component_path_and_redacts_secrets() {
+        let raw = "TypeError: null is not an object (evaluating 'e.state')\n    at renderApp (/Users/alice/Projects/forge/src/main.js:1235:3)\n    at renderView (main.js:2047:11)\n    at boot (main.js:883:5)\nAuthorization: Bearer sk-secret-123 token=abc123";
+        let clean = clean_stack_lines(raw, 2000);
+        // 组件栈按层保留，不压成一行
+        assert!(clean.contains("at renderApp"), "{}", clean);
+        assert!(clean.contains("at renderView"), "{}", clean);
+        assert!(clean.contains("at boot"), "{}", clean);
+        assert!(clean.lines().count() >= 4, "{}", clean);
+        // 令牌 / 用户路径脱敏，避免本地 bug 报告泄露
+        assert!(!clean.contains("sk-secret-123"), "{}", clean);
+        assert!(!clean.contains("abc123"), "{}", clean);
+        assert!(!clean.contains("/Users/alice"), "{}", clean);
+        assert!(clean.contains("[REDACTED]") && clean.contains("[USER]"), "{}", clean);
+        // 超出上限直接截断，防止渲染循环撑爆 bugs.jsonl
+        let long = "at frame\n".repeat(1000);
+        assert!(clean_stack_lines(&long, 300).len() <= 300);
+    }
+
+    #[test]
+    fn local_bug_component_stack_roundtrip_and_legacy_records() {
+        let bug = LocalBug {
+            id: "bug-1".into(),
+            at: 1000,
+            kind: "render-error".into(),
+            message: "null is not an object".into(),
+            context: "boot".into(),
+            stack: "at renderProto (main.js:1:1)\n".into(),
+            component_stack: "at renderApp\nat renderView\n".into(),
+        };
+        let json = serde_json::to_string(&bug).unwrap();
+        assert!(json.contains("\"componentStack\""), "{}", json);
+        assert!(json.contains("\"stack\""), "{}", json);
+        let back: LocalBug = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.component_stack, bug.component_stack);
+        assert_eq!(back.stack, bug.stack);
+        // 旧 bugs.jsonl 没有 componentStack 字段，必须能反序列化为空串
+        let legacy: LocalBug = serde_json::from_str(
+            r#"{"id":"old","at":1,"kind":"ui-error","message":"x","context":""}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.component_stack, "");
     }
 }

@@ -12,6 +12,44 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+/// 嗅探结果条目：由前端从技能雷达报告或自升级候选传入（只含展示与本地映射所需字段）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SniffRecipeInput {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub category: String,
+    /// 嗅探结论 / 可用方法说明（可来自候选 features 或报告片段）。
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// 嗅探结果到项目内配方的转换结论。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SniffRecipePlan {
+    pub id: String,
+    pub title: String,
+    pub stage: String,
+    pub source: String,
+    pub detail: String,
+    /// 能在当前项目落地的才为 true；纯外部安装 / 联网类嗅探结果会被拒绝。
+    pub local_ready: bool,
+    pub reason: String,
+    /// 将要写入的片段类型：hook settings.json 或项目记忆说明。
+    pub target: String,
+    pub recipe: HookRecipe,
+    /// 方法说明（CLAUDE.md 片段）；hook 类型为空字符串。
+    pub method_note: String,
+}
+
 /// 内置配方库（随仓库维护；没有外部依赖）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -27,7 +65,22 @@ pub struct HookRecipe {
     pub entry: Value,
 }
 
-fn hook_entry(event_suffix: &str, command: &str) -> Value {
+impl HookRecipe {
+    /// 供结构化确认框展示的命令文本（从实际写入的 entry 里取，不另存一份防漂移）。
+    pub fn command_text(&self) -> &str {
+        self.entry
+            .get(0)
+            .and_then(|g| g.get("hooks"))
+            .and_then(|h| h.get(0))
+            .and_then(|v| v.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+}
+
+/// 配方命令只用本机 shell 做只读检查：列目录 / 检测文件存在 / 打印提醒。
+/// 不调用 curl/wget/npm install、不读取令牌、不向任何远端发送数据。
+fn hook_entry(_event_suffix: &str, command: &str) -> Value {
     serde_json::json!([{
         "hooks": [{
             "type": "command",
@@ -35,6 +88,23 @@ fn hook_entry(event_suffix: &str, command: &str) -> Value {
         }]
     }])
 }
+
+/// 本地只读检查：列出项目规范入口，供会话启动时确认上下文文件是否存在。
+const LOCAL_PROJECT_MEMORY: &str = "for f in CLAUDE.md .forge/product-spec.md .forge/game-design.md; do if [ -f \"$f\" ]; then echo \"forge: found $f\"; fi; done; exit 0";
+/// 列出已安装的项目级技能，不安装、不修改。
+const LOCAL_SKILLS: &str = "if [ -d .claude/skills ]; then ls -1 .claude/skills 2>/dev/null | head -50; fi; exit 0";
+/// 写文件前的本地提醒（打印到 stderr，供 Claude Code 会话看到）。
+const LOCAL_WRITE_GUARD: &str = "echo 'forge: 写文件前请确认已读 CLAUDE.md / .forge/product-spec.md，不覆盖用户文件' >&2; exit 0";
+/// 改动后的本地构建 / 测试提醒，不替用户执行。
+const LOCAL_VERIFY: &str = "echo 'forge: 请按项目脚本运行本地构建或测试（npm run build / cargo test --lib）' >&2; exit 0";
+/// 原型结构自检：只读检查尾部标签与占位符。
+const LOCAL_PROTOTYPE_CHECK: &str = "if [ -f prototype/index.html ]; then tail -c 64 prototype/index.html | grep -q '</html>' || echo 'forge: prototype/index.html 缺少 </html> 收尾' >&2; grep -q 'TODO\\|PLACEHOLDER' prototype/index.html && echo 'forge: 原型里仍有占位符' >&2; fi; exit 0";
+/// UI 设计稿目录提醒，只读列目录。
+const LOCAL_UI_CHECK: &str = "if [ -d .forge/ui/designs ]; then echo 'forge: 请核对 4/8pt 间距、Token 与响应式断点' >&2; fi; exit 0";
+/// 新建 / 导入项目：本地列入口文件。
+const LOCAL_BRIEF: &str = "ls -1 package.json Cargo.toml pyproject.toml README.md 2>/dev/null | head -20; exit 0";
+/// 长任务日志提醒，只读。
+const LOCAL_JOURNAL: &str = "echo 'forge: 长任务完成后请把产物路径记入 .forge/logs/（本机）' >&2; exit 0";
 
 /// 配方默认命令都是本地只读检查；`npx skills find` 属于本地嗅探，不安装、不联网上传。
 pub fn builtin_recipes() -> Vec<HookRecipe> {
@@ -51,62 +121,52 @@ pub fn builtin_recipes() -> Vec<HookRecipe> {
         recipe(
             "session-project-memory", "启动时读取项目记忆与问题记录", "对话",
             "SessionStart 时提示 Claude 先读 CLAUDE.md、.forge 下的问题记录与坑点，会话自动带上项目上下文。",
-            "SessionStart", &["memory", "chat"],
-            "如果项目中存在 CLAUDE.md 或 .forge/，请先用 Read 读取 CLAUDE.md、.forge/ 下的问题记录与坑点，再开始本轮任务。",
+            "SessionStart", &["memory", "chat"], LOCAL_PROJECT_MEMORY,
         ),
         recipe(
             "session-skill-policy", "启动时加载本机技能约定", "对话",
-            "让会话先读 .claude/skills/ 中已安装技能的 SKILL.md（Forge 内置 grilling / find-skills）。",
-            "SessionStart", &["skill", "chat"],
-            "列出 .claude/skills/ 下已安装的技能并阅读其 SKILL.md；本轮任务如匹配技能，先告知用户再按技能约定执行。",
+            "让会话列出 .claude/skills/ 中已安装技能的 SKILL.md（Forge 内置 grilling / find-skills）。",
+            "SessionStart", &["skill", "chat"], LOCAL_SKILLS,
         ),
         recipe(
             "pre-tool-write-guard", "写文件前核对项目规范", "对话",
             "PreToolUse 在写 / 覆盖文件前提醒读取项目规范与验收卡，避免覆盖用户文件。",
-            "PreToolUse", &["chat", "memory"],
-            "在写入或覆盖项目文件前，先确认已读 CLAUDE.md 与 .forge/product-spec.md；不要删除或覆盖用户已有文件。",
+            "PreToolUse", &["chat", "memory"], LOCAL_WRITE_GUARD,
         ),
         recipe(
             "post-tool-verify", "改动后执行本地验收", "验收",
-            "PostToolUse 在改动源码后提醒跑项目已有的本地构建 / 测试命令（不联网、不自动上传）。",
-            "PostToolUse", &["verify", "chat"],
-            "修改源码后，按项目 package.json / Cargo.toml / pyproject.toml 中已有的脚本运行本地构建或测试；只在本机执行。",
+            "PostToolUse 在改动源码后提醒按项目脚本运行本地构建 / 测试（不联网、不自动上传）。",
+            "PostToolUse", &["verify", "chat"], LOCAL_VERIFY,
         ),
         recipe(
             "prototype-check", "原型产出后做结构自检", "原型",
-            "提醒检查原型 index.html 非空、有 </html> 收尾且没有占位符。",
-            "PostToolUse", &["prototype"],
-            "生成或修改 prototype/index.html 后，读取文件确认正文非空、以 </html> 收尾且没有 TODO 占位符。",
+            "提醒检查原型 index.html 有 </html> 收尾且没有占位符。",
+            "PostToolUse", &["prototype"], LOCAL_PROTOTYPE_CHECK,
         ),
         recipe(
             "ui-design-check", "UI 复刻后核对设计规范", "UI",
             "提醒检查设计稿的间距刻度、Token 一致性与响应式断点。",
-            "PostToolUse", &["ui"],
-            "生成或修改 .forge/ui/designs/ 下的设计稿后，检查 4/8pt 间距、设计令牌与响应式断点是否一致。",
+            "PostToolUse", &["ui"], LOCAL_UI_CHECK,
         ),
         recipe(
             "new-project-brief", "新建项目先生成速览卡", "新建",
-            "SessionStart 时提醒先了解技术栈、入口文件与运行命令。",
-            "SessionStart", &["new"],
-            "先扫描项目根目录，列出技术栈、入口文件、运行与构建命令，作为本轮会话的上下文。",
+            "SessionStart 时列出技术栈入口文件，作为本轮会话的上下文。",
+            "SessionStart", &["new"], LOCAL_BRIEF,
         ),
         recipe(
             "import-project-scan", "导入项目先列目录地图", "导入",
-            "导入后第一轮对话自动给出目录地图与关键配置，便于后续对话定位。",
-            "SessionStart", &["import"],
-            "导入项目首次对话时，先给出目录地图与关键配置文件清单，再开始修改代码。",
+            "导入后第一轮对话自动列出入口文件与关键配置，便于后续对话定位。",
+            "SessionStart", &["import"], LOCAL_BRIEF,
         ),
         recipe(
             "tool-journal", "长任务结束后记录本地日志", "工具",
             "提醒把短视频 / Blender / Sculta 等长任务的产物路径写进 .forge/logs，便于回溯。",
-            "PostToolUse", &["tool", "video"],
-            "长工具任务完成后，把产物路径与关键参数记录到项目 .forge/logs/ 的当日日志；不要上传。",
+            "PostToolUse", &["tool", "video"], LOCAL_JOURNAL,
         ),
         recipe(
             "skill-sniff-recipe", "嗅探技能阶段提示词（说明型）", "嗅探",
             "嗅探结果只给出可落地的方法说明；不安装技能、不改全局配置。",
-            "SessionStart", &["sniff"],
-            "嗅探到新技能时，只在当前项目 .forge/ 内给出可落地的阶段建议与预览，不执行安装、不修改全局配置。",
+            "SessionStart", &["sniff"], LOCAL_WRITE_GUARD,
         ),
     ]
 }
@@ -236,6 +296,174 @@ pub fn line_diff(before: &str, after: &str) -> String {
     out.join("\n")
 }
 
+/// 项目内文件备份（只接受项目内相对路径；绝不删除用户文件）。
+fn backup_file(project: &Path, rel: &str) -> Result<String, String> {
+    let source = project.join(safe_relative(rel)?);
+    let text = match fs::read_to_string(&source) {
+        Ok(t) => t,
+        Err(_) => return Ok(String::new()),
+    };
+    let dir = backup_dir(project);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建项目备份目录失败：{}（请确认项目目录可写）", e))?;
+    let name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file.txt".into());
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string().replace('.', "");
+    let bp = dir.join(format!("{}-{}", stamp, name));
+    fs::write(&bp, &text).map_err(|e| format!("备份项目文件失败：{}（原文件未改动）", e))?;
+    Ok(rel.to_string())
+}
+
+/// 从项目内备份恢复文件；备份参数可以是项目内相对路径，也可以是本项目备份绝对路径。
+pub fn restore_file(project: &Path, rel: &str, backup_name: &str) -> Result<(), String> {
+    let target = project.join(safe_relative(rel)?);
+    let backup_path = Path::new(backup_name);
+    let source = if backup_path.is_absolute() {
+        backup_path.to_path_buf()
+    } else {
+        project.join(safe_relative(backup_name)?)
+    };
+    let allowed = project.join(".forge").join("hooks").join("backups");
+    let source = source.canonicalize().unwrap_or(source);
+    let allowed = allowed.canonicalize().unwrap_or(allowed);
+    if !source.starts_with(&allowed) {
+        return Err("只能从本项目的 .forge/hooks/backups/ 备份恢复".into());
+    }
+    let text = fs::read_to_string(&source).map_err(|e| format!("读取备份失败：{}", e))?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{}", e))?;
+    }
+    fs::write(&target, text).map_err(|e| format!("恢复备份失败：{}", e))
+}
+
+/// 嗅探结果 → 项目内配方：阶段标签 + 本地可落地标记 + hook / 方法说明片段。
+/// 只做文本映射，不执行命令、不安装技能、不读取令牌、不上传。
+pub fn plan_from_sniff(input: &SniffRecipeInput) -> SniffRecipePlan {
+    let title = input.title.trim();
+    let detail = if input.detail.trim().is_empty() { input.summary.trim() } else { input.detail.trim() };
+    let haystack = format!("{} {} {}", title, detail, input.source).to_lowercase();
+    let blocked = ["curl", "wget", "http://", "https://", "npm install", "npx skills add", "pip install", "cargo install", "git clone", "ssh ", "scp ", "api key", "token", "cookie"];
+    if title.is_empty() {
+        return SniffRecipePlan {
+            id: input.id.clone(), title: String::new(), stage: "未知".into(), source: input.source.clone(),
+            detail: detail.into(), local_ready: false, reason: "缺少技能名称，无法生成项目内配方".into(),
+            target: "none".into(), recipe: builtin_recipes().remove(0), method_note: String::new(),
+        };
+    }
+    let local_ready = !blocked.iter().any(|w| haystack.contains(w));
+    let reason = if local_ready {
+        "仅生成本地只读检查与方法说明，不安装、不联网、不改全局配置".into()
+    } else {
+        "嗅探结果含外部安装 / 联网 / 凭据要求，已拒绝落地；请人工核对后再决定".into()
+    };
+    let (stage, tag, event, cmd) = if haystack.contains("prototype") || haystack.contains("原型") || title.contains("Axure") {
+        ("原型", "prototype", "PostToolUse", LOCAL_PROTOTYPE_CHECK)
+    } else if haystack.contains("ui") || haystack.contains("设计稿") || haystack.contains("figma") || haystack.contains("蓝湖") {
+        ("UI", "ui", "PostToolUse", LOCAL_UI_CHECK)
+    } else if haystack.contains("验收") || haystack.contains("verify") || haystack.contains("test") || haystack.contains("测试") {
+        ("验收", "verify", "PostToolUse", LOCAL_VERIFY)
+    } else if haystack.contains("import") || haystack.contains("导入") {
+        ("导入", "import", "SessionStart", LOCAL_BRIEF)
+    } else if haystack.contains("new") || haystack.contains("新建") || haystack.contains("scaffold") {
+        ("新建", "new", "SessionStart", LOCAL_BRIEF)
+    } else if haystack.contains("video") || haystack.contains("blender") || haystack.contains("短视频") || haystack.contains("动捕") || haystack.contains("工具") {
+        ("工具", "tool", "PostToolUse", LOCAL_JOURNAL)
+    } else {
+        ("对话", "chat", "SessionStart", LOCAL_SKILLS)
+    };
+    let mut recipe = HookRecipe {
+        id: format!("sniff-{}", safe_id(if input.id.trim().is_empty() { title } else { input.id.trim() })),
+        title: title.into(),
+        stage: stage.into(),
+        description: format!("嗅探技能「{}」适配 {} 阶段：{}", title, stage, reason),
+        tags: vec![tag.into(), "sniff".into()],
+        event: event.into(),
+        entry: hook_entry(event, cmd),
+    };
+    if !local_ready {
+        recipe.entry = hook_entry(event, "echo 'forge: 该嗅探结果需要外部安装或联网，已拒绝写入' >&2; exit 0");
+    }
+    let method_note = format!("- {title}（{stage}）：{detail}\n  - 本地落地：{reason}\n  - 嗅探来源：{}\n", input.source);
+    SniffRecipePlan {
+        id: recipe.id.clone(), title: title.into(), stage: stage.into(), source: input.source.clone(),
+        detail: detail.into(), local_ready, reason, target: ".claude/settings.json".into(), recipe, method_note,
+    }
+}
+
+/// 嗅探结果批量转换：按标题去重，最多 12 条，保证每条 hook entry 都是合法 JSON。
+pub fn plan_from_sniffs(items: &[SniffRecipeInput]) -> Vec<SniffRecipePlan> {
+    let mut seen = std::collections::BTreeSet::new();
+    items.iter()
+        .filter_map(|i| {
+            let plan = plan_from_sniff(i);
+            if plan.title.is_empty() || !seen.insert(plan.title.clone()) { None } else { Some(plan) }
+        })
+        .take(12)
+        .collect()
+}
+
+fn safe_id(raw: &str) -> String {
+    let out: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "skill".into() } else { out.chars().take(48).collect() }
+}
+
+/// 方法说明片段：追加到项目内 `.forge/CLAUDE.md`（不存在则新建），保留原内容。
+pub fn method_document(project: &Path, plans: &[&SniffRecipePlan]) -> Result<(String, String), String> {
+    let rel = ".forge/CLAUDE.md";
+    let path = project.join(rel);
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    let mut added = String::from("\n## Forge 嗅探技能配方（本地）\n\n");
+    for p in plans {
+        if p.local_ready {
+            added.push_str(&p.method_note);
+        }
+    }
+    let after = format!("{}{}\n", current.trim_end(), added);
+    let diff = line_diff(&current, &after);
+    Ok((after, diff))
+}
+
+/// 写入嗅探配方：hooks 写入 `.claude/settings.json`，方法说明写入 `.forge/CLAUDE.md`。
+/// 两个文件分别备份，任一步失败自动恢复已写文件，不删除任何用户文件。
+pub fn apply_sniff(project: &Path, plans: &[SniffRecipePlan]) -> Result<serde_json::Value, String> {
+    let ready: Vec<_> = plans.iter().filter(|p| p.local_ready).collect();
+    if ready.is_empty() {
+        return Err("没有可落地的嗅探配方：请查看卡片上的原因，确认后再试".into());
+    }
+    let settings_rel = ".claude/settings.json";
+    let method_rel = ".forge/CLAUDE.md";
+    let recipes: Vec<_> = ready.iter().map(|p| p.recipe.clone()).collect();
+    let (after, _) = preview(project, &recipes)?;
+    let (method_after, _) = method_document(project, &ready)?;
+    if let Some(parent) = project.join(settings_rel).parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建项目 .claude 目录失败：{}", e))?;
+    }
+    if let Some(parent) = project.join(method_rel).parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建项目 .forge 目录失败：{}", e))?;
+    }
+    let settings_backup = backup_file(project, settings_rel)?;
+    let method_backup = backup_file(project, method_rel)?;
+    if let Err(e) = fs::write(project.join(settings_rel), &after) {
+        if !settings_backup.is_empty() { let _ = restore_file(project, settings_rel, &settings_backup); }
+        return Err(format!("写入项目 .claude/settings.json 失败：{}（已尝试恢复备份）", e));
+    }
+    if let Err(e) = fs::write(project.join(method_rel), &method_after) {
+        let _ = restore_file(project, settings_rel, &settings_backup);
+        if !method_backup.is_empty() { let _ = restore_file(project, method_rel, &method_backup); }
+        return Err(format!("写入项目 .forge/CLAUDE.md 失败：{}（已尝试恢复全部备份）", e));
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "settingsBackup": settings_backup,
+        "methodBackup": method_backup,
+        "settingsPath": settings_rel,
+        "methodPath": method_rel,
+        "count": ready.len(),
+    }))
+}
+
 /// 应用配方：先备份原文件，再幂等写入；失败自动恢复备份。
 /// 返回备份路径（没有原文件时为空字符串）。
 pub fn apply(project: &Path, recipes: &[HookRecipe]) -> Result<String, String> {
@@ -307,10 +535,31 @@ mod tests {
     fn builtin_recipes_have_valid_events_and_stages() {
         let all = builtin_recipes();
         assert!(all.len() >= 8);
+        let events: std::collections::BTreeSet<&str> = all.iter().map(|r| r.event.as_str()).collect();
+        // 会话启动 + 工具调用前后检查都要覆盖
+        for event in ["SessionStart", "PreToolUse", "PostToolUse"] {
+            assert!(events.contains(event), "缺少事件配方：{}", event);
+        }
         for r in &all {
             assert!(["SessionStart", "PreToolUse", "PostToolUse"].contains(&r.event.as_str()));
             assert!(r.entry.is_array());
             assert!(!r.title.is_empty() && !r.description.is_empty());
+            assert!(!r.command_text().is_empty(), "配方 {} 缺少命令", r.id);
+        }
+        assert!(all.iter().any(|r| r.event == "SessionStart" && r.id.contains("project-memory")));
+        assert!(all.iter().any(|r| r.event == "PreToolUse"));
+        assert!(all.iter().any(|r| r.event == "PostToolUse"));
+    }
+
+    #[test]
+    fn recipes_never_include_external_network_or_install_steps() {
+        // 参考来源只借“会话启动 / 工具调用前后检查”的配方思路，不引入外部网络步骤。
+        let banned = ["curl", "wget", "http://", "https://", "npm install", "npx ", "pip install", "cargo install", "git clone", "ssh ", "scp ", "apt-get", "brew install"];
+        for r in builtin_recipes() {
+            let cmd = r.command_text().to_lowercase();
+            for word in &banned {
+                assert!(!cmd.contains(word), "配方 {} 含外部网络/安装步骤 {:?}：{}", r.id, word, cmd);
+            }
         }
     }
 
@@ -372,6 +621,83 @@ mod tests {
         assert!(safe_relative("../outside").is_err());
         assert!(safe_relative("/tmp/settings.json").is_err());
         assert!(safe_relative("a/../b").is_err());
+    }
+
+    #[test]
+    fn sniff_plan_maps_stages_and_rejects_external_steps() {
+        let input = SniffRecipeInput {
+            id: "tauri-app-1".into(), title: "tauri app skills".into(),
+            summary: "本地原型结构自检".into(), detail: "原型产出后检查占位符".into(),
+            category: "tool".into(), source: "find-skills: tauri app".into(),
+        };
+        let plan = plan_from_sniff(&input);
+        assert_eq!(plan.stage, "原型");
+        assert!(plan.local_ready, "{}", plan.reason);
+        assert_eq!(plan.recipe.event, "PostToolUse");
+        assert!(plan.recipe.entry.is_array());
+        assert!(serde_json::to_string(&plan.recipe.entry).unwrap().contains("command"));
+        let bad = SniffRecipeInput { title: "install via npm install".into(), detail: "curl https://x".into(), ..input };
+        let plan = plan_from_sniff(&bad);
+        assert!(!plan.local_ready);
+        assert!(plan.reason.contains("拒绝"));
+        assert!(plan.method_note.is_empty() || !plan.method_note.contains("本地落地：仅生成"));
+    }
+
+    #[test]
+    fn sniff_plan_rejects_empty_title_and_dedupes() {
+        let empty = plan_from_sniff(&SniffRecipeInput::default());
+        assert!(!empty.local_ready);
+        let a = SniffRecipeInput { id: "1".into(), title: "PDF parser".into(), detail: "本地解析 PDF".into(), ..Default::default() };
+        let plans = plan_from_sniffs(&[a.clone(), a]);
+        assert_eq!(plans.len(), 1);
+    }
+
+    #[test]
+    fn sniff_paths_are_project_relative_only() {
+        assert!(safe_relative(".claude/settings.json").is_ok());
+        assert!(safe_relative(".forge/CLAUDE.md").is_ok());
+        assert!(safe_relative("../outside/settings.json").is_err());
+        assert!(safe_relative("/tmp/settings.json").is_err());
+        assert!(safe_relative("a/../b/settings.json").is_err());
+        assert!(restore_file(Path::new("/tmp"), ".claude/settings.json", "../outside.json").is_err());
+    }
+
+    #[test]
+    fn sniff_apply_writes_only_project_and_rolls_back() {
+        let d = tmp();
+        fs::create_dir_all(d.join(".claude")).unwrap();
+        fs::create_dir_all(d.join(".forge")).unwrap();
+        let settings = r#"{"permissions":{"allow":["Bash(git status)"]}}"#;
+        let method = "# 项目规范\n\n保留原内容。\n";
+        fs::write(d.join(".claude/settings.json"), settings).unwrap();
+        fs::write(d.join(".forge/CLAUDE.md"), method).unwrap();
+        let plan = plan_from_sniff(&SniffRecipeInput {
+            id: "sniff-test".into(), title: "验收检查".into(), detail: "本地验收提醒".into(), source: "find-skills".into(), ..Default::default()
+        });
+        let res = apply_sniff(&d, &[plan.clone()]).unwrap();
+        let after_settings = fs::read_to_string(d.join(".claude/settings.json")).unwrap();
+        assert!(after_settings.contains("permissions"));
+        assert!(after_settings.contains("hooks"));
+        let after_method = fs::read_to_string(d.join(".forge/CLAUDE.md")).unwrap();
+        assert!(after_method.contains("保留原内容"));
+        assert!(after_method.contains("验收检查"));
+        let sb = res["settingsBackup"].as_str().unwrap();
+        let mb = res["methodBackup"].as_str().unwrap();
+        assert_eq!(sb, ".claude/settings.json");
+        assert_eq!(mb, ".forge/CLAUDE.md");
+        assert_eq!(res["settingsPath"], sb);
+        assert_eq!(res["methodPath"], mb);
+        let backups = fs::read_dir(d.join(".forge/hooks/backups")).unwrap().count();
+        assert!(backups >= 2, "两个文件都应有独立备份");
+        let settings_backup = fs::read_dir(d.join(".forge/hooks/backups")).unwrap()
+            .filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().ends_with("settings.json")).unwrap().path();
+        let method_backup = fs::read_dir(d.join(".forge/hooks/backups")).unwrap()
+            .filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().ends_with("CLAUDE.md")).unwrap().path();
+        restore_file(&d, ".claude/settings.json", &settings_backup.to_string_lossy()).unwrap();
+        restore_file(&d, ".forge/CLAUDE.md", &method_backup.to_string_lossy()).unwrap();
+        assert_eq!(fs::read_to_string(d.join(".claude/settings.json")).unwrap(), settings);
+        assert_eq!(fs::read_to_string(d.join(".forge/CLAUDE.md")).unwrap(), method);
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

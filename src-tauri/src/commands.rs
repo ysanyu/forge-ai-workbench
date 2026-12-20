@@ -727,6 +727,157 @@ pub async fn detect_project(path: String) -> Result<crate::import::Detection, St
         .map_err(|e| format!("识别项目异常: {}", e))?
 }
 
+/// 导入预检（只读）：列出冲突文件、大文件、缺失入口依赖与结构摘要。
+/// 纯本地扫描，跑在 spawn_blocking 里，不冻结界面；不写任何文件。
+#[tauri::command]
+pub async fn preflight_project_import(
+    path: String,
+    expected_kind: Option<String>,
+) -> Result<crate::import_preflight::PreflightReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::preflight(
+            std::path::Path::new(&path),
+            expected_kind.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("导入预检异常: {}", e))?
+}
+
+/// 导入前只读预检的语义化入口：扫描目标目录，给出分级清单与本地修复建议。
+/// 纯本地扫描，跑在 spawn_blocking 里，不冻结界面；不写任何文件。
+#[tauri::command]
+pub async fn scan_import_target(
+    path: String,
+    expected_kind: Option<String>,
+) -> Result<crate::import_preflight::PreflightReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::scan_import_target(
+            std::path::Path::new(&path),
+            expected_kind.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("导入预检异常: {}", e))?
+}
+
+/// 把预检报告格式化成可复制的本地诊断文本（纯内存，不写盘、不联网）。
+#[tauri::command]
+pub async fn preflight_diagnostic_text(
+    report: crate::import_preflight::PreflightReport,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::import_preflight::diagnostic_text(&report))
+    })
+    .await
+    .map_err(|e| format!("生成诊断文本异常: {}", e))?
+}
+
+/// 把预检报告保存到本地项目笔记 `.forge/import-preflight.md`，供对话能力直接引用。
+/// 只写项目自己的应用产物目录；长命令走 spawn_blocking，不冻结界面。
+#[tauri::command]
+pub async fn save_preflight_note(
+    path: String,
+    report: crate::import_preflight::PreflightReport,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::save_preflight_note(std::path::Path::new(&path), &report)
+    })
+    .await
+    .map_err(|e| format!("保存预检笔记异常: {}", e))?
+}
+
+/// 把预检报告保存为结构化 JSON（含冲突决策），供后续对话开发引用。
+#[tauri::command]
+pub async fn save_preflight_json(
+    path: String,
+    report: crate::import_preflight::PreflightReport,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::save_preflight_json(std::path::Path::new(&path), &report)
+    })
+    .await
+    .map_err(|e| format!("保存预检 JSON 报告异常: {}", e))?
+}
+
+/// 读取本地结构化预检 JSON 报告。
+#[tauri::command]
+pub async fn get_preflight_json(path: String) -> Result<crate::import_preflight::PreflightReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::read_json_report(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("读取预检 JSON 报告异常: {}", e))?
+}
+
+/// 读取本地项目笔记（导入前边界预检报告），供 UI 展示与对话引用。
+#[tauri::command]
+pub async fn get_preflight_note(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = std::path::Path::new(&path).join(crate::import_preflight::PREFLIGHT_NOTE_REL);
+        std::fs::read_to_string(&p)
+            .map_err(|e| format!("读取预检笔记失败：{}。请先运行一次导入预检。", e))
+    })
+    .await
+    .map_err(|e| format!("读取预检笔记异常: {}", e))?
+}
+
+/// 导入前创建本地快照：只备份 Forge 会改的受管文件到 `.forge/snapshots/<时间戳>/`。
+///
+/// 返回快照清单，前端展示「已创建快照，导入异常可一键恢复」。
+#[tauri::command]
+pub async fn create_local_snapshot(
+    path: String,
+    reason: Option<String>,
+) -> Result<crate::import_preflight::Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::create_snapshot(
+            std::path::Path::new(&path),
+            reason.as_deref().unwrap_or("导入前"),
+        )
+    })
+    .await
+    .map_err(|e| format!("创建本地快照异常: {}", e))?
+}
+
+/// 列出项目已有的本地快照（只读，按时间倒序）
+#[tauri::command]
+pub async fn list_local_snapshots(
+    path: String,
+) -> Result<Vec<crate::import_preflight::Snapshot>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::list_snapshots(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("读取本地快照异常: {}", e))?
+}
+
+/// 一键回滚：只恢复快照清单里的受管文件，绝不删除用户文件。
+#[tauri::command]
+pub async fn rollback_snapshot(path: String, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::rollback(std::path::Path::new(&path), &id)
+    })
+    .await
+    .map_err(|e| format!("回滚快照异常: {}", e))?
+}
+
+/// 导入后结构核对：与预期类型对照，异常给人话提示而非静默继续。
+#[tauri::command]
+pub async fn verify_import_result(
+    path: String,
+    expected_kind: Option<String>,
+) -> Result<crate::import_preflight::VerifyReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::import_preflight::verify_after(
+            std::path::Path::new(&path),
+            expected_kind.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("导入后结构核对异常: {}", e))?
+}
+
 /// 导入已有项目：识别架构（可带 Claude 深度识别结论）→ 写 .forge/project.json → 登记
 #[tauri::command]
 pub async fn import_project(
@@ -737,11 +888,63 @@ pub async fn import_project(
     ai: Option<crate::import::AiAnalysis>,
     workspace_id: Option<String>,
     workspace_name: Option<String>,
+    preflight_confirmed: Option<bool>,
+    // 仅导入安全项（旧客户端兼容）：全部冲突按 skip 处理
+    safe_only: Option<bool>,
+    // 逐冲突决策：skip | overwrite | rename，由前端预检报告回传
+    conflict_decisions: Option<Vec<crate::import_preflight::ConflictDecision>>,
 ) -> Result<ProjectMeta, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = std::path::Path::new(&path);
+        // 服务端门禁：阻断项（异常路径 / 权限）必须处理，谁都不能绕过；
+        // 覆盖冲突等警告项仍按客户端确认状态决定（None 兼容老调用方）。
+        let preflight = crate::import_preflight::preflight(dir, kind.as_deref())?;
+        if preflight.level == "block" {
+            return Err(format!(
+                "导入已暂停：预检发现 {} 项阻断问题（{}）。请按预检报告里的本地修复建议处理后再导入。",
+                preflight.severity_counts.block,
+                preflight.blockers.first()
+                    .or_else(|| preflight.abnormal_paths.first().map(|p| &p.path))
+                    .map(String::as_str).unwrap_or("异常路径")
+            ));
+        }
+        // 逐项决策校验：非法决策在写盘前就拒绝，避免半途失败。
+        let decisions = conflict_decisions.unwrap_or_default();
+        crate::import_preflight::validate_decisions(&preflight, &decisions)?;
+        // 未传决策且调用方明确未确认时，有冲突就暂停，绝不静默覆盖。
+        if preflight_confirmed == Some(false) && decisions.is_empty() && !preflight.conflicts.is_empty() {
+            return Err(format!(
+                "导入已暂停：目录里有 {} 个 Forge 受管文件会被覆盖（{}…）。请先在预检卡片里逐项选择跳过 / 覆盖 / 重命名后再导入。",
+                preflight.conflicts.len(),
+                preflight.conflicts.first().map(String::as_str).unwrap_or("")
+            ));
+        }
+        // 导入前自动快照：只备份 Forge 受管文件，出问题时可一键回滚，绝不删用户文件。
+        let snapshot_id = match crate::import_preflight::create_snapshot(dir, "导入前自动快照") {
+            Ok(s) => s.id,
+            Err(e) => {
+                return Err(format!(
+                    "创建导入前快照失败：{}。为避免覆盖后无法恢复，导入已暂停；请检查目录权限后重试。",
+                    e
+                ));
+            }
+        };
         let mut meta = crate::import::import(dir, kind.as_deref(), orientation.as_deref(), ai.as_ref())?;
+        // 执行冲突决策：默认全部跳过；旧客户端的 safeOnly=true 等价于全部跳过。
+        // 这一步只在 import() 之后运行，绝不删除用户文件；rename 只写 .forge/import-rename/ 新备份。
+        let mut decisions = decisions;
+        if safe_only == Some(true) {
+            for rel in &preflight.conflicts {
+                if !decisions.iter().any(|d| d.path == *rel) {
+                    decisions.push(crate::import_preflight::ConflictDecision {
+                        path: rel.clone(),
+                        action: "skip".into(),
+                        rename_to: String::new(),
+                    });
+                }
+            }
+        }
         // 新建/导入弹窗里的选填绑定：选了就写进项目元数据，跟着项目走
         let ws_id = workspace_id.as_deref().map(str::trim).unwrap_or("").to_string();
         if !ws_id.is_empty() {
@@ -773,10 +976,75 @@ pub async fn import_project(
         l.log_for(std::path::Path::new(&meta.path), "INFO", "project", &format!("导入项目: {} ({}) | {}；{}", meta.name, meta.path, pms_msg, skills_msg));
         // 导入后自动生成项目速览卡（技术栈 / 入口 / 命令 / 目录地图，只读扫描）
         let _ = crate::context::generate_project_brief(std::path::Path::new(&meta.path));
+        // 结构摘要与预期类型对照：异常给人话提示，不静默继续；不阻断已完成的导入。
+        let verify = crate::import_preflight::verify_after(std::path::Path::new(&meta.path), kind.as_deref());
+        match verify {
+            Ok(v) => {
+                meta.import_warnings = v.warnings;
+                meta.import_snapshot_id = snapshot_id.clone();
+                if !v.message.contains("核对通过") {
+                    meta.import_warnings.push(v.message);
+                }
+                let log = app2.state::<crate::logger::Logger>();
+                log.log_for(
+                    std::path::Path::new(&meta.path),
+                    if meta.import_warnings.is_empty() { "INFO" } else { "WARN" },
+                    "project",
+                    &format!("导入快照 {} 已创建；结构核对: {}；提醒 {} 项",
+                        snapshot_id,
+                        if meta.import_warnings.is_empty() { "通过" } else { "有提醒" },
+                        meta.import_warnings.len()),
+                );
+            }
+            Err(e) => {
+                meta.import_snapshot_id = snapshot_id.clone();
+                meta.import_warnings.push(format!("导入后结构核对没跑完：{}；项目已导入，可手动打开目录检查。", e));
+            }
+        }
+        // 冲突决策在最后落地：确保 TAPD 绑定、速览卡等后续写入不会悄悄改写用户选择「跳过」的旧文件。
+        // 绝不删除用户文件；rename 只写 .forge/import-rename/ 的新备份。
+        let outcome = crate::import_preflight::apply_decisions(
+            dir, &preflight, &decisions, Some(&snapshot_id),
+        ).map_err(|e| format!("应用导入冲突决策失败：{}。项目已导入，可从快照回滚后重试。", e))?;
+        let safe_note = outcome.messages.join("；");
+        if !safe_note.is_empty() {
+            meta.import_warnings.push(safe_note);
+        }
         Ok(meta)
     })
     .await
     .map_err(|e| format!("导入项目异常: {}", e))?
+}
+
+/// 新建 / 导入完成后的本机就绪检查：结果全部来自本地磁盘与进程，不联网、不上传。
+/// 长命令统一 async + spawn_blocking，避免 projects 目录扫描卡住 WebView 主线程。
+#[tauri::command]
+pub async fn check_project_readiness(
+    app: tauri::AppHandle,
+    input: crate::project_readiness::ReadinessInput,
+) -> Result<crate::project_readiness::ReadinessReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::project_readiness::check(&app2, &input.project, &input.source)
+    })
+    .await
+    .map_err(|e| format!("就绪检查异常: {}", e))?
+}
+
+/// 供就绪检查读取本机 CLI 指定路径（不回传令牌，只读 claudeBin）。
+pub(crate) fn readiness_claude_bin(app: &tauri::AppHandle) -> Option<String> {
+    cfg(app).claude_bin
+}
+
+/// 供就绪检查读取本机开发者工具配置；只回路径，不写盘。
+pub(crate) fn readiness_config(app: &tauri::AppHandle) -> Config {
+    cfg(app)
+}
+
+/// 只记动作与结论，不记令牌、不上传。
+pub(crate) fn readiness_log(app: &tauri::AppHandle, project: &str, message: &str) {
+    app.state::<crate::logger::Logger>()
+        .log_for(std::path::Path::new(project), "INFO", "readiness", message);
 }
 
 /// 列出项目的规范文件（导入弹窗 / 聊天页展示用，纯本地扫描，不调模型）
@@ -905,6 +1173,27 @@ fn resolve_project_dir(c: &Config, project: &str) -> Result<std::path::PathBuf, 
 fn project_dir(app: &tauri::AppHandle, project: &str) -> Result<std::path::PathBuf, String> {
     let c = load_migrated(app);
     resolve_project_dir(&c, project)
+}
+
+/// 把 diagnostics 的错误片段（JSON 对象）压成一行可落盘 / 可入提示词的文本（已脱敏）。
+fn js_error_excerpt_lines(excerpt: &[serde_json::Value]) -> Vec<String> {
+    excerpt
+        .iter()
+        .map(|e| {
+            let time = e.get("time").and_then(|v| v.as_str()).unwrap_or("");
+            let msg = e.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            let stack = e.get("stack").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = e.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+            let first_frame = stack.lines().next().unwrap_or("");
+            crate::diagnostics::redact(&format!(
+                "[{}] [{}] {}{}",
+                time,
+                if tool.is_empty() { "js-error" } else { tool },
+                msg,
+                if first_frame.is_empty() { String::new() } else { format!(" · {}", first_frame) }
+            ))
+        })
+        .collect()
 }
 
 /// 画布源文件位置：prototype/canvas.json（与 frontend/、backend/ 同级目录内）
@@ -1362,18 +1651,19 @@ fn import_prototype_blocking(
     let mut round = 0usize;
     while !check.ok && round < PROTO_REPAIR_ROUNDS {
         round += 1;
+        let obs = crate::agent_gate::Observation::fail(
+            "prototype",
+            check.issues.iter().map(|why| crate::agent_gate::prototype_issue(why)).collect(),
+        );
+        let summary = obs.summary();
         let _ = channel.send(StreamEvent::Notice {
-            message: format!(
-                "成品还不完整（{}），正在自动补写第 {} 轮…",
-                check.issues.join("；"),
-                round
-            ),
+            message: format!("成品还不完整（{}），正在自动补写第 {} 轮…", summary, round),
         });
         logger.log_for(
             &dir,
             "WARN",
             "prototype",
-            &format!("原型成品验收未通过（第 {} 轮补写前）: {}", round, check.issues.join("；")),
+            &format!("原型成品验收未通过（第 {} 轮补写前）: {}", round, summary),
         );
         let repair = crate::prototype::build_repair_prompt(&source, &prepared, &check.issues);
         match claude_runner::run_chat_collect(&bin, &proto_dir.to_string_lossy(), &repair, c.model.as_deref(), Some(("prototype", &dir.to_string_lossy())), channel) {
@@ -2087,7 +2377,7 @@ fn generate_designs_blocking(
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
     let mut base = crate::ui_design::build_design_prompt(pages, &logic);
     base.push_str(&crate::generator::product_spec_prompt_block(dir));
-    let prompt = crate::ui_design::with_project_meta(
+    let mut prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
     );
@@ -2113,24 +2403,54 @@ fn generate_designs_blocking(
         ),
     );
 
-    claude_runner::run_chat_collect(
-        &bin,
-        &dir.to_string_lossy(),
-        &prompt,
-        c.model.as_deref(),
-        Some(("ui", &dir.to_string_lossy())),
-        channel,
-    )?;
+    let mut observation = crate::agent_gate::Observation::pass("ui-design");
+    for round in 0..=crate::agent_gate::MAX_REPAIR_ROUNDS {
+        if round > 0 {
+            let _ = channel.send(StreamEvent::Notice {
+                message: format!(
+                    "设计稿自检未通过，正在按失败码自动修正（{}/{}）…",
+                    round,
+                    crate::agent_gate::MAX_REPAIR_ROUNDS
+                ),
+            });
+        }
+        claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("ui", &dir.to_string_lossy())),
+            channel,
+        )?;
 
-    let issues = crate::ui_design::design_issues(dir, pages);
-    if !issues.is_empty() {
-        let detail = issues
+        let issues = crate::ui_design::design_issues(dir, pages);
+        if issues.is_empty() {
+            observation = crate::agent_gate::Observation::pass("ui-design");
+            break;
+        }
+        let gates: Vec<crate::agent_gate::GateIssue> = issues
             .iter()
-            .map(|(name, why)| format!("{}（{}）", name, why))
+            .map(|(name, why)| crate::agent_gate::design_issue(name, why))
+            .collect();
+        observation = crate::agent_gate::Observation::fail("ui-design", gates);
+        let summary = observation.summary();
+        let _ = channel.send(StreamEvent::Notice { message: summary.clone() });
+        logger.log_for(dir, "WARN", "ui", &summary);
+        if round < crate::agent_gate::MAX_REPAIR_ROUNDS {
+            prompt.push_str("\n\n");
+            prompt.push_str(&observation.repair_prompt());
+        }
+    }
+
+    if !observation.ok {
+        let detail = observation
+            .issues
+            .iter()
+            .map(|i| format!("{}（{}）", i.target, i.fix))
             .collect::<Vec<_>>()
             .join("；");
         return Err(format!(
-            "设计稿没有按规范生成：{}。可以再点一次「✨ 生成 UI 设计稿」，或补上项目 UI 库后再试。",
+            "设计稿自检失败：{}。请按上面的修复建议调整后，再点一次「生成 UI 设计稿」。",
             detail
         ));
     }
@@ -2998,9 +3318,18 @@ fn chat_blocking(
     let game_design = crate::generator::game_design_prompt_block(&project_path);
     let quality = crate::generator::quality_checklist(&meta.kind, &meta.frontend, &meta.backend);
     let product_spec = crate::generator::product_spec_prompt_block(&project_path);
+    // 对话里问「BVH 怎么烘焙 / 怎么清理曲线 / 动捕重定向」时，自动注入 Forge 内置
+    // 离线配方，让 Claude 按本地可复用步骤回答，而不是临场编一套跑不通的流程。
+    let animation_recipe = if crate::animation_gate::should_inject_recipe(prompt) {
+        format!("\n\n---\n{}", crate::animation_gate::recipe_prompt())
+    } else {
+        String::new()
+    };
     let prompt_with_unit = format!(
-        "{}{}{}{}{}{}",
-        prompt, gate, unit_rule, game_design, quality, product_spec
+        "{}{}{}{}{}{}{}{}{}",
+        prompt, gate, unit_rule, game_design, quality, product_spec, animation_recipe,
+        crate::import_preflight::note_prompt_block(&project_path, &prompt),
+        crate::recipes::adopted_prompt_block(&project_path, sid.is_empty()),
     );
     let full_prompt = crate::spec::wrap(&spec, &prompt_with_unit, sid.is_empty());
 
@@ -3093,8 +3422,114 @@ pub fn get_logs(
     Ok(filtered.into_iter().take(limit).collect())
 }
 
-/// 导出本机诊断包到指定目录（日志 + 最近工具任务事件 + 验收失败快照）。
-/// 全程只写本机文件，不包含任何上传 / 外传步骤。
+// ---------- 本地诊断：JS 错误上下文采集 / 聚类 / 验收附加 ----------
+
+/// 应用版本 + 脱敏后的系统信息：诊断包 manifest 与诊断视图共用。
+#[tauri::command]
+pub fn diagnostics_system_info(app: tauri::AppHandle) -> serde_json::Value {
+    let mut os = std::env::consts::OS.to_string();
+    if os == "osx" { os = "macos".into(); }
+    serde_json::json!({
+        "appVersion": app.package_info().version.to_string(),
+        "platform": os,
+        "arch": std::env::consts::ARCH,
+        "localOnly": true,
+    })
+}
+
+/// 前端把 window.onerror / unhandledrejection / 事件日志统一上报，落盘到项目 diagnostics/。
+#[tauri::command]
+pub async fn diagnostics_record_error(
+    app: tauri::AppHandle,
+    project: String,
+    kind: Option<String>,
+    message: String,
+    stack: Option<String>,
+    context: Option<String>,
+    task_id: Option<String>,
+    tool: Option<String>,
+    app_version: Option<String>,
+    system: Option<serde_json::Value>,
+    at: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let record = crate::diagnostics::JsErrorRecord {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            time: at.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string()),
+            kind: kind.unwrap_or_else(|| "js-error".into()),
+            message,
+            stack: stack.unwrap_or_default(),
+            context: context.unwrap_or_default(),
+            task_id: task_id.unwrap_or_default(),
+            tool: tool.unwrap_or_default(),
+            app_version: app_version.unwrap_or_else(|| app2.package_info().version.to_string()),
+            system: system.unwrap_or_else(|| serde_json::json!({})),
+        };
+        let saved = crate::diagnostics::append_js_error(&dir, record)
+            .map_err(|e| format!("记录诊断错误失败：{}", e))?;
+        Ok(serde_json::to_value(saved).unwrap_or(serde_json::Value::Null))
+    })
+    .await
+    .map_err(|e| format!("记录诊断错误异常: {}", e))?
+}
+
+/// 诊断视图：按任务 / 工具过滤，返回错误聚类（次数、首末次时间）与时间线。
+#[tauri::command]
+pub async fn diagnostics_view(
+    app: tauri::AppHandle,
+    project: String,
+    tool: Option<String>,
+    task_id: Option<String>,
+) -> Result<crate::diagnostics::DiagnosticsView, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let errors = crate::diagnostics::read_js_errors(&dir);
+        Ok(crate::diagnostics::diagnostics_view(
+            &errors,
+            tool.as_deref().filter(|s| !s.is_empty()),
+            task_id.as_deref().filter(|s| !s.is_empty()),
+        ))
+    })
+    .await
+    .map_err(|e| format!("读取诊断视图异常: {}", e))?
+}
+
+/// 自动验收失败时把最近错误片段附加到失败报告（只写 `.forge/verify/failures/` 应用产物）。
+#[tauri::command]
+pub async fn diagnostics_attach_to_failure(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<usize, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let errors = crate::diagnostics::read_js_errors(&dir);
+        let excerpt = crate::diagnostics::recent_error_excerpt(&errors, 8);
+        if excerpt.is_empty() {
+            return Ok(0);
+        }
+        let lines = crate::verification::attach_recent_errors(&dir, js_error_excerpt_lines(&excerpt))?
+            .map(|_| excerpt.len())
+            .unwrap_or(0);
+        if lines > 0 {
+            app2.state::<crate::logger::Logger>().log_for(
+                &dir,
+                "INFO",
+                "diagnostics",
+                &format!("验收失败报告已附加最近 {} 条 JS 错误片段（已脱敏）", lines),
+            );
+        }
+        Ok(lines)
+    })
+    .await
+    .map_err(|e| format!("附加诊断错误片段异常: {}", e))?
+}
+
+/// 导出本机诊断包到指定目录（日志 + 最近工具任务事件 + 验收失败快照 + JS 错误上下文 + 系统信息）。
+/// 只写一个 zip 文件，不包含任何上传 / 外传步骤。
 #[tauri::command]
 pub async fn export_diagnostics(
     app: tauri::AppHandle,
@@ -3128,7 +3563,26 @@ pub async fn export_diagnostics(
                 }),
             None => None,
         };
+        // 没有选中项目时也收集最近一个本机项目的错误，保证诊断包有上下文
+        let error_dir = dir.clone().or_else(|| {
+            let all = config::load(&app2);
+            all.projects
+                .iter()
+                .rev()
+                .map(std::path::PathBuf::from)
+                .find(|p| p.join("diagnostics/errors.jsonl").is_file())
+        });
+        let errors = error_dir
+            .as_deref()
+            .map(crate::diagnostics::read_js_errors)
+            .unwrap_or_default();
         let version = app2.package_info().version.to_string();
+        let system_info = serde_json::json!({
+            "appVersion": version,
+            "platform": crate::diagnostics::redact(std::env::consts::OS),
+            "arch": std::env::consts::ARCH,
+            "localOnly": true,
+        });
         let bundle = crate::diagnostics::build_bundle(
             std::path::Path::new(dest_trim),
             dir.as_deref(),
@@ -3136,14 +3590,16 @@ pub async fn export_diagnostics(
             &tasks,
             &events,
             failure.as_ref(),
+            &errors,
             &version,
+            &system_info,
         )?;
         state.log(
             "INFO",
             "diagnostics",
             &format!(
-                "已导出本地诊断包：{}（日志 {} 条 / 任务 {} 条 / 失败项 {} 条，仅本机）",
-                bundle.dir, bundle.log_count, bundle.task_count, bundle.failure_count
+                "已导出本地诊断包：{}（日志 {} 条 / 任务 {} 条 / JS 错误 {} 条，仅本机）",
+                bundle.zip_path, bundle.log_count, bundle.task_count, bundle.error_count
             ),
         );
         Ok(bundle)
@@ -3932,6 +4388,9 @@ fn sync_verify_project_snapshot(dir: &std::path::Path, report: &crate::verify::V
                 dom_snippet: format!("<div class=\"verify-issue\">{}</div>", msg),
                 screenshot_path: String::new(),
                 context: report.verified_at.clone(),
+                task_context_id: format!("verify-issue-{}-{}", i + 1, chrono::Local::now().timestamp_millis()),
+                locations: crate::verification::extract_locations(msg),
+                recent_changes: Vec::new(),
             })
             .collect()
     } else {
@@ -3948,6 +4407,9 @@ fn sync_verify_project_snapshot(dir: &std::path::Path, report: &crate::verify::V
                 dom_snippet: format!("<div class=\"verify-check-fail\" data-check=\"{}\">{}</div>", c.id, c.detail),
                 screenshot_path: String::new(),
                 context: format!("kind={} build={}", report.kind, report.build_command),
+                task_context_id: format!("{}-{}", c.id, chrono::Local::now().timestamp_millis()),
+                locations: crate::verification::extract_locations(&c.detail),
+                recent_changes: Vec::new(),
             })
             .collect()
     };
@@ -3964,9 +4426,13 @@ fn sync_verify_project_snapshot(dir: &std::path::Path, report: &crate::verify::V
         dom_snippet: first_dom,
         screenshot_path: String::new(),
         items,
+        recent_errors: Vec::new(),
         updated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
-    let _ = crate::verification::save_failure_snapshot(dir, snap);
+    // 项目验收失败同样附加最近 JS 错误片段（脱敏后），诊断包里可直接看到上下文
+    let errors = crate::diagnostics::read_js_errors(dir);
+    let excerpt = crate::diagnostics::recent_error_excerpt(&errors, 8);
+    let _ = crate::verification::attach_recent_errors(dir, js_error_excerpt_lines(&excerpt));
 }
 
 /// 确定性验收：静态检查 + 构建 / 语法检查（小游戏不走这里）。
@@ -4815,13 +5281,14 @@ pub async fn video_parse(
             "",
             Some(serde_json::json!({ "command": "video_parse", "input": input_for_retry })),
         );
+        crate::jobs::bind_output_dir(&task.id, &crate::video_tool::default_export_dir());
         let res = crate::tasks::with_current_task(&task.id, || crate::video_tool::parse(&app2, &input));
         match &res {
             Ok(_) => {
-                crate::tasks::finish(&app2, &task.id, "解析完成");
+                let _ = crate::tasks::finish(&app2, &task.id, "解析完成");
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
             }
         }
         res
@@ -4847,13 +5314,17 @@ pub async fn video_export(
             "",
             Some(serde_json::json!({ "command": "video_export", "info": info_for_retry })),
         );
+        crate::jobs::bind_output_dir(&head.id, &crate::video_tool::default_export_dir());
         let res = crate::tasks::with_current_task(&head.id, || crate::video_tool::export(&app2, &info, Some(&channel)));
         match &res {
-            Ok(_) => {
-                crate::tasks::finish(&app2, &head.id, "导出完成");
+            Ok(v) => {
+                if let Some(dir) = v.get("dir").and_then(|d| d.as_str()) {
+                    crate::jobs::bind_output_dir(&head.id, dir);
+                }
+                let _ = crate::tasks::finish(&app2, &head.id, "导出完成");
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &head.id, e);
+                let _ = crate::tasks::fail(&app2, &head.id, e);
             }
         }
         res
@@ -4897,15 +5368,19 @@ pub async fn video_history_parse(
             "",
             Some(serde_json::json!({ "command": "video_history_parse", "path": path_for_retry })),
         );
+        crate::jobs::bind_output_dir(&task.id, &crate::video_tool::default_export_dir());
         let res = crate::tasks::with_current_task(&task.id, || {
             crate::video_tool::parse_local_history(&app2, &path, Some(&channel))
         });
         match &res {
-            Ok(_) => {
-                crate::tasks::finish(&app2, &task.id, "视频拆解报告已生成");
+            Ok(v) => {
+                if let Some(dir) = v.get("dir").and_then(|d| d.as_str()) {
+                    crate::jobs::bind_output_dir(&task.id, dir);
+                }
+                let _ = crate::tasks::finish(&app2, &task.id, "视频拆解报告已生成");
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
             }
         }
         res
@@ -4979,6 +5454,7 @@ pub async fn blender_generate(
             }
         });
         let task = crate::tasks::begin(&app2, "blender", "Blender 3D 渲染", "", Some(retry_args));
+        crate::jobs::bind_output_dir(&task.id, &crate::blender_tool::default_output_dir());
         let res = crate::tasks::with_current_task(&task.id, || {
             crate::blender_tool::generate(
                 &app2, &prompt, &aspect, &quality, &mode, seconds, fps, &device, rig, &style, direct, &channel,
@@ -4986,11 +5462,12 @@ pub async fn blender_generate(
         });
         match &res {
             Ok(w) => {
-                crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
+                crate::jobs::bind_output_dir(&task.id, &w.dir);
+                let _ = crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
                 Ok(serde_json::to_value(w).unwrap_or_default())
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
                 Err(e.clone())
             }
         }
@@ -5029,6 +5506,337 @@ pub async fn blender_live_image(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || crate::blender_tool::live_image(&path))
         .await
         .map_err(|e| format!("读取 Blender 产物图片异常: {}", e))?
+}
+
+/// 工具库 · Blender 动捕动作质量门禁：状态 / 七项检查项 / 默认阈值。
+#[tauri::command]
+pub async fn animation_gate_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::animation_gate::state(&app2))
+        .await
+        .map_err(|e| format!("读取动作质量门禁状态异常: {}", e))
+}
+
+/// 工具库 · Blender 动捕动作质量门禁：跑七项本地检查并写 HTML 报告。
+#[tauri::command]
+pub async fn animation_gate_check(
+    app: tauri::AppHandle,
+    config: crate::animation_gate::QualityGateConfig,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::animation_gate::check(&app2, config))
+        .await
+        .map_err(|e| format!("动画质量检查异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理检查结果异常: {}", e)))
+}
+
+/// 工具库 · Blender 动捕动作质量门禁：检查通过后导入 BVH → 重定向 → 烘焙 → 导出。
+#[tauri::command]
+pub async fn animation_gate_export(
+    app: tauri::AppHandle,
+    config: crate::animation_gate::QualityGateConfig,
+    allow_warn: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    let allow_warn = allow_warn.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || crate::animation_gate::export(&app2, config, allow_warn))
+        .await
+        .map_err(|e| format!("动画导出异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理导出结果异常: {}", e)))
+}
+
+/// 工具库 · Blender 动捕动作质量门禁：一键入口，按配置跑完整本地配方。
+/// `export=false` 只跑七项检查并写报告；`export=true` 在检查通过后重定向烘焙并导出。
+/// 长命令必须 async + spawn_blocking，绝不在 UI 主线程等 Blender。
+#[tauri::command]
+pub async fn run_blender_quality_gate(
+    app: tauri::AppHandle,
+    config: crate::animation_gate::QualityGateConfig,
+    export: Option<bool>,
+    allow_warn: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    let do_export = export.unwrap_or(false);
+    let allow_warn = allow_warn.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if do_export {
+            crate::animation_gate::export(&app2, config, allow_warn)
+        } else {
+            crate::animation_gate::check(&app2, config)
+        }
+    })
+    .await
+    .map_err(|e| format!("动画质量闸门执行异常: {}", e))?
+    .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理闸门结果异常: {}", e)))
+}
+
+/// 工具库 · Blender 动捕动画质量闸门：只读载入本地 HTML 报告（供 sandbox iframe 预览）。
+#[tauri::command]
+pub async fn animation_gate_report_html(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::animation_gate::read_report_html(&path))
+        .await
+        .map_err(|e| format!("读取质量报告异常: {}", e))?
+}
+
+/// 工具库 · Blender / Sculta 动捕体检：检查项 / 默认阈值 / 本机依赖状态。
+#[tauri::command]
+pub async fn mocap_health_state() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::blender_quality_gate::state)
+        .await
+        .map_err(|e| format!("读取动捕体检状态异常: {}", e))
+}
+
+/// 工具库 · 动捕体检：只读检查 BVH/FBX，先报告风险再决定是否清理曲线。
+#[tauri::command]
+pub async fn mocap_health_check(
+    config: crate::blender_quality_gate::HealthConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_quality_gate::health_check(config))
+        .await
+        .map_err(|e| format!("动捕体检异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理体检结果异常: {}", e)))
+}
+
+/// 工具库 · 动捕体检：生成清理脚本预览（曲线滤波 / 关键帧抽稀 / 足部锁定），不执行。
+#[tauri::command]
+pub async fn mocap_cleanup_preview(
+    config: crate::blender_quality_gate::HealthConfig,
+    filter_window: Option<u32>,
+    key_stride: Option<u32>,
+    lock_foot: Option<bool>,
+    source_hash: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::blender_quality_gate::cleanup_preview(
+            config,
+            filter_window.unwrap_or(3),
+            key_stride.unwrap_or(1),
+            lock_foot.unwrap_or(false),
+            source_hash,
+        )
+    })
+    .await
+    .map_err(|e| format!("生成清理脚本预览异常: {}", e))?
+    .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理预览结果异常: {}", e)))
+}
+
+/// 工具库 · 动捕体检：只有用户确认预览后才执行清理，结果写到本机新目录。
+#[tauri::command]
+pub async fn mocap_cleanup_apply(
+    config: crate::blender_quality_gate::HealthConfig,
+    plan: crate::blender_quality_gate::CleanupPlan,
+    confirm_token: String,
+    source_hash: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::blender_quality_gate::cleanup_apply(config, plan, confirm_token, source_hash)
+    })
+    .await
+    .map_err(|e| format!("执行动捕清理异常: {}", e))?
+    .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理清理结果异常: {}", e)))
+}
+
+/// 工具库 · 动捕体检：把失败项整理成对话追问提示词（只含本机摘要，不上传）。
+#[tauri::command]
+pub async fn mocap_follow_up_prompt(result: serde_json::Value) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r: crate::blender_quality_gate::HealthResult = serde_json::from_value(result)
+            .map_err(|e| format!("体检结果格式异常：{}。请重新体检后再追问。", e))?;
+        Ok(crate::blender_quality_gate::follow_up_prompt(&r))
+    })
+    .await
+    .map_err(|e| format!("整理追问提示词异常: {}", e))?
+}
+
+/// 工具库 · 动捕体检：只读载入本地体检报告（供 sandbox iframe 预览）。
+#[tauri::command]
+pub async fn mocap_report_html(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blender_quality_gate::read_report_html(&path))
+        .await
+        .map_err(|e| format!("读取体检报告异常: {}", e))?
+}
+
+/// 工具库 · Blender / Sculta 动捕质量闸门：四项检查 / 默认阈值 / 本机依赖。
+#[tauri::command]
+pub async fn motion_gate_state() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::motion_gate::state)
+        .await
+        .map_err(|e| format!("读取动捕质量闸门状态异常: {}", e))
+}
+
+/// 工具库 · 导入 BVH/FBX 后的本地质量检查报告（只读，不改用户文件）。
+#[tauri::command]
+pub async fn motion_gate_inspect(
+    config: crate::motion_gate::GateConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_gate::inspect(config))
+        .await
+        .map_err(|e| format!("动捕质量检查异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理检查结果异常: {}", e)))
+}
+
+/// 工具库 · 导入后处理路径：推荐清理 / 仅查看 / 重新导入。
+#[tauri::command]
+pub async fn motion_gate_apply(
+    config: crate::motion_gate::GateConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_gate::apply_path(config))
+        .await
+        .map_err(|e| format!("执行动捕处理路径异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理处理结果异常: {}", e)))
+}
+
+/// 工具库 · 导出前 pass/fail 质量卡片：失败项定位到骨骼与帧范围。
+#[tauri::command]
+pub async fn motion_gate_export(
+    config: crate::motion_gate::GateConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_gate::export_gate(config))
+        .await
+        .map_err(|e| format!("导出前动捕质量检查异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理导出门禁结果异常: {}", e)))
+}
+
+/// 工具库 · 把质量报告整理成可本地保存的纯文本。
+#[tauri::command]
+pub async fn motion_gate_summary(result: serde_json::Value) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r: crate::motion_gate::GateResult = serde_json::from_value(result)
+            .map_err(|e| format!("报告格式异常：{}。请重新检查后再试。", e))?;
+        Ok(crate::motion_gate::summary_text(&r))
+    })
+    .await
+    .map_err(|e| format!("整理动捕报告摘要异常: {}", e))?
+}
+
+/// 工具库 · BVH / GLB 动作导入质量闸门：检查目录与本机支持格式。
+#[tauri::command]
+pub async fn motion_import_gate_state() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::motion_import_gate::catalog)
+        .await
+        .map_err(|e| format!("读取动作导入闸门状态异常: {}", e))
+}
+
+/// 工具库 · 导入前体检：骨骼命名 / 帧率 / 根位移 / 跳跃 / 空帧（只读）。
+#[tauri::command]
+pub async fn motion_import_gate_inspect(
+    config: crate::motion_import_gate::ImportGateConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_import_gate::inspect(config))
+        .await
+        .map_err(|e| format!("动作导入体检异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理导入体检结果异常: {}", e)))
+}
+
+/// 工具库 · 清理建议预览：只返回文本，不执行、不写文件。
+#[tauri::command]
+pub async fn motion_import_gate_preview(
+    config: crate::motion_import_gate::ImportGateConfig,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_import_gate::cleanup_preview(config))
+        .await
+        .map_err(|e| format!("生成清理建议预览异常: {}", e))?
+}
+
+/// 工具库 · 导出前门禁：失败时 blocked=true，阻止覆盖原文件并列出修复项。
+#[tauri::command]
+pub async fn motion_import_gate_export(
+    config: crate::motion_import_gate::ImportGateConfig,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::motion_import_gate::export_gate(config))
+        .await
+        .map_err(|e| format!("导出前动作导入门禁异常: {}", e))?
+        .and_then(|r| serde_json::to_value(r).map_err(|e| format!("整理导出门禁结果异常: {}", e)))
+}
+
+/// 工具库 · Blender 动捕动画质量闸门：给 Claude 的本地配方提示词（对话中问 BVH 烘焙 / 曲线清理时用）。
+#[tauri::command]
+pub fn character_qa_catalog() -> serde_json::Value {
+    crate::character_qa::catalog()
+}
+
+#[tauri::command]
+pub async fn character_qa_run(
+    app: tauri::AppHandle,
+    config: crate::character_qa::CharacterQaConfig,
+) -> Result<crate::character_qa::QaResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::character_qa::run(&app2, config))
+        .await
+        .map_err(|e| format!("角色质量检查异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn animation_gate_recipe() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| crate::animation_gate::recipe_prompt().to_string())
+        .await
+        .map_err(|e| format!("读取动画配方异常: {}", e))
+}
+
+/// 工具库 · 本地配方试跑：新建 / 更新一条配方（只写项目 `.forge/recipes/`，不执行依赖命令）。
+#[tauri::command]
+pub async fn recipe_create(
+    app: tauri::AppHandle,
+    project: String,
+    recipe: crate::recipes::Recipe,
+) -> Result<crate::recipes::Recipe, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::recipes::create(&dir, recipe))
+        .await
+        .map_err(|e| format!("保存本地配方失败：{}（请重试或检查项目目录是否可写）", e))?
+}
+
+/// 工具库 · 本地配方试跑：在项目 `trials/` 下新建隔离目录跑内置样例，记录摘要与耗时。
+#[tauri::command]
+pub async fn recipe_run(
+    app: tauri::AppHandle,
+    project: String,
+    recipe_id: String,
+    timeout_ms: Option<u64>,
+) -> Result<crate::recipes::RecipeRun, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::recipes::run(&dir, &recipe_id, timeout_ms))
+        .await
+        .map_err(|e| format!("配方试跑失败：{}（请检查配方是否还在本地列表里）", e))?
+}
+
+/// 工具库 · 本地配方试跑：保存五维评分卡与可复用决策（低分也留历史）。
+#[tauri::command]
+pub async fn recipe_score(
+    app: tauri::AppHandle,
+    project: String,
+    score: crate::recipes::RecipeScore,
+) -> Result<crate::recipes::RecipeScore, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::recipes::score(&dir, score))
+        .await
+        .map_err(|e| format!("保存配方评分卡失败：{}（请确认试跑记录还在）", e))?
+}
+
+/// 工具库 · 本地配方试跑：列出配方、试跑与评分历史（按配方聚合，低分配方保留对比）。
+#[tauri::command]
+pub async fn list_local_recipes(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(crate::recipes::list_local_recipes(&dir)))
+        .await
+        .map_err(|e| format!("读取本地配方列表失败：{}", e))?
+}
+
+/// 工具库 · 本地配方试跑：把高分配方沉淀到项目级提示词 / 工具库（不可覆盖用户文件）。
+#[tauri::command]
+pub async fn recipe_promote(
+    app: tauri::AppHandle,
+    project: String,
+    score_id: String,
+    target: String,
+) -> Result<serde_json::Value, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::recipes::promote(&dir, &score_id, &target))
+        .await
+        .map_err(|e| format!("沉淀高分配方失败：{}", e))?
 }
 
 /// 工具库 · Sculta 3D 工坊：检测 Claude / Sculta / BoneDry / Jolteon / Rust 与输出目录。
@@ -5092,16 +5900,18 @@ pub async fn sculta_generate(
             }
         });
         let task = crate::tasks::begin(&app2, "sculta", "Sculta 3D 工坊", "", Some(retry_args));
+        crate::jobs::bind_output_dir(&task.id, &crate::sculta_tool::default_output_dir());
         let res = crate::tasks::with_current_task(&task.id, || {
             crate::sculta_tool::generate(&app2, &prompt, animate, render, &render_mode, resolution, &style, &channel)
         });
         match &res {
             Ok(w) => {
-                crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
+                crate::jobs::bind_output_dir(&task.id, &w.dir);
+                let _ = crate::tasks::finish(&app2, &task.id, &format!("3D 作品已生成：{}", w.title));
                 Ok(serde_json::to_value(w).unwrap_or_default())
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
                 Err(e.clone())
             }
         }
@@ -5143,14 +5953,16 @@ pub async fn radar_search(
             "",
             Some(serde_json::json!({ "command": "radar_search", "query": query.clone() })),
         );
+        crate::jobs::bind_output_dir(&task.id, &crate::radar_tool::default_output_dir());
         let res = crate::tasks::with_current_task(&task.id, || crate::radar_tool::search(&app2, &query, &channel));
         match &res {
             Ok(w) => {
-                crate::tasks::finish(&app2, &task.id, &format!("雷达报告已生成：{}", w.title));
+                crate::jobs::bind_output_dir(&task.id, &w.dir);
+                let _ = crate::tasks::finish(&app2, &task.id, &format!("雷达报告已生成：{}", w.title));
                 Ok(serde_json::to_value(w).unwrap_or_default())
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
                 Err(e.clone())
             }
         }
@@ -5177,64 +5989,168 @@ pub async fn radar_report(path: String) -> Result<String, String> {
 
 // ---------- 项目级 Claude Code Hooks 配方（只读写当前项目，不安装技能、不上传） ----------
 
+/// 根据项目结构与标签推荐配方。只读本地目录，放到阻塞线程池，避免卡住 WebView。
 #[tauri::command]
-pub fn hook_recipes_recommend(
+pub async fn hook_recipes_recommend(
     app: tauri::AppHandle,
     project: String,
     tags: Option<Vec<String>>,
 ) -> Result<Vec<crate::hook_recipes::HookRecipe>, String> {
     let dir = project_dir(&app, &project)?;
-    Ok(crate::hook_recipes::recommend(&dir, tags.as_deref().unwrap_or(&[])))
+    tauri::async_runtime::spawn_blocking(move || crate::hook_recipes::recommend(&dir, tags.as_deref().unwrap_or(&[])))
+        .await
+        .map_err(|e| format!("生成项目 Hooks 配方推荐失败：{}（请重试或检查项目目录）", e))
 }
 
+/// 嗅探结果 → 项目内技能配方：阶段标签、本地可落地标记与写入前差异（只计算不落盘）。
 #[tauri::command]
-pub fn hook_recipes_preview(
+pub async fn hook_recipes_from_sniff(
     app: tauri::AppHandle,
     project: String,
-    recipe_ids: Vec<String>,
+    items: Vec<crate::hook_recipes::SniffRecipeInput>,
 ) -> Result<serde_json::Value, String> {
     let dir = project_dir(&app, &project)?;
-    let all = crate::hook_recipes::builtin_recipes();
-    let picked: Vec<_> = all.into_iter().filter(|r| recipe_ids.contains(&r.id)).collect();
-    if picked.is_empty() {
-        return Err("请先选中至少一条配方，再预览将要写入的内容".into());
-    }
-    let (after, diff) = crate::hook_recipes::preview(&dir, &picked)?;
-    Ok(serde_json::json!({ "after": after, "diff": diff, "path": ".claude/settings.json" }))
-}
-
-#[tauri::command]
-pub fn hook_recipes_apply(
-    app: tauri::AppHandle,
-    project: String,
-    recipe_ids: Vec<String>,
-) -> Result<serde_json::Value, String> {
-    let dir = project_dir(&app, &project)?;
-    let all = crate::hook_recipes::builtin_recipes();
-    let picked: Vec<_> = all.into_iter().filter(|r| recipe_ids.contains(&r.id)).collect();
-    if picked.is_empty() {
-        return Err("请先选中至少一条配方，再写入项目配置".into());
-    }
-    let backup = crate::hook_recipes::apply(&dir, &picked)?;
-    Ok(serde_json::json!({
-        "ok": true,
-        "backup": backup,
-        "message": if backup.is_empty() {
-            "配方已写入项目 .claude/settings.json（已是最新，未重复写入）".to_string()
-        } else {
-            format!("配方已写入项目 .claude/settings.json，原配置已备份到 {}", backup)
+    tauri::async_runtime::spawn_blocking(move || {
+        if items.is_empty() {
+            return Err("请先选择至少一条嗅探结果，再生成项目配方".into());
         }
-    }))
+        let plans = crate::hook_recipes::plan_from_sniffs(&items);
+        if plans.is_empty() {
+            return Err("嗅探结果里没有可识别的技能 / 工具名称，请换一条结果重试".into());
+        }
+        let ready: Vec<_> = plans.iter().filter(|p| p.local_ready).collect();
+        let recipes: Vec<_> = ready.iter().map(|p| p.recipe.clone()).collect();
+        let (settings_after, settings_diff) = if recipes.is_empty() {
+            (String::new(), String::new())
+        } else {
+            crate::hook_recipes::preview(&dir, &recipes)?
+        };
+        let (method_after, method_diff) = crate::hook_recipes::method_document(&dir, &ready)?;
+        Ok(serde_json::json!({
+            "plans": plans,
+            "settingsPath": ".claude/settings.json",
+            "methodPath": ".forge/CLAUDE.md",
+            "settingsAfter": settings_after,
+            "settingsDiff": settings_diff,
+            "methodAfter": method_after,
+            "methodDiff": method_diff,
+            "localReadyCount": ready.len(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("生成嗅探技能配方失败：{}（请重试）", e))?
 }
 
+/// 把嗅探配方写入当前项目：hooks + 方法说明，自动备份、失败回滚，绝不安装技能或上传。
 #[tauri::command]
-pub fn hook_recipes_rollback(
+pub async fn hook_recipes_apply_sniff(
+    app: tauri::AppHandle,
+    project: String,
+    plans: Vec<crate::hook_recipes::SniffRecipePlan>,
+) -> Result<serde_json::Value, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if plans.is_empty() {
+            return Err("请先预览至少一条嗅探配方，再写入项目".into());
+        }
+        for p in &plans {
+            if p.recipe.id.contains('/') || p.recipe.id.contains('\\') || p.recipe.id.contains("..") {
+                return Err("配方标识不合法，已拒绝写入；请重新生成嗅探配方".into());
+            }
+        }
+        crate::hook_recipes::apply_sniff(&dir, &plans)
+    })
+    .await
+    .map_err(|e| format!("写入嗅探技能配方失败：{}（请确认项目目录可写）", e))?
+}
+
+/// 生成写入后的配置与逐行差异；只计算不落盘。
+#[tauri::command]
+pub async fn hook_recipes_preview(
+    app: tauri::AppHandle,
+    project: String,
+    recipe_ids: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let all = crate::hook_recipes::builtin_recipes();
+        let picked: Vec<_> = all.into_iter().filter(|r| recipe_ids.contains(&r.id)).collect();
+        if picked.is_empty() {
+            return Err("请先选中至少一条配方，再预览将要写入的内容".into());
+        }
+        let (after, diff) = crate::hook_recipes::preview(&dir, &picked)?;
+        Ok(serde_json::json!({
+            "after": after,
+            "diff": diff,
+            "path": ".claude/settings.json",
+            "selected": picked.iter().map(|r| serde_json::json!({
+                "id": r.id, "title": r.title, "event": r.event, "command": r.command_text(),
+            })).collect::<Vec<_>>(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("生成 Hooks 差异预览失败：{}（请重试）", e))?
+}
+
+/// 写入当前项目 .claude/settings.json：自动备份、幂等、只接受本地配方。
+/// 用户在界面上必须先在结构化确认框里核对目标路径与命令列表，才会调用这里。
+#[tauri::command]
+pub async fn hook_recipes_apply(
+    app: tauri::AppHandle,
+    project: String,
+    recipe_ids: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let all = crate::hook_recipes::builtin_recipes();
+        let picked: Vec<_> = all.into_iter().filter(|r| recipe_ids.contains(&r.id)).collect();
+        if picked.is_empty() {
+            return Err("请先选中至少一条配方，再写入项目配置".into());
+        }
+        let backup = crate::hook_recipes::apply(&dir, &picked)?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "backup": backup,
+            "message": if backup.is_empty() {
+                "配方已写入项目 .claude/settings.json（已是最新，未重复写入）".to_string()
+            } else {
+                format!("配方已写入项目 .claude/settings.json，原配置已备份到 {}", backup)
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("写入项目 Hooks 配方失败：{}（请重试或检查项目目录是否可写）", e))?
+}
+
+/// 从本项目备份恢复嗅探配方写入的两个文件；备份路径必须在 .forge/hooks/backups/ 内。
+#[tauri::command]
+pub async fn hook_recipes_restore_sniff(
+    app: tauri::AppHandle,
+    project: String,
+    settings_backup: String,
+    method_backup: String,
+) -> Result<String, String> {
+    let dir = project_dir(&app, &project)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::hook_recipes::restore_file(&dir, ".claude/settings.json", &settings_backup)?;
+        crate::hook_recipes::restore_file(&dir, ".forge/CLAUDE.md", &method_backup)?;
+        Ok("已从项目内备份恢复，配置文件回到写入前状态".into())
+    })
+    .await
+    .map_err(|e| format!("恢复嗅探配方失败：{}（请确认备份文件仍在本机项目目录）", e))?
+}
+
+/// 从本项目 .forge/hooks/backups/ 的备份恢复，不接受项目外路径。
+#[tauri::command]
+pub async fn hook_recipes_rollback(
     app: tauri::AppHandle,
     project: String,
     backup: String,
 ) -> Result<String, String> {
     let dir = project_dir(&app, &project)?;
-    crate::hook_recipes::rollback(&dir, &backup)?;
+    tauri::async_runtime::spawn_blocking(move || crate::hook_recipes::rollback(&dir, &backup))
+        .await
+        .map_err(|e| format!("恢复 Hooks 配置失败：{}（请重试）", e))??;
     Ok("已从本机备份恢复 .claude/settings.json".into())
 }
 
@@ -5258,6 +6174,358 @@ pub fn upgrade_queue_restart(app: tauri::AppHandle) -> Result<crate::upgrade_loc
 #[tauri::command]
 pub fn upgrade_force_restart(app: tauri::AppHandle) -> Result<crate::upgrade_lock::UpgradeStatus, String> {
     crate::upgrade_lock::force_restart(&app)
+}
+
+/// 设置页「手动释放锁」入口：只清理残留锁，不结束任何 Claude 子进程、不碰用户文件。
+#[tauri::command]
+pub fn upgrade_release_lock(app: tauri::AppHandle) -> Result<crate::upgrade_lock::UpgradeStatus, String> {
+    crate::upgrade_lock::release(&app)
+}
+
+// ---------- 自升级任务闸门（串行化 + 验收证据 + 仅重试失败项，全部本机） ----------
+
+/// 读取自升级权威任务槽位：统一状态 + 心跳锁 + 验收失败明细。
+#[tauri::command]
+pub fn upgrade_task_state(app: tauri::AppHandle, project: Option<String>) -> crate::upgrade_state::UpgradeState {
+    crate::upgrade_state::task_state(&app, project.as_deref().unwrap_or(""))
+}
+
+/// 启动 / 排队自升级任务。并发触发时只有一个任务真正执行，其余得到 queued 回执，
+/// 不再把「自升级任务正在运行，请稍候」直接抛给界面。
+#[tauri::command]
+pub fn acquire_upgrade_lock(
+    app: tauri::AppHandle,
+    task_id: Option<String>,
+    stage: Option<String>,
+    only_failed_ids: Option<Vec<String>>,
+) -> Result<crate::upgrade_gate::TaskStatus, String> {
+    crate::upgrade_gate::acquire(
+        &app,
+        task_id.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("self-upgrade"),
+        stage.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("implementing"),
+        only_failed_ids.unwrap_or_default(),
+    )
+}
+
+/// 回收陈旧锁（进程退出 / 心跳超时）并清空任务槽位，允许安全重启或重试。
+#[tauri::command]
+pub async fn release_stale_lock(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<crate::upgrade_state::UpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+        crate::upgrade_state::release_stale(&app2)
+    })
+    .await
+    .map_err(|e| format!("回收陈旧自升级锁失败：{}；请重试或重启 Forge。", e))?
+}
+
+// ---------- 自升级统一状态机：结构化状态 + 排队 + 失败明细（全本机） ----------
+
+/// 读取统一自升级状态（闸门 + 重启锁 + 验收失败明细）。只读，不广播。
+#[tauri::command]
+pub async fn get_upgrade_status(app: tauri::AppHandle, project: Option<String>) -> crate::upgrade_state::UpgradeState {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+        crate::upgrade_state::status(&app2)
+    })
+    .await
+    .unwrap_or_else(|e| crate::upgrade_state::UpgradeState {
+        state: crate::upgrade_state::STATE_FAILED.into(),
+        phase: "error".into(),
+        code: "unavailable".into(),
+        reason: format!("读取自升级状态异常：{}；请重试。", e),
+        can_start: true,
+        ..Default::default()
+    })
+}
+
+/// 启动一次自升级任务；已有活任务时返回 queued 回执，不直接失败。
+#[tauri::command]
+pub fn start_upgrade(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    task_id: Option<String>,
+    stage: Option<String>,
+    only_failed_ids: Option<Vec<String>>,
+) -> Result<crate::upgrade_state::UpgradeState, String> {
+    crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+    crate::upgrade_state::start(
+        &app,
+        task_id.as_deref().filter(|s| !s.trim().is_empty()),
+        stage.as_deref().filter(|s| !s.trim().is_empty()),
+        only_failed_ids.unwrap_or_default(),
+    )
+}
+
+/// 仅重试指定失败项：已通过步骤保留，活任务并发时给出明确回执。
+#[tauri::command]
+pub fn retry_upgrade(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    id: String,
+    source: Option<String>,
+) -> Result<crate::upgrade_state::UpgradeState, String> {
+    crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+    let _ = source; // 仅用于前端区分入口；后端始终只重试用 id 指定的失败项。
+    crate::upgrade_state::retry(&app, &id)
+}
+
+/// 取消当前自升级任务并释放锁；失败明细保留，可安全重试。
+#[tauri::command]
+pub fn cancel_upgrade(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<crate::upgrade_state::UpgradeState, String> {
+    crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+    crate::upgrade_state::cancel(&app)
+}
+
+/// 清理陈旧锁（PID 已退出或心跳超时）；活任务拒绝清理，避免误伤。
+/// 只删除应用数据目录里自己的锁文件，绝不碰用户项目文件。
+#[tauri::command]
+pub async fn cleanup_upgrade_lock(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<crate::upgrade_state::UpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::upgrade_state::set_active_project(project.as_deref().unwrap_or(""));
+        crate::upgrade_state::cleanup(&app2)
+    })
+    .await
+    .map_err(|e| format!("清理陈旧自升级锁失败：{}；请重试或重启 Forge。", e))?
+}
+
+/// 任务进入验收阶段：状态机切到 verifying，前端按钮锁定为「验收中」。
+#[tauri::command]
+pub fn begin_upgrade_verification(app: tauri::AppHandle) -> crate::upgrade_state::UpgradeState {
+    crate::upgrade_state::begin_verifying(&app)
+}
+
+/// 任务结束：由执行编排写入 succeeded / failed，并保留失败摘要供下一次重试。
+#[tauri::command]
+pub fn finish_upgrade(
+    app: tauri::AppHandle,
+    outcome: String,
+) -> crate::upgrade_state::UpgradeState {
+    crate::upgrade_state::finish(&app, &outcome)
+}
+
+/// 验收失败明细：期望 / 实际 / 产物路径 / 原因 + 可直接引用的对话修复上下文。
+#[tauri::command]
+pub async fn get_upgrade_failures(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::upgrade_state::failure_prompts(&app2, &project))
+    })
+    .await
+    .map_err(|e| format!("读取验收失败明细失败：{}；请点「刷新」重试。", e))?
+}
+
+/// 打开本地运行摘要：只从本机状态文件与验收证据组装，不联网、不写用户文件。
+#[tauri::command]
+pub async fn upgrade_run_summary(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::upgrade_state::run_summary(&app2, &project))
+    })
+    .await
+    .map_err(|e| format!("读取运行摘要失败：{}；请点「刷新」重试。", e))?
+}
+
+/// 读取任务闸门状态（idle / running / queued / verifying / failed / done）。
+#[tauri::command]
+pub fn upgrade_gate_status(app: tauri::AppHandle) -> crate::upgrade_gate::TaskStatus {
+    crate::upgrade_gate::status(&app)
+}
+
+/// 手动释放残留任务锁；活任务拒绝释放，避免误伤正在执行的任务。
+#[tauri::command]
+pub fn release_upgrade_task_lock(app: tauri::AppHandle) -> Result<crate::upgrade_gate::TaskStatus, String> {
+    crate::upgrade_gate::release(&app)
+}
+
+/// 停止当前自升级闸门任务：写明确的「已停止」回执并释放本机锁，可从失败项重试。
+#[tauri::command]
+pub fn cancel_upgrade_task(app: tauri::AppHandle) -> Result<crate::upgrade_gate::TaskStatus, String> {
+    crate::upgrade_gate::cancel(&app)
+}
+
+/// 一键重试当前失败步骤：只重试指定 id，已通过步骤保留在证据卡里。
+/// 活任务并发时明确拒绝，返回 human-readable 原因，不再重复启动。
+#[tauri::command]
+pub fn retry_upgrade_step(
+    app: tauri::AppHandle,
+    step: crate::upgrade_gate::RetryStep,
+) -> Result<serde_json::Value, String> {
+    let (status, evidence) = crate::upgrade_gate::retry_step(&app, &step)?;
+    Ok(serde_json::json!({ "status": status, "evidence": evidence }))
+}
+
+/// 读取失败步骤的可执行恢复动作（id + 原因 + 下一步），由统一状态机决定按钮文案。
+#[tauri::command]
+pub async fn upgrade_recovery_actions(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::upgrade_gate::RecoveryAction>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::upgrade_gate::recovery_actions(
+            crate::upgrade_gate::load_evidence(&app2, &project).as_ref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("读取恢复动作失败：{}；请点「刷新」重试。", e))?
+}
+
+/// 保存结构化验收证据卡（退出码 / 关键文件 / 截图差异 / 通过失败分组）。
+/// 只写应用数据目录，不碰项目用户文件；文件 IO 放 spawn_blocking。
+#[tauri::command]
+pub async fn save_verification_evidence(
+    app: tauri::AppHandle,
+    evidence: crate::upgrade_gate::VerificationEvidence,
+) -> Result<crate::upgrade_gate::VerificationEvidence, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::upgrade_gate::save_evidence(&app, evidence)
+    })
+    .await
+    .map_err(|e| format!("保存验收证据失败：{}；请检查应用数据目录权限后重试。", e))?
+}
+
+/// 读取最近一次验收证据卡（应用数据目录优先，回落项目 .forge/verify/）。
+#[tauri::command]
+pub async fn get_verification_evidence(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<crate::upgrade_gate::VerificationEvidence>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::upgrade_gate::load_evidence(&app, &project))
+    })
+    .await
+    .map_err(|e| format!("读取验收证据失败：{}；请点「刷新」重试。", e))?
+}
+
+// ---------- 本地任务单飞锁：可查询 / 可排队 / 可安全接管 / 从中断点继续 ----------
+
+/// 查询当前任务占用：返回来源（自升级 / 验收 / 工具任务）、阶段、PID、排队与中断点。
+#[tauri::command]
+pub fn task_flight_status(app: tauri::AppHandle) -> crate::task_flight::FlightStatus {
+    crate::task_flight::status(&app)
+}
+
+/// 申请启动。source 限 self-upgrade / verify / tool；mode=queue（默认，重复启动合并）
+/// 或 reject（明确拒绝并说明占用来源与阶段）。
+#[tauri::command]
+pub fn task_flight_start(
+    app: tauri::AppHandle,
+    task_id: String,
+    source: String,
+    stage: String,
+    checkpoint: Option<String>,
+    mode: Option<String>,
+) -> Result<crate::task_flight::StartDecision, String> {
+    crate::task_flight::start(
+        &app,
+        &task_id,
+        &source,
+        &stage,
+        checkpoint.as_deref().unwrap_or(""),
+        mode.as_deref().unwrap_or("queue"),
+    )
+}
+
+/// 任务心跳：更新阶段与中断点，只有持锁进程可以续期（防止误接管活任务）。
+#[tauri::command]
+pub fn task_flight_heartbeat(
+    app: tauri::AppHandle,
+    stage: Option<String>,
+    checkpoint: Option<String>,
+) -> crate::task_flight::FlightStatus {
+    crate::task_flight::heartbeat(&app, stage.as_deref(), checkpoint.as_deref())
+}
+
+/// 结束任务：done | failed | cancelled。cancelled 保留中断点提示。
+#[tauri::command]
+pub fn task_flight_finish(app: tauri::AppHandle, outcome: String) -> crate::task_flight::FlightStatus {
+    crate::task_flight::finish(&app, &outcome)
+}
+
+/// 停止当前任务：写明确的「已停止」回执，不再与重启流程互报冲突。
+#[tauri::command]
+pub fn task_flight_stop(app: tauri::AppHandle) -> Result<crate::task_flight::FlightStatus, String> {
+    crate::task_flight::stop(&app)
+}
+
+/// 接管 / 清理陈旧锁；活锁拒绝接管，避免误伤正在运行的任务。
+#[tauri::command]
+pub fn task_flight_recover(app: tauri::AppHandle) -> Result<crate::task_flight::FlightStatus, String> {
+    crate::task_flight::recover(&app)
+}
+
+// ---------- 自升级重启编排（idle/running/stopping/restarting，互斥 + 优雅停止 + 超时重试 + 回滚） ----------
+
+/// 读取重启编排当前状态（idle | running | stopping | restarting | done | failed | cancelled）。
+#[tauri::command]
+pub fn get_restart_status(app: tauri::AppHandle) -> crate::restart_flow::RestartStatus {
+    crate::restart_flow::status(&app)
+}
+
+/// 读取本机重启诊断记录（重启失败时保留，供界面「查看本地日志」展示，不上传）。
+#[tauri::command]
+pub fn get_restart_diagnostics(app: tauri::AppHandle) -> crate::restart_flow::RestartDiagnostics {
+    crate::restart_flow::diagnostics(&app)
+}
+
+/// 释放重启编排的锁竞争：取消正在等待的重启，允许后续重试。
+#[tauri::command]
+pub fn release_self_upgrade_lock(app: tauri::AppHandle) -> crate::restart_flow::RestartStatus {
+    crate::restart_flow::release_lock(&app)
+}
+
+/// 带状态机的重启：先停止旧任务与子进程，等待端口 / 进程释放，再拉起新实例（带超时 + 重试）。
+/// 长命令放在 spawn_blocking 里，避免阻塞 WebView 主线程。
+#[tauri::command]
+pub async fn restart_self_upgrade(
+    app: tauri::AppHandle,
+    reason: Option<String>,
+    timeout_ms: Option<u64>,
+    retries: Option<u8>,
+) -> Result<crate::restart_flow::RestartStatus, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let request_id = format!("{}-{}", std::process::id(), crate::restart_flow::now_ms());
+        if !crate::restart_flow::try_begin(&app2, &request_id) {
+            let st = crate::restart_flow::status(&app2);
+            return Err(format!(
+                "已有重启流程正在进行（{}），不要重复点击；请等待倒计时结束，或到任务中心点「取消重启」释放锁竞争后再试。",
+                crate::restart_flow::state_label(&st.state)
+            ));
+        }
+        Ok(crate::restart_flow::run_restart(
+            &app2,
+            reason.as_deref().unwrap_or("用户确认重启 Forge"),
+            timeout_ms.unwrap_or(crate::restart_flow::DEFAULT_RESTART_TIMEOUT_MS),
+            retries.unwrap_or(crate::restart_flow::DEFAULT_RESTART_RETRIES),
+        ))
+    })
+    .await
+    .map_err(|e| format!("启动自升级重启异常：{}（请重试）", e))?
+}
+
+/// 重启倒计时 tick：每秒递减，UI 显示「等待 N 秒后重试」。
+#[tauri::command]
+pub fn tick_restart_countdown(app: tauri::AppHandle) -> Option<crate::restart_flow::RestartStatus> {
+    crate::restart_flow::tick_countdown(&app)
 }
 
 // ---------- 自升级（仅本机）与本地洞察（bug 收集 / 优秀轮子沉淀，默认开启，不上传 GitHub） ----------
@@ -5312,11 +6580,18 @@ pub async fn self_upgrade_dismiss(
 #[tauri::command]
 pub async fn self_upgrade_install_update(
     app: tauri::AppHandle,
+    id: Option<String>,
 ) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::install_update(&app2))
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::install_update(&app2, id.as_deref()))
         .await
         .map_err(|e| format!("启动本地版本更新异常: {}", e))?
+}
+
+/// 自升级：列出所有已构建完成、等待用户确认安装的本地版本。
+#[tauri::command]
+pub fn self_upgrade_updates(app: tauri::AppHandle) -> serde_json::Value {
+    crate::self_upgrade::updates_state(&app)
 }
 
 /// 自升级：列出本机所有嗅探 / 迭代详细日志（只在本机应用数据目录，不进版本包）。
@@ -5344,6 +6619,17 @@ pub async fn self_upgrade_log_read(
 #[tauri::command]
 pub fn self_upgrade_todos(app: tauri::AppHandle) -> serde_json::Value {
     crate::self_upgrade::todos_state(&app)
+}
+
+#[tauri::command]
+pub async fn self_upgrade_release_start(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<crate::self_upgrade::SelfUpgradeState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade::release_ready(&app2, &ids))
+        .await
+        .map_err(|e| format!("启动发布异常: {}", e))?
 }
 
 #[tauri::command]
@@ -5413,6 +6699,283 @@ pub fn local_record_bug(
     crate::self_upgrade::record_bug(&app, &kind, &message, context.as_deref().unwrap_or(""))
 }
 
+/// WebView 渲染错误边界捕获的异常：除了消息 / 上下文，还保留堆栈与组件栈。
+/// 写入同一个本机 bugs.jsonl（默认开启、只在本机、绝不上传），不删除任何已有记录。
+#[tauri::command]
+pub fn record_render_error(
+    app: tauri::AppHandle,
+    kind: Option<String>,
+    message: String,
+    stack: Option<String>,
+    component_stack: Option<String>,
+    context: Option<String>,
+) -> Result<(), String> {
+    crate::self_upgrade::record_render_error(
+        &app,
+        kind.as_deref().unwrap_or("render-error"),
+        &message,
+        stack.as_deref().unwrap_or(""),
+        component_stack.as_deref().unwrap_or(""),
+        context.as_deref().unwrap_or(""),
+    )
+}
+
+/// 把错误上下文追加到项目内 diagnostics/errors.jsonl（纯本地、只增不删）。
+/// 抽成同步函数便于单测：事件名 / 调用栈 / 最近操作都经过脱敏与长度限制。
+fn write_local_error_context(
+    project: Option<&std::path::Path>,
+    event: &str,
+    message: &str,
+    stack: &str,
+    context: &str,
+    actions: &[String],
+) -> Result<bool, String> {
+    let Some(dir) = project.filter(|p| p.is_dir()) else {
+        return Ok(false);
+    };
+    let redacted_event: String = crate::diagnostics::redact(event).chars().take(120).collect();
+    let detail = format!(
+        "event={}\nmessage={}\nstack={}\ncontext={}\nrecent_actions={}",
+        redacted_event,
+        crate::diagnostics::redact(message).chars().take(600).collect::<String>(),
+        crate::diagnostics::redact(stack),
+        crate::diagnostics::redact(context).chars().take(1000).collect::<String>(),
+        actions
+            .iter()
+            .take(12)
+            .map(|s| s.chars().take(160).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
+    crate::diagnostics::append_js_error(
+        dir,
+        crate::diagnostics::JsErrorRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            time: String::new(),
+            kind: "recovery-context".to_string(),
+            message: format!(
+                "恢复上下文 · {}：{}",
+                crate::diagnostics::redact(&redacted_event)
+                    .chars()
+                    .take(100)
+                    .collect::<String>(),
+                crate::diagnostics::redact(message).chars().take(300).collect::<String>()
+            ),
+            stack: String::new(),
+            context: detail,
+            task_id: String::new(),
+            tool: "webview-recovery".to_string(),
+            app_version: String::new(),
+            system: serde_json::Value::Null,
+        },
+    )?;
+    Ok(true)
+}
+
+/// 把 WebView 恢复卡片的错误上下文（事件名 / JS 调用栈 / 最近操作）写进项目内本地诊断日志。
+/// 只追加到 `<项目>/diagnostics/errors.jsonl`，绝不删除用户文件，也不联网上传。
+/// 这是纯本地写文件，但会给项目诊断目录建目录，沿用 spawn_blocking 写法避免阻塞 UI。
+#[tauri::command]
+pub async fn record_local_error_context(
+    project: Option<String>,
+    event: String,
+    message: String,
+    stack: Option<String>,
+    context: Option<String>,
+    recent_actions: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = project.as_deref().map(std::path::Path::new);
+        let actions = recent_actions.unwrap_or_default();
+        let written = write_local_error_context(
+            path,
+            &event,
+            &message,
+            stack.as_deref().unwrap_or(""),
+            context.as_deref().unwrap_or(""),
+            &actions,
+        )?;
+        Ok(serde_json::json!({
+            "written": written,
+            "localOnly": true,
+            "note": if written {
+                "已写入本项目 diagnostics/errors.jsonl（仅本机，不上传）"
+            } else {
+                "当前没有项目，上下文只写在本机应用 bug 记录里"
+            },
+        }))
+    })
+    .await
+    .map_err(|e| format!("写入本地错误上下文异常: {}", e))?
+}
+
+/// 界面空值崩溃的结构化诊断落盘：触发页面 / 任务阶段 / 状态路径全部记录在本机。
+/// 所有字段在 Rust 侧再脱敏 + 限长，长命令用 spawn_blocking 避免阻塞 WebView。
+#[tauri::command]
+pub async fn record_ui_state_diagnostic(
+    project: Option<String>,
+    view: Option<String>,
+    task_stage: Option<String>,
+    state_path: Option<String>,
+    kind: Option<String>,
+    message: Option<String>,
+    stack: Option<String>,
+    context: Option<String>,
+    recent_actions: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({
+        "view": view.unwrap_or_default(),
+        "taskStage": task_stage.unwrap_or_default(),
+        "statePath": state_path.unwrap_or_default(),
+        "kind": kind.unwrap_or_default(),
+        "message": message.unwrap_or_default(),
+        "stack": stack.unwrap_or_default(),
+        "context": context.unwrap_or_default(),
+        "recentActions": recent_actions.unwrap_or_default(),
+    });
+    let path = project.as_deref().map(std::path::PathBuf::from);
+    // 纯本地写文件，直接解析字段便于单测；spawn_blocking 防止项目目录 IO 卡住界面。
+    tauri::async_runtime::spawn_blocking(move || {
+        let d = crate::state_guard::StateGuardDiagnostic::from_value(Some(&payload));
+        let written = d.append_to(path.as_deref())?;
+        Ok(serde_json::json!({
+            "written": written,
+            "localOnly": true,
+            "view": d.view,
+            "taskStage": d.task_stage,
+            "statePath": d.state_path,
+            "note": if written {
+                "已写入本项目 diagnostics/errors.jsonl（仅本机，不上传）"
+            } else {
+                "当前没有项目，诊断只留在本机应用日志"
+            },
+        }))
+    })
+    .await
+    .map_err(|e| format!("写入界面状态诊断异常: {}", e))?
+}
+
+/// 恢复卡片的本地事件落盘：每个恢复入口都记一条「触发页面 / 状态路径 / 任务阶段 / 最近操作」。
+/// 只追加到本机 diagnostics/errors.jsonl 或应用日志，不删除用户文件、不联网。
+#[tauri::command]
+pub async fn record_ui_error_event(
+    app: tauri::AppHandle,
+    project: Option<String>,
+    event: Option<String>,
+    view: Option<String>,
+    state_path: Option<String>,
+    task_stage: Option<String>,
+    message: Option<String>,
+    recent_actions: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({
+        "id": format!("evt-{}-{}", chrono::Utc::now().timestamp_millis(), uuid::Uuid::new_v4().simple()),
+        "at": chrono::Utc::now().timestamp_millis(),
+        "event": event.unwrap_or_default(),
+        "view": view.unwrap_or_default(),
+        "statePath": state_path.unwrap_or_default(),
+        "taskStage": task_stage.unwrap_or_default(),
+        "message": message.unwrap_or_default(),
+        "recentActions": recent_actions.unwrap_or_default(),
+    });
+    let path = project.as_deref().map(std::path::PathBuf::from);
+    let app_for_log = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let e = crate::state_guard::UiErrorEvent::from_value(Some(&payload));
+        let written = e.append_to(path.as_deref())?;
+        app_for_log.state::<crate::logger::Logger>().log("INFO", "state-guard", &e.summary());
+        Ok(serde_json::json!({
+            "written": written,
+            "localOnly": true,
+            "view": e.view,
+            "statePath": e.state_path,
+            "note": if written {
+                "已写入本项目 diagnostics/errors.jsonl（仅本机，不上传）"
+            } else {
+                "当前没有项目，事件只留在本机应用日志"
+            },
+        }))
+    })
+    .await
+    .map_err(|e| format!("写入界面恢复事件异常: {}", e))?
+}
+
+/// 查询本机已记录的 UI 错误事件（最近 50 条）。只读，不改用户文件、不联网。
+#[tauri::command]
+pub async fn list_ui_error_events(
+    project: Option<String>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let path = project.as_deref().map(std::path::PathBuf::from);
+    let take = limit.unwrap_or(50).clamp(1, 200);
+    tauri::async_runtime::spawn_blocking(move || {
+        let events = crate::state_guard::read_ui_error_events(path.as_deref(), take);
+        Ok(serde_json::json!({
+            "events": events,
+            "localOnly": true,
+            "note": "只读本机 diagnostics 与应用日志，不上传",
+        }))
+    })
+    .await
+    .map_err(|e| format!("读取界面恢复事件异常: {}", e))?
+}
+
+/// 状态快照校验：恢复卡片点「回到项目 / 重载」前先问本机，拿到结构化错误码与可读原因。
+/// 纯校验不访问磁盘内容、不删用户文件；spawn_blocking 保持一致，避免将来加检查时卡住 WebView。
+#[tauri::command]
+pub async fn validate_state_snapshot(
+    projects: Option<Vec<serde_json::Value>>,
+    active_project: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({
+        "projects": projects.unwrap_or_default(),
+        "activeProject": active_project.unwrap_or_default(),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = crate::state_guard::validate_state_snapshot(Some(&payload));
+        serde_json::to_value(report).map_err(|e| format!("状态快照校验结果序列化失败: {}", e))
+    })
+    .await
+    .map_err(|e| format!("状态快照校验异常: {}", e))?
+}
+
+/// 切项目竞态守卫：异步回调世代与当前世代不一致时返回可读原因，前端显示骨架。
+/// 纯逻辑，不访问磁盘；spawn_blocking 保持与其他状态守卫命令一致。
+#[tauri::command]
+pub async fn check_ui_state_epoch(
+    epoch: Option<u64>,
+    current_epoch: Option<u64>,
+    path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = crate::state_guard::check_epoch(epoch, current_epoch, path.as_deref());
+        serde_json::to_value(report).map_err(|e| format!("世代校验结果序列化失败: {}", e))
+    })
+    .await
+    .map_err(|e| format!("世代校验异常: {}", e))?
+}
+
+/// 全局错误恢复动作面板：按错误类型返回优先级明确的动作列表（重试 / 重载 / 回项目 / 看摘要）。
+/// 纯本机逻辑，不访问磁盘、不删用户文件、不联网；沿用 spawn_blocking 避免 WebView 卡顿。
+#[tauri::command]
+pub async fn resolve_recovery_actions(
+    kind: Option<String>,
+    message: Option<String>,
+    summary: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({
+        "kind": kind.unwrap_or_default(),
+        "message": message.unwrap_or_default(),
+        "summary": summary.unwrap_or_default(),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = crate::recovery_actions::plan_from_value(Some(&payload));
+        serde_json::to_value(plan).map_err(|e| format!("恢复动作面板序列化失败: {}", e))
+    })
+    .await
+    .map_err(|e| format!("解析恢复动作异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。
 #[tauri::command]
 pub async fn creator_douyin_login(profile_url: Option<String>) -> Result<String, String> {
@@ -5471,14 +7034,16 @@ pub async fn creator_analyze(
             "",
             Some(serde_json::json!({ "command": "creator_analyze", "inputs": inputs_for_retry })),
         );
+        crate::jobs::bind_output_dir(&task.id, &crate::creator_tool::default_output_dir());
         let res = crate::tasks::with_current_task(&task.id, || crate::creator_tool::analyze(&app2, inputs, &channel));
         match &res {
             Ok(r) => {
-                crate::tasks::finish(&app2, &task.id, &format!("创作者画像已生成：{}", r.label));
+                crate::jobs::bind_output_dir(&task.id, &r.dir);
+                let _ = crate::tasks::finish(&app2, &task.id, &format!("创作者画像已生成：{}", r.label));
                 Ok(serde_json::to_value(r).unwrap_or_default())
             }
             Err(e) => {
-                crate::tasks::fail(&app2, &task.id, e);
+                let _ = crate::tasks::fail(&app2, &task.id, e);
                 Err(e.clone())
             }
         }
@@ -5514,6 +7079,13 @@ pub async fn run_verification(
             let c = config::load(&app2);
             c.verify_timeout_secs
         });
+        // 保留上一份报告用于生成「新通过 / 本次修复」清单；只读旧文件，不删用户数据。
+        let prev_path = dir.join(".forge/verify/verification.json");
+        if let Ok(old) = std::fs::read_to_string(&prev_path) {
+            if !old.trim().is_empty() {
+                let _ = std::fs::write(dir.join(".forge/verify/previous.json"), &old);
+            }
+        }
         let report = crate::verification::run_selected(&dir, timeout, only_ids.as_deref());
         use tauri::Emitter;
         let _ = app2.emit("acceptance:result", &report);
@@ -5525,10 +7097,29 @@ pub async fn run_verification(
             "failed": report.failed,
         }));
         let _ = crate::verification::save_report(&dir, &report);
-        // 失败自动保存快照；通过自动清除旧错误
+        // 同一份结果写入结构化验收报告，供「本地验收面板」与自升级门禁复用。
+        let shared = crate::acceptance_report::from_verification(&report);
+        let _ = crate::acceptance_report::save(&dir, &shared);
+        // 失败自动保存快照与证据历史；通过自动清除旧错误（历史只增不删，供下次对比）
         let chan = channel.as_deref().unwrap_or("chat");
         let _ = crate::verification::record_verification_outcome(&dir, &report, chan);
+        // 自动验收失败时把最近脱敏的 JS 错误片段附到报告中，便于自升级与验收失败时定位
+        if !report.ok {
+            let errors = crate::diagnostics::read_js_errors(&dir);
+            let excerpt = crate::diagnostics::recent_error_excerpt(&errors, 8);
+            if !excerpt.is_empty() {
+                let _ = crate::verification::attach_recent_errors(&dir, js_error_excerpt_lines(&excerpt));
+            }
+        }
         let logger = app2.state::<crate::logger::Logger>();
+        if let Err(e) = crate::acceptance_evidence::record_history(&dir, &report) {
+            logger.log_for(
+                &dir,
+                "WARN",
+                "verify",
+                &format!("保存本地验收失败证据失败: {}", e),
+            );
+        }
         if report.ok {
             logger.log_for(
                 &dir,
@@ -5548,6 +7139,159 @@ pub async fn run_verification(
     })
     .await
     .map_err(|e| format!("本地验收异常: {}", e))?
+}
+
+// ---------- 本地验收报告：逐项定位 / 单项重试 / 门禁复用 ----------
+
+/// 运行结构化本地验收：逐项广播 `acceptance:progress`，完成后广播 `acceptance:result`。
+#[tauri::command]
+pub async fn run_local_acceptance(
+    app: tauri::AppHandle,
+    project: String,
+    timeout_secs: Option<u64>,
+    only_ids: Option<Vec<String>>,
+) -> Result<crate::acceptance_report::AcceptanceReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let timeout = timeout_secs.or_else(|| config::load(&app2).verify_timeout_secs);
+        let report = crate::acceptance_report::run(
+            &app2, &dir, &project, timeout, only_ids.as_deref(),
+        )?;
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(
+            &dir,
+            if report.ok { "INFO" } else { "WARN" },
+            "verify",
+            &format!("本地验收报告：{}", report.summary),
+        );
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("运行本地验收异常: {}", e))?
+}
+
+/// 单项 / 多项重试：只重跑指定 id，其余结论沿用上一份报告。
+#[tauri::command]
+pub async fn retry_acceptance_item(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Vec<String>,
+    timeout_secs: Option<u64>,
+) -> Result<crate::acceptance_report::AcceptanceReport, String> {
+    if ids.is_empty() {
+        return Err("请至少选择一个要重试的检查项。".into());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let timeout = timeout_secs.or_else(|| config::load(&app2).verify_timeout_secs);
+        crate::acceptance_report::retry(&app2, &dir, &project, &ids, timeout)
+    })
+    .await
+    .map_err(|e| format!("重试验收项异常: {}", e))?
+}
+
+/// 读取最近一次验收报告（不存在返回 null）。
+#[tauri::command]
+pub async fn acceptance_report(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<crate::acceptance_report::AcceptanceReport>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::acceptance_report::load(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取验收报告异常: {}", e))?
+}
+
+/// 自升级前门禁：复用同一份验收报告，失败项逐条列出。
+#[tauri::command]
+pub async fn acceptance_gate_from_report(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<String>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::acceptance_report::load(&dir).as_ref().and_then(crate::acceptance_report::gate_message))
+    })
+    .await
+    .map_err(|e| format!("检查验收门禁异常: {}", e))?
+}
+
+// ---------- 本地验收失败证据包 / 历史对比（只读本机，不联网） ----------
+
+/// 读取最近一次验收失败的证据明细：期望 / 实际 / 产物路径 / 时间戳 + 可复制的本机修复上下文。
+#[tauri::command]
+pub async fn acceptance_failure_evidence(
+    app: tauri::AppHandle,
+    project: String,
+    history_id: Option<String>,
+) -> Result<Option<crate::acceptance_evidence::FailureEvidencePack>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        if let Some(id) = history_id.filter(|s| !s.trim().is_empty()) {
+            return crate::acceptance_evidence::read_history_pack(&dir, &id).map(Some);
+        }
+        Ok(crate::acceptance_evidence::latest_pack(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取验收失败证据异常: {}", e))?
+}
+
+/// 最近一次验收的逐条失败明细：验收项 / 期望 / 实际 / 产物路径 / 日志入口。
+/// 只读本机报告与失败快照，给前端渲染可定位的失败清单；不联网、不写用户文件。
+#[tauri::command]
+pub async fn acceptance_failure_details(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<crate::acceptance_evidence::FailureDetailPack>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::acceptance_evidence::latest_failure_details(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取验收失败明细异常: {}", e))?
+}
+
+/// 同一项目内按时间倒序读取失败历史（最多 30 条，只存在 `.forge/verify/history/`）。
+#[tauri::command]
+pub async fn acceptance_failure_history(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::acceptance_evidence::FailureHistoryEntry>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::acceptance_evidence::list_history(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取验收失败历史异常: {}", e))?
+}
+
+/// 将一条历史证据与当前验收结果对比：已修复 / 仍失败 / 新增失败。
+#[tauri::command]
+pub async fn acceptance_failure_compare(
+    app: tauri::AppHandle,
+    project: String,
+    history_id: String,
+) -> Result<crate::acceptance_evidence::FailureComparison, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let previous = crate::acceptance_evidence::read_history_pack(&dir, &history_id)?;
+        let current = crate::acceptance_evidence::latest_pack(&dir).ok_or_else(|| {
+            "当前没有新的验收失败结果，请先运行一次验收再对比。".to_string()
+        })?;
+        Ok(crate::acceptance_evidence::compare_history(&previous, &current))
+    })
+    .await
+    .map_err(|e| format!("对比验收失败历史异常: {}", e))?
 }
 
 /// 单项详情：命令、退出码、stderr 尾部、相关文件与修复建议；给验收面板点击展开。
@@ -5641,6 +7385,103 @@ pub async fn verify_attach_failure_context(
     .map_err(|e| format!("保存验收失败上下文异常: {}", e))?
 }
 
+/// 读取最近一次验收失败的聚类诊断卡片（断言 / 运行时 / 视觉），只从本机快照与报告生成。
+#[tauri::command]
+pub async fn verify_failure_clusters(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Vec<crate::verification::FailureCluster>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let snapshot = crate::verification::read_failure_snapshot(&dir);
+        let report = serde_json::from_str::<crate::verification::VerificationReport>(
+            &std::fs::read_to_string(dir.join(".forge/verify/verification.json")).unwrap_or_default(),
+        )
+        .ok();
+        let ignore = crate::verification::read_ignore_store(&dir);
+        Ok(crate::verification::clusters_from_snapshot_with_ignore(
+            snapshot.as_ref(), report.as_ref(), Some(&ignore),
+        ))
+    })
+    .await
+    .map_err(|e| format!("读取失败诊断聚类异常: {}", e))?
+}
+
+/// verify-gate：有失败时先确认诊断卡片，才允许生成一键修复上下文。
+#[tauri::command]
+pub async fn verify_gate_check(
+    app: tauri::AppHandle,
+    project: String,
+    confirmed: bool,
+) -> Result<crate::verification::VerifyGateDecision, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let snapshot = crate::verification::read_failure_snapshot(&dir);
+        let report = serde_json::from_str::<crate::verification::VerificationReport>(
+            &std::fs::read_to_string(dir.join(".forge/verify/verification.json")).unwrap_or_default(),
+        )
+        .ok();
+        let ignore = crate::verification::read_ignore_store(&dir);
+        Ok(crate::verification::gate_decision_with_ignore(
+            snapshot.as_ref(), report.as_ref(), confirmed, Some(&ignore),
+        ))
+    })
+    .await
+    .map_err(|e| format!("本地验收门禁检查异常: {}", e))?
+}
+
+/// 生成精简修复上下文：聚类诊断 + 相关日志片段（脱敏）+ 失败截图路径 + 可直接发给 Claude 的提示词。
+/// 全程只读本机项目目录，不联网、不上传、不修改用户文件。
+#[tauri::command]
+pub async fn verify_fix_context(
+    app: tauri::AppHandle,
+    project: String,
+    confirmed: bool,
+) -> Result<crate::verification::VerifyFixContext, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let snapshot = crate::verification::read_failure_snapshot(&dir);
+        let report = serde_json::from_str::<crate::verification::VerificationReport>(
+            &std::fs::read_to_string(dir.join(".forge/verify/verification.json")).unwrap_or_default(),
+        )
+        .ok();
+        let ignore = crate::verification::read_ignore_store(&dir);
+        let decision = crate::verification::gate_decision_with_ignore(
+            snapshot.as_ref(), report.as_ref(), confirmed, Some(&ignore),
+        );
+        if !decision.can_generate_fix {
+            return Err(format!("{}（请先查看验收面板的失败诊断卡片并确认）", decision.message));
+        }
+        // 日志片段：当前项目的落盘日志 + 已脱敏的 JS 错误，只读最后若干条。
+        let log_lines: Vec<String> = crate::logger::Logger::read_project_dir(&dir, 200)
+            .into_iter()
+            .map(|e| format!("[{}] [{}] [{}] {}", e.time, e.level, e.scope, e.message))
+            .collect();
+        let errors = crate::diagnostics::read_js_errors(&dir);
+        let js_errors: Vec<String> = crate::diagnostics::recent_error_excerpt(&errors, 8)
+            .into_iter()
+            .map(|e| {
+                let msg = e.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                let stack = e.get("stack").and_then(|v| v.as_str()).unwrap_or("");
+                let time = e.get("time").and_then(|v| v.as_str()).unwrap_or("");
+                format!("[{}] {} {}", time, msg, stack.lines().next().unwrap_or(""))
+            })
+            .collect();
+        Ok(crate::verification::collect_fix_context(
+            &dir,
+            snapshot.as_ref(),
+            report.as_ref(),
+            &log_lines,
+            &js_errors,
+        ))
+    })
+    .await
+    .map_err(|e| format!("生成修复上下文异常: {}", e))?
+}
+
 /// 清除验收失败快照（只删 `.forge/verify/failures/` 下的应用产物）。
 #[tauri::command]
 pub async fn verify_clear_failure_snapshot(
@@ -5654,6 +7495,143 @@ pub async fn verify_clear_failure_snapshot(
     })
     .await
     .map_err(|e| format!("清除验收失败快照异常: {}", e))?
+}
+
+/// 读取本地验收忽略规则 / 白名单（只读 `.forge/verify/ignored.json`）。
+#[tauri::command]
+pub async fn verify_ignore_list(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::verification::IgnoreStore, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::verification::read_ignore_store(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取验收忽略规则异常: {}", e))?
+}
+
+/// 按一次性上下文 ID 生成单项修复提示词：只发这一项的诊断、文件位置和相关的少量日志。
+#[tauri::command]
+pub async fn verify_item_fix_context(
+    app: tauri::AppHandle,
+    project: String,
+    task_context_id: String,
+) -> Result<crate::verification::VerifyFixContext, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let Some(snapshot) = crate::verification::read_failure_snapshot(&dir) else {
+            return Err("没有找到最近的验收失败诊断，请先重新运行验收。".to_string());
+        };
+        let log_lines: Vec<String> = crate::logger::Logger::read_project_dir(&dir, 120)
+            .into_iter()
+            .map(|e| format!("[{}] [{}] [{}] {}", e.time, e.level, e.scope, e.message))
+            .collect();
+        let errors = crate::diagnostics::read_js_errors(&dir);
+        let js_errors: Vec<String> = crate::diagnostics::recent_error_excerpt(&errors, 8)
+            .into_iter()
+            .map(|e| e.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        crate::verification::single_fix_context(&dir, &snapshot, &task_context_id, &log_lines, &js_errors)
+    })
+    .await
+    .map_err(|e| format!("生成单项修复上下文异常: {}", e))?
+}
+
+/// 忽略一条失败规则（必须写明原因）；规则只写在本机项目目录。
+#[tauri::command]
+pub async fn verify_ignore_add(
+    app: tauri::AppHandle,
+    project: String,
+    task_context_id: String,
+    reason: String,
+) -> Result<crate::verification::IgnoreStore, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let Some(snapshot) = crate::verification::read_failure_snapshot(&dir) else {
+            return Err("没有找到最近的验收失败诊断，请先重新运行验收。".to_string());
+        };
+        let item = crate::verification::find_failure_by_context(&snapshot, &task_context_id)
+            .ok_or_else(|| "这条失败项已过期，请重新验收后再忽略。".to_string())?;
+        if crate::verification::is_ignored(&crate::verification::read_ignore_store(&dir), item) {
+            return Err("这条失败规则已被忽略，无需重复添加。".to_string());
+        }
+        let store = crate::verification::add_ignore_rule(&dir, item, &reason)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "verify",
+            &format!("忽略验收规则 {}：{}", item.label, reason.trim().chars().take(120).collect::<String>()),
+        );
+        Ok(store)
+    })
+    .await
+    .map_err(|e| format!("添加验收忽略规则异常: {}", e))?
+}
+
+/// 删除一条本地忽略规则，恢复该项验收。
+#[tauri::command]
+pub async fn verify_ignore_remove(
+    app: tauri::AppHandle,
+    project: String,
+    key: String,
+) -> Result<crate::verification::IgnoreStore, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let store = crate::verification::remove_ignore_rule(&dir, &key)?;
+        app2.state::<crate::logger::Logger>().log_for(&dir, "INFO", "verify", "恢复一条本地验收忽略规则");
+        Ok(store)
+    })
+    .await
+    .map_err(|e| format!("删除验收忽略规则异常: {}", e))?
+}
+
+/// 设置白名单：白名单内的检查项永远会报失败，不允许被本地规则忽略。
+#[tauri::command]
+pub async fn verify_whitelist_set(
+    app: tauri::AppHandle,
+    project: String,
+    check_ids: Vec<String>,
+) -> Result<crate::verification::IgnoreStore, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::verification::set_whitelist(&dir, check_ids)
+    })
+    .await
+    .map_err(|e| format!("设置验收白名单异常: {}", e))?
+}
+
+/// 验收通过后的简短清单：新通过 / 本次修复 / 跳过 / 本地忽略的规则。
+#[tauri::command]
+pub async fn verify_pass_checklist(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::verification::PassChecklist, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let report: Option<crate::verification::VerificationReport> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(".forge/verify/verification.json")).unwrap_or_default(),
+        )
+        .ok();
+        let Some(report) = report else {
+            return Err("还没有本地验收结果，请先运行一次验收。".to_string());
+        };
+        let previous: Option<crate::verification::VerificationReport> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(".forge/verify/previous.json")).unwrap_or_default(),
+        )
+        .ok();
+        let store = crate::verification::read_ignore_store(&dir);
+        Ok(crate::verification::pass_checklist(&report, previous.as_ref(), &store))
+    })
+    .await
+    .map_err(|e| format!("生成验收通过清单异常: {}", e))?
 }
 
 // ---------- UI 审查辅助 ----------
@@ -6076,6 +8054,97 @@ pub fn task_events(limit: Option<usize>) -> Vec<crate::tasks::TaskEvent> {
     crate::tasks::events(limit)
 }
 
+// ---------- 工具任务中心：统一事件 / 取消回执 / 本地日志 ----------
+
+#[tauri::command]
+pub fn tool_job_events(limit: Option<usize>) -> Vec<crate::jobs::JobEnvelope> {
+    let limit = limit.unwrap_or(120).clamp(1, 600);
+    crate::tasks::events(Some(limit))
+        .into_iter()
+        .map(|e| {
+            let rec = crate::tasks::get(&e.task_id).unwrap_or(crate::tasks::TaskRecord {
+                id: e.task_id.clone(),
+                seq: 0,
+                kind: e.kind.clone(),
+                label: e.kind.clone(),
+                project: String::new(),
+                status: e.status.clone(),
+                stage: e.stage.clone(),
+                progress: e.progress,
+                started_at: e.at,
+                updated_at: e.at,
+                finished_at: None,
+                duration_ms: 0,
+                error: e.error.clone(),
+                retry: None,
+                summary: e.summary.clone(),
+            });
+            let mut env = crate::jobs::JobEnvelope::from_record(&rec, &e.event, e.at);
+            // 历史任务仍在注册表里时使用真实 label / retry，重试按钮才有输入参数。
+            env.output_dir = crate::jobs::output_dir(&e.task_id);
+            env
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn tool_job_cancel(app: tauri::AppHandle, id: String) -> Result<crate::jobs::CancelReceipt, String> {
+    let before = crate::tasks::get(&id);
+    // PID 在 cancel 内部会被清空，必须在取消前读出，回执才能如实说明结束了几个进程。
+    let newly = before.as_ref().map(|r| r.status.as_str()) == Some("running");
+    let stopped = before.as_ref().map(|r| crate::tasks::pid_count(&r.id)).unwrap_or(0);
+    let rec = match crate::tasks::cancel(&app, &id) {
+        Ok(r) => r,
+        // 重复取消已取消的任务返回成功快照，不再弹「任务已经结束」误导用户。
+        Err(_) if before.as_ref().map(|r| r.status.as_str()) == Some("cancelled") => before.unwrap(),
+        Err(e) => return Err(e),
+    };
+    let log_path = crate::jobs::log_path_display(&app, &id);
+    let output = crate::jobs::output_dir(&id);
+    let receipt = crate::jobs::cancel_receipt(&rec, stopped, newly && rec.status == "cancelled", log_path, output.clone());
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log("INFO", "tool-job", &receipt.message);
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub fn tool_job_diagnostic(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    let rec = crate::tasks::get(&id).ok_or_else(|| "找不到任务：请刷新任务列表后重试".to_string())?;
+    Ok(crate::jobs::redacted_summary(&rec, &app))
+}
+
+#[tauri::command]
+pub fn tool_job_log(app: tauri::AppHandle, id: String, limit: Option<usize>) -> Vec<String> {
+    crate::jobs::read_log(&app, &id, limit.unwrap_or(30))
+}
+
+#[tauri::command]
+pub fn tool_job_open_dir(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = crate::jobs::resolve_output_dir(&app, &id)?;
+    let shown = path.to_string_lossy().to_string();
+    app.opener()
+        .open_path(shown.clone(), None::<&str>)
+        .map_err(|e| format!("打开输出目录失败：{}；请检查目录是否仍存在。", e))?;
+    Ok(shown)
+}
+
+#[tauri::command]
+pub fn tool_job_open_log_dir(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = app
+        .path()
+        .app_data_dir()
+        .map(|p| p.join("tool-jobs"))
+        .map_err(|e| format!("无法获取本机日志目录：{}", e))?;
+    let shown = path.to_string_lossy().to_string();
+    let _ = crate::jobs::log_path_display(&app, &id);
+    app.opener()
+        .open_path(shown.clone(), None::<&str>)
+        .map_err(|e| format!("打开日志目录失败：{}", e))?;
+    Ok(shown)
+}
+
 // ---------- 短视频字幕时间轴与静音粗剪 ----------
 
 #[tauri::command]
@@ -6122,12 +8191,572 @@ pub async fn video_subtitle_save(
         .map_err(|e| format!("保存字幕时间轴异常: {}", e))?
 }
 
+/// 短视频转写结果章节化：复用已有 SRT / 本地转写文本，生成时间戳目录、摘要与关键点。
+/// 全程本机纯文本计算，不调用模型、不重新解析视频。
+#[tauri::command]
+pub async fn video_transcript_chapters(
+    path: String,
+    transcript: Option<String>,
+    subtitles: Option<Vec<crate::video_tool::SubtitleCue>>,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+    duration_ms: Option<u64>,
+    chapter_mode: Option<String>,
+    chapter_value: Option<u64>,
+) -> Result<crate::transcript_export::Chapterized, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cues: Vec<crate::video_tool::SubtitleCue> = match subtitles {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                let text = transcript.unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err("还没有可用的转写结果：请先选中视频生成本地字幕，或粘贴带时间戳的转写文本。".to_string());
+                }
+                let parsed = crate::transcript_export::parse_timestamped_lines(&text);
+                if parsed.is_empty() {
+                    return Err("转写文本没有时间戳：请用带 [00:00:03] 或 SRT 时间戳的文本，或先在工具里生成本地字幕。".to_string());
+                }
+                parsed
+            }
+        };
+        let total = duration_ms.unwrap_or(0).max(
+            cues.iter().map(|c| c.end_ms).max().unwrap_or(0)
+        );
+        let clip = crate::transcript_export::TimeClip {
+            start_ms: start_ms.unwrap_or(0),
+            end_ms: end_ms.unwrap_or(0),
+        };
+        let options = crate::transcript_export::ChapterOptions {
+            mode: chapter_mode.unwrap_or_else(|| "duration".to_string()),
+            value: chapter_value.unwrap_or(30),
+        };
+        let result = crate::transcript_export::chapterize(&cues, &clip, total, &options);
+        if result.chapters.is_empty() {
+            return Err("这个时间范围内没有可章节化的字幕：请把结束时间往后调，或先生成本地字幕。".to_string());
+        }
+        let _ = path; // 校验过的来源路径，仅用于前端还原上下文；不读取用户文件
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("生成章节目录异常: {}", e))?
+}
+
+/// 把章节化导出写入用户选择的目录：SRT / Markdown 纪要 / 金句卡片。
+/// 同名文件自动加 `-2` 后缀，绝不覆盖或删除用户文件。
+#[tauri::command]
+pub async fn video_transcript_export(
+    app: tauri::AppHandle,
+    dir: String,
+    title: String,
+    source: String,
+    formats: Vec<String>,
+    transcript: Option<String>,
+    subtitles: Option<Vec<crate::video_tool::SubtitleCue>>,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+    duration_ms: Option<u64>,
+    chapter_mode: Option<String>,
+    chapter_value: Option<u64>,
+    subtitle_kind: Option<String>,
+    second_lang: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let dir_trim = dir.trim().to_string();
+    if dir_trim.is_empty() {
+        return Err("还没有选择导出目录：请点「选择目录」后再导出。".to_string());
+    }
+    let wanted: Vec<String> = formats.into_iter().map(|f| f.trim().to_ascii_lowercase()).collect();
+    if wanted.is_empty() {
+        return Err("还没有勾选导出格式：请至少勾选 SRT / Markdown 纪要 / 金句卡片中的一项。".to_string());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cues: Vec<crate::video_tool::SubtitleCue> = match subtitles {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                let text = transcript.unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err("还没有可用的转写结果：请先生成本地字幕，或粘贴带时间戳的转写文本。".to_string());
+                }
+                let parsed = crate::transcript_export::parse_timestamped_lines(&text);
+                if parsed.is_empty() {
+                    return Err("转写文本没有时间戳：请用带 [00:00:03] 或 SRT 时间戳的文本。".to_string());
+                }
+                parsed
+            }
+        };
+        let total = duration_ms.unwrap_or(0).max(cues.iter().map(|c| c.end_ms).max().unwrap_or(0));
+        let clip = crate::transcript_export::TimeClip {
+            start_ms: start_ms.unwrap_or(0),
+            end_ms: end_ms.unwrap_or(0),
+        };
+        let options = crate::transcript_export::ChapterOptions {
+            mode: chapter_mode.unwrap_or_else(|| "duration".to_string()),
+            value: chapter_value.unwrap_or(30),
+        };
+        let result = crate::transcript_export::chapterize(&cues, &clip, total, &options);
+        if result.chapters.is_empty() {
+            return Err("这个时间范围内没有可导出的字幕：请放宽裁剪范围后重试。".to_string());
+        }
+        let style = crate::transcript_export::SubtitleStyle {
+            kind: if subtitle_kind.as_deref().unwrap_or("simple") == "bilingual" { "bilingual" } else { "simple" }.to_string(),
+            second_lang: second_lang.unwrap_or_default(),
+        };
+        let dir = std::path::PathBuf::from(&dir_trim);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败（{}）：{}", dir_trim, e))?;
+        // 只写文件，不覆盖：存在同名时顺延 -2、-3（与视频导出同一约定）。
+        let unique = |name: &str| -> std::path::PathBuf {
+            let candidate = dir.join(name);
+            if !candidate.exists() { return candidate; }
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{}", e)),
+                _ => (name.to_string(), String::new()),
+            };
+            for n in 2..=9999 {
+                let p = dir.join(format!("{}-{}{}", stem, n, ext));
+                if !p.exists() { return p; }
+            }
+            dir.join(format!("{}-{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+        };
+        let base = crate::video_tool::sanitize_filename(title.trim());
+        let mut files: Vec<serde_json::Value> = Vec::new();
+        let mut write = |name: String, content: String| -> Result<(), String> {
+            let path = unique(&name);
+            let bytes = content.len();
+            std::fs::write(&path, content)
+                .map_err(|e| format!("写入导出文件「{}」失败：{}", path.display(), e))?;
+            files.push(serde_json::json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "bytes": bytes,
+            }));
+            Ok(())
+        };
+        if wanted.contains(&"srt".to_string()) {
+            write(format!("{}-章节字幕.srt", base),
+                crate::transcript_export::format_srt_document(&result.chapters.iter().flat_map(|c| c.cues.clone()).collect::<Vec<_>>(), &style))?;
+        }
+        if wanted.contains(&"markdown".to_string()) {
+            write(format!("{}-转写纪要.md", base),
+                crate::transcript_export::format_markdown(&title, &source, &result, &style))?;
+        }
+        if wanted.contains(&"quotes".to_string()) {
+            write(format!("{}-金句卡片.md", base),
+                crate::transcript_export::format_quote_cards(&title, &result))?;
+        }
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写章节化导出完成：格式={} 目录={} 文件={}", wanted.join("/"), dir_trim, files.len()),
+        );
+        Ok(serde_json::json!({
+            "dir": dir_trim,
+            "files": files,
+            "chapterCount": result.chapters.len(),
+            "cueCount": result.cue_count,
+            "localOnly": true,
+        }))
+    })
+    .await
+    .map_err(|e| format!("导出转写章节异常: {}", e))?
+}
+
+/// 短视频与 UP 主共用的转写结构化：时间戳章节 / 字幕片段 / 金句候选。
+/// 纯本机文本计算，不调用模型、不联网；编辑后的标题、时间点与金句勾选在返回前应用。
+#[tauri::command]
+pub async fn video_transcript_structure(
+    input: crate::transcript_chapters::StructureInput,
+) -> Result<crate::transcript_chapters::StructuredTranscript, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::transcript_chapters::structure(&input))
+        .await
+        .map_err(|e| format!("结构化转写内容异常: {}", e))?
+}
+
+/// 一键导出 Markdown / SRT / CSV：全部写用户选择的本机目录，同名自动加 `-2`，绝不覆盖用户文件。
+#[tauri::command]
+pub async fn video_transcript_export_categories(
+    app: tauri::AppHandle,
+    input: crate::transcript_chapters::StructureInput,
+    dir: String,
+    formats: Vec<String>,
+    subtitle_kind: Option<String>,
+    second_lang: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let dir_trim = dir.trim().to_string();
+    if dir_trim.is_empty() {
+        return Err("还没有选择导出目录：请点「选择目录」后再导出。".to_string());
+    }
+    let wanted: Vec<String> = formats.into_iter().map(|f| f.trim().to_ascii_lowercase()).collect();
+    if wanted.is_empty() {
+        return Err("还没有勾选导出格式：请至少勾选 Markdown / SRT / CSV 中的一项。".to_string());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = crate::transcript_chapters::structure(&input)?;
+        let style = crate::transcript_export::SubtitleStyle {
+            kind: if subtitle_kind.as_deref().unwrap_or("simple") == "bilingual" { "bilingual" } else { "simple" }.to_string(),
+            second_lang: second_lang.unwrap_or_default(),
+        };
+        let dir = std::path::PathBuf::from(&dir_trim);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败（{}）：{}", dir_trim, e))?;
+        let unique = |name: &str| -> std::path::PathBuf {
+            let candidate = dir.join(name);
+            if !candidate.exists() { return candidate; }
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{}", e)),
+                _ => (name.to_string(), String::new()),
+            };
+            for n in 2..=9999 {
+                let p = dir.join(format!("{}-{}{}", stem, n, ext));
+                if !p.exists() { return p; }
+            }
+            dir.join(format!("{}-{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+        };
+        let base = crate::video_tool::sanitize_filename(result.title.trim());
+        let previews = crate::transcript_chapters::preview_exports(&result, &style);
+        let mut files: Vec<serde_json::Value> = Vec::new();
+        let mut write = |name: String, content: String| -> Result<(), String> {
+            let path = unique(&name);
+            let bytes = content.len();
+            std::fs::write(&path, content)
+                .map_err(|e| format!("写入导出文件「{}」失败：{}", path.display(), e))?;
+            files.push(serde_json::json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "bytes": bytes,
+            }));
+            Ok(())
+        };
+        if wanted.contains(&"markdown".to_string()) {
+            write(format!("{}-章节纪要.md", base), previews["markdown"].as_str().unwrap_or_default().to_string())?;
+        }
+        if wanted.contains(&"srt".to_string()) {
+            write(format!("{}-章节字幕.srt", base), previews["srt"].as_str().unwrap_or_default().to_string())?;
+        }
+        if wanted.contains(&"csv".to_string()) {
+            write(format!("{}-金句.csv", base), previews["csv"].as_str().unwrap_or_default().to_string())?;
+        }
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写章节化导出完成：格式={} 目录={} 文件={}", wanted.join("/"), dir_trim, files.len()),
+        );
+        Ok(serde_json::json!({
+            "dir": dir_trim,
+            "files": files,
+            "chapterCount": result.base.chapters.len(),
+            "cueCount": result.base.cue_count,
+            "quoteCount": result.quote_count,
+            "selectedCount": result.selected_count,
+            "localOnly": true,
+        }))
+    })
+    .await
+    .map_err(|e| format!("导出转写章节异常: {}", e))?
+}
+
+/// v2.33.59：从项目目录里的本地 transcript.json 生成结构化导出包（章节 / 时间轴 / SRT / VTT / 金句）。
+/// 路径由 `project_dir` 校验，只读取用户指定的本地文件，不联网、不写任何文件。
+#[tauri::command]
+pub async fn video_transcript_pack_build(
+    app: tauri::AppHandle,
+    project: String,
+    input: crate::transcript_pack::PackInput,
+) -> Result<crate::transcript_pack::TranscriptPack, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(&input.transcript_path);
+        if path.is_empty() {
+            return Err("还没有填写转写文件：请输入项目内的 transcript.json 路径。".to_string());
+        }
+        let dir = if project.trim().is_empty() {
+            None
+        } else {
+            Some(project_dir(&app2, &project)?)
+        };
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            dir.as_ref().map(|d| d.join(&path)).unwrap_or(path)
+        };
+        // 只允许读项目目录内的文件：canonicalize 后校验前缀，防止路径穿越。
+        let canonical = resolved.canonicalize().map_err(|_| {
+            format!("找不到转写文件「{}」：请确认文件在项目目录内，或重新输入路径。", resolved.display())
+        })?;
+        if let Some(dir) = &dir {
+            let dir_canonical = dir.canonicalize().unwrap_or(dir.clone());
+            if !canonical.starts_with(&dir_canonical) {
+                return Err("转写文件不在当前项目目录内：请把 transcript.json 放进项目目录后再试。".to_string());
+            }
+        }
+        if !canonical.is_file() {
+            return Err("转写路径不是文件：请选择 transcript.json 文件本身。".to_string());
+        }
+        let raw = std::fs::read_to_string(&canonical).map_err(|e| {
+            format!("读取转写文件失败（{}）：{}", canonical.display(), e)
+        })?;
+        let result = crate::transcript_pack::build_pack(&input, &raw)?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写导出包生成：项目={} 文件={} 章节={} 模式={}", project, canonical.display(), result.chapter_count, result.mode),
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("生成转写导出包异常: {}", e))?
+}
+
+/// v2.33.59：把结构化导出包写成本机文件（SRT / VTT / Markdown / 金句）。
+/// 只写项目目录内用户选择的子目录，同名自动加 -2，绝不覆盖用户文件。
+#[tauri::command]
+pub async fn video_transcript_pack_export(
+    app: tauri::AppHandle,
+    project: String,
+    input: crate::transcript_pack::PackInput,
+    dir: String,
+    formats: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let dir_trim = dir.trim().to_string();
+    if dir_trim.is_empty() {
+        return Err("还没有选择导出目录：请点「选择目录」后再导出。".to_string());
+    }
+    let wanted: Vec<String> = formats.into_iter().map(|f| f.trim().to_ascii_lowercase()).collect();
+    if wanted.is_empty() {
+        return Err("还没有勾选导出格式：请至少勾选 SRT / VTT / Markdown / 金句 中的一项。".to_string());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let project_dir = if project.trim().is_empty() { None } else { Some(project_dir(&app2, &project)?) };
+        let canonical_project = project_dir.as_ref().map(|d| d.canonicalize().unwrap_or(d.clone()));
+        let candidate = std::path::PathBuf::from(&dir_trim);
+        let target = if candidate.is_absolute() {
+            candidate
+        } else {
+            project_dir.as_ref().map(|d| d.join(&candidate)).unwrap_or(candidate)
+        };
+        // 绝不写到项目目录外：有项目时目标目录必须位于项目目录内。
+        if let Some(root) = &canonical_project {
+            let target_str = target.to_string_lossy().to_string();
+            let root_str = root.to_string_lossy().to_string();
+            if !target.starts_with(root) && !target_str.starts_with(&root_str) {
+                return Err(format!("导出目录必须在当前项目目录内：{}", root.display()));
+            }
+        }
+        let transcript_path = std::path::PathBuf::from(&input.transcript_path);
+        let resolved = if transcript_path.is_absolute() {
+            transcript_path
+        } else {
+            project_dir.as_ref().map(|d| d.join(&transcript_path)).unwrap_or(transcript_path)
+        };
+        let canonical = resolved.canonicalize().map_err(|_| {
+            format!("找不到转写文件「{}」：请确认文件在项目目录内，或重新输入路径。", resolved.display())
+        })?;
+        if let Some(root) = &canonical_project {
+            if !canonical.starts_with(root) {
+                return Err("转写文件不在当前项目目录内：请把 transcript.json 放进项目目录后再试。".to_string());
+            }
+        }
+        let raw = std::fs::read_to_string(&canonical).map_err(|e| {
+            format!("读取转写文件失败（{}）：{}", canonical.display(), e)
+        })?;
+        let pack = crate::transcript_pack::build_pack(&input, &raw)?;
+        std::fs::create_dir_all(&target).map_err(|e| {
+            format!("创建导出目录失败（{}）：{}", target.display(), e)
+        })?;
+        let unique = |name: &str| -> std::path::PathBuf {
+            let candidate = target.join(name);
+            if !candidate.exists() { return candidate; }
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{}", e)),
+                _ => (name.to_string(), String::new()),
+            };
+            for n in 2..=9999 {
+                let p = target.join(format!("{}-{}{}", stem, n, ext));
+                if !p.exists() { return p; }
+            }
+            target.join(format!("{}-{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+        };
+        let mut files: Vec<serde_json::Value> = Vec::new();
+        for (name, content) in crate::transcript_pack::export_files(&pack, &wanted) {
+            let path = unique(&name);
+            let bytes = content.len();
+            std::fs::write(&path, content).map_err(|e| {
+                format!("写入导出文件「{}」失败：{}", path.display(), e)
+            })?;
+            files.push(serde_json::json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "bytes": bytes,
+            }));
+        }
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写导出包落盘：项目={} 目录={} 格式={} 文件={}", project, target.display(), wanted.join("/"), files.len()),
+        );
+        Ok(serde_json::json!({
+            "dir": target.to_string_lossy().to_string(),
+            "files": files,
+            "chapterCount": pack.chapter_count,
+            "cueCount": pack.cue_count,
+            "quoteCount": pack.quotes.len(),
+            "mode": pack.mode,
+            "localOnly": true,
+        }))
+    })
+    .await
+    .map_err(|e| format!("导出转写包异常: {}", e))?
+}
+
+/// v2.33.64：转写导出前质检——只读取项目内本地 transcript.json，输出问题清单与最终导出包预览。
+#[tauri::command]
+pub async fn video_transcript_qa_check(
+    app: tauri::AppHandle,
+    project: String,
+    input: crate::transcript_pack::PackInput,
+) -> Result<crate::transcript_qa::QaReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (raw, canonical) = read_transcript_for_qa(&app2, &project, &input.transcript_path)?;
+        let report = crate::transcript_qa::check(&raw, &input)?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写导出质检：项目={} 文件={} 问题={} 错误={} 可修复={}",
+                project, canonical.display(), report.issue_count, report.error_count, report.fixable_count),
+        );
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("转写导出质检异常: {}", e))?
+}
+
+/// v2.33.64：一键修复常见格式问题后重新本地导出。修复结果只在内存里，绝不覆盖原始转写文件。
+#[tauri::command]
+pub async fn video_transcript_qa_fix_export(
+    app: tauri::AppHandle,
+    project: String,
+    input: crate::transcript_pack::PackInput,
+    dir: String,
+    formats: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let dir_trim = dir.trim().to_string();
+    if dir_trim.is_empty() {
+        return Err("还没有选择导出目录：请点「选择目录」后再导出。".to_string());
+    }
+    let wanted: Vec<String> = formats.into_iter().map(|f| f.trim().to_ascii_lowercase()).collect();
+    if wanted.is_empty() {
+        return Err("还没有勾选导出格式：请至少勾选 SRT / VTT / Markdown / 金句中的一项。".to_string());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (raw, _canonical) = read_transcript_for_qa(&app2, &project, &input.transcript_path)?;
+        let project_dir = if project.trim().is_empty() { None } else { Some(project_dir(&app2, &project)?) };
+        let canonical_project = project_dir.as_ref().map(|d| d.canonicalize().unwrap_or(d.clone()));
+        let candidate = std::path::PathBuf::from(&dir_trim);
+        let target = if candidate.is_absolute() {
+            candidate
+        } else {
+            project_dir.as_ref().map(|d| d.join(&candidate)).unwrap_or(candidate)
+        };
+        if let Some(root) = &canonical_project {
+            let target_str = target.to_string_lossy().to_string();
+            let root_str = root.to_string_lossy().to_string();
+            if !target.starts_with(root) && !target_str.starts_with(&root_str) {
+                return Err(format!("导出目录必须在当前项目目录内：{}", root.display()));
+            }
+        }
+        let fixed = crate::transcript_qa::repair_transcript_json(&raw)?;
+        let pack = crate::transcript_pack::build_pack(&input, &fixed)?;
+        std::fs::create_dir_all(&target).map_err(|e| {
+            format!("创建导出目录失败（{}）：{}", target.display(), e)
+        })?;
+        let unique = |name: &str| -> std::path::PathBuf {
+            let candidate = target.join(name);
+            if !candidate.exists() { return candidate; }
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{}", e)),
+                _ => (name.to_string(), String::new()),
+            };
+            for n in 2..=9999 {
+                let p = target.join(format!("{}-{}{}", stem, n, ext));
+                if !p.exists() { return p; }
+            }
+            target.join(format!("{}-{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+        };
+        let mut files: Vec<serde_json::Value> = Vec::new();
+        for (name, content) in crate::transcript_pack::export_files(&pack, &wanted) {
+            let path = unique(&name);
+            let bytes = content.len();
+            std::fs::write(&path, content).map_err(|e| {
+                format!("写入导出文件「{}」失败：{}", path.display(), e)
+            })?;
+            files.push(serde_json::json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "bytes": bytes,
+            }));
+        }
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "video_tool",
+            &format!("转写质检修复导出：项目={} 目录={} 格式={} 文件={} 原始文件未改写",
+                project, target.display(), wanted.join("/"), files.len()),
+        );
+        Ok(serde_json::json!({
+            "dir": target.to_string_lossy().to_string(),
+            "files": files,
+            "chapterCount": pack.chapter_count,
+            "cueCount": pack.cue_count,
+            "quoteCount": pack.quotes.len(),
+            "mode": pack.mode,
+            "sourceFileUntouched": true,
+            "localOnly": true,
+        }))
+    })
+    .await
+    .map_err(|e| format!("修复并导出转写包异常: {}", e))?
+}
+
+/// 质检两个命令共用的本地文件读取与路径校验：只允许项目目录内的文件，绝不写回。
+fn read_transcript_for_qa(
+    app: &tauri::AppHandle,
+    project: &str,
+    transcript_path: &str,
+) -> Result<(String, std::path::PathBuf), String> {
+    let path = std::path::PathBuf::from(transcript_path);
+    if path.as_os_str().is_empty() {
+        return Err("还没有填写转写文件：请输入项目内的 transcript.json 路径。".to_string());
+    }
+    let dir = if project.trim().is_empty() {
+        None
+    } else {
+        Some(project_dir(app, project)?)
+    };
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        dir.as_ref().map(|d| d.join(&path)).unwrap_or(path)
+    };
+    let canonical = resolved.canonicalize().map_err(|_| {
+        format!("找不到转写文件「{}」：请确认文件在项目目录内，或重新输入路径。", resolved.display())
+    })?;
+    if let Some(dir) = &dir {
+        let dir_canonical = dir.canonicalize().unwrap_or(dir.clone());
+        if !canonical.starts_with(&dir_canonical) {
+            return Err("转写文件不在当前项目目录内：请把 transcript.json 放进项目目录后再试。".to_string());
+        }
+    }
+    if !canonical.is_file() {
+        return Err("转写路径不是文件：请选择 transcript.json 文件本身。".to_string());
+    }
+    let raw = std::fs::read_to_string(&canonical).map_err(|e| {
+        format!("读取转写文件失败（{}）：{}", canonical.display(), e)
+    })?;
+    Ok((raw, canonical))
+}
+
 #[tauri::command]
 pub async fn video_detect_silence(
     app: tauri::AppHandle,
     path: String,
     noise_db: Option<f64>,
     min_silence_ms: Option<u64>,
+    margin_ms: Option<u64>,
 ) -> Result<crate::video_tool::SilenceReport, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -6137,11 +8766,15 @@ pub async fn video_detect_silence(
             "video",
             "静音检测",
             "",
-            Some(serde_json::json!({ "command": "video_detect_silence", "path": path_for_retry, "noiseDb": noise_db, "minSilenceMs": min_silence_ms })),
+            Some(serde_json::json!({ "command": "video_detect_silence", "path": path_for_retry, "noiseDb": noise_db, "minSilenceMs": min_silence_ms, "marginMs": margin_ms })),
         );
+        crate::tasks::tool_progress(&app2, &task.id, Some("检查本机 ffmpeg 与视频时长".into()), Some(10));
         let res = crate::tasks::with_current_task(&task.id, || {
-            crate::video_tool::detect_silence(&path, noise_db, min_silence_ms)
+            crate::video_tool::detect_silence(&path, noise_db, min_silence_ms, margin_ms)
         });
+        if res.is_ok() {
+            crate::tasks::tool_progress(&app2, &task.id, Some("解析静音段并生成可编辑时间轴".into()), Some(85));
+        }
         match &res {
             Ok(r) => {
                 crate::tasks::finish(&app2, &task.id, &format!("发现 {} 段可裁剪静音", r.cut_segments.len()));
@@ -6154,6 +8787,59 @@ pub async fn video_detect_silence(
     })
     .await
     .map_err(|e| format!("静音检测异常: {}", e))?
+}
+
+/// 导入本机 SRT / VTT 字幕或已有转写 JSON，作为粗剪时间轴的字幕来源（只读原文件）。
+#[tauri::command]
+pub async fn video_import_subtitle(path: String) -> Result<crate::video_tool::ImportedTimeline, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::import_subtitle_file(&path))
+        .await
+        .map_err(|e| format!("导入字幕异常: {}", e))?
+}
+
+/// 导出 ffmpeg concat 清单与按新时间轴平移后的 SRT / VTT（不重编码、不删用户文件）。
+#[tauri::command]
+pub async fn video_export_cut_bundle(
+    app: tauri::AppHandle,
+    path: String,
+    cuts: Vec<crate::video_tool::TimeRange>,
+    subtitles: Vec<crate::video_tool::SubtitleCue>,
+    subtitle_format: String,
+) -> Result<crate::video_tool::CutBundleResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_for_retry = path.clone();
+        let cuts_for_retry = cuts.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "video",
+            "粗剪清单与字幕导出",
+            "",
+            Some(serde_json::json!({
+                "command": "video_export_cut_bundle",
+                "path": path_for_retry,
+                "cuts": cuts_for_retry,
+                "subtitles": subtitles,
+                "subtitleFormat": subtitle_format,
+            })),
+        );
+        crate::tasks::tool_progress(&app2, &task.id, Some("按保留时间轴平移字幕".into()), Some(30));
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::video_tool::export_cut_bundle(&app2, &path, cuts, subtitles, &subtitle_format)
+        });
+        if res.is_ok() {
+            crate::tasks::tool_progress(&app2, &task.id, Some("写入本地清单与字幕文件".into()), Some(85));
+        }
+        match &res {
+            Ok(r) => {
+                crate::tasks::finish(&app2, &task.id, &format!("已导出 {} 个本地文件", r.artifacts.len()));
+            }
+            Err(e) => { crate::tasks::fail(&app2, &task.id, e); }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("导出粗剪清单异常: {}", e))?
 }
 
 /// 计算保留 / 裁剪后的时间轴与字幕偏移（纯本地计算，不读写文件）。
@@ -6192,9 +8878,13 @@ pub async fn video_cut_export(
                 "burnSubtitles": burn_subtitles,
             })),
         );
+        crate::tasks::tool_progress(&app2, &task.id, Some("准备本地 ffmpeg 与保留时间轴".into()), Some(10));
         let res = crate::tasks::with_current_task(&task.id, || {
             crate::video_tool::cut_export(&app2, &path, cuts, subtitles, burn_subtitles.unwrap_or(false))
         });
+        if res.is_ok() {
+            crate::tasks::tool_progress(&app2, &task.id, Some("写入粗剪视频与对齐字幕".into()), Some(90));
+        }
         match &res {
             Ok(r) => {
                 crate::tasks::finish(
@@ -6211,6 +8901,265 @@ pub async fn video_cut_export(
     })
     .await
     .map_err(|e| format!("短视频粗剪导出异常: {}", e))?
+}
+
+// ---------- 短视频可视化分段 / 时间轴导出模板 ----------
+
+/// 读取本机视频元数据（时长 / 分辨率 / 音轨 / ffmpeg 可用性），供时间轴按真实时长绘制。
+#[tauri::command]
+pub async fn video_probe_media(path: String) -> Result<crate::video_tool::MediaProbe, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::probe_media(&path))
+        .await
+        .map_err(|e| format!("读取视频信息异常: {}", e))?
+}
+
+///抽取时间轴播放头 / 分段边界处的预览帧（本地 ffmpeg，缓存到应用产物目录）。
+#[tauri::command]
+pub async fn video_segment_thumbnail(
+    path: String,
+    time_ms: u64,
+) -> Result<crate::video_tool::SegmentThumbnail, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::video_tool::segment_thumbnail(&path, time_ms))
+        .await
+        .map_err(|e| format!("生成预览帧异常: {}", e))?
+}
+
+/// 列出内置的导出模板（短视频 9:16 / 静音裁剪+SRT / UP 主复刻）。
+#[tauri::command]
+pub fn video_export_templates() -> Vec<crate::video_tool::ExportTemplate> {
+    crate::video_tool::export_templates()
+}
+
+/// 规范化分段动作（纯计算）：拖拽边界后即时同步 keep / cut / mute 状态。
+#[tauri::command]
+pub fn video_normalize_segments(
+    segments: Vec<crate::video_tool::TimelineSegment>,
+    duration_ms: u64,
+) -> Vec<crate::video_tool::TimelineSegment> {
+    crate::video_tool::normalize_segments(&segments, duration_ms)
+}
+
+/// 预览分段结果（纯计算）：保留时长、剪除时长与对齐后的字幕时间轴。
+#[tauri::command]
+pub fn video_segment_preview(
+    duration_ms: u64,
+    segments: Vec<crate::video_tool::TimelineSegment>,
+    subtitles: Vec<crate::video_tool::SubtitleCue>,
+) -> crate::video_tool::CutPreview {
+    crate::video_tool::segment_preview(duration_ms, &segments, &subtitles)
+}
+
+/// 从静音检测结果一键生成可编辑分段（静音=剪除，其余=保留）。
+#[tauri::command]
+pub fn video_segments_from_silence(
+    report: crate::video_tool::SilenceReport,
+) -> Vec<crate::video_tool::TimelineSegment> {
+    crate::video_tool::segments_from_silence(&report)
+}
+
+/// 生成 ffmpeg 命令预览与预估时长（不执行，用户确认后再调用导出）。
+#[tauri::command]
+pub async fn video_export_plan(
+    path: String,
+    template_id: String,
+    duration_ms: u64,
+    segments: Vec<crate::video_tool::TimelineSegment>,
+    subtitles: Vec<crate::video_tool::SubtitleCue>,
+) -> Result<crate::video_tool::ExportPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::video_tool::build_export_plan(&path, &template_id, duration_ms, &segments, &subtitles)
+    })
+    .await
+    .map_err(|e| format!("生成导出计划异常: {}", e))?
+}
+
+/// 按确认的模板执行本地导出（ffmpeg + 对齐 SRT，不联网、不覆盖同名文件）。
+#[tauri::command]
+pub async fn video_template_export(
+    app: tauri::AppHandle,
+    path: String,
+    template_id: String,
+    duration_ms: u64,
+    segments: Vec<crate::video_tool::TimelineSegment>,
+    subtitles: Vec<crate::video_tool::SubtitleCue>,
+) -> Result<crate::video_tool::TemplateExportResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_for_retry = path.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "video",
+            "时间轴模板导出",
+            "",
+            Some(serde_json::json!({
+                "command": "video_template_export",
+                "path": path_for_retry,
+                "templateId": template_id,
+                "durationMs": duration_ms,
+                "segments": segments,
+                "subtitles": subtitles,
+            })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::video_tool::export_with_template(&app2, &path, &template_id, duration_ms, &segments, &subtitles)
+        });
+        match &res {
+            Ok(r) => { crate::tasks::finish(&app2, &task.id, &format!("模板导出完成：保留 {:.1}s", r.kept_ms as f64 / 1000.0)); }
+            Err(e) => { crate::tasks::fail(&app2, &task.id, e); }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("模板导出异常: {}", e))?
+}
+
+// ---------- 短视频节拍网格与本地同步导出 ----------
+
+/// 本地分析音频波形 / BPM / 拍点（ffmpeg 解码，全程不上传音频、不需要 API Key）。
+#[tauri::command]
+pub async fn analyze_audio_beats(
+    app: tauri::AppHandle,
+    path: String,
+    bpm_hint: Option<f64>,
+) -> Result<crate::beat_grid::BeatAnalysis, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_for_retry = path.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "video",
+            "本地节拍分析",
+            "",
+            Some(serde_json::json!({ "command": "analyze_audio_beats", "path": path_for_retry, "bpmHint": bpm_hint })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::video_tool::analyze_audio_beats(&path, bpm_hint)
+        });
+        match &res {
+            Ok(a) => { crate::tasks::finish(&app2, &task.id, &format!("节拍分析完成：{:.1} BPM，{} 个拍点", a.bpm, a.beat_count)); }
+            Err(e) => { crate::tasks::fail(&app2, &task.id, e); }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("本地节拍分析异常: {}", e))?
+}
+
+/// 按拍生成切段清单与转场节奏模板（本地 JSON，不改动源视频文件）。
+#[tauri::command]
+pub async fn export_beat_segments(
+    app: tauri::AppHandle,
+    path: String,
+    analysis: crate::beat_grid::BeatAnalysis,
+    beats_per_segment: Option<u64>,
+    cut_indices: Vec<usize>,
+    snap_to_beats: Option<bool>,
+    manual_cut_points: Option<Vec<u64>>,
+) -> Result<crate::beat_grid::BeatExport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_for_retry = path.clone();
+        let task = crate::tasks::begin(
+            &app2,
+            "video",
+            "节拍切段导出",
+            "",
+            Some(serde_json::json!({
+                "command": "export_beat_segments",
+                "path": path_for_retry,
+                "beatsPerSegment": beats_per_segment,
+                "cutIndices": cut_indices,
+                "snapToBeats": snap_to_beats,
+                "manualCutPoints": manual_cut_points,
+            })),
+        );
+        let res = crate::tasks::with_current_task(&task.id, || {
+            crate::video_tool::export_beat_segments(
+                &app2, &path, &analysis, beats_per_segment, cut_indices.clone(),
+                snap_to_beats.unwrap_or(true), manual_cut_points.clone().unwrap_or_default(),
+            )
+        });
+        match &res {
+            Ok(r) => { crate::tasks::finish(&app2, &task.id, &format!("节拍切段完成：{} 段（保留 {}）", r.segment_count, r.kept_count)); }
+            Err(e) => { crate::tasks::fail(&app2, &task.id, e); }
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("节拍切段导出异常: {}", e))?
+}
+
+// ---------- 本地产物一致性清单与质检（v2.33.69，全部本机计算） ----------
+
+/// 把 UI 传入的目录解析成实际路径：相对路径按项目根解析，绝对路径由用户显式选择后直接使用。
+/// 只解析路径，不删除 / 不改写任何文件；错误信息说清下一步。
+fn artifact_root(app: &tauri::AppHandle, project: &str, dir: &str) -> Result<std::path::PathBuf, String> {
+    let candidate = std::path::PathBuf::from(dir.trim());
+    if candidate.is_absolute() {
+        if !candidate.is_dir() {
+            return Err(format!("目录不存在或不是文件夹：{}。请重新选择 Blender / Sculta / 短视频的导出目录。", candidate.display()));
+        }
+        return Ok(candidate);
+    }
+    if project.trim().is_empty() {
+        return Err("还没有选择项目：请先选一个项目，或点「选择目录」指定本机导出目录。".to_string());
+    }
+    let base = project_dir(app, project)?;
+    let joined = base.join(&candidate);
+    if !joined.is_dir() {
+        return Err(format!("项目里找不到目录「{}」：{}。请确认导出目录在项目内，或点「选择目录」重选。", candidate.display(), joined.display()));
+    }
+    Ok(joined)
+}
+
+/// 扫描目录并写出 manifest.json（只覆盖 Forge 自己生成的清单）。
+#[tauri::command]
+pub async fn artifact_manifest(
+    app: tauri::AppHandle,
+    project: String,
+    dir: String,
+    label: Option<String>,
+    recursive: Option<bool>,
+) -> Result<crate::artifact_manifest::ArtifactManifest, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = artifact_root(&app2, &project, &dir)?;
+        let options = crate::artifact_manifest::ManifestOptions {
+            label: label.unwrap_or_default(),
+            recursive: recursive.unwrap_or(true),
+        };
+        let manifest = crate::artifact_manifest::build_manifest(&root, &options)?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "artifact_manifest",
+            &format!("生成本地产物清单：目录={} 文件={} 纯本机", root.display(), manifest.files.len()),
+        );
+        Ok(manifest)
+    })
+    .await
+    .map_err(|e| format!("生成产物清单异常: {}", e))?
+}
+
+/// 按 manifest.json 做一致性自检：缺失 / 损坏 / 规格不一致，全部本地计算。
+#[tauri::command]
+pub async fn verify_artifacts(
+    app: tauri::AppHandle,
+    project: String,
+    dir: String,
+    manifest_path: Option<String>,
+) -> Result<crate::artifact_manifest::VerifyReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = artifact_root(&app2, &project, &dir)?;
+        let report = crate::artifact_manifest::verify_manifest(&root, manifest_path.as_deref())?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO", "artifact_manifest",
+            &format!("产物一致性自检：目录={} 检查={} 缺失={} 损坏={} 规格={}",
+                root.display(), report.checked, report.missing, report.corrupted, report.mismatch),
+        );
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("产物质检异常: {}", e))?
 }
 
 #[cfg(test)]
@@ -6361,6 +9310,47 @@ mod tests {
         };
         assert!(migrate_config(&mut c));
         assert!(c.active_project.is_none(), "找不到对应项目时清空，而不是留个无效路径");
+    }
+
+    #[test]
+    fn local_error_context_writes_event_stack_actions_to_project_log() {
+        let root = tmp();
+        let dir = make_project(&root, "恢复上下文项目");
+        // 模拟用户文件：写错误上下文前后必须原样存在（绝不删 / 改用户文件）
+        let user_file = dir.join("用户手写笔记.txt");
+        std::fs::write(&user_file, "这是用户自己的文件，不能被动过").unwrap();
+        let actions = vec!["切到原型页".to_string(), "点击重新生成".to_string()];
+        let written = write_local_error_context(
+            Some(&dir),
+            "popstate",
+            "TypeError: null is not an object (evaluating 'e.state')",
+            "at renderProto (main.js:1:1)\n    at renderView (main.js:2:2)",
+            "token=sk-secret-123",
+            &actions,
+        )
+        .unwrap();
+        assert!(written, "有项目时应写入 diagnostics/errors.jsonl");
+        let text = std::fs::read_to_string(dir.join("diagnostics/errors.jsonl")).unwrap();
+        assert!(text.contains("recovery-context"), "{}", text);
+        assert!(text.contains("popstate"), "{}", text);
+        assert!(text.contains("e.state"), "{}", text);
+        assert!(text.contains("at renderProto"), "调用栈换行应保留: {}", text);
+        assert!(text.contains("切到原型页 | 点击重新生成"), "最近操作应写入: {}", text);
+        assert!(!text.contains("sk-secret-123"), "令牌原文必须脱敏: {}", text);
+        // 用户文件不能受影响：写前后源码文件原样存在
+        assert_eq!(std::fs::read_to_string(&user_file).unwrap(), "这是用户自己的文件，不能被动过");
+        assert!(dir.join(".forge/project.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_error_context_without_project_is_noop() {
+        let missing = std::path::PathBuf::from("/tmp/forge-不存在的恢复上下文项目");
+        let written = write_local_error_context(Some(&missing), "popstate", "x", "", "", &[]).unwrap();
+        assert!(!written, "项目目录不存在时不应在项目里创建日志");
+        assert!(!missing.exists(), "不能凭空创建项目目录");
+        let written = write_local_error_context(None, "popstate", "x", "", "", &[]).unwrap();
+        assert!(!written);
     }
 
     #[test]

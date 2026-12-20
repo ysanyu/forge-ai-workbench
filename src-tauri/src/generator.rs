@@ -130,6 +130,12 @@ pub struct ProjectMeta {
     /// 上次 UI 设计稿分析耗时（毫秒），同上。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ui_duration_ms: u64,
+    /// 导入后结构核对的提醒（不落盘，只随本次导入响应返回给界面）
+    #[serde(default, skip_serializing)]
+    pub import_warnings: Vec<String>,
+    /// 导入前自动创建的本地快照编号（不落盘，界面用它提示可一键回滚）
+    #[serde(default, skip_serializing)]
+    pub import_snapshot_id: String,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -540,6 +546,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         // 解析耗时是现读现算的，不写进 project.json
         proto_duration_ms: 0,
         ui_duration_ms: 0,
+        import_warnings: Vec::new(),
+        import_snapshot_id: String::new(),
     };
 
     generate_docs(&project_dir, opts, &meta, &plan, has_proto)?;

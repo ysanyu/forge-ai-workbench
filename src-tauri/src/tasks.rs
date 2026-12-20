@@ -174,7 +174,7 @@ impl TaskRecord {
     }
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -413,6 +413,13 @@ impl TaskCenter {
         Ok((snapshot, pids, true))
     }
 
+    pub fn pid_count(&self, id: &str) -> usize {
+        self.pids
+            .lock()
+            .map(|g| g.get(id).map(|v| v.len()).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
     pub fn register_pid_inner(&self, id: &str, pid: u32) {
         if let Ok(mut g) = self.pids.lock() {
             let entry = g.entry(id.to_string()).or_default();
@@ -541,6 +548,8 @@ fn emit(app: &tauri::AppHandle, rec: &TaskRecord, event: &str) {
     let _ = app.emit("forge://task", rec);
     let ev = TaskEvent::from_record(rec, event);
     let _ = app.emit("forge://task-event", &ev);
+    // 工具任务统一信箱：新旧事件通道并行，已装旧界面的机器也不会丢进度。
+    crate::jobs::emit(app, rec, event, "");
     // 同时写进结构化应用日志，日志中心可按级别 / 时间筛选查看
     if let Some(logger) = app.try_state::<crate::logger::Logger>() {
         let msg = format!("任务事件 {} · {}[{}] · {} · {}", ev.event, rec.kind, rec.id, rec.stage, rec.summary);
@@ -578,6 +587,17 @@ pub fn progress(app: &tauri::AppHandle, id: &str, stage: Option<String>, percent
         return Some(rec);
     }
     emit(app, &rec, "progress");
+    Some(rec)
+}
+
+/// 工具模块已有自己的 Tauri channel：这里只更新注册表并推送统一事件，不再重复发旧事件。
+pub fn tool_progress(app: &tauri::AppHandle, id: &str, stage: Option<String>, percent: Option<u32>) -> Option<TaskRecord> {
+    let before = global().get_inner(id);
+    let rec = global().progress_inner(id, stage, percent)?;
+    if before.as_ref().map(|r| r.updated_at) == Some(rec.updated_at) && before.as_ref().map(|r| &r.status) == Some(&rec.status) {
+        return Some(rec);
+    }
+    crate::jobs::emit(app, &rec, "progress", "");
     Some(rec)
 }
 
@@ -646,6 +666,11 @@ pub fn list(limit: Option<usize>) -> Vec<TaskRecord> {
 
 pub fn get(id: &str) -> Option<TaskRecord> {
     global().get_inner(id)
+}
+
+/// 读取任务已登记的后台进程数；取消前调用，回执才能如实说明结束了几个进程。
+pub fn pid_count(id: &str) -> usize {
+    global().pid_count(id)
 }
 
 pub fn clear_history() -> usize {
