@@ -97,6 +97,143 @@ export function normalizeCrashMessage(message) {
   return clipChars(text, MAX_MESSAGE);
 }
 
+// ---------- 模块定位（开发态定位 / 下一轮复现） ----------
+// 堆栈可能来自 Vite dev server（http://localhost:1420/src/main.js:1:2）、打包产物
+// （assets/index-xxx.js:1:2）、file:// 或 Firefox 的 fn@url:line:col 格式。
+// 这里只做纯字符串解析：归一到仓库相对模块路径 + 行 / 列 / 函数名，不访问网络与磁盘。
+
+const LOCATION_FRAME_PATTERNS = [
+  { re: /^\s*at\s+(?:async\s+)?(.+?)\s+\((.*?):(\d+):(\d+)\)\s*$/, fn: 1, file: 2, line: 3, col: 4 },
+  { re: /^\s*at\s+(?:async\s+)?(.*?):(\d+):(\d+)\s*$/, fn: 0, file: 1, line: 2, col: 3 },
+  { re: /^\s*(.*?)@(.*?):(\d+):(\d+)\s*$/, fn: 1, file: 2, line: 3, col: 4 },
+];
+
+/** 归一化模块路径：去掉协议 / 主机 / 查询串，优先保留 src/ 或 assets/ 相对路径。 */
+export function normalizeCrashModule(raw) {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+  text = text.split("#")[0].split("?")[0];
+  const scheme = /^(?:https?|file|tauri|asset|chrome-extension):\/\/(.*)$/i.exec(text);
+  if (scheme) {
+    const rest = scheme[1];
+    const slash = rest.indexOf("/");
+    text = slash >= 0 ? rest.slice(slash) : rest;
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    text = text.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
+  }
+  text = text.replace(/\\/g, "/").replace(/\/\.\//g, "/").replace(/^\.\//, "").replace(/\/{2,}/g, "/");
+  const srcHit = /(?:^|\/)(src\/.+)$/.exec(text);
+  if (srcHit) return clipChars(srcHit[1], 160);
+  const assetsHit = /(?:^|\/)(assets\/.+)$/.exec(text);
+  if (assetsHit) return clipChars(assetsHit[1], 160);
+  const parts = text.replace(/^\/+/, "").split("/").filter(Boolean);
+  if (parts.length > 2) {
+    const marker = parts.findIndex((p) => p === "dist" || p === "src" || p === "assets" || p === "node_modules");
+    if (marker >= 0) return clipChars(parts.slice(marker).join("/"), 160);
+    return clipChars(parts.slice(-2).join("/"), 160);
+  }
+  return clipChars(parts.join("/") || text, 160);
+}
+
+/**
+ * 从错误堆栈中解析首个可定位帧：模块 / 行 / 列 / 函数名。
+ * 解析不到堆栈帧时回退到事件给的 filename / line / column；完全没有位置时返回 null。
+ */
+export function parseCrashLocation(stack, opts = {}) {
+  const lines = String(stack || "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    for (const pat of LOCATION_FRAME_PATTERNS) {
+      const m = pat.re.exec(line);
+      if (!m) continue;
+      const moduleName = normalizeCrashModule(m[pat.file]);
+      if (!moduleName) continue;
+      let fn = pat.fn ? String(m[pat.fn] || "").trim() : "";
+      fn = fn.replace(/^async\s+/, "");
+      if (fn === "async" || fn === "<anonymous>" || fn === "anonymous") fn = "";
+      return {
+        module: moduleName,
+        file: moduleName,
+        line: Math.max(0, Number(m[pat.line]) || 0),
+        column: Math.max(0, Number(m[pat.col]) || 0),
+        functionName: clipChars(fn, 120),
+        raw: clipChars(trimmed, 240),
+      };
+    }
+  }
+  const fallbackFile = normalizeCrashModule(opts.filename || opts.file || opts.source || "");
+  const fbLine = Math.max(0, Number(opts.line ?? opts.lineno) || 0);
+  const fbCol = Math.max(0, Number(opts.column ?? opts.colno) || 0);
+  if (fallbackFile || fbLine > 0) {
+    return {
+      module: fallbackFile,
+      file: fallbackFile,
+      line: fbLine,
+      column: fbCol,
+      functionName: clipChars(String(opts.functionName || opts.function || "").trim(), 120),
+      raw: "",
+    };
+  }
+  return null;
+}
+
+/** 给人看的模块定位：`src/main.js:2773:9 · boot`。解析不到返回空串。 */
+export function formatCrashLocation(loc) {
+  if (!loc) return "";
+  const mod = String(loc.module || loc.file || "").trim();
+  const line = Math.max(0, Number(loc.line) || 0);
+  const col = Math.max(0, Number(loc.column) || 0);
+  const fn = String(loc.functionName || "").trim();
+  if (!mod && !line) return "";
+  let text = mod || "未知模块";
+  if (line > 0) text += `:${line}`;
+  if (col > 0) text += `:${col}`;
+  if (fn) text += ` · ${fn}`;
+  return clipChars(text, 220);
+}
+
+/**
+ * 开发态结构化崩溃日志条目：只含本机排查需要的字段（错误码 / 模块定位 / 原始堆栈 /
+ * 触发页面 / 状态路径 / 最近操作），由 Rust `record_dev_crash_log` 追加写入
+ * `local-insights/dev-crash-log.jsonl`。不含令牌、不上传、不删除任何文件。
+ */
+export function buildDevCrashLogEntry(record, extras = {}) {
+  const r = record || {};
+  const stack = clipChars(r.stack || extras.stack || "", 4000);
+  const loc = extras.location || parseCrashLocation(stack, extras);
+  const ts = Number(extras.at);
+  const atMs = Number.isFinite(ts) && ts > 0 ? ts : Date.now();
+  let at = "";
+  try {
+    at = new Date(atMs).toISOString();
+  } catch {
+    at = String(atMs);
+  }
+  const actions = Array.isArray(r.recentActions) && r.recentActions.length
+    ? r.recentActions
+    : (Array.isArray(extras.recentActions) ? extras.recentActions : []);
+  return {
+    at,
+    code: clipChars(r.code || extras.code || "", 48),
+    kind: clipChars(r.kind || extras.kind || "unknown", 40),
+    source: clipChars(r.source || extras.source || "window-error", 80),
+    message: clipChars(r.message || extras.message || "", MAX_MESSAGE),
+    view: clipChars(r.view || extras.view || "boot", 80),
+    statePath: clipChars(r.statePath || extras.statePath || "S", 120),
+    taskStage: clipChars(r.taskStage || extras.taskStage || "idle", 80),
+    module: clipChars(loc?.module || "", 160),
+    line: Math.max(0, Number(loc?.line) || 0),
+    column: Math.max(0, Number(loc?.column) || 0),
+    functionName: clipChars(loc?.functionName || "", 120),
+    moduleLocation: formatCrashLocation(loc),
+    stack,
+    recentActions: actions.slice(-8).map((x) => clipChars(x, 120)),
+    dev: true,
+    localOnly: true,
+  };
+}
+
 /** 归类崩溃：TDZ 优先于通用 script error；null state / IPC / Promise 依次识别。 */
 export function classifyCrash(source, message) {
   const src = String(source || "").trim().toLowerCase();
@@ -203,6 +340,7 @@ export function createCrashTracker({ limit = MAX_ENTRIES_DEFAULT, now = () => Da
       existing.message = rawMessage;
       existing.normalized = normalized;
       if (input.stack) existing.stack = clipChars(input.stack, 2000);
+      if (input.moduleLocation) existing.moduleLocation = clipChars(input.moduleLocation, 200);
       if (input.view) existing.view = clipChars(input.view, 80);
       if (input.statePath) existing.statePath = clipChars(input.statePath, 120);
       if (input.taskStage) existing.taskStage = clipChars(input.taskStage, 80);
@@ -230,6 +368,7 @@ export function createCrashTracker({ limit = MAX_ENTRIES_DEFAULT, now = () => Da
         ? input.recentActions.slice(-8).map((x) => clipChars(x, 120))
         : [],
       stack: clipChars(input.stack || "", 2000),
+      moduleLocation: clipChars(input.moduleLocation || formatCrashLocation(parseCrashLocation(input.stack || "", input)), 200),
       hint: "",
     };
     entry.hint = crashReason(entry);
@@ -272,6 +411,7 @@ function fmtTime(ms) {
 /** 可复制的本机诊断文本：错误码 / 次数 / 页面 / 状态路径 / 最近操作 / 堆栈。仅本机，不上传。 */
 export function crashDiagnosticsText(record, extras = {}) {
   const r = record || {};
+  const locationText = r.moduleLocation || formatCrashLocation(parseCrashLocation(r.stack || "", extras));
   const lines = [
     "Forge 前端崩溃诊断（仅本机，不上传）",
     `错误码：${r.code || "未知"}`,
@@ -280,6 +420,7 @@ export function crashDiagnosticsText(record, extras = {}) {
     `触发页面：${r.view || extras.view || "boot"}`,
     `状态路径：${r.statePath || extras.statePath || "S"}`,
     `任务阶段：${r.taskStage || extras.taskStage || "idle"}`,
+    ...(locationText ? [`模块定位：${locationText}`] : []),
     `原因：${r.hint || crashReason(r)}`,
   ];
   const actions = Array.isArray(r.recentActions) && r.recentActions.length
@@ -308,6 +449,10 @@ export function crashCardHtml(record, opts = {}) {
   const summary = opts.localSummary || crashDiagnosticsText(r, opts);
   const escapedSummary = escapeHtml(summary);
   const dev = !!opts.dev;
+  const locationText = r.moduleLocation || formatCrashLocation(parseCrashLocation(r.stack || "", opts));
+  const locationHtml = locationText
+    ? `<p class="rf-module-line" data-module-location="${escapeHtml(locationText)}" title="首个报错位置（仅本机）">${icon("crosshair", 12)} 模块定位：<code>${escapeHtml(locationText)}</code></p>`
+    : "";
   const detailText = dev ? (opts.devDetail || r.stack || reason) : (opts.detail || reason);
   const buttons = actions.map((a, i) => `
       <button class="btn${i === 0 ? " btn-primary" : ""}${a.id === "copy_diagnostics" ? " rf-copy-diagnostics" : ""}" id="${escapeHtml(a.buttonId)}" type="button"
@@ -328,8 +473,10 @@ export function crashCardHtml(record, opts = {}) {
       <span class="rf-error-code" data-error-code="${escapeHtml(r.code || "")}" title="相同错误会自动合并到这个错误码">${icon("bug", 13)} ${escapeHtml(r.code || "FE-ERR")}</span>
       <span class="rf-merge-count" data-merge-count="${count}">已自动合并 ${count} 次</span>
       <span class="rf-kind-label">${escapeHtml(CRASH_KIND_LABEL[r.kind] || CRASH_KIND_LABEL.unknown)}</span>
+      ${dev ? `<span class="rf-module-badge" data-dev-log-badge="1">开发态 · 堆栈写入本机结构化日志</span>` : ""}
     </div>
     <p class="rf-meta">触发页面：<code>${escapeHtml(r.view || "boot")}</code> · 状态路径：<code>${escapeHtml(r.statePath || "S")}</code> · 任务阶段：<code>${escapeHtml(r.taskStage || "idle")}</code></p>
+    ${locationHtml}
     <p class="rf-hint">${escapeHtml(opts.hint || "错误已记录到本机诊断（不上传）。可使用下面三个入口恢复；反复出现可复制本机诊断。")}</p>
     <div class="rf-actions" role="group" aria-label="崩溃恢复入口">${buttons}
     </div>

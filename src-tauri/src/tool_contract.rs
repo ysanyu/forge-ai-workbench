@@ -10,6 +10,7 @@
 //!
 //! 全程只做本地校验与文本摘要，不读取用户文件、不联网、不写盘、不上传。
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,6 +40,7 @@ impl ContractErrorCode {
 }
 
 /// 命令层返回给前端的结构化契约错误（JSON 字符串，local 恒为 true）。
+/// expected / actual / evidence 为「期望 / 实际 / 证据」三段式，便于界面直接展示与复制诊断。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolContractError {
@@ -49,6 +51,36 @@ pub struct ToolContractError {
     pub param_summary: String,
     pub hint: String,
     pub local: bool,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub actual: String,
+    #[serde(default)]
+    pub evidence: String,
+}
+
+/// 按错误码 / 字段生成默认「期望」文案，保证每条契约错误都有可执行的目标描述。
+pub fn default_expected(code: ContractErrorCode, field: &str) -> String {
+    match code {
+        ContractErrorCode::MissingInput => {
+            "传入 { input: {...} } 对象（含 subtitles 或 transcript）".to_string()
+        }
+        ContractErrorCode::EmptyInput => {
+            "input 至少包含 subtitles（字幕数组）或 transcript（带时间戳转写）".to_string()
+        }
+        ContractErrorCode::MalformedInput => {
+            format!("参数 {} 的类型与结构符合命令契约", field)
+        }
+        ContractErrorCode::MissingParam => format!("传入必填参数 {}", field),
+        ContractErrorCode::EmptyParam => format!("参数 {} 为非空值", field),
+        ContractErrorCode::MalformedParam => format!("参数 {} 格式正确", field),
+    }
+}
+
+/// 证据段：命令 + 字段 + 已脱敏的参数摘要（不含令牌 / Cookie 原文）。
+pub fn evidence_for(command: &str, field: &str, summary: &str) -> String {
+    let summary = if summary.trim().is_empty() { "（无）" } else { summary.trim() };
+    format!("command={}；field={}；参数摘要：{}", command, field, summary)
 }
 
 impl ToolContractError {
@@ -60,15 +92,33 @@ impl ToolContractError {
         param_summary: impl Into<String>,
         hint: impl Into<String>,
     ) -> Self {
+        let message = message.into();
+        let param_summary = param_summary.into();
         Self {
             code,
             command: command.to_string(),
             field: field.to_string(),
-            message: message.into(),
-            param_summary: param_summary.into(),
+            message: message.clone(),
+            param_summary: param_summary.clone(),
             hint: hint.into(),
             local: true,
+            expected: default_expected(code, field),
+            actual: message,
+            evidence: evidence_for(command, field, &param_summary),
         }
+    }
+
+    /// 覆盖三段式字段（期望 / 实际 / 证据），用于更精确的字段级说明。
+    pub fn with_triple(
+        mut self,
+        expected: impl Into<String>,
+        actual: impl Into<String>,
+        evidence: impl Into<String>,
+    ) -> Self {
+        self.expected = expected.into();
+        self.actual = actual.into();
+        self.evidence = evidence.into();
+        self
     }
 
     /// 序列化为单行 JSON，供 `Result<T, String>` 命令层回传。
@@ -84,9 +134,19 @@ impl ToolContractError {
         if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
             return None;
         }
-        let parsed: Self = serde_json::from_str(trimmed).ok()?;
+        let mut parsed: Self = serde_json::from_str(trimmed).ok()?;
         if parsed.command.trim().is_empty() || parsed.message.trim().is_empty() {
             return None;
+        }
+        // 兼容旧版后端（只有 message / hint）：缺三段式时自动补齐。
+        if parsed.expected.trim().is_empty() {
+            parsed.expected = default_expected(parsed.code, &parsed.field);
+        }
+        if parsed.actual.trim().is_empty() {
+            parsed.actual = parsed.message.clone();
+        }
+        if parsed.evidence.trim().is_empty() {
+            parsed.evidence = evidence_for(&parsed.command, &parsed.field, &parsed.param_summary);
         }
         Some(parsed)
     }
@@ -185,6 +245,209 @@ pub fn summarize_fields(fields: &[(&str, Value)]) -> String {
         map.insert((*key).to_string(), value.clone());
     }
     summarize_payload(&Value::Object(map))
+}
+
+/// 纯文本参数摘要：只报长度不报原文（分享链接 / 转写文本可能带临时令牌）。
+pub fn summarize_text_arg(field: &str, value: Option<&str>) -> String {
+    match value {
+        None => format!("{}=null", field),
+        Some(s) if s.trim().is_empty() => format!("{}=空串", field),
+        Some(s) => format!("{}=文本({}字)", field, chars_len(s)),
+    }
+}
+
+/// 字符串数组参数摘要：只报项数不报原文。
+pub fn summarize_list_arg(field: &str, values: Option<&Vec<String>>) -> String {
+    match values {
+        None => format!("{}=null", field),
+        Some(items) => format!("{}=数组({}项)", field, items.len()),
+    }
+}
+
+fn compact_serde_error(err: &serde_json::Error) -> String {
+    let detail = err.to_string();
+    detail.split(" at line ").next().unwrap_or(&detail).trim().to_string()
+}
+
+/// 统一 serde 参数解析包装：把反序列化失败映射成 `malformed_input` 领域错误码，
+/// 并附带「期望 / 实际 / 证据」三段式消息（期望：合法字段结构；实际：serde 报错摘要；证据：命令 + 字段 + 参数摘要）。
+pub fn parse_command_args<T: DeserializeOwned>(
+    command: &str,
+    field: &str,
+    raw: Value,
+    summary: &str,
+    expected: &str,
+    hint: &str,
+) -> Result<T, String> {
+    serde_json::from_value::<T>(raw).map_err(|e| {
+        let compact = compact_serde_error(&e);
+        let actual = format!("字段 {} 反序列化失败：{}", field, compact);
+        let evidence = format!(
+            "{}；serde 错误：{}",
+            evidence_for(command, field, summary),
+            compact
+        );
+        ToolContractError::new(
+            command,
+            ContractErrorCode::MalformedInput,
+            field,
+            format!("参数 {} 内容不符合命令参数契约：{}。", field, compact),
+            summary,
+            hint,
+        )
+        .with_triple(expected, actual, evidence)
+        .to_json()
+    })
+}
+
+/// 必填对象参数（例如 video_export 的 info）：缺失 / 空对象 / 类型不符都返回结构化错误。
+pub fn require_object_arg<T: DeserializeOwned>(
+    command: &str,
+    field: &str,
+    raw: Option<Value>,
+    summary: &str,
+    label: &str,
+    expected: &str,
+    hint: &str,
+) -> Result<T, String> {
+    let value = match raw {
+        None | Some(Value::Null) => {
+            return Err(fail(
+                command,
+                ContractErrorCode::MissingParam,
+                field,
+                format!("缺少必填参数 {}：{}。", field, label),
+                summary,
+                hint,
+            ));
+        }
+        Some(v) => v,
+    };
+    match &value {
+        Value::Object(map) if map.is_empty() => {
+            return Err(fail(
+                command,
+                ContractErrorCode::EmptyParam,
+                field,
+                format!("参数 {} 是空对象：{}。", field, label),
+                summary,
+                hint,
+            ));
+        }
+        Value::Object(_) => {}
+        other => {
+            return Err(fail(
+                command,
+                ContractErrorCode::MalformedParam,
+                field,
+                format!("参数 {} 必须是对象，当前是{}。", field, json_type_name(other)),
+                summary,
+                hint,
+            ));
+        }
+    }
+    parse_command_args::<T>(command, field, value, summary, expected, hint)
+}
+
+/// 必填字符串数组参数（例如 UP 主解析 inputs）：非空数组且每项非空字符串。
+pub fn require_string_list(
+    command: &str,
+    field: &str,
+    values: Option<Vec<String>>,
+    summary: &str,
+    label: &str,
+    hint: &str,
+) -> Result<Vec<String>, String> {
+    let values = match values {
+        None => {
+            return Err(fail(
+                command,
+                ContractErrorCode::MissingParam,
+                field,
+                format!("缺少必填参数 {}：{}。", field, label),
+                summary,
+                hint,
+            ));
+        }
+        Some(v) => v,
+    };
+    if values.is_empty() {
+        return Err(fail(
+            command,
+            ContractErrorCode::EmptyParam,
+            field,
+            format!("参数 {} 不能为空：{}。", field, label),
+            summary,
+            hint,
+        ));
+    }
+    if let Some(idx) = values.iter().position(|s| s.trim().is_empty()) {
+        return Err(fail(
+            command,
+            ContractErrorCode::MalformedParam,
+            &format!("{}[{}]", field, idx),
+            format!("参数 {}[{}] 必须是非空字符串。", field, idx),
+            summary,
+            hint,
+        ));
+    }
+    Ok(values)
+}
+
+/// 必填布尔参数（例如 Sculta 的 animate / render）。
+pub fn require_bool(
+    command: &str,
+    field: &str,
+    value: Option<bool>,
+    summary: &str,
+    label: &str,
+    hint: &str,
+) -> Result<bool, String> {
+    value.ok_or_else(|| {
+        fail(
+            command,
+            ContractErrorCode::MissingParam,
+            field,
+            format!("缺少必填参数 {}：{}。", field, label),
+            summary,
+            hint,
+        )
+    })
+}
+
+/// 必填正整数参数（例如 Sculta 的 resolution）。
+pub fn require_positive_u32(
+    command: &str,
+    field: &str,
+    value: Option<u32>,
+    summary: &str,
+    label: &str,
+    hint: &str,
+) -> Result<u32, String> {
+    let value = match value {
+        None => {
+            return Err(fail(
+                command,
+                ContractErrorCode::MissingParam,
+                field,
+                format!("缺少必填参数 {}：{}。", field, label),
+                summary,
+                hint,
+            ));
+        }
+        Some(v) => v,
+    };
+    if value == 0 {
+        return Err(fail(
+            command,
+            ContractErrorCode::EmptyParam,
+            field,
+            format!("参数 {} 必须是正整数：{}。", field, label),
+            summary,
+            hint,
+        ));
+    }
+    Ok(value)
 }
 
 fn fail(
@@ -422,18 +685,14 @@ pub fn parse_structure_input(
     }
 
     let value = Value::Object(map);
-    serde_json::from_value::<crate::transcript_chapters::StructureInput>(value).map_err(|e| {
-        let detail = e.to_string();
-        let compact = detail.split(" at line ").next().unwrap_or(&detail).trim();
-        fail(
-            command,
-            ContractErrorCode::MalformedInput,
-            "input",
-            format!("参数 input 内容不符合结构化字段：{}。", compact),
-            summary,
-            "请检查字幕 / 章节编辑 / 金句编辑里的字段名与类型（startMs/endMs 等）后再提交。",
-        )
-    })
+    parse_command_args::<crate::transcript_chapters::StructureInput>(
+        command,
+        "input",
+        value,
+        summary,
+        "input 为符合结构化契约的对象（sourceKind / title / subtitles / transcript / chapterEdits / quoteEdits）",
+        "请检查字幕 / 章节编辑 / 金句编辑里的字段名与类型（startMs/endMs 等）后再提交。",
+    )
 }
 
 /// 转写导出包命令的 serde 入参结构（pack_build / pack_export / qa_check / qa_fix_export）。
@@ -583,18 +842,14 @@ pub fn parse_pack_input(
     }
 
     let value = Value::Object(map);
-    serde_json::from_value::<crate::transcript_pack::PackInput>(value).map_err(|e| {
-        let detail = e.to_string();
-        let compact = detail.split(" at line ").next().unwrap_or(&detail).trim();
-        fail(
-            command,
-            ContractErrorCode::MalformedInput,
-            "input",
-            format!("参数 input 内容不符合导出包字段：{}。", compact),
-            summary,
-            "请检查 transcriptPath / options 等字段类型后再提交。",
-        )
-    })
+    parse_command_args::<crate::transcript_pack::PackInput>(
+        command,
+        "input",
+        value,
+        summary,
+        "input 为导出包参数对象（transcriptPath 为非空字符串，options 为 { mode, value, quoteMinChars, quoteLimit }）",
+        "请检查 transcriptPath / options 等字段类型后再提交。",
+    )
 }
 
 /// 必填非空字符串参数（例如导出目录 dir）的统一校验。
@@ -610,7 +865,11 @@ pub fn require_non_empty_string(
         None => {
             return Err(fail(
                 command,
-                ContractErrorCode::MissingParam,
+                if field == "input" {
+                    ContractErrorCode::MissingInput
+                } else {
+                    ContractErrorCode::MissingParam
+                },
                 field,
                 format!("缺少必填参数 {}：{}。", field, label),
                 summary,
@@ -622,7 +881,11 @@ pub fn require_non_empty_string(
     if value.trim().is_empty() {
         return Err(fail(
             command,
-            ContractErrorCode::EmptyParam,
+            if field == "input" {
+                ContractErrorCode::EmptyInput
+            } else {
+                ContractErrorCode::EmptyParam
+            },
             field,
             format!("参数 {} 不能为空：{}。", field, label),
             summary,
@@ -701,12 +964,188 @@ mod tests {
         assert!(err.message.contains("缺少必填参数 input"));
         assert!(err.param_summary.contains("title"));
         assert!(!err.hint.is_empty());
+        // 三段式：期望 / 实际 / 证据必须齐全
+        assert!(err.expected.contains("input"));
+        assert_eq!(err.actual, err.message);
+        assert!(err.evidence.contains("video_transcript_structure"));
+        assert!(err.evidence.contains("title"));
 
         // JSON 字段名必须是前端约定的 camelCase
         let value: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(value["code"], "missing_input");
         assert_eq!(value["command"], "video_transcript_structure");
         assert!(value["paramSummary"].is_string());
+        assert!(value["expected"].is_string());
+        assert!(value["actual"].is_string());
+        assert!(value["evidence"].is_string());
+    }
+
+    #[test]
+    fn serde_parse_failure_maps_to_malformed_input_with_triple() {
+        // 字段级检查通过（subtitles 是对象数组），但 serde 反序列化 startMs 失败
+        let raw = parse_structure_input(
+            "video_transcript_structure",
+            Some(json!({ "subtitles": [{ "startMs": "坏类型", "endMs": 1000, "text": "hi" }] })),
+            "input=对象{subtitles}",
+        )
+        .unwrap_err();
+        let err = parse_error(&raw);
+        assert_eq!(err.code, ContractErrorCode::MalformedInput);
+        assert_eq!(err.field, "input");
+        assert!(err.message.contains("不符合命令参数契约"), "{}", err.message);
+        assert!(err.expected.contains("结构化契约"), "{}", err.expected);
+        assert!(err.actual.contains("反序列化失败"), "{}", err.actual);
+        assert!(err.evidence.contains("serde 错误"), "{}", err.evidence);
+        assert!(err.evidence.contains("video_transcript_structure"));
+    }
+
+    #[test]
+    fn require_object_arg_guards_video_export_info() {
+        let summary = "info=null";
+        let raw = require_object_arg::<crate::video_tool::VideoInfo>(
+            "video_export",
+            "info",
+            None,
+            summary,
+            "还没有解析结果，无法导出",
+            "info 为短视频解析结果对象",
+            "请先解析分享链接。",
+        )
+        .unwrap_err();
+        let err = parse_error(&raw);
+        assert_eq!(err.code, ContractErrorCode::MissingParam);
+        assert_eq!(err.field, "info");
+        assert!(err.expected.contains("info"));
+        assert!(!err.evidence.is_empty());
+
+        let raw = require_object_arg::<crate::video_tool::VideoInfo>(
+            "video_export",
+            "info",
+            Some(json!({})),
+            summary,
+            "还没有解析结果，无法导出",
+            "info 为短视频解析结果对象",
+            "请先解析分享链接。",
+        )
+        .unwrap_err();
+        assert_eq!(parse_error(&raw).code, ContractErrorCode::EmptyParam);
+
+        let raw = require_object_arg::<crate::video_tool::VideoInfo>(
+            "video_export",
+            "info",
+            Some(json!("不是对象")),
+            summary,
+            "还没有解析结果，无法导出",
+            "info 为短视频解析结果对象",
+            "请先解析分享链接。",
+        )
+        .unwrap_err();
+        let err = parse_error(&raw);
+        assert_eq!(err.code, ContractErrorCode::MalformedParam);
+        assert!(err.actual.contains("不是对象") || err.message.contains("必须是对象"));
+
+        // 对象类型不符 → serde 解析失败映射为 malformed_input + 三段式
+        let raw = require_object_arg::<crate::video_tool::VideoInfo>(
+            "video_export",
+            "info",
+            Some(json!({ "title": 123 })),
+            summary,
+            "还没有解析结果，无法导出",
+            "info 为短视频解析结果对象（platform / title / sourceUrl 等）",
+            "请先解析分享链接。",
+        )
+        .unwrap_err();
+        let err = parse_error(&raw);
+        assert_eq!(err.code, ContractErrorCode::MalformedInput);
+        assert_eq!(err.field, "info");
+        assert!(err.actual.contains("反序列化失败"));
+        assert!(err.expected.contains("platform"));
+    }
+
+    #[test]
+    fn required_args_guard_blender_sculta_creator_radar_and_video() {
+        // 短视频 / Blender / Sculta / 嗅探 / UP 主报告：缺参与空串都返回结构化错误
+        for (command, field) in [
+            ("video_parse", "input"),
+            ("blender_generate", "prompt"),
+            ("sculta_generate", "prompt"),
+            ("radar_search", "query"),
+            ("creator_report", "path"),
+            ("video_history_parse", "path"),
+            ("video_transcript_chapters", "path"),
+        ] {
+            let summary = summarize_text_arg(field, None);
+            let raw = require_non_empty_string(command, field, None, &summary, "测试必填", "请填写后再试。")
+                .unwrap_err();
+            let err = parse_error(&raw);
+            assert_eq!(err.command, command);
+            assert_eq!(err.field, field);
+            assert_eq!(
+                err.code,
+                if field == "input" { ContractErrorCode::MissingInput } else { ContractErrorCode::MissingParam }
+            );
+            assert!(err.expected.contains(field));
+            assert!(err.actual.contains("缺少必填参数"));
+            assert!(err.evidence.contains(command));
+
+            let raw = require_non_empty_string(command, field, Some("  ".into()), &summary, "测试必填", "请填写后再试。")
+                .unwrap_err();
+            let err = parse_error(&raw);
+            assert_eq!(
+                err.code,
+                if field == "input" { ContractErrorCode::EmptyInput } else { ContractErrorCode::EmptyParam }
+            );
+        }
+
+        // UP 主 inputs：缺参 / 空数组 / 空项
+        let raw = require_string_list("creator_analyze", "inputs", None, "inputs=null", "至少要有一条作品链接", "请粘贴链接。")
+            .unwrap_err();
+        assert_eq!(parse_error(&raw).code, ContractErrorCode::MissingParam);
+        let raw = require_string_list("creator_analyze", "inputs", Some(vec![]), "inputs=数组(0项)", "至少要有一条作品链接", "请粘贴链接。")
+            .unwrap_err();
+        assert_eq!(parse_error(&raw).code, ContractErrorCode::EmptyParam);
+        let raw = require_string_list(
+            "creator_analyze",
+            "inputs",
+            Some(vec!["https://example.com/1".into(), "  ".into()]),
+            "inputs=数组(2项)",
+            "至少要有一条作品链接",
+            "请粘贴链接。",
+        )
+        .unwrap_err();
+        let err = parse_error(&raw);
+        assert_eq!(err.code, ContractErrorCode::MalformedParam);
+        assert_eq!(err.field, "inputs[1]");
+        assert!(require_string_list(
+            "creator_analyze",
+            "inputs",
+            Some(vec!["https://example.com/1".into()]),
+            "inputs=数组(1项)",
+            "至少要有一条作品链接",
+            "请粘贴链接。",
+        )
+        .is_ok());
+
+        // Sculta 布尔 / 正整数参数
+        let raw = require_bool("sculta_generate", "animate", None, "animate=null", "缺少是否绑骨动画的开关", "请传入 animate。")
+            .unwrap_err();
+        assert_eq!(parse_error(&raw).code, ContractErrorCode::MissingParam);
+        assert!(require_bool("sculta_generate", "animate", Some(true), "animate=true", "开关", "提示").unwrap());
+        let raw = require_positive_u32("sculta_generate", "resolution", Some(0), "resolution=0", "缺少输出分辨率", "请选择分辨率。")
+            .unwrap_err();
+        assert_eq!(parse_error(&raw).code, ContractErrorCode::EmptyParam);
+        assert_eq!(
+            require_positive_u32("sculta_generate", "resolution", Some(1024), "resolution=1024", "分辨率", "提示").unwrap(),
+            1024
+        );
+
+        // 文本摘要只报长度，不带分享链接 / 转写原文
+        let summary = summarize_text_arg("input", Some("7.43 复制打开抖音 https://v.douyin.com/secret-token"));
+        assert!(summary.contains("文本("));
+        assert!(!summary.contains("secret-token"));
+        let list_summary = summarize_list_arg("inputs", Some(&vec!["https://example.com/secret".into()]));
+        assert!(list_summary.contains("数组(1项)"));
+        assert!(!list_summary.contains("secret"));
     }
 
     #[test]

@@ -118,6 +118,29 @@ fn clean_input(raw: &str) -> String {
     raw.trim().trim_matches('"').trim().to_string()
 }
 
+/// 折叠重复的错误前缀：`打开失败：打开失败: Launcher /usr/bin/open ...` → `打开失败：Launcher /usr/bin/open ...`。
+/// 只处理开头的「前缀 + 冒号」重复，不吞掉正文里的冒号。
+pub fn dedupe_error_prefix(prefix: &str, message: &str) -> String {
+    let trimmed = message.trim();
+    let mut rest = trimmed.lines().next().unwrap_or(trimmed).trim();
+    loop {
+        let Some(after_prefix) = rest.strip_prefix(prefix) else { break };
+        let after_space = after_prefix.trim_start();
+        let Some(after_colon) = after_space
+            .strip_prefix(':')
+            .or_else(|| after_space.strip_prefix('：'))
+        else {
+            break;
+        };
+        rest = after_colon.trim_start();
+    }
+    if rest.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{}：{}", prefix, rest)
+    }
+}
+
 fn path_bytes(path: &Path) -> usize {
     path.as_os_str().as_encoded_bytes().len()
 }
@@ -137,7 +160,7 @@ fn validate_path_with(raw: &str, verb: &str) -> Result<PathBuf, ArtifactFailure>
         return Err(ArtifactFailure::new(
             "path_too_long",
             format!(
-                "这个路径太长（{} 字符，上限 {}），系统无法{}；请把产物移到更浅的目录后重试，或选「打开所在目录」。",
+                "这个路径太长（{} 字符，上限 {}），系统无法{}；请把产物移到更浅的目录后重试，或选「在 Finder 中显示」。",
                 value.len(),
                 MAX_PATH_BYTES,
                 verb
@@ -147,8 +170,8 @@ fn validate_path_with(raw: &str, verb: &str) -> Result<PathBuf, ArtifactFailure>
     }
     if value.contains('\0') {
         return Err(ArtifactFailure::new(
-            "invalid_path",
-            "路径里含有系统不允许的字符，无法打开。",
+            "special_chars",
+            "路径里含有系统不允许的特殊字符（空字符），无法打开。请重新复制报告路径，或点「复制完整路径」确认原文。",
             value,
         ));
     }
@@ -163,8 +186,16 @@ fn validate_path_with(raw: &str, verb: &str) -> Result<PathBuf, ArtifactFailure>
     // 冒号、引号等中文标点在文件系统里是合法字符，绝不按 shell 解析；只挡真正的控制符。
     if value.chars().any(|c| c == '\n' || c == '\r' || c == '\t' || c.is_control()) {
         return Err(ArtifactFailure::new(
-            "invalid_path",
-            "路径里含有换行或控制字符，无法安全打开；请重命名文件后重试。",
+            "special_chars",
+            "路径里含有换行、制表符等特殊字符，无法安全打开；请重命名文件后重试，或点「在 Finder 中显示」定位文件。",
+            value,
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    if value.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
+        return Err(ArtifactFailure::new(
+            "special_chars",
+            "路径里含有 Windows 不允许的字符（< > \" | ? *），无法打开；请重命名文件后重试，或点「在 Finder 中显示」。",
             value,
         ));
     }
@@ -203,8 +234,8 @@ fn failure_from_io(err: &io::Error, path: &Path, raw: &str) -> ArtifactFailure {
         io::ErrorKind::NotFound => ArtifactFailure::new(
             "not_found",
             format!(
-                "这个文件不在本机了：{}。请确认产物是否被移动 / 删除，点「打开所在目录」在 Finder 中查看旁边文件，或「重新扫描产物」查找新位置。",
-                path.display()
+                "这个文件不在本机了：{}。请确认产物是否被移动 / 删除，点「在 Finder 中显示」查看旁边文件，或「重新扫描产物」查找新位置。",
+                truncate_display(&path.to_string_lossy(), 64)
             ),
             raw,
         ),
@@ -212,7 +243,7 @@ fn failure_from_io(err: &io::Error, path: &Path, raw: &str) -> ArtifactFailure {
             "permission_denied",
             format!(
                 "没有权限读取这个产物：{}。请在 Finder 中检查文件权限（或关闭只读 / 解锁所在目录）后再重试。",
-                path.display()
+                truncate_display(&path.to_string_lossy(), 64)
             ),
             raw,
         ),
@@ -220,7 +251,7 @@ fn failure_from_io(err: &io::Error, path: &Path, raw: &str) -> ArtifactFailure {
             "not_found",
             format!(
                 "无法访问这个产物：{}（{}）。请确认产物是否被移动 / 删除后重试。",
-                path.display(),
+                truncate_display(&path.to_string_lossy(), 64),
                 err
             ),
             raw,
@@ -383,6 +414,25 @@ fn create_symlink(_target: &Path, _link: &Path) -> Result<(), String> {
     Err("当前平台不支持创建应用内短别名".to_string())
 }
 
+/// 在 Finder / 资源管理器中「显示」某个条目的命令与参数（`open -R` 选中、`explorer /select,`）。
+/// 只构造参数列，不经 shell；路径里的中文标点 / 冒号 / 空格原样作为单个参数传入。
+pub fn reveal_command_spec(path: &Path) -> (String, Vec<std::ffi::OsString>) {
+    #[cfg(target_os = "windows")]
+    {
+        (
+            "explorer".to_string(),
+            vec![std::ffi::OsString::from("/select,"), path.as_os_str().to_os_string()],
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (
+            "open".to_string(),
+            vec![std::ffi::OsString::from("-R"), path.as_os_str().to_os_string()],
+        )
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn launch(reveal: bool, path: &Path) -> Result<(), String> {
     // explorer 的 /select, 要拼成一个参数；仍然不经 shell，路径原文传入。
@@ -399,15 +449,16 @@ fn launch(reveal: bool, path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 fn launch(reveal: bool, path: &Path) -> Result<(), String> {
-    // open -R <path> 在 Finder 里定位；普通打开直接把路径作为独立参数传入。
-    let mut cmd = std::process::Command::new("open");
-    if reveal {
-        cmd.arg("-R");
-    }
-    cmd.arg(path.as_os_str());
+    // open -R <path> 在 Finder 里选中条目；普通打开直接把路径作为独立参数传入。
+    let (program, args) = if reveal {
+        reveal_command_spec(path)
+    } else {
+        ("open".to_string(), vec![path.as_os_str().to_os_string()])
+    };
     // 等 open 返回才能识别 Launcher 失败（例如路径过长 / 没有默认程序）；
     // 这里永远跑在 spawn_blocking 里，不会卡住 UI 主线程。
-    let output = cmd
+    let output = std::process::Command::new(&program)
+        .args(&args)
         .output()
         .map_err(|e| format!("启动系统打开命令失败：{}", e))?;
     if output.status.success() {
@@ -427,8 +478,8 @@ fn open_failed_failure(canonical: &Path, raw: &str) -> ArtifactFailure {
     ArtifactFailure::new(
         "open_failed",
         format!(
-            "系统默认程序无法打开这个路径（可能是中文标点、冒号或路径过长）。请点「打开所在目录」在 Finder 中定位（{}），或复制完整路径手动打开。",
-            canonical.display()
+            "系统默认程序无法打开这个路径（可能是中文标点、冒号或路径过长）：{}。请点「在 Finder 中显示」定位文件，或「复制完整路径」手动打开。",
+            truncate_display(&canonical.to_string_lossy(), 64)
         ),
         raw,
     )
@@ -473,7 +524,7 @@ fn open_artifact_in(raw: &str, alias_dir: Option<&Path>) -> Result<ArtifactOpenR
                     ArtifactFailure::new(
                         "path_too_long",
                         format!(
-                            "这个路径太长（{} 字节），系统无法直接打开，短别名启动也失败；请点「打开所在目录」在 Finder 中定位，或把产物移到更浅的目录后重试。",
+                            "这个路径太长（{} 字节），系统无法直接打开，短别名启动也失败；请点「在 Finder 中显示」定位，或把产物移到更浅的目录后重试。",
                             bytes
                         ),
                         clean.clone(),
@@ -519,9 +570,9 @@ fn open_artifact_in(raw: &str, alias_dir: Option<&Path>) -> Result<ArtifactOpenR
                 Err(ArtifactFailure::new(
                     "path_too_long",
                     format!(
-                        "这个路径太长（{} 字节），系统无法直接打开，且创建应用内短别名失败；请点「打开所在目录」在 Finder 中定位（{}），或把产物移到更浅的目录后重试。",
+                        "这个路径太长（{} 字节），系统无法直接打开，且创建应用内短别名失败；请点「在 Finder 中显示」定位（{}），或把产物移到更浅的目录后重试。",
                         bytes,
-                        canonical.display()
+                        truncate_display(&canonical.to_string_lossy(), 64)
                     ),
                     clean,
                 ))
@@ -595,7 +646,7 @@ pub fn reveal_artifact_parent_in(
                         "open_failed",
                         format!(
                             "系统默认程序无法打开所在目录：{}。请点「复制完整路径」手动前往，或重新扫描产物。",
-                            parent.display()
+                            truncate_display(&parent.to_string_lossy(), 64)
                         ),
                         clean.clone(),
                     ))?;
@@ -607,7 +658,7 @@ pub fn reveal_artifact_parent_in(
                         "open_failed",
                         format!(
                             "系统默认程序无法打开所在目录：{}。请点「复制完整路径」手动前往，或重新扫描产物。",
-                            parent.display()
+                            truncate_display(&parent.to_string_lossy(), 64)
                         ),
                         clean,
                     ));
@@ -631,6 +682,49 @@ pub fn reveal_artifact_parent_in(
 /// 在 Finder / 资源管理器中打开所在目录；文件不存在时也能定位到父目录。
 pub fn reveal_artifact_parent(raw: &str) -> Result<ArtifactOpenResult, ArtifactFailure> {
     reveal_artifact_parent_in(raw, None)
+}
+
+/// 在 Finder / 资源管理器中「显示」产物：文件存在时用 `open -R` 选中条目；
+/// 文件已被移动 / 删除、路径过长或系统无法选中时，退回打开所在目录（仍可用短别名）。
+pub fn reveal_in_finder_in(
+    raw: &str,
+    alias_dir: Option<&Path>,
+) -> Result<ArtifactOpenResult, ArtifactFailure> {
+    let clean = clean_input(raw);
+    let abs = validate_path_with(&clean, "定位")?;
+    let exists = fs::metadata(&abs).is_ok();
+    if exists {
+        let canonical = fs::canonicalize(&abs).unwrap_or(abs.clone());
+        // 超长路径直接走父目录回退，避免 `open -R` 再次触发 Launcher 失败。
+        if !needs_short_alias(&canonical) && launch(true, &canonical).is_ok() {
+            let is_dir = fs::metadata(&canonical).map(|m| m.is_dir()).unwrap_or(false);
+            return Ok(ArtifactOpenResult {
+                action: "reveal_in_finder".into(),
+                path: canonical.to_string_lossy().to_string(),
+                exists: true,
+                directory: is_dir,
+                note: "已在 Finder 中显示这个产物".into(),
+                via_alias: false,
+                alias_path: String::new(),
+                original_path: clean,
+                code: "ok".into(),
+            });
+        }
+    }
+    let mut result = reveal_artifact_parent_in(&clean, alias_dir)?;
+    result.action = "reveal_in_finder".into();
+    result.original_path = clean;
+    result.note = if exists {
+        "无法在 Finder 中直接选中该条目（可能是路径过长或系统限制），已改为打开所在目录".into()
+    } else {
+        "文件不在本机，已打开所在目录方便你查看旁边文件".into()
+    };
+    Ok(result)
+}
+
+/// 在 Finder / 资源管理器中显示产物（独立命令入口名）。
+pub fn reveal_in_finder(raw: &str) -> Result<ArtifactOpenResult, ArtifactFailure> {
+    reveal_in_finder_in(raw, None)
 }
 
 fn fmt_modified(meta: &fs::Metadata) -> String {
@@ -1060,6 +1154,119 @@ mod tests {
         assert!(exists.exists);
         assert_eq!(exists.matches[0].path, sibling.to_string_lossy());
         assert_eq!(exists.matches[0].reason, "原路径");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn error_prefix_is_deduped_to_single_layer() {
+        assert_eq!(
+            dedupe_error_prefix("打开失败", "打开失败: 打开失败: Launcher /usr/bin/open error"),
+            "打开失败：Launcher /usr/bin/open error"
+        );
+        assert_eq!(
+            dedupe_error_prefix("打开失败", "打开失败：打开失败: Launcher /usr/bin/open error"),
+            "打开失败：Launcher /usr/bin/open error"
+        );
+        assert_eq!(
+            dedupe_error_prefix("打开失败", "打开失败：Launcher /usr/bin/open error"),
+            "打开失败：Launcher /usr/bin/open error"
+        );
+        assert_eq!(
+            dedupe_error_prefix("打开失败", "Launcher /usr/bin/open error"),
+            "打开失败：Launcher /usr/bin/open error"
+        );
+        assert_eq!(
+            dedupe_error_prefix("打开链接失败", "打开链接失败：打开链接失败: 网络不可用"),
+            "打开链接失败：网络不可用"
+        );
+    }
+
+    #[test]
+    fn special_chars_report_explicit_reason() {
+        let nl = open_artifact_with_alias_dir("/tmp/forge/报告\n换行.html", None).unwrap_err();
+        assert_eq!(nl.code, "special_chars", "{:?}", nl);
+        assert!(nl.message.contains("特殊字符") && nl.message.contains("Finder"), "{}", nl.message);
+        assert!(nl.actions.iter().any(|a| a == "reveal_parent") && nl.actions.iter().any(|a| a == "copy_path"));
+        assert_eq!(nl.path, "/tmp/forge/报告\n换行.html", "真实路径必须完整保留");
+
+        let nul = open_artifact_with_alias_dir("/tmp/forge/报告\0空字符.html", None).unwrap_err();
+        assert_eq!(nul.code, "special_chars", "{:?}", nul);
+        assert!(nul.message.contains("特殊字符") && nul.message.contains("空字符"), "{}", nul.message);
+    }
+
+    #[test]
+    fn reveal_in_finder_reports_not_found_when_parent_missing() {
+        let base = unique_temp_base("reveal-missing");
+        // 父目录也不存在：不会启动 Finder，只返回结构化原因与兜底动作。
+        let missing = base.join("已删除目录").join("报告：终版【一】.html");
+        let raw = missing.to_string_lossy().to_string();
+        let failure = reveal_in_finder_in(&raw, Some(&base.join("aliases"))).unwrap_err();
+        assert_eq!(failure.code, "not_found", "{:?}", failure);
+        assert!(failure.message.contains("Finder") || failure.message.contains("重新扫描产物"), "{}", failure.message);
+        assert!(failure.actions.iter().any(|a| a == "reveal_parent"));
+        assert!(failure.actions.iter().any(|a| a == "copy_path"));
+        assert_eq!(failure.path, raw, "失败结果里的真实路径不应被截断");
+        let parsed: serde_json::Value = serde_json::from_str(&failure.to_json()).unwrap();
+        assert_eq!(parsed["path"], raw);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reveal_in_finder_rejects_invalid_and_too_long_paths() {
+        let url = reveal_in_finder_in("https://example.com/报告.html", None).unwrap_err();
+        assert_eq!(url.code, "invalid_path");
+        let control = reveal_in_finder_in("/tmp/报告\t制表符.html", None).unwrap_err();
+        assert_eq!(control.code, "special_chars");
+        let long = format!("/tmp/{}/报告.html", "a".repeat(MAX_PATH_BYTES));
+        let too_long = reveal_in_finder_in(&long, None).unwrap_err();
+        assert_eq!(too_long.code, "path_too_long");
+        assert_eq!(too_long.path, long, "超长真实路径仍完整保留给复制动作");
+    }
+
+    #[test]
+    fn reveal_command_spec_selects_item_without_shell() {
+        let raw = "/tmp/Forge 产物/报告：第一章【终版】 含空格与省略号….html";
+        let path = PathBuf::from(raw);
+        let (program, args) = reveal_command_spec(&path);
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[1], std::ffi::OsString::from(raw), "中文标点 / 冒号 / 空格应作为单个参数原样传入");
+        if cfg!(target_os = "windows") {
+            assert_eq!(program, "explorer");
+            assert_eq!(args[0], std::ffi::OsString::from("/select,"));
+        } else {
+            assert_eq!(program, "open");
+            assert_eq!(args[0], std::ffi::OsString::from("-R"));
+        }
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&args);
+        assert_eq!(cmd.get_args().count(), 2, "不经 shell，参数数固定");
+    }
+
+    #[test]
+    fn missing_path_message_truncates_display_but_keeps_full_path() {
+        let base = unique_temp_base("display-truncate");
+        let deep = "第1234567890章非常长的中文目录名称用于展示截断".repeat(2);
+        let path = base.join(&deep).join("报告：第一章【终版】" ).join("结果.html");
+        let raw = path.to_string_lossy().to_string();
+        let failure = open_artifact_with_alias_dir(&raw, Some(&base.join("aliases"))).unwrap_err();
+        assert_eq!(failure.code, "not_found", "{:?}", failure);
+        assert!(failure.message.contains('…'), "提示文案里的超长路径应截断显示: {}", failure.message);
+        assert!(!failure.message.contains(&raw), "提示文案不应塞入完整超长路径: {}", failure.message);
+        assert_eq!(failure.path, raw, "结构化失败里的真实路径必须完整保留");
+        let parsed: serde_json::Value = serde_json::from_str(&failure.to_json()).unwrap();
+        assert_eq!(parsed["path"], raw);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn chinese_punctuation_missing_report_mentions_finder_and_copy() {
+        let base = unique_temp_base("cn-missing");
+        let path = base.join("报告：2026：12：21【终版】·含空格与冒号… .html");
+        let raw = path.to_string_lossy().to_string();
+        let failure = open_artifact_with_alias_dir(&raw, Some(&base.join("aliases"))).unwrap_err();
+        assert_eq!(failure.code, "not_found");
+        assert!(failure.message.contains("在 Finder 中显示") && failure.message.contains("重新扫描产物"), "{}", failure.message);
+        assert_eq!(failure.path, raw, "中文标点文件名不应被改写或截断");
         let _ = fs::remove_dir_all(&base);
     }
 }

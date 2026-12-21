@@ -88,7 +88,35 @@ export function summarizeToolPayload(payload, maxLen = 280) {
   return text.length > maxLen ? `${text.slice(0, Math.max(0, maxLen - 1))}…` : text;
 }
 
-function makeDetail(command, contract, payload, code, field, message, hint, stage = "local") {
+function expectedForCode(code, field) {
+  switch (code) {
+    case TOOL_ERROR_CODES.MISSING_INPUT:
+      return "传入 { input: {...} } 对象（含 subtitles 或 transcript）";
+    case TOOL_ERROR_CODES.EMPTY_INPUT:
+      return "input 至少包含 subtitles（字幕数组）或 transcript（带时间戳转写）";
+    case TOOL_ERROR_CODES.MALFORMED_INPUT:
+      return `参数 ${field || "input"} 的类型与结构符合命令契约`;
+    case TOOL_ERROR_CODES.MISSING_PARAM:
+      return `传入必填参数 ${field || ""}`.trim();
+    case TOOL_ERROR_CODES.EMPTY_PARAM:
+      return `参数 ${field || ""} 为非空值`.trim();
+    case TOOL_ERROR_CODES.MALFORMED_PARAM:
+      return `参数 ${field || ""} 格式正确`.trim();
+    default:
+      return "按工具命令参数契约传入完整参数";
+  }
+}
+
+function evidenceFor(command, field, paramSummary) {
+  const summary = String(paramSummary || "").trim() || "（无）";
+  return `command=${command || "unknown"}；field=${field || "（无）"}；参数摘要：${summary}`;
+}
+
+function makeDetail(command, contract, payload, code, field, message, hint, stage = "local", extra = {}) {
+  const paramSummary = summarizeToolPayload(payload);
+  const expected = extra.expected || expectedForCode(code, field);
+  const actual = extra.actual || message;
+  const evidence = extra.evidence || evidenceFor(command, field, paramSummary);
   return {
     code,
     command,
@@ -96,18 +124,24 @@ function makeDetail(command, contract, payload, code, field, message, hint, stag
     field: field || "",
     message,
     hint: hint || "",
-    paramSummary: summarizeToolPayload(payload),
+    expected,
+    actual,
+    evidence,
+    paramSummary,
     local: true,
     stage,
     at: new Date().toISOString(),
   };
 }
 
-/** 把结构化错误详情转成可读中文（含错误码 / 命令 / 参数摘要 / 下一步）。 */
+/** 把结构化错误详情转成可读中文（含错误码 / 命令 / 期望 / 实际 / 证据 / 参数摘要 / 下一步）。 */
 export function formatToolContractErrorMessage(detail) {
   const lines = [String(detail.message || "工具命令参数校验失败。")];
   lines.push(`错误码：${detail.code || "unknown"} · 命令：${detail.command || "unknown"}`);
   if (detail.field) lines.push(`字段：${detail.field}`);
+  if (detail.expected) lines.push(`期望：${detail.expected}`);
+  if (detail.actual) lines.push(`实际：${detail.actual}`);
+  if (detail.evidence) lines.push(`证据：${detail.evidence}`);
   lines.push(`参数摘要：${detail.paramSummary || "（无）"}`);
   if (detail.hint) lines.push(`下一步：${detail.hint}`);
   return lines.join("\n");
@@ -121,6 +155,9 @@ export function createToolContractError(detail) {
   err.command = detail.command;
   err.field = detail.field || "";
   err.hint = detail.hint || "";
+  err.expected = detail.expected || "";
+  err.actual = detail.actual || "";
+  err.evidence = detail.evidence || "";
   err.paramSummary = detail.paramSummary || "";
   err.local = detail.local !== false;
   err.stage = detail.stage || "local";
@@ -614,13 +651,19 @@ export function parseToolContractError(raw) {
     if (typeof obj.code !== "string" || !obj.code.trim()) return null;
     if (typeof obj.command !== "string" || !obj.command.trim()) return null;
     if (typeof obj.message !== "string" || !obj.message.trim()) return null;
+    const field = typeof obj.field === "string" ? obj.field : "";
+    const paramSummary = typeof obj.paramSummary === "string" ? obj.paramSummary : "";
+    const message = obj.message.trim();
     return {
       code: obj.code.trim(),
       command: obj.command.trim(),
-      field: typeof obj.field === "string" ? obj.field : "",
-      message: obj.message.trim(),
+      field,
+      message,
       hint: typeof obj.hint === "string" ? obj.hint : "",
-      paramSummary: typeof obj.paramSummary === "string" ? obj.paramSummary : "",
+      expected: typeof obj.expected === "string" && obj.expected.trim() ? obj.expected.trim() : expectedForCode(obj.code.trim(), field),
+      actual: typeof obj.actual === "string" && obj.actual.trim() ? obj.actual.trim() : message,
+      evidence: typeof obj.evidence === "string" && obj.evidence.trim() ? obj.evidence.trim() : evidenceFor(obj.command.trim(), field, paramSummary),
+      paramSummary,
       local: obj.local !== false,
       stage: obj.stage === "local" ? "local" : "backend",
       at: new Date().toISOString(),
@@ -649,14 +692,19 @@ function normalizeBackendError(command, payload, raw, contract) {
   const rawText = raw instanceof Error ? String(raw.message || "") : String(raw ?? "");
   const text = rawText.trim() || `${command} 执行失败`;
   const code = classifyBackendFailure(text);
+  const paramSummary = summarizeToolPayload(payload);
+  const field = code === TOOL_ERROR_CODES.MISSING_INPUT ? "input" : "";
   const detail = {
     code,
     command,
     contractLabel: contract?.label || "",
-    field: code === TOOL_ERROR_CODES.MISSING_INPUT ? "input" : "",
+    field,
     message: text,
     hint: "请根据上面的说明修正输入后重试；如仍失败可复制诊断信息排查（仅本机，不上传）。",
-    paramSummary: summarizeToolPayload(payload),
+    expected: expectedForCode(code, field),
+    actual: text,
+    evidence: evidenceFor(command, field, paramSummary),
+    paramSummary,
     local: true,
     stage: "backend",
     at: new Date().toISOString(),
@@ -674,6 +722,9 @@ export function toolErrorInfo(error) {
       field: String(error.field || ""),
       message: String(error.message || "").split("\n")[0] || "工具命令执行失败",
       hint: String(error.hint || ""),
+      expected: String(error.expected || ""),
+      actual: String(error.actual || ""),
+      evidence: String(error.evidence || ""),
       paramSummary: String(error.paramSummary || ""),
       local: error.local !== false,
       stage: error.stage || "local",
@@ -694,6 +745,9 @@ export function toolContractDiagnosticText(info) {
     `字段：${d.field || "—"}`,
     `校验阶段：${d.stage === "backend" ? "后端返回" : "本机前置校验（已阻止 invoke）"}`,
     `说明：${String(d.message || "—").replace(/\s+/g, " ").trim()}`,
+    `期望：${d.expected || "—"}`,
+    `实际：${d.actual || "—"}`,
+    `证据：${d.evidence || "—"}`,
     `参数摘要：${d.paramSummary || "（无）"}`,
     `下一步：${d.hint || "请修正输入后重试。"}`,
     `发生时间：${d.at || new Date().toISOString()}`,

@@ -9,6 +9,9 @@ mod acceptance_report_ex;
 mod animation_gate;
 mod blender_quality_gate;
 mod blocker_review;
+mod checklist;
+mod checkpoint;
+mod quality;
 mod motion_gate;
 mod motion_import_gate;
 mod character_qa;
@@ -35,6 +38,7 @@ mod agent_gate;
 mod design_presets;
 mod design_review;
 mod diagnostics;
+mod disk_scan;
 mod failure_snapshot;
 mod verification;
 mod tasks;
@@ -145,6 +149,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::disk_scan_overview,
+            commands::disk_delete_items,
             commands::plan_architecture,
             commands::generate_project,
             commands::detect_project,
@@ -256,6 +262,7 @@ pub fn run() {
             commands::open_external,
             commands::open_local_artifact,
             commands::reveal_artifact_parent,
+            commands::reveal_in_finder,
             commands::rescan_local_artifact,
             commands::update_settings,
             commands::detect_developer_tools,
@@ -301,6 +308,22 @@ pub fn run() {
             commands::blocker_open_evidence,
             commands::blocker_evidence_text,
             commands::blocker_recheck_prompt,
+            commands::blocker_fix_prompt,
+            commands::quality_rerun_check,
+            commands::quality_evidence_preview,
+            commands::quality_fix_summary,
+            commands::checklist_load,
+            commands::checklist_save,
+            commands::checklist_mark,
+            commands::checklist_link_artifacts,
+            commands::checklist_link_artifact,
+            commands::checklist_artifact_preview,
+            commands::checklist_fail_prompt,
+            commands::checkpoint_load,
+            commands::checkpoint_create,
+            commands::checkpoint_rename,
+            commands::checkpoint_restore,
+            commands::checkpoint_compare,
             commands::quality_report_load,
             commands::quality_report_mark,
             commands::quality_report_rerun_prompt,
@@ -335,6 +358,10 @@ pub fn run() {
             commands::cancel_self_upgrade,
             commands::retry_self_upgrade,
             commands::get_self_upgrade_status,
+            commands::self_upgrade_task_status,
+            commands::self_upgrade_task_cancel,
+            commands::self_upgrade_task_cleanup_stale,
+            commands::self_upgrade_task_heartbeat,
             commands::get_upgrade_status,
             commands::upgrade_machine_state,
             commands::upgrade_machine_try_start,
@@ -416,6 +443,8 @@ pub fn run() {
             commands::resolve_recovery_actions,
             commands::record_frontend_crash,
             commands::list_frontend_crashes,
+            commands::record_dev_crash_log,
+            commands::list_dev_crash_logs,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,

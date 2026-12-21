@@ -5,6 +5,105 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.132] - 2026-12-21
+
+### 新增
+- **工具库新增「磁盘空间」工具**：扫描当前用户目录与 /Applications，展示磁盘已用/可用/使用率与分类占比（应用程序 / 开发者 / 文稿 / 缓存 / 系统数据 / 其他），逐项列出文件路径、大小、用途说明、能否删除与删除风险；支持搜索、按可删除性筛选、全选可清理、勾选后二次确认删除，删除完成自动重扫。
+- Rust 新增 `disk_scan` 模块与 `disk_scan_overview` / `disk_delete_items` 异步命令（`async + spawn_blocking`）：只允许删除用户目录或 /Applications 内路径，受保护路径（Forge 自身数据、Forge 本地转写 Whisper 模型、Forge.app、钥匙串 / SSH、Git 对象）禁止删除；提供用途与删除建议分类单测。
+
+## [2.33.131] - 2026-12-21
+
+### 新增
+- **原型 / UI 验收清单闭环**：项目视图新增「验收清单」页签，对话结束后自动解析回复里的结构化验收清单 JSON 并落盘到 `<项目>/.forge/checklist/state.json`；没有 JSON 或解析失败时自动回退生成**布局 / 交互 / 可访问性 / 资产引用**四类默认检查项，并给出解析失败提示，不再把空白/坏数据当成功。
+- **验收项绑定原型 / UI 产物与截图**：每条验收项可关联 `prototype/index.html`、`.forge/ui/designs/*.html`、`.forge/ui/pages/` 或 `.forge/checklist/screenshots/` 等本机产物（只接受项目内路径，拒绝 `..` / 项目外绝对路径 / `file:`）；支持在页面内只读预览截图（data URL）或 HTML / 文本摘录，并支持一键定位到原型页 / UI 页 / 在 Finder 中显示。
+- **勾选 / 未通过持久化与失败项高亮**：验收项支持勾选通过、标记未通过、恢复待验收；左右分屏（左侧验收项列表、右侧详情与产物预览）各自独立滚动，未通过项红色高亮并实时汇总「通过 / 未通过 / 待验收」数量；同 id 验收项重新生成时保留旧勾选与未通过状态。
+- **未通过项一键回填对话**：把未通过 / 待验收项按「期望 / 当前说明 / 关联产物 / 截图」整理成定向提示词，一键回填到对话输入框（只预填、不自动发送、不联网、不上传），让下一轮修改聚焦失败点。
+- **Rust 验收清单命令（仅本机）**：新增 `src-tauri/src/checklist.rs` 以及 7 个 `async + spawn_blocking` 命令：`checklist_load`、`checklist_save`、`checklist_mark`、`checklist_link_artifacts`、`checklist_link_artifact`、`checklist_artifact_preview`、`checklist_fail_prompt`；原子写入项目状态文件，不删除 / 修改用户原型与 UI 文件。
+- **测试覆盖**：新增 `tests/acceptance-checklist.test.js`（结构化解析、解析失败回退、状态归一、合并持久化、汇总筛选、失败项回填与源码守卫）与 Rust `checklist` 6 条单测（归一 / 勾选持久化 / 产物白名单关联 / 回填提示词 / 预览 / 路径越界拒绝）；`scripts/ui_smoke.py` 补 7 个命令桩与页签分屏、失败项高亮、勾选持久化、关联产物、截图预览、定位原型页、Finder 定位、回填对话、对话自动生成与解析失败回退断言。
+
+### 修复
+- **入口导入测试同步**：`tests/entry-import.test.js` 的纯逻辑模块顺序补齐 `quality-workbench` 与 `acceptance-checklist`，与新入口 import 顺序保持一致。
+- **清单文本转义**：验收项标题 / 期望 / 说明 / 产物路径 / 预览摘录统一经 `esc()` 渲染；预览截图使用图片 `data:` URL，不使用 iframe / `srcdoc`。
+
+## [2.33.130] - 2026-12-21
+
+### 新增
+- **修复启动期 TDZ 崩溃并加错误恢复兜底**：定位并消除 Cannot access 'E' before initialization 的模块初始化顺序问题，同时给全局异常一个可恢复的界面兜底。（把入口顶层跨模块常量改为惰性访问，消除循环依赖引发的 TDZ 崩溃；window.onerror 与 unhandledrejection 统一捕获，展示重载视图 / 回到项目列表动作；开发态把堆栈与模块定位写入本地结构化日志，便于下一轮复现定位）
+- **工具命令参数守卫与结构化错误**：为 Tauri 工具命令加统一参数校验与错误映射，短视频章节结构化缺参不再抛出原始 missing required key input。（调用 video_transcript_structure 等命令前校验必填 input，缺失时给出可操作提示而非原始报错；Rust 侧统一 serde 解析失败的错误码与期望 / 实际 / 证据三段式消息；一套守卫覆盖短视频、UP 主、Blender、Sculta 与嗅探工具调用）
+- **本地报告打开失败的可恢复处理**：修复反复出现的 打开失败：打开失败：Launcher /usr/bin/open 错误，把死路提示变成可执行的兜底动作。（打开前校验报告文件是否存在，路径过长或含特殊字符时给出明确原因；错误前缀去重，Toast 不再叠加两层 打开失败；提供 在 Finder 中显示 / 复制完整路径 两个兜底动作，长文件名只截断显示、不截断真实路径）
+- **质量门禁阻断项内联验收面板**：把最高频的 角色质量检查发现阻断项，请看报告 提示升级为可直接定位与勾选的内联验收清单。（阻断项按期望 / 实际 / 证据三段式展开，不再只给一句结论；每项提供 定位到问题 与 应用建议修复 动作，并保留查看完整报告入口；修复后可勾选验收清单，未通过项自动高亮并汇总剩余数量）
+- **自升级任务状态与取消面板**：给自升级互斥状态一个可见的任务面板，支持心跳、取消与陈旧锁恢复，不再只提示不能手动释放。（设置页展示当前任务 ID / PID / 启动时间 / 最近心跳；提供 取消任务 与 强制清理陈旧锁 两个明确动作，并执行二次确认；幂等启动：重复点击不再拉起第二个进程；心跳超时自动判定死锁并允许释放）
+
+## [2.33.129] - 2026-12-21
+
+### 新增
+- **阻断项验收工作台**：把角色 / 动作 / 动捕质量报告升级为「期望 / 实际 / 证据」闭环的可行动工作台。报告首页按**阻断 / 警告 / 通过**三组展示并实时汇总计数；每条阻断项卡片与详情展示对应的**输入资产、检查规则、证据类型（截图 / 日志 / 报告）与 findingId**，支持「查看证据」「定位产物」「复跑单项检查」「标记已处理」「重新验收」与「复制本项修复摘要」；原有左右分屏与返回入口保持不变。
+- **证据预览（仅本机只读）**：新增 `quality_evidence_preview` 命令（`async + spawn_blocking`），截图（png / jpg / webp / gif）编码为 `data:` URL 在内联面板预览，HTML 报告 / 日志去除标签与脚本后输出纯文本摘录（超长自动截断并提示）；白名单只接受 Forge 生成报告 / 结果与 `quality-reports/` 等产物目录里的截图 / 日志，拒绝任意路径。
+- **复跑单项检查与摘要自动更新**：新增 `quality.rs` 的 `finding_id` / `evidence_path` / `rerun_check` 与 `quality_rerun_check` 命令，只读最新结果 JSON（工具页当前结果、显式路径或同目录 `forge-角色质量-result.json`）重算目标检查项，返回通过 / 仍未通过与**自动更新后的完整摘要**；通过后该项从阻断列表移除、选中下一条，未通过则更新实际证据；缺少结果 JSON 时给出「先重新运行质量检查」的人话提示并保留当前摘要。
+- **可复制本地修复摘要**：新增 `quality_fix_summary` 命令与前端兜底 `buildLocalFixSummary`，生成包含**期望、实际、证据、修复动作、输入资产、findingId、验收状态**的纯文本摘要，一键复制到剪贴板供下一轮自升级迭代引用；另有纯逻辑模块 `src/quality-workbench.js` 负责分组、归一、复跑结果状态迁移（成功 / 未通过 / 请求失败）与转义前原文保留。
+- **Rust 摘要字段扩展**：`blocker_review.rs` 的 `BlockerItem` 新增 `findingId` / `inputAsset` / `checkRule` / `evidencePath` / `evidenceKind`，`BlockerEvidence` 新增 `kind`；`BlockerSummary` 新增 `inputAsset` / `passedChecks` / `groupCounts`，同时归一报告 `checks` 里状态为 `pass` 的通过项。
+
+### 修复
+- **复跑后状态不同步**：复跑成功或仍未通过都会用最新摘要覆盖当前工作台摘要与分组计数（阻断 / 警告 / 通过）；请求失败时通过 `failedRerunState` 保留当前摘要与选中项并展示可操作错误横幅，不再清空报告或停在旧状态。
+- **证据内容安全展示**：证据日志摘录与复跑更新后的「实际」字段一律经 `esc()` 转义，HTML 标签与脚本只作为文本展示；`quality_evidence_preview` 不读取任意用户路径、不修改 / 删除用户文件。
+- **回归测试**：`src-tauri/src/quality.rs` 新增 6 条单测（字段 / 分组归一、复跑成功、复跑未通过、无效目标与缺失结果、截图 / 日志 / HTML 证据预览与白名单拒绝、修复摘要四段式与本机提示）；新增 `tests/quality-report.test.js` 覆盖阻断态分组、复跑成功态、未通过 / 请求失败态与源码守卫；`scripts/ui_smoke.py` 补证据预览 / 复跑 / 修复摘要桩与分组、查看证据（日志转义 + 截图 data URL）、定位产物、复跑成功 / 未通过 / 失败、本地修复摘要断言。
+
+## [2.33.128] - 2026-12-21
+
+### 新增
+- **启动期 TDZ 崩溃兜底与入口惰性化**：入口 `src/main.js` 顶层跨模块工厂 `invokeTool`（`createToolInvoker`）与 `crashTracker`（`createCrashTracker`）改为 `lazyValue` 惰性访问，首次真正使用时才构造并缓存，延续 `P` / `U` / `C` 状态指针与主题缓存 / 分类偏好 / 牵引线的惰性化，消除模块顶层初始化顺序依赖引发 `Cannot access 'E' before initialization` 的触发路径。
+- **全局异常统一捕获与可恢复兜底**：`window.onerror` 与 `unhandledrejection` 统一入口把源文件 / 行 / 列 / 原始堆栈传入崩溃记录，恢复卡片固定提供「重载当前视图 / 回到项目列表 / 复制本机诊断」三个并列入口，并展示首个报错位置（模块定位）；所有内部 / 远端文案继续经转义。
+- **开发态结构化崩溃日志（仅本机）**：新增 `parseCrashLocation` / `formatCrashLocation` / `normalizeCrashModule` / `buildDevCrashLogEntry` 纯函数（`src/error-recovery.js`），解析 Chrome / Firefox / `file://` / 打包产物堆栈首帧为 `模块:行:列 · 函数`；开发态（`IS_DEV`）把原始堆栈 + 模块定位 + 触发页面 / 状态路径 / 最近操作写入本机 `local-insights/dev-crash-log.jsonl`（JSON Lines，超长自动保留最近 200 条），发布态默认不写。
+- **Rust 开发态日志命令**：新增 `record_dev_crash_log` 与 `list_dev_crash_logs` 命令（均 `async + spawn_blocking`，注册在 `lib.rs`），`error_recovery.rs` 新增 `StackLocation` 堆栈解析 / 模块路径归一、`DevCrashLogEntry` 结构化条目、追加与读取函数；`CrashRecord` 新增 `moduleLocation` 字段并在合并时保留 / 更新。
+- **入口导入冒烟测试**：新增 `tests/entry-import.test.js`，按真实依赖顺序加载纯逻辑模块后在独立 vm 上下文中执行 `src/main.js` 顶层初始化（生产态 & 开发态），覆盖模块初始化顺序、循环依赖守卫、跨模块工厂惰性构造与 `boot()` 同步段不抛 TDZ；扩展 `tests/error-recovery.test.js` 模块定位 / 开发态条目 / 卡片转义断言与源码守卫；`scripts/ui_smoke.py` 新增 `record_dev_crash_log` / `list_dev_crash_logs` 桩、恢复卡片模块定位与开发态结构化日志断言；`src/styles.css` 新增 `.rf-module-line` / `.rf-module-badge` 样式。
+
+### 修复
+- **崩溃恢复卡片展示模块定位**：`crashDiagnosticsText` 与恢复卡片新增「模块定位：模块:行:列 · 函数」一行（解析不到时省略），恢复卡片开发态带「堆栈写入本机结构化日志」徽标；`record_dev_crash_log` 命令入参与 Rust 侧字段均限长，敏感信息沿用原有脱敏 / 仅本机约束。
+- **回归测试**：Rust `error_recovery` 新增 3 条单测（Chrome / Firefox / file 堆栈解析与路径归一、崩溃记录与开发态条目推导模块定位及合并更新、JSONL 追加 / 损坏行容忍 / 超量保留最近 200 行）。
+
+## [2.33.127] - 2026-12-21
+
+### 新增
+- **工具命令统一参数守卫（短视频 / UP 主 / Blender / Sculta / 嗅探）**：`tool_contract.rs` 新增统一 serde 参数解析包装 `parse_command_args`、必填对象 / 字符串数组 / 布尔 / 正整数参数守卫（`require_object_arg` / `require_string_list` / `require_bool` / `require_positive_u32`）与纯文本摘要 `summarize_text_arg`（只报字数，不暴露分享链接 / 转写原文）；`video_parse`、`video_export`、`video_history_detail`、`video_history_parse`、`video_transcript_chapters`、`video_transcript_export`、`creator_analyze`、`creator_report`、`blender_generate`、`sculta_generate`、`radar_search` 的必填入参改为可校验的 `Option`，缺参 / 空参 / 类型不符直接返回结构化领域错误码，不再抛出 Tauri 原始英文 `missing required key`。
+- **「期望 / 实际 / 证据」三段式结构化错误**：`ToolContractError` 新增 `expected` / `actual` / `evidence` 字段，所有契约错误（含 serde 反序列化失败映射的 `malformed_input`）自动带上三段式；前端 `tool-contract.js` 在错误文案与诊断文本中展示三段式，并兼容旧版后端自动补齐。
+- **工具页统一结构化错误横幅与一键复制诊断**：Blender 3D 渲染、Sculta 3D 工坊、技能 / 工具嗅探、UP 主作品解析与短视频解析失败时，在原有错误横幅内展示错误码 / 命令 / 期望 / 实际 / 证据，并提供「复制诊断」（仅本机、不上传，不遮挡原主视图与返回入口）。
+
+### 修复
+- **章节结构化缺参报错**：调用 `video_transcript_structure` 等命令前由前端本地契约拦截缺 `input` / 空 `input` / 畸形 `input`，Rust 侧同样以 `missing_input` / `empty_input` / `malformed_input` 等领域错误码兜底，不再出现 `invalid args input for command video_transcript_structure` 原始报错。
+- **回归测试**：Rust `tool_contract` 单测补三段式、serde 解析失败、对象 / 列表 / 布尔 / 正整数守卫与五类工具参数摘要脱敏；`tests/tool-contract.test.js` 补短视频 / UP 主 / Blender / Sculta / 嗅探缺失参数与非法参数用例、旧版后端兼容与诊断三段式断言；`scripts/ui_smoke.py` 补结构化错误三段式、Blender 工具页结构化错误横幅与复制诊断断言。
+
+## [2.33.126] - 2026-12-21
+
+### 新增
+- **本地报告打开失败可恢复处理**：修复反复出现的「打开失败：打开失败：Launcher /usr/bin/open」死路提示，把失败转成可执行兜底动作；打开前校验报告文件是否存在、可读与长度，路径过长或含换行 / 空字符等特殊字符时返回明确原因（`path_too_long` / `special_chars` / `not_found` / `permission_denied`），中文标点、冒号与空格文件名按原文传给系统且不经过 shell。
+- **`reveal_in_finder` 命令**：新增 `async + spawn_blocking` 的 `reveal_in_finder`（`local_artifact::reveal_in_finder_in`），文件存在时用 `open -R` 在 Finder 中选中条目，文件已移动 / 删除或路径过长时自动退回所在目录（必要时使用应用内短别名）；保留原有 `reveal_artifact_parent` / `rescan_local_artifact`。
+- **在 Finder 中显示 / 复制完整路径两个兜底动作**：本地产物恢复侧栏新增文件名截断显示（保留扩展名），错误状态展示兜底动作提示并高亮「在 Finder 中显示」「复制完整路径」按钮；长文件名 / 长路径只截断显示，输入框、复制与命令调用始终使用完整真实路径。纯逻辑模块 `src/local-artifact.js` 统一错误归类、路径 / 文件名截断与错误前缀去重，配 `src/styles.css` 错误恢复动作按钮样式、Rust 单测与 `tests/local-artifact.test.js`、`scripts/ui_smoke.py` 断言（路径不存在、超长路径、中文标点文件名、双层前缀去重）。
+
+### 修复
+- **错误前缀去重**：Toast 全局折叠重复的「打开失败：」前缀（`dedupeErrorPrefix` / `joinErrorPrefix`），Rust `open_path` / `open_external` 也通过 `dedupe_error_prefix` 归一，界面不再出现「打开失败：打开失败: Launcher /usr/bin/open ...」叠加两层；失败提示与结构化 JSON 保留完整真实路径，提示文案中的超长路径只截断显示。
+- **白盒 / 冒烟回归**：新增 `local_artifact` 单测覆盖双层前缀、不存在路径、超长路径、中文标点文件名、特殊字符、`open -R` 参数与截断显示不截断真实路径；`tests/artifact-open.spec.rs` 同步更新验收清单映射。
+
+## [2.33.125] - 2026-12-21
+
+### 新增
+- **质量门禁阻断项内联验收面板（角色质量检查）**：角色质量检查发现阻断项后不再只提示「请看报告」，而是在质量报告区直接展开内联验收清单；每条阻断项按「期望 / 实际 / 证据」三段式展示（证据含检查摘要、实测值与报告路径），并保留「查看完整报告」入口。
+- **逐项定位 / 应用建议修复 / 勾选验收**：每条阻断项提供「定位到问题」（高亮对应检查项并展开定位提示）与「应用建议修复」（调用本机 `blocker_fix_prompt` 复制修复步骤，不自动改模型、不联网、不上传）；修复后勾选验收清单，未通过项自动高亮，顶部实时汇总「剩余 N 项未通过 · 其中 M 项必须修复 · 已验收 X / 总数」，勾选状态沿用本机 0600 验收进度持久化。
+- **报告解析与三栏归一**：新增纯逻辑模块 `src/quality-acceptance.js`，解析 `forge-角色质量-result.json` 文本并归一阻断项期望 / 实际 / 证据 / 修复建议、稳定 FNV-1a id 与验收剩余统计；`blocker_review.rs` 补齐角色质量 issue → 五类检查项映射（`checkKey`）与三段式证据，新增 `fix_prompt` 与 `blocker_fix_prompt` 命令（`async + spawn_blocking`）。
+- **布局与回归**：角色质量页报告区改为左右分屏（左侧检查项摘要，右侧内联验收清单，两侧独立滚动，窄屏自动单列），不覆盖原报告与返回入口；新增 Rust 单测、`tests/quality-acceptance.test.js` 与 `scripts/ui_smoke.py` 内联验收流程断言（三段式、转义、定位高亮、应用建议修复复制、勾选后剩余数量实时更新、查看完整报告）。
+
+### 修复
+- 修复角色质量页点击「阻断项摘要」时引用了渲染局部变量 `result` 导致未定义错误的问题，改为读取当前结果并安全进入阻断项验收摘要页；阻断项实际文本中的 HTML 标签统一通过 `esc()` 转义展示。
+
+## [2.33.124] - 2026-12-21
+
+### 新增
+- **自升级任务状态与取消面板（设置页）**：设置页新增「自升级任务状态（仅本机）」卡片，展示当前任务 ID / PID / 启动时间 / 最近心跳 / 耗时 / 疑似卡死状态，并提供「取消任务」与「强制清理陈旧锁」两个明确动作，均走二次确认（危险操作默认焦点在取消），不再只提示不能手动释放。
+- **自升级任务状态命令与心跳锁**：新增 `self_upgrade_task_status` / `self_upgrade_task_cancel` / `self_upgrade_task_cleanup_stale` / `self_upgrade_task_heartbeat` 命令；陈旧锁（心跳超时 / PID 已退出 / 疑似卡死）可强制清理并落 `cancelled + stale_recovered`，活锁拒绝清理并提示先取消任务；重复启动保持幂等（只返回 `busy_queued`，不拉起第二个任务）。
+
+### 修复
+- **心跳超时自动判定死锁**：`self_upgrade_state` 启动决策抽出纯函数 `plan_start`，心跳超时自动落 `stuck / heartbeat_timeout` 并允许强制清理或取消后重新发起；单测覆盖重复启动、心跳超时清理、取消后重启。
+- **设置页任务面板不删除用户文件**：只清理应用数据目录里的 self-upgrade 锁，不结束用户任务、不碰项目文件；UI 冒烟同步覆盖设置页任务面板、二次确认与陈旧锁清理回执。
+
 ## [2.33.123] - 2026-12-21
 
 ### 修复

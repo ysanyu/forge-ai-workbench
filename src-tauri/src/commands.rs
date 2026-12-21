@@ -3694,7 +3694,7 @@ pub async fn chat_history_clear(
 pub fn open_path(app: tauri::AppHandle, path: String, logger: State<'_, crate::logger::Logger>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener().open_path(path.clone(), None::<&str>)
-        .map_err(|e| format!("打开失败: {}", e))?;
+        .map_err(|e| crate::local_artifact::dedupe_error_prefix("打开失败", &e.to_string()))?;
     logger.log("INFO", "open", &format!("打开: {}", path));
     Ok(())
 }
@@ -3710,7 +3710,7 @@ pub fn open_external(url: String, logger: State<'_, crate::logger::Logger>) -> R
         return Err("只允许打开 http / https 链接".into());
     }
     tauri_plugin_opener::open_url(u.clone(), None::<&str>)
-        .map_err(|e| format!("打开链接失败: {}", e))?;
+        .map_err(|e| crate::local_artifact::dedupe_error_prefix("打开链接失败", &e.to_string()))?;
     logger.log("INFO", "open", &format!("打开链接: {}", u));
     Ok(())
 }
@@ -3765,6 +3765,29 @@ pub async fn reveal_artifact_parent(
     .map_err(|e| format!("打开所在目录失败：后台任务异常（{}），请重试。", e))?
     .map_err(|f| f.to_json())?;
     logger.log("INFO", "open", &format!("打开本地产物所在目录：{}", result.path));
+    Ok(result)
+}
+
+/// 在 Finder / 资源管理器中显示本地产物：存在时选中条目，不存在时退回所在目录。
+/// 失败同样返回结构化中文错误 JSON（code + message + actions），前端可直接展示兜底动作。
+#[tauri::command]
+pub async fn reveal_in_finder(
+    app: tauri::AppHandle,
+    path: String,
+    logger: State<'_, crate::logger::Logger>,
+) -> Result<crate::local_artifact::ArtifactOpenResult, String> {
+    let alias_dir = artifact_alias_dir(&app);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::local_artifact::reveal_in_finder_in(&path, alias_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("在 Finder 中显示失败：后台任务异常（{}），请重试。", e))?
+    .map_err(|f| f.to_json())?;
+    logger.log(
+        "INFO",
+        "open",
+        &format!("在 Finder 中显示本地产物：{}（{}）", result.path, result.note),
+    );
     Ok(result)
 }
 
@@ -5359,8 +5382,17 @@ pub async fn video_tool_save_config(
 #[tauri::command]
 pub async fn video_parse(
     app: tauri::AppHandle,
-    input: String,
+    input: Option<String>,
 ) -> Result<crate::video_tool::VideoInfo, String> {
+    let summary = crate::tool_contract::summarize_text_arg("input", input.as_deref());
+    let input = crate::tool_contract::require_non_empty_string(
+        "video_parse",
+        "input",
+        input,
+        &summary,
+        "请粘贴分享链接或整段分享文案",
+        "请先粘贴有效的分享链接 / 分享文案再点解析。",
+    )?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let input_for_retry = input.clone();
@@ -5391,9 +5423,22 @@ pub async fn video_parse(
 #[tauri::command]
 pub async fn video_export(
     app: tauri::AppHandle,
-    info: crate::video_tool::VideoInfo,
+    info: Option<serde_json::Value>,
     channel: Channel<crate::video_tool::VideoEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = crate::tool_contract::summarize_fields(&[(
+        "info",
+        info.clone().unwrap_or(serde_json::Value::Null),
+    )]);
+    let info = crate::tool_contract::require_object_arg::<crate::video_tool::VideoInfo>(
+        "video_export",
+        "info",
+        info,
+        &summary,
+        "还没有解析结果，无法导出",
+        "info 为短视频解析结果对象（platform / title / sourceUrl / resolvedUrl 等字段）",
+        "请先解析分享链接，拿到解析信息后再导出。",
+    )?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let info_for_retry = serde_json::to_value(&info).unwrap_or_default();
@@ -5434,7 +5479,16 @@ pub async fn video_history(app: tauri::AppHandle) -> Result<serde_json::Value, S
 
 /// 查看某条导出历史的视频解析（生成 Markdown 视频拆解）。
 #[tauri::command]
-pub async fn video_history_detail(path: String) -> Result<serde_json::Value, String> {
+pub async fn video_history_detail(path: Option<String>) -> Result<serde_json::Value, String> {
+    let summary = crate::tool_contract::summarize_text_arg("path", path.as_deref());
+    let path = crate::tool_contract::require_non_empty_string(
+        "video_history_detail",
+        "path",
+        path,
+        &summary,
+        "缺少视频的本地路径",
+        "请先从导出历史里选中一个视频。",
+    )?;
     tauri::async_runtime::spawn_blocking(move || crate::video_tool::history_detail(&path))
         .await
         .map_err(|e| format!("生成视频解析异常: {}", e))?
@@ -5445,9 +5499,18 @@ pub async fn video_history_detail(path: String) -> Result<serde_json::Value, Str
 #[tauri::command]
 pub async fn video_history_parse(
     app: tauri::AppHandle,
-    path: String,
+    path: Option<String>,
     channel: Channel<crate::video_tool::VideoEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = crate::tool_contract::summarize_text_arg("path", path.as_deref());
+    let path = crate::tool_contract::require_non_empty_string(
+        "video_history_parse",
+        "path",
+        path,
+        &summary,
+        "缺少已导出视频的本地路径",
+        "请先从导出历史里选中一个视频。",
+    )?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let path_for_retry = path.clone();
@@ -5508,10 +5571,10 @@ pub async fn blender_history() -> Result<serde_json::Value, String> {
 #[tauri::command]
 pub async fn blender_generate(
     app: tauri::AppHandle,
-    prompt: String,
-    aspect: String,
-    quality: String,
-    mode: String,
+    prompt: Option<String>,
+    aspect: Option<String>,
+    quality: Option<String>,
+    mode: Option<String>,
     seconds: Option<f32>,
     fps: Option<u32>,
     device: Option<String>,
@@ -5520,6 +5583,45 @@ pub async fn blender_generate(
     direct: Option<bool>,
     channel: Channel<crate::blender_tool::BlenderEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = format!(
+        "{}; aspect={}; quality={}; mode={}",
+        crate::tool_contract::summarize_text_arg("prompt", prompt.as_deref()),
+        aspect.as_deref().unwrap_or("null"),
+        quality.as_deref().unwrap_or("null"),
+        mode.as_deref().unwrap_or("null"),
+    );
+    let prompt = crate::tool_contract::require_non_empty_string(
+        "blender_generate",
+        "prompt",
+        prompt,
+        &summary,
+        "请先描述要生成的 3D 场景或动画",
+        "请在输入框里填写场景描述后再点生成。",
+    )?;
+    let aspect = crate::tool_contract::require_non_empty_string(
+        "blender_generate",
+        "aspect",
+        aspect,
+        &summary,
+        "缺少画面比例",
+        "请选择 9:16 / 16:9 等画面比例后再生成。",
+    )?;
+    let quality = crate::tool_contract::require_non_empty_string(
+        "blender_generate",
+        "quality",
+        quality,
+        &summary,
+        "缺少渲染质量档位",
+        "请选择 standard / high 等渲染质量后再生成。",
+    )?;
+    let mode = crate::tool_contract::require_non_empty_string(
+        "blender_generate",
+        "mode",
+        mode,
+        &summary,
+        "缺少渲染模式",
+        "请选择 still / video 等渲染模式后再生成。",
+    )?;
     let app2 = app.clone();
     let seconds = seconds.unwrap_or(2.0);
     let fps = fps.unwrap_or(12);
@@ -5721,6 +5823,10 @@ pub async fn blocker_open_evidence(
         .map_err(|msg| {
             let code = if msg.contains("权限") {
                 "permission_denied"
+            } else if msg.contains("太长") || msg.contains("过长") {
+                "path_too_long"
+            } else if msg.contains("特殊字符") || msg.contains("控制字符") {
+                "special_chars"
             } else if msg.contains("找不到产物") || msg.contains("不存在") {
                 "not_found"
             } else if msg.contains("拒绝打开") || msg.contains("不是 Forge") {
@@ -5763,6 +5869,291 @@ pub async fn blocker_recheck_prompt(
     tauri::async_runtime::spawn_blocking(move || crate::blocker_review::recheck_prompt(&summary, &id))
         .await
         .map_err(|e| format!("生成重新验收提示词失败：{}", e))?
+}
+
+/// 生成「应用建议修复」提示词：期望 / 实际 / 证据 / 建议修复，只复制到剪贴板，不自动发送、不联网。
+#[tauri::command]
+pub async fn blocker_fix_prompt(
+    summary: crate::blocker_review::BlockerSummary,
+    id: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::blocker_review::fix_prompt(&summary, &id))
+        .await
+        .map_err(|e| format!("生成建议修复提示词失败：{}；请重试。", e))?
+}
+
+/// 阻断项验收工作台：复跑单项检查（只读最新结果 JSON），自动返回更新后的摘要。
+#[tauri::command]
+pub async fn quality_rerun_check(
+    app: tauri::AppHandle,
+    summary: crate::blocker_review::BlockerSummary,
+    id: String,
+    result: Option<serde_json::Value>,
+    path: Option<String>,
+) -> Result<crate::quality::RerunCheckOutcome, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::quality::rerun_check(&app2, &summary, &id, result.as_ref(), path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("复跑单项检查失败：{}；请重试或重新运行质量检查。", e))?
+}
+
+/// 阻断项验收工作台：只读预览证据（截图 data URL 或报告 / 日志摘录）。
+#[tauri::command]
+pub async fn quality_evidence_preview(
+    path: String,
+) -> Result<crate::quality::EvidencePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::quality::evidence_preview(&path))
+        .await
+        .map_err(|e| format!("读取证据预览失败：{}；请重试。", e))?
+}
+
+/// 阻断项验收工作台：生成可复制的本地修复摘要（期望 / 实际 / 证据 / 修复动作），不联网。
+#[tauri::command]
+pub async fn quality_fix_summary(
+    summary: crate::blocker_review::BlockerSummary,
+    id: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::quality::fix_summary(&summary, id.as_deref()))
+        .await
+        .map_err(|e| format!("生成本地修复摘要失败：{}；请重试。", e))?
+}
+
+/// 原型 / UI 验收清单：读取项目 `.forge/checklist/state.json`，并附带可关联的原型 / UI 产物。
+#[tauri::command]
+pub async fn checklist_load(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::checklist::ChecklistState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::load_checklist(&dir, &project)
+    })
+    .await
+    .map_err(|e| format!("读取验收清单失败：{}；请重试，或重新选择项目。", e))?
+}
+
+/// 原型 / UI 验收清单：保存对话生成 / 手动生成的验收项（同 id 保留旧勾选状态，仅写本机项目）。
+#[tauri::command]
+pub async fn checklist_save(
+    app: tauri::AppHandle,
+    project: String,
+    items: Vec<crate::checklist::ChecklistItem>,
+    source: Option<String>,
+    parse_error: Option<String>,
+) -> Result<crate::checklist::ChecklistState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::checklist::save_checklist(&dir, &project, items, source, parse_error)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "checklist",
+            &format!("保存验收清单：{} 项（来源 {}）", state.total, state.source),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存验收清单失败：{}；请重试。", e))?
+}
+
+/// 原型 / UI 验收清单：勾选通过 / 标记未通过 / 恢复待验收（只写本机项目状态文件）。
+#[tauri::command]
+pub async fn checklist_mark(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    checked: Option<bool>,
+    status: Option<String>,
+) -> Result<crate::checklist::ChecklistState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::mark_item(&dir, &project, &id, checked, status)
+    })
+    .await
+    .map_err(|e| format!("保存验收项状态失败：{}；请刷新清单后重试。", e))?
+}
+
+/// 原型 / UI 验收清单：列出项目内可关联的原型 / UI 设计稿 / 截图产物。
+#[tauri::command]
+pub async fn checklist_link_artifacts(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::checklist::ChecklistArtifacts, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::link_artifacts(&dir, &project)
+    })
+    .await
+    .map_err(|e| format!("扫描验收产物失败：{}；请重试。", e))?
+}
+
+/// 原型 / UI 验收清单：把一条验收项关联到项目内具体原型 / UI 文件或截图。
+#[tauri::command]
+pub async fn checklist_link_artifact(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    path: String,
+) -> Result<crate::checklist::ChecklistState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::link_artifact(&dir, &project, &id, &path)
+    })
+    .await
+    .map_err(|e| format!("关联验收产物失败：{}；请重试。", e))?
+}
+
+/// 原型 / UI 验收清单：只读预览项目内产物（截图 data URL / HTML 与文本摘录）。
+#[tauri::command]
+pub async fn checklist_artifact_preview(
+    app: tauri::AppHandle,
+    project: String,
+    path: String,
+) -> Result<crate::checklist::ChecklistPreview, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::artifact_preview(&dir, &path)
+    })
+    .await
+    .map_err(|e| format!("预览验收产物失败：{}；请重试。", e))?
+}
+
+/// 原型 / UI 验收清单：生成「未通过项回填对话」提示词（只预填到输入框，不自动发送、不联网）。
+#[tauri::command]
+pub async fn checklist_fail_prompt(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Option<Vec<String>>,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checklist::fail_prompt(&dir, &project, ids.as_deref())
+    })
+    .await
+    .map_err(|e| format!("生成未通过项回填提示词失败：{}；请重试。", e))?
+}
+
+/// 项目流程检查点：读取项目 `.forge/checkpoints/index.json` 时间线。
+#[tauri::command]
+pub async fn checkpoint_load(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::checkpoint::CheckpointState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checkpoint::load_state(&dir, &project)
+    })
+    .await
+    .map_err(|e| format!("读取项目检查点失败：{}；请重试，或重新选择项目。", e))?
+}
+
+/// 项目流程检查点：在关键流程节点创建检查点（复制受管文件快照，记录工具产物与验收结论，仅写本机）。
+#[tauri::command]
+pub async fn checkpoint_create(
+    app: tauri::AppHandle,
+    project: String,
+    kind: String,
+    name: Option<String>,
+    note: Option<String>,
+    artifacts: Option<Vec<crate::checkpoint::CheckpointArtifact>>,
+) -> Result<crate::checkpoint::CheckpointState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::checkpoint::create_checkpoint(
+            &dir,
+            &project,
+            &kind,
+            name.as_deref(),
+            note.as_deref(),
+            artifacts,
+        )?;
+        let latest = state.checkpoints.first();
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "checkpoint",
+            &format!(
+                "创建检查点：{}（{}，{} 个文件）",
+                latest.map(|e| e.name.as_str()).unwrap_or("检查点"),
+                latest.map(|e| e.kind_label.as_str()).unwrap_or(""),
+                latest.map(|e| e.file_count).unwrap_or(0)
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("创建项目检查点失败：{}；请重试。", e))?
+}
+
+/// 项目流程检查点：给检查点命名（只改显示名，不动快照内容）。
+#[tauri::command]
+pub async fn checkpoint_rename(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    name: String,
+) -> Result<crate::checkpoint::CheckpointState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checkpoint::rename_checkpoint(&dir, &project, &id, &name)
+    })
+    .await
+    .map_err(|e| format!("重命名项目检查点失败：{}；请刷新列表后重试。", e))?
+}
+
+/// 项目流程检查点：恢复到指定节点（先自动保存「恢复前检查点」，再写回快照文件，绝不删除用户文件）。
+#[tauri::command]
+pub async fn checkpoint_restore(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+) -> Result<crate::checkpoint::CheckpointRestore, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let result = crate::checkpoint::restore_checkpoint(&dir, &project, &id)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "checkpoint",
+            &format!(
+                "恢复检查点「{}」：写回 {} 个文件，恢复前检查点 {}",
+                result.restored_name, result.restored_files, result.pre_restore_id
+            ),
+        );
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("恢复项目检查点失败：{}；请刷新列表后重试。", e))?
+}
+
+/// 项目流程检查点：对比两个检查点的文件差异、产物与验收结论变化（只读本机索引）。
+#[tauri::command]
+pub async fn checkpoint_compare(
+    app: tauri::AppHandle,
+    project: String,
+    from_id: String,
+    to_id: String,
+) -> Result<crate::checkpoint::CheckpointCompare, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::checkpoint::compare_checkpoints(&dir, &project, &from_id, &to_id)
+    })
+    .await
+    .map_err(|e| format!("对比项目检查点失败：{}；请刷新列表后重试。", e))?
 }
 
 /// 本地验收清单中心：汇总原型 / UI / 角色 / 短视频 / 本地验收的本机质量结果。
@@ -6113,14 +6504,62 @@ pub async fn sculta_history() -> Result<serde_json::Value, String> {
 #[tauri::command]
 pub async fn sculta_generate(
     app: tauri::AppHandle,
-    prompt: String,
-    animate: bool,
-    render: bool,
-    render_mode: String,
-    resolution: u32,
+    prompt: Option<String>,
+    animate: Option<bool>,
+    render: Option<bool>,
+    render_mode: Option<String>,
+    resolution: Option<u32>,
     style: Option<String>,
     channel: Channel<StreamEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = format!(
+        "{}; animate={}; render={}; renderMode={}; resolution={}",
+        crate::tool_contract::summarize_text_arg("prompt", prompt.as_deref()),
+        animate.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+        render.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+        render_mode.as_deref().unwrap_or("null"),
+        resolution.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+    );
+    let prompt = crate::tool_contract::require_non_empty_string(
+        "sculta_generate",
+        "prompt",
+        prompt,
+        &summary,
+        "请先描述要生成的 3D 作品",
+        "请在输入框里填写作品描述后再点生成。",
+    )?;
+    let animate = crate::tool_contract::require_bool(
+        "sculta_generate",
+        "animate",
+        animate,
+        &summary,
+        "缺少是否绑骨动画的开关",
+        "请传入 animate（true / false）后再生成。",
+    )?;
+    let render = crate::tool_contract::require_bool(
+        "sculta_generate",
+        "render",
+        render,
+        &summary,
+        "缺少是否渲染的开关",
+        "请传入 render（true / false）后再生成。",
+    )?;
+    let render_mode = crate::tool_contract::require_non_empty_string(
+        "sculta_generate",
+        "renderMode",
+        render_mode,
+        &summary,
+        "缺少渲染模式",
+        "请选择 fast / pt / realtime 等渲染模式后再生成。",
+    )?;
+    let resolution = crate::tool_contract::require_positive_u32(
+        "sculta_generate",
+        "resolution",
+        resolution,
+        &summary,
+        "缺少输出分辨率",
+        "请选择 768 / 1024 / 1536 等分辨率后再生成。",
+    )?;
     let app2 = app.clone();
     let style = style.unwrap_or_else(|| "standard".to_string());
     tauri::async_runtime::spawn_blocking(move || {
@@ -6177,9 +6616,18 @@ pub async fn radar_tool_state(app: tauri::AppHandle) -> Result<serde_json::Value
 #[tauri::command]
 pub async fn radar_search(
     app: tauri::AppHandle,
-    query: String,
+    query: Option<String>,
     channel: Channel<StreamEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = crate::tool_contract::summarize_text_arg("query", query.as_deref());
+    let query = crate::tool_contract::require_non_empty_string(
+        "radar_search",
+        "query",
+        query,
+        &summary,
+        "请先填写要查找的技术 / 技能关键词",
+        "请在输入框里填写关键词后再开始嗅探。",
+    )?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let task = crate::tasks::begin(
@@ -6921,6 +7369,70 @@ pub async fn cancel_self_upgrade(
         .map_err(|e| format!("请求取消自升级任务失败：{}；请稍后重试。", e))?
 }
 
+/// 设置页任务面板：读取自升级任务权威状态（任务 ID / PID / 启动时间 / 最近心跳 / 可执行动作）。
+/// 只读本机 self-upgrade 锁，不联网、不上传；PID 退出或心跳超时在这里自动收口。
+#[tauri::command]
+pub async fn self_upgrade_task_status(
+    app: tauri::AppHandle,
+) -> crate::self_upgrade_state::SelfUpgradeFlight {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade_state::status(&app2))
+        .await
+        .unwrap_or_else(|e| crate::self_upgrade_state::SelfUpgradeFlight {
+            code: crate::self_upgrade_state::SelfUpgradeCode::Unavailable.as_str().into(),
+            reason: format!("读取自升级任务状态失败：{}；请点「刷新状态」重试。", e),
+            can_start: true,
+            ..Default::default()
+        })
+}
+
+/// 设置页任务面板：请求取消任务（写取消令牌，当前阶段收尾后释放本机锁；疑似卡死直接释放）。
+#[tauri::command]
+pub async fn self_upgrade_task_cancel(
+    app: tauri::AppHandle,
+) -> Result<crate::self_upgrade_state::SelfUpgradeFlight, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::self_upgrade_state::request_cancel(&app2))
+        .await
+        .map_err(|e| format!("请求取消自升级任务失败：{}；请稍后重试或重启 Forge。", e))?
+}
+
+/// 设置页任务面板：强制清理陈旧锁（心跳超时 / PID 已退出 / 疑似卡死）；
+/// 活锁拒绝清理并提示先取消任务；只清理应用自己的 self-upgrade 锁，不删除用户文件。
+#[tauri::command]
+pub async fn self_upgrade_task_cleanup_stale(
+    app: tauri::AppHandle,
+) -> Result<crate::self_upgrade_state::SelfUpgradeFlight, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::self_upgrade_state::cleanup_stale_lock(&app2)
+    })
+    .await
+    .map_err(|e| format!("强制清理陈旧自升级锁失败：{}；请重试或重启 Forge。", e))?
+}
+
+/// 任务内部续心跳（刷新当前进程持有的锁并可选推进阶段 / 说明）；
+/// 供长任务阶段主动保活，重复调用幂等，不创建第二个任务。
+#[tauri::command]
+pub async fn self_upgrade_task_heartbeat(
+    app: tauri::AppHandle,
+    stage: Option<String>,
+    detail: Option<String>,
+) -> crate::self_upgrade_state::SelfUpgradeFlight {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::self_upgrade_state::heartbeat(&app2, stage.as_deref(), detail.as_deref());
+        crate::self_upgrade_state::status(&app2)
+    })
+    .await
+    .unwrap_or_else(|e| crate::self_upgrade_state::SelfUpgradeFlight {
+        code: crate::self_upgrade_state::SelfUpgradeCode::Unavailable.as_str().into(),
+        reason: format!("刷新自升级心跳失败：{}；请点「刷新状态」重试。", e),
+        can_start: true,
+        ..Default::default()
+    })
+}
+
 /// 重试 / 重新发起：疑似卡死、失败、取消、完成或空闲时原子接管并启动新任务；
 /// 心跳正常的活任务返回当前状态回执（幂等，不创建第二个任务）。
 #[tauri::command]
@@ -7442,6 +7954,7 @@ pub async fn record_frontend_crash(
     recent_actions: Option<Vec<String>>,
     source: Option<String>,
     context: Option<String>,
+    module_location: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -7458,6 +7971,7 @@ pub async fn record_frontend_crash(
         "taskStage": task_stage.unwrap_or_default(),
         "recentActions": recent_actions.unwrap_or_default(),
         "source": source.unwrap_or_else(|| "window-error".to_string()),
+        "moduleLocation": module_location.unwrap_or_default(),
     });
     let context = context.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
@@ -7518,6 +8032,92 @@ pub async fn list_frontend_crashes(
     .map_err(|e| format!("读取前端崩溃日志异常: {}", e))?
 }
 
+/// 开发态前端崩溃结构化日志：把原始堆栈与模块定位追加写入本机
+/// `local-insights/dev-crash-log.jsonl`（JSON Lines，仅本机、不上传、不删用户文件）。
+/// 发布态前端默认不会调用；由 `IS_DEV` 守卫，便于下一轮复现定位。
+#[tauri::command]
+pub async fn record_dev_crash_log(
+    app: tauri::AppHandle,
+    code: Option<String>,
+    kind: Option<String>,
+    source: Option<String>,
+    message: Option<String>,
+    stack: Option<String>,
+    view: Option<String>,
+    state_path: Option<String>,
+    task_stage: Option<String>,
+    module: Option<String>,
+    line: Option<u32>,
+    column: Option<u32>,
+    function_name: Option<String>,
+    module_location: Option<String>,
+    recent_actions: Option<Vec<String>>,
+    at: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "code": code.unwrap_or_default(),
+        "kind": kind.unwrap_or_default(),
+        "source": source.unwrap_or_else(|| "window-error".to_string()),
+        "message": message.unwrap_or_default(),
+        "stack": stack.unwrap_or_default(),
+        "view": view.unwrap_or_default(),
+        "statePath": state_path.unwrap_or_default(),
+        "taskStage": task_stage.unwrap_or_default(),
+        "module": module.unwrap_or_default(),
+        "line": line.unwrap_or(0),
+        "column": column.unwrap_or(0),
+        "functionName": function_name.unwrap_or_default(),
+        "moduleLocation": module_location.unwrap_or_default(),
+        "recentActions": recent_actions.unwrap_or_default(),
+        "at": at.unwrap_or_default(),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = crate::error_recovery::dev_entry_from_value(Some(&payload), now_ms);
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("无法获取应用数据目录：{}", e))?;
+        let dir = app_data.join("local-insights");
+        let saved = crate::error_recovery::append_dev_crash_log_in_dir(&dir, entry)?;
+        Ok(serde_json::json!({
+            "entry": saved,
+            "code": saved.code,
+            "localOnly": true,
+            "note": "开发态堆栈与模块定位已写入本机结构化日志（不上传）",
+        }))
+    })
+    .await
+    .map_err(|e| format!("记录开发态崩溃日志异常: {}", e))?
+}
+
+/// 读取本机开发态崩溃结构化日志（最近 N 条，倒序）。只读本机文件，不上传、不删用户文件。
+#[tauri::command]
+pub async fn list_dev_crash_logs(
+    app: tauri::AppHandle,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let take = limit.unwrap_or(20).clamp(1, crate::error_recovery::MAX_DEV_LOG_LINES);
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("无法获取应用数据目录：{}", e))?;
+        let dir = app_data.join("local-insights");
+        let entries = crate::error_recovery::list_dev_crash_logs_in_dir(&dir, take);
+        Ok(serde_json::json!({
+            "entries": entries,
+            "localOnly": true,
+            "note": "只读本机 dev-crash-log.jsonl，不上传",
+        }))
+    })
+    .await
+    .map_err(|e| format!("读取开发态崩溃日志异常: {}", e))?
+}
+
 /// 工具库 · UP 主作品解析：打开 douyin-ingest 的扫码登录窗口（二维码由抖音页面展示）。
 #[tauri::command]
 pub async fn creator_douyin_login(profile_url: Option<String>) -> Result<String, String> {
@@ -7563,9 +8163,18 @@ pub async fn creator_history() -> Result<serde_json::Value, String> {
 #[tauri::command]
 pub async fn creator_analyze(
     app: tauri::AppHandle,
-    inputs: Vec<String>,
+    inputs: Option<Vec<String>>,
     channel: Channel<crate::creator_tool::CreatorEvent>,
 ) -> Result<serde_json::Value, String> {
+    let summary = crate::tool_contract::summarize_list_arg("inputs", inputs.as_ref());
+    let inputs = crate::tool_contract::require_string_list(
+        "creator_analyze",
+        "inputs",
+        inputs,
+        &summary,
+        "至少要有一条作品链接",
+        "请粘贴同一位 UP 主的多条单作品链接（每行一条）后再解析。",
+    )?;
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let inputs_for_retry = inputs.clone();
@@ -7595,7 +8204,16 @@ pub async fn creator_analyze(
 }
 
 #[tauri::command]
-pub async fn creator_report(path: String) -> Result<String, String> {
+pub async fn creator_report(path: Option<String>) -> Result<String, String> {
+    let summary = crate::tool_contract::summarize_text_arg("path", path.as_deref());
+    let path = crate::tool_contract::require_non_empty_string(
+        "creator_report",
+        "path",
+        path,
+        &summary,
+        "缺少创作者画像报告路径",
+        "请先从报告历史里选择一份创作者画像。",
+    )?;
     tauri::async_runtime::spawn_blocking(move || crate::creator_tool::report(&path))
         .await
         .map_err(|e| format!("读取创作者报告异常: {}", e))?
@@ -9742,22 +10360,62 @@ pub async fn video_subtitle_save(
 /// 全程本机纯文本计算，不调用模型、不重新解析视频。
 #[tauri::command]
 pub async fn video_transcript_chapters(
-    path: String,
+    path: Option<String>,
     transcript: Option<String>,
-    subtitles: Option<Vec<crate::video_tool::SubtitleCue>>,
+    subtitles: Option<serde_json::Value>,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
     duration_ms: Option<u64>,
     chapter_mode: Option<String>,
     chapter_value: Option<u64>,
 ) -> Result<crate::transcript_export::Chapterized, String> {
+    let subtitles_summary = crate::tool_contract::summarize_fields(&[(
+        "subtitles",
+        subtitles.clone().unwrap_or(serde_json::Value::Null),
+    )]);
+    let summary = format!(
+        "{}; {}; {}",
+        crate::tool_contract::summarize_text_arg("path", path.as_deref()),
+        subtitles_summary,
+        crate::tool_contract::summarize_text_arg("transcript", transcript.as_deref()),
+    );
+    let path = crate::tool_contract::require_non_empty_string(
+        "video_transcript_chapters",
+        "path",
+        path,
+        &summary,
+        "请先选中一个已导出的视频",
+        "请先从导出历史里选中一个视频后再生成章节目录。",
+    )?;
+    let subtitles: Option<Vec<crate::video_tool::SubtitleCue>> = match subtitles {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(crate::tool_contract::parse_command_args::<
+            Vec<crate::video_tool::SubtitleCue>,
+        >(
+            "video_transcript_chapters",
+            "subtitles",
+            value,
+            &summary,
+            "subtitles 为字幕数组（每项 { startMs, endMs, text }）",
+            "请检查字幕数组的字段类型后再生成章节目录。",
+        )?),
+    };
+    let empty_summary = summary.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let cues: Vec<crate::video_tool::SubtitleCue> = match subtitles {
             Some(s) if !s.is_empty() => s,
             _ => {
                 let text = transcript.unwrap_or_default();
                 if text.trim().is_empty() {
-                    return Err("还没有可用的转写结果：请先选中视频生成本地字幕，或粘贴带时间戳的转写文本。".to_string());
+                    return Err(crate::tool_contract::ToolContractError::new(
+                        "video_transcript_chapters",
+                        crate::tool_contract::ContractErrorCode::EmptyInput,
+                        "transcript",
+                        "还没有可用的转写结果：请先选中视频生成本地字幕，或粘贴带时间戳的转写文本。",
+                        &empty_summary,
+                        "请先在工具里生成本地字幕，或传入带时间戳的转写文本。",
+                    )
+                    .to_json());
                 }
                 let parsed = crate::transcript_export::parse_timestamped_lines(&text);
                 if parsed.is_empty() {
@@ -9793,12 +10451,12 @@ pub async fn video_transcript_chapters(
 #[tauri::command]
 pub async fn video_transcript_export(
     app: tauri::AppHandle,
-    dir: String,
-    title: String,
+    dir: Option<String>,
+    title: Option<String>,
     source: String,
-    formats: Vec<String>,
+    formats: Option<Vec<String>>,
     transcript: Option<String>,
-    subtitles: Option<Vec<crate::video_tool::SubtitleCue>>,
+    subtitles: Option<serde_json::Value>,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
     duration_ms: Option<u64>,
@@ -9807,22 +10465,66 @@ pub async fn video_transcript_export(
     subtitle_kind: Option<String>,
     second_lang: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let summary = format!(
+        "{}; {}; formats={}",
+        crate::tool_contract::summarize_text_arg("dir", dir.as_deref()),
+        crate::tool_contract::summarize_text_arg("title", title.as_deref()),
+        crate::tool_contract::summarize_list_arg("formats", formats.as_ref()),
+    );
+    let dir = crate::tool_contract::require_non_empty_string(
+        "video_transcript_export",
+        "dir",
+        dir,
+        &summary,
+        "还没有选择导出目录",
+        "请先选择导出目录后再导出。",
+    )?;
+    let title = crate::tool_contract::require_non_empty_string(
+        "video_transcript_export",
+        "title",
+        title,
+        &summary,
+        "缺少视频标题",
+        "请把视频标题作为非空字符串传入后再导出。",
+    )?;
+    let formats = crate::tool_contract::require_formats(
+        "video_transcript_export",
+        formats,
+        &summary,
+        "SRT / Markdown 纪要 / 金句卡片",
+    )?;
+    let subtitles: Option<Vec<crate::video_tool::SubtitleCue>> = match subtitles {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(crate::tool_contract::parse_command_args::<
+            Vec<crate::video_tool::SubtitleCue>,
+        >(
+            "video_transcript_export",
+            "subtitles",
+            value,
+            &summary,
+            "subtitles 为字幕数组（每项 { startMs, endMs, text }）",
+            "请检查字幕数组的字段类型后再导出。",
+        )?),
+    };
     let dir_trim = dir.trim().to_string();
-    if dir_trim.is_empty() {
-        return Err("还没有选择导出目录：请点「选择目录」后再导出。".to_string());
-    }
     let wanted: Vec<String> = formats.into_iter().map(|f| f.trim().to_ascii_lowercase()).collect();
-    if wanted.is_empty() {
-        return Err("还没有勾选导出格式：请至少勾选 SRT / Markdown 纪要 / 金句卡片中的一项。".to_string());
-    }
     let app2 = app.clone();
+    let empty_summary = summary.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let cues: Vec<crate::video_tool::SubtitleCue> = match subtitles {
             Some(s) if !s.is_empty() => s,
             _ => {
                 let text = transcript.unwrap_or_default();
                 if text.trim().is_empty() {
-                    return Err("还没有可用的转写结果：请先生成本地字幕，或粘贴带时间戳的转写文本。".to_string());
+                    return Err(crate::tool_contract::ToolContractError::new(
+                        "video_transcript_export",
+                        crate::tool_contract::ContractErrorCode::EmptyInput,
+                        "transcript",
+                        "还没有可用的转写结果：请先生成本地字幕，或粘贴带时间戳的转写文本。",
+                        &empty_summary,
+                        "请先生成本地字幕，或传入带时间戳的转写文本后再导出。",
+                    )
+                    .to_json());
                 }
                 let parsed = crate::transcript_export::parse_timestamped_lines(&text);
                 if parsed.is_empty() {
@@ -11178,4 +11880,21 @@ mod tests {
         assert!(err.contains("找不到项目"), "{}", err);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+
+// ---------- 磁盘空间扫描与安全清理（仅本机，不联网） ----------
+
+#[tauri::command]
+pub async fn disk_scan_overview() -> Result<crate::disk_scan::DiskOverview, String> {
+    tauri::async_runtime::spawn_blocking(crate::disk_scan::scan)
+        .await
+        .map_err(|e| format!("磁盘扫描异常：{}", e))?
+}
+
+#[tauri::command]
+pub async fn disk_delete_items(paths: Vec<String>) -> Result<crate::disk_scan::DeleteReport, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::disk_scan::delete_items(&paths))
+        .await
+        .map_err(|e| format!("删除文件异常：{}", e))?
 }

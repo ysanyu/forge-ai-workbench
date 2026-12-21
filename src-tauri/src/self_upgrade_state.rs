@@ -148,6 +148,8 @@ pub struct SelfUpgradeFlight {
     pub can_cancel: bool,
     pub can_retry: bool,
     pub stuck: bool,
+    /// 陈旧锁（心跳超时 / 进程已退出）可强制清理；运行中心跳正常的活锁为 false。
+    pub can_cleanup_stale: bool,
     pub reason: String,
     pub last_result: String,
     pub updated_at: u64,
@@ -172,6 +174,7 @@ impl Default for SelfUpgradeFlight {
             can_cancel: false,
             can_retry: false,
             stuck: false,
+            can_cleanup_stale: false,
             reason: "当前没有自升级任务；本机执行，不上传 GitHub。".into(),
             last_result: String::new(),
             updated_at: 0,
@@ -569,6 +572,8 @@ pub fn view(lock: &FlightLock, now: u64, queued: bool) -> SelfUpgradeFlight {
             STATE_IDLE | STATE_DONE | STATE_FAILED | STATE_CANCELLED | STATE_STUCK
         ),
         stuck,
+        can_cleanup_stale: lock.state == STATE_STUCK
+            || matches!(lock.code.as_str(), "heartbeat_timeout" | "process_exited"),
         reason: lock.reason.clone(),
         last_result: lock.last_result.clone(),
         updated_at: lock.heartbeat_at.max(lock.finished_at.unwrap_or(0)),
@@ -685,6 +690,36 @@ fn busy_flight(lock: &FlightLock, now: u64) -> SelfUpgradeFlight {
     flight
 }
 
+/// 幂等启动决策结果（纯函数，供单测覆盖重复启动 / 疑似卡死 / 重新发起）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartPlan {
+    /// 已有心跳正常的活动任务：只返回当前持有者（busy_queued），绝不创建第二个任务。
+    Busy(FlightLock),
+    /// 疑似卡死：本次启动不覆盖，返回疑似卡死锁并提示取消 / 重试。
+    Stuck(FlightLock),
+    /// 空闲 / 终态：可原子写入新任务锁。
+    Fresh(FlightLock),
+}
+
+/// 纯决策：给定当前锁与时间，决定本次启动是否新建任务。
+/// 同时返回 reconcile 是否改写了锁，供调用方落盘。
+pub fn plan_start(
+    lock: &FlightLock,
+    task_id: &str,
+    stage: &str,
+    now: u64,
+    pid_alive: impl Fn(u32) -> bool,
+) -> (StartPlan, bool) {
+    let (reconciled, changed) = reconcile_lock(lock, now, &pid_alive);
+    if reconciled.state == STATE_STUCK {
+        return (StartPlan::Stuck(reconciled), changed);
+    }
+    if is_active(&reconciled.state) {
+        return (StartPlan::Busy(reconciled), changed);
+    }
+    (StartPlan::Fresh(new_lock(task_id, stage, now)), changed)
+}
+
 /// 原子启动 / 排队：读锁、状态归一化、写锁在同一把 Mutex 内完成。
 /// 重复启动返回 `busy_queued`（运行中）或 `cancelling`（取消收尾中）回执，不是错误；
 /// 疑似卡死时本次启动不创建第二个任务，返回疑似卡死状态并提示取消 / 重试。
@@ -697,29 +732,35 @@ pub fn start(
     let dir = root(app)?;
     let now = now_ms();
     let lock = read_lock(&dir).unwrap_or_default();
-    let (lock, changed) = reconcile_lock(&lock, now, pid_is_alive);
-    if changed {
-        let _ = write_lock(&dir, &lock)?;
+    let (plan, changed) = plan_start(&lock, task_id, stage, now, pid_is_alive);
+    match plan {
+        StartPlan::Stuck(next) => {
+            if changed {
+                let _ = write_lock(&dir, &next)?;
+            }
+            let mut flight = view(&next, now, false);
+            flight.reason = format!(
+                "自升级任务 {} 疑似卡死（PID {}）；本次启动未重复创建任务，请点「强制清理陈旧锁」或「重试」，锁由任务收尾自动回收。",
+                next.task_id, next.pid
+            );
+            emit(app, &flight);
+            Ok(flight)
+        }
+        StartPlan::Busy(next) => {
+            if changed {
+                let _ = write_lock(&dir, &next)?;
+            }
+            let flight = busy_flight(&next, now);
+            emit(app, &flight);
+            Ok(flight)
+        }
+        StartPlan::Fresh(next) => {
+            write_lock(&dir, &next)?;
+            let flight = view(&next, now, false);
+            emit(app, &flight);
+            Ok(flight)
+        }
     }
-    if lock.state == STATE_STUCK {
-        let mut flight = view(&lock, now, false);
-        flight.reason = format!(
-            "自升级任务 {} 疑似卡死（PID {}）；本次启动未重复创建任务，请点「重试」或「取消」，锁由任务收尾自动回收。",
-            lock.task_id, lock.pid
-        );
-        emit(app, &flight);
-        return Ok(flight);
-    }
-    if is_active(&lock.state) {
-        let flight = busy_flight(&lock, now);
-        emit(app, &flight);
-        return Ok(flight);
-    }
-    let next = new_lock(task_id, stage, now);
-    write_lock(&dir, &next)?;
-    let flight = view(&next, now, false);
-    emit(app, &flight);
-    Ok(flight)
 }
 
 /// 重试：疑似卡死 / 失败 / 取消 / 完成 / 空闲时原子接管并启动新任务；
@@ -903,6 +944,86 @@ pub fn cleanup_stale_on_start(app: &tauri::AppHandle) -> Option<SelfUpgradeFligh
     }
     write_lock(&dir, &next).ok()?;
     Some(view(&next, now, false))
+}
+
+/// 纯判定：是否允许强制清理陈旧锁，以及清理后的终态。
+/// - 活动锁（running / queued / cancelling / stuck）中，只有疑似卡死、心跳超时或 PID 已退出可清理；
+/// - 心跳正常的活锁拒绝清理，返回人话原因与下一步动作；
+/// - 终态 / 无锁不属于陈旧占用（调用方自行返回幂等回执）。
+pub fn force_cleanup_lock(
+    lock: &FlightLock,
+    now: u64,
+    pid_alive: impl Fn(u32) -> bool,
+) -> Result<FlightLock, String> {
+    let stuck = lock.state == STATE_STUCK;
+    let stale = stuck || lock_is_stale(lock, now, &pid_alive);
+    if !stale {
+        let age = now.saturating_sub(lock.heartbeat_at);
+        return Err(format!(
+            "自升级任务 {} 仍在运行（PID {}，{}），最近心跳 {} 毫秒前，不能强制清理；请先点「取消任务」，等当前阶段收尾后本机锁会自动释放。",
+            lock.task_id,
+            lock.pid,
+            stage_label(&lock.stage),
+            age
+        ));
+    }
+    let mut next = lock.clone();
+    next.state = STATE_CANCELLED.into();
+    next.code = SelfUpgradeCode::StaleRecovered.as_str().into();
+    next.last_result = "stale_recovered".into();
+    next.reason = format!(
+        "陈旧自升级锁已强制清理（原任务 {}，PID {}）；可以安全重新发起自升级。",
+        lock.task_id, lock.pid
+    );
+    next.finished_at = Some(now);
+    next.heartbeat_at = now;
+    next.cancel_requested = false;
+    next.cancel_requested_at = None;
+    Ok(next)
+}
+
+/// 强制清理陈旧锁（设置页 / 任务中心动作，二次确认由前端负责）：
+/// - 没有锁 / 终态残留：幂等返回已清理回执，不报错；
+/// - 心跳正常的活锁：拒绝并给出下一步（先取消任务）；
+/// - 心跳超时 / PID 已退出 / 疑似卡死：落 cancelled 终态并释放单飞槽位，可重新发起。
+/// 只改应用数据目录自己的 self-upgrade 锁文件，绝不删除用户文件。
+pub fn cleanup_stale_lock(app: &tauri::AppHandle) -> Result<SelfUpgradeFlight, String> {
+    let _guard = io_guard();
+    let dir = root(app)?;
+    let now = now_ms();
+    let Some(lock) = read_lock(&dir) else {
+        let mut flight = view(&FlightLock::default(), now, false);
+        flight.reason = "当前没有陈旧自升级锁需要清理；可以直接发起自升级。".into();
+        flight.code = SelfUpgradeCode::None.as_str().into();
+        emit(app, &flight);
+        return Ok(flight);
+    };
+    if !is_active(&lock.state) {
+        // 终态残留锁不再占用单飞槽位：删除自己的锁文件，回到干净空闲态。
+        match fs::remove_file(lock_path(&dir)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "清理残留自升级锁失败：{}；请检查应用数据目录权限后重试。",
+                    e
+                ))
+            }
+        }
+        let mut flight = view(&FlightLock::default(), now, false);
+        flight.reason = format!(
+            "已清理残留的自升级锁记录（原任务 {}，状态：{}）；可以安全重新发起自升级。",
+            lock.task_id, lock.state
+        );
+        flight.code = SelfUpgradeCode::StaleRecovered.as_str().into();
+        emit(app, &flight);
+        return Ok(flight);
+    }
+    let next = force_cleanup_lock(&lock, now, pid_is_alive)?;
+    write_lock(&dir, &next)?;
+    let flight = view(&next, now, false);
+    emit(app, &flight);
+    Ok(flight)
 }
 
 /// 供后台 worker 定时续心跳：每 5 秒刷新一次，已结束的任务自动停表。
@@ -1133,6 +1254,131 @@ mod tests {
         assert_eq!(v.heartbeat_at, 12_000);
         assert_eq!(v.heartbeat_age_ms, 3_000);
         assert_eq!(v.elapsed_ms, 10_000);
+    }
+
+    /// 幂等启动：心跳正常的活锁上重复调用 plan_start 只返回原持有者，绝不新建第二个任务；
+    /// 终态 / 取消 / 进程退出后则返回 Fresh，可安全重启。
+    #[test]
+    fn duplicate_start_is_idempotent_and_never_creates_second_task() {
+        let active = live(42);
+        let (plan, changed) = plan_start(&active, "su-second", "implementing", 11_000, |_| true);
+        assert!(!changed);
+        match plan {
+            StartPlan::Busy(lock) => {
+                assert_eq!(lock.task_id, "su-test", "重复启动不得替换持有者");
+                assert_eq!(lock.pid, 42);
+                assert_eq!(lock.started_at, 1_000, "原任务的启动时间必须保留");
+            }
+            other => panic!("运行中重复启动必须返回 Busy，实际：{:?}", other),
+        }
+        // 已有 cancel 令牌 / 取消收尾中同样拦截，不新建任务。
+        let mut cancelling = live(42);
+        cancelling.state = STATE_CANCELLING.into();
+        cancelling.cancel_requested = true;
+        let (plan, _) = plan_start(&cancelling, "su-third", "implementing", 11_000, |_| true);
+        assert!(matches!(plan, StartPlan::Busy(lock) if lock.task_id == "su-test"));
+        // 疑似卡死也只返回 Stuck，等用户取消 / 强制清理或重试。
+        let mut stuck = live(42);
+        stuck.state = STATE_STUCK.into();
+        let (plan, _) = plan_start(&stuck, "su-fourth", "implementing", 11_000, |_| true);
+        assert!(matches!(plan, StartPlan::Stuck(lock) if lock.task_id == "su-test"));
+        // 精确到毫秒的超时账本：心跳超时后 plan_start 先落 stuck，不创建新任务。
+        let mut timed_out = live(42);
+        timed_out.heartbeat_at = 1_000;
+        let (plan, changed) = plan_start(&timed_out, "su-fifth", "implementing", 90_000, |_| true);
+        assert!(changed);
+        match plan {
+            StartPlan::Stuck(lock) => {
+                assert_eq!(lock.state, STATE_STUCK);
+                assert_eq!(lock.code, SelfUpgradeCode::HeartbeatTimeout.as_str());
+            }
+            other => panic!("心跳超时后重复启动必须返回 Stuck，实际：{:?}", other),
+        }
+        // 终态 / 取消 / 进程退出清锁后可重新发起新任务。
+        for state in [STATE_CANCELLED, STATE_FAILED, STATE_DONE, STATE_IDLE] {
+            let mut finished = live(42);
+            finished.state = state.into();
+            let (plan, _) = plan_start(&finished, "su-restart", "implementing", 11_000, |_| true);
+            match plan {
+                StartPlan::Fresh(next) => {
+                    assert_eq!(next.task_id, "su-restart");
+                    assert_eq!(next.state, STATE_RUNNING);
+                    assert_eq!(next.stage, "implementing");
+                }
+                other => panic!("{} 状态应允许重新启动，实际：{:?}", state, other),
+            }
+        }
+    }
+
+    /// 强制清理陈旧锁：活锁拒绝并给出可操作下一步；心跳超时 / 进程退出 / 疑似卡死可清理并释放；
+    /// 清理后从 cancelled 终态可再次启动。
+    #[test]
+    fn force_cleanup_rejects_live_lock_and_releases_stale_lock() {
+        let live_lock = live(42);
+        let err = force_cleanup_lock(&live_lock, 11_000, |_| true).expect_err("心跳正常的活锁不能强制清理");
+        assert!(err.contains("仍在运行") && err.contains("取消任务"), "拒绝原因要说清下一步：{}", err);
+        assert!(!err.contains("手动释放"), "不引导手动释放锁");
+        // 心跳超时 → stuck；强制清理后落 cancelled + stale_recovered，且可重新启动。
+        let mut timed_out = live(42);
+        timed_out.heartbeat_at = 1_000;
+        let cleared = force_cleanup_lock(&timed_out, 90_000, |_| true).expect("心跳超时的锁必须允许强制清理");
+        assert_eq!(cleared.state, STATE_CANCELLED);
+        assert_eq!(cleared.code, SelfUpgradeCode::StaleRecovered.as_str());
+        assert_eq!(cleared.last_result, "stale_recovered");
+        assert!(cleared.finished_at.is_some());
+        assert!(!is_active(&cleared.state), "清理后必须释放单飞槽位");
+        let v = view(&cleared, 90_000, false);
+        assert!(v.can_start && v.can_retry && !v.can_cancel);
+        assert_eq!(transition(&cleared.state, "start"), STATE_RUNNING);
+        // 疑似卡死（PID 仍存活）也可强制清理。
+        let mut stuck = live(42);
+        stuck.state = STATE_STUCK.into();
+        let cleared_stuck = force_cleanup_lock(&stuck, 90_000, |_| true).expect("疑似卡死锁必须允许强制清理");
+        assert_eq!(cleared_stuck.state, STATE_CANCELLED);
+        assert_eq!(cleared_stuck.code, SelfUpgradeCode::StaleRecovered.as_str());
+        // PID 已退出 / 进程退出收口结果也能清理。
+        let mut dead = live(98_644);
+        dead.heartbeat_at = 89_000;
+        assert!(
+            force_cleanup_lock(&dead, 90_000, |_| false).is_ok(),
+            "PID 已退出的陈旧锁必须允许清理"
+        );
+        // 视图字段：活锁不可清理；stuck / heartbeat_timeout / process_exited 可清理。
+        assert!(!view(&live_lock, 11_000, false).can_cleanup_stale);
+        assert!(view(&stuck, 90_000, false).can_cleanup_stale);
+        let (reconciled, _) = reconcile_lock(&timed_out, 90_000, |_| true);
+        assert!(view(&reconciled, 90_000, false).can_cleanup_stale);
+        let dead_reconciled = reconcile_lock(&dead, 90_000, |_| false).0;
+        assert!(view(&dead_reconciled, 90_000, false).can_cleanup_stale);
+    }
+
+    /// 取消后重启：请求取消 → 阶段收尾落 cancelled（不谎报 failed）→ 重新启动。
+    #[test]
+    fn cancel_then_restart_cycle_releases_and_reclaims_single_flight() {
+        let running = live(42);
+        let (cancelling, outcome) = apply_cancel_request(&running, 11_000, |_| true);
+        assert_eq!(outcome, "cancelling");
+        assert_eq!(cancelling.state, STATE_CANCELLING);
+        assert!(cancelling.cancel_requested);
+        // 取消收尾中禁止再次启动，plan_start 返回 Busy。
+        let (plan, _) = plan_start(&cancelling, "su-next", "implementing", 12_000, |_| true);
+        assert!(matches!(plan, StartPlan::Busy(lock) if lock.state == STATE_CANCELLING));
+        // 当前阶段收尾：带取消令牌的 done / failed 都统一落 cancelled。
+        assert_eq!(transition_with_cancel(&cancelling.state, "done", true), STATE_CANCELLED);
+        assert_eq!(transition_with_cancel(&cancelling.state, "failed", true), STATE_CANCELLED);
+        let mut finished = cancelling.clone();
+        finished.state = STATE_CANCELLED.into();
+        finished.finished_at = Some(12_500);
+        finished.cancel_requested = false;
+        let (plan, _) = plan_start(&finished, "su-next", "implementing", 13_000, |_| true);
+        match plan {
+            StartPlan::Fresh(next) => {
+                assert_eq!(next.task_id, "su-next");
+                assert_eq!(next.state, STATE_RUNNING);
+                assert_eq!(next.heartbeat_at, 13_000);
+            }
+            other => panic!("取消后必须能重新启动，实际：{:?}", other),
+        }
     }
 
     #[test]

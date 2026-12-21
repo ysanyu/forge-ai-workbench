@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
+  buildDevCrashLogEntry,
   classifyCrash,
   createCrashTracker,
   crashCardHtml,
@@ -14,9 +15,12 @@ import {
   errorCodeFor,
   executeRecoveryAction,
   extractTdzBinding,
+  formatCrashLocation,
   isTdzError,
   lazyState,
   lazyValue,
+  normalizeCrashModule,
+  parseCrashLocation,
   runLazyInit,
 } from "../src/error-recovery.js";
 
@@ -171,6 +175,91 @@ assert.ok(!html.includes("<script>alert(1)</script>"), "卡片 HTML 必须转义
 assert.ok(!html.includes("<img src=x"), "卡片 HTML 必须转义错误文案里的标签");
 assert.ok(html.includes("&lt;script&gt;"), "应保留转义后的可读文本");
 
+// 模块定位：解析 Chrome / Firefox / file:// / 打包产物堆栈首帧，并归一到相对模块路径。
+assert.equal(normalizeCrashModule("http://localhost:1420/src/main.js"), "src/main.js");
+assert.equal(normalizeCrashModule("file:///Users/me/forge/src/main.js"), "src/main.js");
+assert.equal(normalizeCrashModule("http://localhost:1420/assets/index-abc.js?v=1#x"), "assets/index-abc.js");
+assert.equal(normalizeCrashModule("main.js"), "main.js");
+const loc1 = parseCrashLocation("ReferenceError: Cannot access 'E' before initialization\n    at boot (http://localhost:1420/src/main.js:2773:9)");
+assert.deepEqual(loc1, {
+  module: "src/main.js",
+  file: "src/main.js",
+  line: 2773,
+  column: 9,
+  functionName: "boot",
+  raw: "at boot (http://localhost:1420/src/main.js:2773:9)",
+});
+assert.equal(formatCrashLocation(loc1), "src/main.js:2773:9 · boot");
+const loc2 = parseCrashLocation("boot@http://localhost:1420/src/main.js:12:3");
+assert.equal(loc2.module, "src/main.js");
+assert.equal(loc2.line, 12);
+assert.equal(loc2.column, 3);
+assert.equal(loc2.functionName, "boot");
+const loc3 = parseCrashLocation("", { filename: "http://localhost:1420/src/main.js", line: 20, column: 4 });
+assert.equal(formatCrashLocation(loc3), "src/main.js:20:4");
+assert.equal(parseCrashLocation("no frames"), null);
+assert.equal(formatCrashLocation(null), "");
+
+// 崩溃记录自动带模块定位；相同错误合并时保留 / 更新定位；诊断文本与卡片都展示（并转义）。
+const locTracker = createCrashTracker();
+const locRec = locTracker.record({
+  source: "window-error",
+  message: "ReferenceError: Cannot access 'E' before initialization",
+  stack: "ReferenceError: Cannot access 'E' before initialization\n    at boot (http://localhost:1420/src/main.js:2773:9)",
+  at: 1000,
+});
+assert.equal(locRec.moduleLocation, "src/main.js:2773:9 · boot");
+const locSecond = locTracker.record({
+  source: "window-error",
+  message: "ReferenceError: Cannot access 'E' before initialization",
+  moduleLocation: "src/main.js:3000:2 · render",
+  at: 2000,
+});
+assert.equal(locSecond.merged, true);
+assert.equal(locSecond.moduleLocation, "src/main.js:3000:2 · render");
+const locDiag = crashDiagnosticsText(locSecond);
+assert.ok(locDiag.includes("模块定位：src/main.js:3000:2 · render"), locDiag);
+const locCard = crashCardHtml(locSecond, { dev: false, icon: () => "" });
+assert.ok(locCard.includes('data-module-location="src/main.js:3000:2 · render"'), "卡片应展示模块定位");
+assert.ok(locCard.includes("模块定位："), "卡片应带模块定位文案");
+const evilLoc = locTracker.record({
+  source: "window-error",
+  message: "ReferenceError: Cannot access 'E' before initialization",
+  stack: "at boot (http://localhost:1420/src/<img src=x>.js:1:2)",
+  at: 3000,
+});
+const evilLocCard = crashCardHtml(evilLoc, { dev: false, icon: () => "" });
+assert.ok(!evilLocCard.includes("<img src=x>"), "模块定位也必须转义");
+
+// 开发态结构化日志条目：原始堆栈 + 模块定位 + 最近操作限长，只标本机。
+const devEntry = buildDevCrashLogEntry(
+  {
+    code: locRec.code,
+    kind: "tdz_error",
+    source: "window-error",
+    message: "Cannot access 'E' before initialization",
+    view: "boot",
+    statePath: "S.boot",
+    taskStage: "boot",
+    stack: locRec.stack,
+    recentActions: ["启动", "渲染"],
+  },
+  { at: 1700000000000 },
+);
+assert.equal(devEntry.code, locRec.code);
+assert.equal(devEntry.module, "src/main.js");
+assert.equal(devEntry.line, 2773);
+assert.equal(devEntry.column, 9);
+assert.equal(devEntry.functionName, "boot");
+assert.equal(devEntry.moduleLocation, "src/main.js:2773:9 · boot");
+assert.equal(devEntry.at, new Date(1700000000000).toISOString());
+assert.ok(devEntry.stack.includes("before initialization"));
+assert.equal(devEntry.dev, true);
+assert.equal(devEntry.localOnly, true);
+assert.deepEqual(devEntry.recentActions, ["启动", "渲染"]);
+const devCard = crashCardHtml(locRec, { dev: true, icon: () => "" });
+assert.ok(devCard.includes("data-dev-log-badge"), "开发态卡片应提示堆栈写入结构化日志");
+
 // 源码守卫：入口接入、统一 showRecoveryNotice、惰性初始化、样式类、Rust 命令与冒烟断言。
 const root = new URL("../", import.meta.url);
 const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
@@ -191,6 +280,12 @@ for (const token of [
   "function initThemeFromCache(",
   "function projectGroupPrefs(",
   "function globalLeaderLines(",
+  "lazyValue(() => createToolInvoker(",
+  "lazyValue(() => createCrashTracker())",
+  "record_dev_crash_log",
+  "parseCrashLocation(",
+  "buildDevCrashLogEntry(",
+  "moduleLocation",
 ]) {
   assert.ok(main.includes(token), `src/main.js 缺少 ${token}`);
 }
@@ -201,23 +296,27 @@ for (const forbidden of [
   /^let U = newUIState\(\);/m,
   /^let C = newCodeTabState\(\);/m,
   /^sysDark\?\.addEventListener/m,
+  /^const invokeTool = createToolInvoker\(/m,
+  /^const crashTracker = createCrashTracker\(\);/m,
 ]) {
   assert.ok(!forbidden.test(main), `顶层初始化入口应惰性化，不能再出现：${forbidden}`);
 }
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-for (const sel of [".rf-error-code", ".rf-merge-count", ".rf-diag-summary", ".rf-copy-diagnostics", ".rf-code-row", ".recovery-card.is-merged"]) {
+for (const sel of [".rf-error-code", ".rf-merge-count", ".rf-diag-summary", ".rf-copy-diagnostics", ".rf-code-row", ".recovery-card.is-merged", ".rf-module-line", ".rf-module-badge"]) {
   assert.ok(css.includes(sel), `src/styles.css 缺少 ${sel}`);
 }
 const rustErr = readFileSync(new URL("../src-tauri/src/error_recovery.rs", import.meta.url), "utf8");
-for (const token of ["pub fn error_code(", "pub fn merge_record(", "pub fn record_crash_in_dir(", "CrashKind::TdzError", "FE-{}-{:08X}"]) {
+for (const token of ["pub fn error_code(", "pub fn merge_record(", "pub fn record_crash_in_dir(", "CrashKind::TdzError", "FE-{}-{:08X}", "pub fn parse_stack_location(", "pub fn append_dev_crash_log_in_dir(", "pub struct DevCrashLogEntry", "DEV_LOG_FILE", "module_location"]) {
   assert.ok(rustErr.includes(token), `error_recovery.rs 缺少 ${token}`);
 }
 const rustCommands = readFileSync(new URL("../src-tauri/src/commands.rs", import.meta.url), "utf8");
 assert.ok(rustCommands.includes("pub async fn record_frontend_crash(") && rustCommands.includes("pub async fn list_frontend_crashes("));
+assert.ok(rustCommands.includes("pub async fn record_dev_crash_log(") && rustCommands.includes("pub async fn list_dev_crash_logs("));
 const rustLib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
 assert.ok(rustLib.includes("mod error_recovery;") && rustLib.includes("commands::record_frontend_crash") && rustLib.includes("commands::list_frontend_crashes"));
+assert.ok(rustLib.includes("commands::record_dev_crash_log") && rustLib.includes("commands::list_dev_crash_logs"));
 const smoke = readFileSync(new URL("../scripts/ui_smoke.py", import.meta.url), "utf8");
-for (const token of ["record_frontend_crash", "list_frontend_crashes", "rfCopyDiagnostics", "FE-TDZ-", "__frontendCrashes"]) {
+for (const token of ["record_frontend_crash", "list_frontend_crashes", "rfCopyDiagnostics", "FE-TDZ-", "__frontendCrashes", "record_dev_crash_log", "list_dev_crash_logs", "__devCrashLogs", "data-module-location", "模块定位"]) {
   assert.ok(smoke.includes(token), `scripts/ui_smoke.py 缺少 ${token}`);
 }
 assert.ok(root.pathname.length > 0);

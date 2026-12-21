@@ -89,6 +89,7 @@ export const ICONS = {
   "text-cursor-input": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M12 20h-1a2 2 0 0 1-2-2a2 2 0 0 1-2 2H6m7-12h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7m-8 0H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1m1-4h1a2 2 0 0 1 2 2a2 2 0 0 1 2-2h1M9 6v12\"/>",
   "clipboard-check": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2m8 0v3H8V4m8 0a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2m5 11l2 2l4-4\"/>",
   "crosshair": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M22 12h-4M6 12H2m10-6V2m0 20v-4\"/>",
+  "list-checks": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"m3 17l2 2l4-4M3 7l2 2l4-4M13 6h8M13 12h8M13 18h8\"/>",
   "lightbulb": "<path d=\"M9 18h6m-5 3h4m-2-19a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z\"/>",
   "webhook": "<path d=\"M18 16.98h.01M18 7a4 4 0 0 1 2.83 6.83L17 17.66a4 4 0 0 1-5.66 0L9.83 16.15\"/><path d=\"M6 17a4 4 0 0 1-2.83-6.83L7 6.34a4 4 0 0 1 5.66 0L14.17 7.85\"/><path d=\"m14.5 6.5 3-3\"/><path d=\"m6.5 17.5-3 3\"/>"
 };
