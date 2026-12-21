@@ -8583,3 +8583,6 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .disk-cat-toggle { color: var(--accent-text); font-size: 11px; white-space: nowrap; width: 30px; text-align: right; }
 .disk-rows-wrap { border-top: 1px solid var(--border); background: var(--panel-2); }
 .disk-rows-wrap .disk-rows { max-height: 360px; overflow-y: auto; }
+
+/* 磁盘空间：页面主体必须可滚动，展开多个分类时不能被 vt-stack 的 overflow:hidden 裁掉 */
+#diskBody.vt-page-body.vt-stack { overflow-y: auto; overflow-x: hidden; min-height: 0; }

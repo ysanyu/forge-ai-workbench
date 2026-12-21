@@ -1582,6 +1582,97 @@ pub fn todos_state(app: &AppHandle) -> Value {
 }
 
 /// 手动提一条迭代需求：不依赖自动嗅探，直接写入任务中心待办，由用户勾选后开始迭代。
+/// 把用户一句需求里的多个问题 / 需求点拆出来，生成待办的描述与要点，
+/// 避免「一句话两个问题」只被当成一个模糊标题。
+fn requirement_points(text: &str) -> Vec<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut clauses: Vec<String> = Vec::new();
+    for chunk in text.split(|c| matches!(c, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '\n')) {
+        let chunk = chunk.trim();
+        if chunk.is_empty() {
+            continue;
+        }
+        if chunk.contains('，') || chunk.contains(',') {
+            for part in chunk.split(|c| c == '，' || c == ',') {
+                let part = part.trim();
+                if !part.is_empty() {
+                    clauses.push(part.to_string());
+                }
+            }
+        } else {
+            clauses.push(chunk.to_string());
+        }
+    }
+    if clauses.is_empty() {
+        return Vec::new();
+    }
+    let markers = [
+        "是不是", "是否", "有没有", "能不能", "可不可以", "要不要", "该不该", "怎么", "如何",
+        "为什么", "为何", "哪些", "哪里", "多少", "行不行", "好不好", "吗", "呢", "优化空间",
+        "改进空间", "问题",
+    ];
+    let is_question = |s: &str| markers.iter().any(|m| s.contains(m));
+    let any_q = clauses.iter().any(|c| is_question(c));
+    if !any_q {
+        if clauses.len() < 2 {
+            return Vec::new();
+        }
+        return clauses
+            .into_iter()
+            .filter(|c| c.chars().count() >= 2)
+            .collect();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut context = String::new();
+    for clause in clauses {
+        if is_question(&clause) {
+            let item = if context.is_empty() {
+                clause
+            } else {
+                format!("{}：{}", context, clause)
+            };
+            out.push(item);
+            context.clear();
+        } else if out.is_empty() && context.is_empty() {
+            context = clause;
+        } else if clause.chars().count() >= 2 {
+            out.push(clause);
+        }
+    }
+    if out.is_empty() && !context.is_empty() {
+        out.push(context);
+    }
+    out
+}
+
+fn analyze_manual_requirement(title: &str, summary: &str) -> (String, Vec<String>) {
+    let source = if summary.trim().is_empty() || summary.trim() == title.trim() {
+        title.trim()
+    } else {
+        summary.trim()
+    };
+    let points = requirement_points(source);
+    if points.len() >= 2 {
+        let summary = format!(
+            "用户提出了 {} 个问题 / 需求点，请分别分析并给出方案：",
+            points.len()
+        );
+        let features = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!("问题 {}：{}", i + 1, p))
+            .collect();
+        return (summary, features);
+    }
+    if points.len() == 1 {
+        return (format!("需求理解：{}", points[0]), vec![format!("问题 1：{}", points[0])]);
+    }
+    (summary.trim().to_string(), Vec::new())
+}
+
 pub fn add_manual_todo(
     app: &AppHandle,
     title: &str,
@@ -1598,6 +1689,7 @@ pub fn add_manual_todo(
     }
     let summary = summary.trim();
     let summary = if summary.is_empty() { title.to_string() } else { summary.to_string() };
+    let (summary, features) = analyze_manual_requirement(title, &summary);
     let summary = summary.as_str();
     let mut todos = read_todos(app);
     if todos
@@ -1636,7 +1728,7 @@ pub fn add_manual_todo(
         id,
         title: title.to_string(),
         summary: summary.to_string(),
-        features: Vec::new(),
+        features,
         changes: Vec::new(),
         source,
         effort: "medium".into(),
@@ -3408,7 +3500,7 @@ fn build_implement_prompt(old_version: &str, items: &[UpgradeItem], inheritance:
    `npm run ver:check`、`cargo test --lib`（在 src-tauri 下或 `cd src-tauri && cargo test --lib`）、`cargo check`、\n\
    `git status` / `git diff`。不要安装新依赖、不要改网络配置。\n\
 6. 实现后运行 `npm run build` 和 `cd src-tauri && cargo test --lib`，失败要修复到通过；不要执行 `npx tauri build`（外层会自动本地构建）。\n\
-7. UI 布局硬性规范：工具页统一使用 `vt-page-head + vt-page-body.vt-stack`；长报告 / 历史 / 主视图必须保持独立可见，新功能不得挤掉原有内容。内容超过一屏时优先做左右分屏（左侧历史 / 报告，右侧输入 / 工具 / 编辑区），两侧各自滚动；不得在一个窄卡片里无限堆叠。每个工具页必须保留原有主视图与返回入口，新增面板只能作为并列侧栏或可切换 tab，不能覆盖原报告。UI 一致性硬性规范：同一工具栏 / 表单内的按钮、输入框、下拉框必须统一高度（默认 `.btn-sm` / `input` / `select` 统一 30px）、圆角、字号与内边距；禁止把 `.btn`（36px）和 `.btn-sm`（30px）混排；新增页面必须复用现有控件类与 CSS 变量，禁止临时写死尺寸导致大小不一；完成后用 UI 冒烟检查同一行控件高度一致。
+7. UI 布局硬性规范：工具页统一使用 `vt-page-head + vt-page-body.vt-stack`；长报告 / 历史 / 主视图必须保持独立可见，新功能不得挤掉原有内容。内容超过一屏时优先做左右分屏（左侧历史 / 报告，右侧输入 / 工具 / 编辑区），两侧各自滚动；不得在一个窄卡片里无限堆叠。每个工具页必须保留原有主视图与返回入口，新增面板只能作为并列侧栏或可切换 tab，不能覆盖原报告。UI 一致性硬性规范：同一工具栏 / 表单内的按钮、输入框、下拉框必须统一高度（默认 `.btn-sm` / `input` / `select` 统一 30px）、圆角、字号与内边距；禁止把 `.btn`（36px）和 `.btn-sm`（30px）混排；新增页面必须复用现有控件类与 CSS 变量，禁止临时写死尺寸导致大小不一；完成后用 UI 冒烟检查同一行控件高度一致。滚动硬性规范：内容可能超过一屏的区域必须可滚动（父级 `min-height:0`，滚动容器 `overflow-y:auto`）；页面主体默认 `overflow:hidden` 时，新增可展开大块 / 长列表必须显式改为可滚动或放进独立滚动容器，禁止让展开内容被裁掉无法滚动；列表、报告、日志等长内容都要有独立滚动区。
 8. 工具箱定位硬性规范：工具库首页只放用户主动使用的功能性入口（当前固定为短视频解析导出、Blender 3D 渲染、Sculta 3D 工坊、UP 主作品解析、技能 / 工具嗅探、磁盘空间）。闸门 / 质检 / 验收 / 证据 / 产物清单 / 任务进度属于补充质检与运维能力，禁止新增为工具箱卡片；必须收进对应工具页的「质量检查」入口，或任务中心的「质检 / 证据」子页。新增工具卡片必须使用与现有前 5 张一致的精细 SVG 插画，禁止用单行图标或占位图形糊弄。若发现自升级把闸门塞回工具箱，必须同时修正 UI 与本条提示词。
 9. 迭代收尾前必须在任务中心「质检 / 证据 → 收口清单」逐项确认本地验收（构建 / 测试 / 类型检查 / 静态检查 / 界面冒烟）；任何失败项必须写明原因与修复动作，门禁会阻止带失败项结束迭代。最近一次失败与修复动作只保存在本机，下一轮自升级会自动继承。\n\
 10. 完成后用中文简要总结：实现了哪些新功能、新版本号、验证结果。"
@@ -4475,6 +4567,21 @@ mod tests {
         assert_eq!(item.id, "feat-a-2");
         assert_eq!(item.category, "bugfix");
         assert_eq!(item.title, "功能 B");
+    }
+
+    #[test]
+    fn manual_requirement_splits_multiple_questions() {
+        let (summary, features) = analyze_manual_requirement(
+            "小游戏类型的项目，是不是还应该有数值卡之类的，整个流程有没有优化空间",
+            "小游戏类型的项目，是不是还应该有数值卡之类的，整个流程有没有优化空间",
+        );
+        assert!(summary.contains("2 个问题"), "{}", summary);
+        assert_eq!(features.len(), 2, "{:?}", features);
+        assert!(features[0].contains("小游戏类型的项目") && features[0].contains("数值卡"), "{:?}", features);
+        assert!(features[1].contains("流程") && features[1].contains("优化空间"), "{:?}", features);
+        let (s2, f2) = analyze_manual_requirement("修复导入提示", "修复导入提示");
+        assert_eq!(s2, "修复导入提示");
+        assert!(f2.is_empty());
     }
 
     #[test]

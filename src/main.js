@@ -17838,7 +17838,7 @@ function mountTaskCenterPage(host) {
           <textarea id="tcReqInput" rows="2" placeholder="输入需求，生成待办… 例如：任务中心太乱，简化启动按钮，改为输入需求生成待办"></textarea>
           <div class="tc-req-side">
             <button class="btn btn-primary" id="tcReqAdd" type="button">${icon("plus", 13)} 生成待办</button>
-            <span class="tc-req-hint">按项目规范整理需求；提交后进入待办，勾选后点「开始迭代所选」才会在本机实现，不上传 GitHub。</span>
+            <span class="tc-req-hint">可输入多个问题，Forge 会拆分理解并生成描述；提交后进入待办，勾选后点「开始迭代所选」才会在本机实现，不上传 GitHub。</span>
           </div>
         </div>
         <div class="tc-main" id="tcMain"></div>
