@@ -7606,12 +7606,27 @@ pub async fn self_upgrade_release_start(
 }
 
 #[tauri::command]
+pub async fn self_upgrade_todo_prepare(
+    app: tauri::AppHandle,
+    requirement: String,
+    project: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::self_upgrade::prepare_manual_todo(&app2, &requirement, project.as_deref())
+    })
+    .await
+    .map_err(|e| format!("分析需求异常: {}", e))?
+}
+
+#[tauri::command]
 pub async fn self_upgrade_todo_add(
     app: tauri::AppHandle,
     title: String,
     summary: String,
     category: Option<String>,
     project: Option<String>,
+    features: Option<Vec<String>>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -7621,6 +7636,7 @@ pub async fn self_upgrade_todo_add(
             &summary,
             category.as_deref(),
             project.as_deref(),
+            features.as_deref(),
         )
     })
     .await

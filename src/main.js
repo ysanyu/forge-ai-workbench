@@ -17838,7 +17838,7 @@ function mountTaskCenterPage(host) {
           <textarea id="tcReqInput" rows="2" placeholder="输入需求，生成待办… 例如：任务中心太乱，简化启动按钮，改为输入需求生成待办"></textarea>
           <div class="tc-req-side">
             <button class="btn btn-primary" id="tcReqAdd" type="button">${icon("plus", 13)} 生成待办</button>
-            <span class="tc-req-hint">可输入多个问题，Forge 会拆分理解并生成描述；提交后进入待办，勾选后点「开始迭代所选」才会在本机实现，不上传 GitHub。</span>
+            <span class="tc-req-hint">可输入多个问题，Forge 会调用本机 Claude 理解并生成描述与解答要点；提交后进入待办，勾选后点「开始迭代所选」才会在本机实现，不上传 GitHub。</span>
           </div>
         </div>
         <div class="tc-main" id="tcMain"></div>
@@ -17851,15 +17851,29 @@ function mountTaskCenterPage(host) {
     const raw = String(reqInput?.value || "").trim();
     if (!raw) { toast("请先输入需求内容", "error"); reqInput?.focus(); return; }
     const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    const title = (lines[0] || raw).slice(0, 120);
+    const fallbackTitle = (lines[0] || raw).slice(0, 120);
     // 单行输入也要把完整需求写入描述，避免生成只有标题、没有上下文的待办。
-    const summary = (lines.length > 1 ? lines.slice(1).join("\n") : raw).slice(0, 2000);
-    if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = "生成中…"; }
+    const fallbackSummary = (lines.length > 1 ? lines.slice(1).join("\n") : raw).slice(0, 2000);
+    if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = "分析中…"; }
     try {
+      let prepared = null;
+      try {
+        prepared = await invoke("self_upgrade_todo_prepare", {
+          requirement: raw,
+          project: S.active?.path || "",
+        });
+      } catch (e) {
+        console.warn("需求理解失败，改用本地规则", e);
+      }
+      const title = String(prepared?.title || fallbackTitle).trim().slice(0, 120) || fallbackTitle;
+      const summary = String(prepared?.summary || fallbackSummary).trim().slice(0, 2000) || fallbackSummary;
+      const features = Array.isArray(prepared?.features) ? prepared.features.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
+      const category = String(prepared?.category || "feature");
       await invoke("self_upgrade_todo_add", {
         title,
         summary,
-        category: "feature",
+        category,
+        features,
         project: S.active?.path || "",
       });
       if (reqInput) reqInput.value = "";

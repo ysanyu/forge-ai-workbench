@@ -1673,12 +1673,125 @@ fn analyze_manual_requirement(title: &str, summary: &str) -> (String, Vec<String
     (summary.trim().to_string(), Vec::new())
 }
 
+fn parse_prepared_requirement(raw: &str) -> Option<(String, String, Vec<String>, String)> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&raw[start..=end]).ok()?;
+    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let features: Vec<String> = v
+        .get("features")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+    if title.is_empty() || (summary.is_empty() && features.is_empty()) {
+        return None;
+    }
+    let category = normalize_category(
+        v.get("category").and_then(|x| x.as_str()).unwrap_or("feature"),
+        &title,
+        &summary,
+        &features,
+        &[],
+    );
+    let summary = if summary.is_empty() { format!("需求：{}", title) } else { summary };
+    Some((title, summary, features, category))
+}
+
+/// 调用本机 Claude 理解用户需求：拆出多个问题，生成待办描述 + 3~5 条解答 / 实现要点。
+/// Claude 不可用或输出不合法时回退到本地规则，不阻断手动提需求。
+pub fn prepare_manual_todo(
+    app: &AppHandle,
+    requirement: &str,
+    project: Option<&str>,
+) -> Result<Value, String> {
+    let requirement = requirement.trim();
+    if requirement.is_empty() {
+        return Err("请先输入需求内容".into());
+    }
+    if requirement.chars().count() > 4000 {
+        return Err("需求内容太长了，请控制在 4000 字以内".into());
+    }
+    let cfg = crate::config::load(app);
+    let mut note = String::new();
+    if let Ok(claude) = crate::claude_runner::find_claude(cfg.claude_bin.as_deref()) {
+        let work_dir = detect_source_dir()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let spec_hint = project
+            .map(std::path::Path::new)
+            .filter(|p| p.is_dir())
+            .map(|p| crate::spec::discover(p).summary)
+            .unwrap_or_default();
+        let prompt = format!(
+            "你是 Forge 的需求分析助手。请理解下面这条用户需求，拆出其中的独立问题 / 需求点，并生成可直接执行的待办描述与解答要点。\n\n要求：\n1. 如果用户一句话里有多个独立问题（例如「是不是应该有数值卡」「整个流程有没有优化空间」），必须拆开分析，不要合并成一句。\n2. title：简短中文标题，20 字以内。\n3. summary：1~2 句说明用户真正要解决什么、目标是什么，不要只复述标题。\n4. features：3~5 条具体解答 / 实现要点，每条是可验收的行动或结果（例如「阻断项按期望 / 实际 / 证据三段式展开」），不要空话。\n5. category：feature / tool / bugfix / optimize 之一。\n6. 只输出 JSON，不要输出其他文字：\n{{\"title\":\"...\",\"summary\":\"...\",\"features\":[\"...\",\"...\"],\"category\":\"feature\"}}\n\n项目规范摘要：{}\n\n用户需求原文：\n{}",
+            if spec_hint.is_empty() { "（未发现额外项目规范）" } else { spec_hint.as_str() },
+            requirement
+        );
+        let out = crate::claude_runner::run_claude_text_once(
+            &claude,
+            cfg.model.as_deref(),
+            &prompt,
+            &work_dir,
+            "需求理解",
+            std::time::Duration::from_secs(75),
+            &|_| {},
+        );
+        match out {
+            Ok(raw) => {
+                if let Some((title, summary, features, category)) = parse_prepared_requirement(&raw) {
+                    return Ok(serde_json::json!({
+                        "title": title,
+                        "summary": summary,
+                        "features": features,
+                        "category": category,
+                        "analyzed": true,
+                        "source": "claude",
+                        "note": "已由本机 Claude 理解需求并生成描述与解答要点",
+                    }));
+                }
+                note = "Claude 返回格式无法解析，已按本地规则拆分".into();
+            }
+            Err(e) => {
+                note = format!("Claude 分析不可用（{}），已按本地规则拆分", e);
+            }
+        }
+    } else {
+        note = "未检测到 Claude CLI，已按本地规则拆分".into();
+    }
+    let lines: Vec<&str> = requirement.lines().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let title = lines.first().copied().unwrap_or(requirement).chars().take(120).collect::<String>();
+    let summary_raw = if lines.len() > 1 { lines[1..].join("\n") } else { requirement.to_string() };
+    let (summary, features) = analyze_manual_requirement(&title, &summary_raw);
+    let category = normalize_category("feature", &title, &summary, &features, &[]);
+    Ok(serde_json::json!({
+        "title": title,
+        "summary": summary,
+        "features": features,
+        "category": category,
+        "analyzed": false,
+        "source": "local",
+        "note": note,
+    }))
+}
+
 pub fn add_manual_todo(
     app: &AppHandle,
     title: &str,
     summary: &str,
     category: Option<&str>,
     project: Option<&str>,
+    features: Option<&[String]>,
 ) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
@@ -1689,7 +1802,21 @@ pub fn add_manual_todo(
     }
     let summary = summary.trim();
     let summary = if summary.is_empty() { title.to_string() } else { summary.to_string() };
-    let (summary, features) = analyze_manual_requirement(title, &summary);
+    let features: Vec<String> = features
+        .map(|list| {
+            list.iter()
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+    let (summary, features) = if features.is_empty() {
+        let (s, f) = analyze_manual_requirement(title, &summary);
+        (s, f)
+    } else {
+        (summary, features)
+    };
     let summary = summary.as_str();
     let mut todos = read_todos(app);
     if todos
@@ -4567,6 +4694,16 @@ mod tests {
         assert_eq!(item.id, "feat-a-2");
         assert_eq!(item.category, "bugfix");
         assert_eq!(item.title, "功能 B");
+    }
+
+    #[test]
+    fn prepared_requirement_json_parses_and_normalizes() {
+        let raw = r#"说明文字 {"title":"小游戏数值卡与流程优化","summary":"用户提出两个问题：是否需要数值卡，以及整体流程是否有优化空间。","features":["梳理小游戏数值卡需求与展示方式","分析当前项目流程并列出优化点","给出可落地的改动清单"],"category":"feature"} 结尾"#;
+        let (title, summary, features, category) = parse_prepared_requirement(raw).unwrap();
+        assert_eq!(title, "小游戏数值卡与流程优化");
+        assert!(summary.contains("两个问题"));
+        assert_eq!(features.len(), 3);
+        assert_eq!(category, "feature");
     }
 
     #[test]

@@ -428,6 +428,7 @@ pub fn run() {
             commands::self_upgrade_logs,
             commands::self_upgrade_log_read,
             commands::self_upgrade_todos,
+            commands::self_upgrade_todo_prepare,
             commands::self_upgrade_todo_add,
             commands::self_upgrade_todo_toggle,
             commands::self_upgrade_todo_start,
