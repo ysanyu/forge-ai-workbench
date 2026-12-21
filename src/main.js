@@ -3290,8 +3290,8 @@ function renderApp() {
         <div id="setupBanner"></div>
         <div id="readinessBanner"></div>
         <div id="qualityBanner"></div>
-        ${selfUpgradeTopBarHtml()}
-        ${taskFlightBarHtml(safeState(taskRunner?.state, null, "taskRunner.state"))}
+        ${S.toolsOpen ? "" : selfUpgradeTopBarHtml()}
+        ${S.toolsOpen ? "" : taskFlightBarHtml(safeState(taskRunner?.state, null, "taskRunner.state"))}
         <div id="viewContainer"></div>
       </main>
     </div>`;
@@ -13758,7 +13758,6 @@ function selfUpgradeTopBarHtml() {
     <button class="btn-sm" type="button" data-su-top-act="refresh">${icon("refresh-cw", 12)} 刷新</button>
     ${f.canCancel ? `<button class="btn-sm danger" type="button" data-su-top-act="cancel">${icon("square", 11)} 请求取消</button>` : ""}
     ${retryable ? `<button class="btn-sm primary" type="button" data-su-top-act="retry">${icon("rotate-ccw", 12)} ${stuck || f.state === "failed" ? "重试" : "重新发起"}</button>` : ""}
-    ${f.state === "idle" ? `<button class="btn-sm primary" type="button" data-su-top-act="start">${icon("play", 12)} 启动自升级</button>` : ""}
     <button class="btn-sm" type="button" data-su-top-act="logs">${icon("scroll-text", 12)} 本地日志</button>
   </div>`;
 }
@@ -14925,6 +14924,22 @@ function taskFlightCardHtml() {
   </section>`;
 }
 
+/** 任务中心顶部唯一状态行：只在有任务时显示，不提供独立「启动自升级」按钮。 */
+function taskCenterCompactStatusHtml() {
+  const f = selfFlightView(taskCenter.selfFlight || {});
+  const st = safeState(selfUpgradeUi?.state, null, "selfUpgradeUi.state");
+  const active = ["queued", "running", "cancelling", "stuck"].includes(f.state) || !!st.buildRunning;
+  if (!active) return "";
+  return `<div class="tc-compact-status" data-tc-compact-status data-state="${esc(f.state)}">
+    <span class="tc-compact-dot"></span>
+    <b>${esc(f.label)}</b>
+    ${f.pid ? `<span>PID ${esc(String(f.pid))}</span>` : ""}
+    ${f.stageLabel && f.stageLabel !== "空闲" ? `<span>${esc(f.stageLabel)}</span>` : ""}
+    ${f.reason ? `<span class="tc-compact-reason">${esc(f.reason)}</span>` : ""}
+    ${f.canCancel ? `<button class="btn-sm danger" type="button" data-tc-act="self-flight-cancel">${icon("square", 11)} 取消任务</button>` : ""}
+  </div>`;
+}
+
 function taskCenterTasksHtml() {
   const all = taskCenterUnifiedItems();
   const counts = {
@@ -14952,12 +14967,11 @@ function taskCenterTasksHtml() {
     : `${icon("play", 12)} 开始迭代所选${selected.length ? `（${selected.length} 项）` : ""}`;
   if (tab === "todo") {
     toolbar = `
-      <button class="btn-sm" type="button" data-tc-act="manual-add" title="不依赖自动嗅探，直接写一条迭代需求加入待办">${icon("plus", 12)} 手动提需求</button>
       <button class="btn-sm" type="button" data-tc-act="select-all-todo" data-id="todo">全选待办</button>
       <button class="btn-sm" type="button" data-tc-act="clear-sel" data-id="${tab}">清空勾选</button>
       <span class="tc-sel-count">已选 ${selected.length} 项</span>
       <button class="btn btn-primary btn-sm" id="tcStartBtn" type="button" data-tc-act="start-todo" ${startDisabled ? "disabled" : ""}>${startLabel}</button>
-      <span class="tc-toolbar-note">${buildRunning ? esc(st.buildCurrentTitle || "正在实现构建队列…") : "自动嗅探已关闭；可点「手动提需求」添加，勾选后可多选，构建线只负责实现"}</span>`;
+      <span class="tc-toolbar-note">${buildRunning ? esc(st.buildCurrentTitle || "正在实现构建队列…") : "在上方输入需求生成待办；勾选后可多选，构建线只负责实现"}</span>`;
   } else if (tab === "ready") {
     toolbar = `
       <button class="btn-sm" type="button" data-tc-act="select-all-ready">全选待发布</button>
@@ -14970,7 +14984,7 @@ function taskCenterTasksHtml() {
       <button class="btn-sm" type="button" data-tc-act="clear-history">${icon("trash-2", 12)} 清空工具任务历史</button>`;
   }
   const emptyText = tab === "todo"
-    ? "待办为空：点「手动提需求」添加一条需求，失败项也会出现在这里。"
+    ? "待办为空：在上方输入需求生成待办，失败项也会出现在这里。"
     : tab === "ready"
       ? "待发布为空：勾选待办并点「开始迭代所选」后，实现完成的项会进入这里；发布时才生成版本号。"
       : tab === "done"
@@ -14999,12 +15013,8 @@ function taskCenterTasksHtml() {
       </div>`
     : "";
   return `
-    ${selfFlightHtml()}
+    ${taskCenterCompactStatusHtml()}
     ${buildProgress}
-    ${upgradeUnifiedHtml()}
-    ${upgradeSummaryHtml()}
-    ${upgradeGateHtml()}
-    ${taskFlightCardHtml()}
     <div class="tc-workspace" data-tc-workspace>
       <div class="tc-workspace-main">
         <div class="tc-status-tabs" role="tablist">
@@ -15110,7 +15120,6 @@ function taskCenterQaHtml() {
         <div class="tc-qa-buttons">
           <button class="btn-sm" type="button" data-tc-act="self-flight-refresh">${icon("rotate-ccw", 12)} 刷新状态</button>
           ${f.canCancel ? `<button class="btn-sm danger" type="button" data-tc-act="self-flight-cancel">${icon("square", 11)} 取消任务</button>` : ""}
-          ${f.state === "idle" ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-start">${icon("play", 12)} 启动自升级</button>` : retryable ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-retry">${icon("rotate-ccw", 12)} 重试 / 重新发起</button>` : ""}
           <button class="btn-sm" type="button" data-tc-act="self-flight-logs">${icon("scroll-text", 12)} 本地日志</button>
         </div>
       </div>
@@ -15186,6 +15195,8 @@ function renderTaskCenterDynamic() {
 function renderTaskCenterSelfExtras() {
   const host = taskCenter.pageEl;
   if (!host || !host.isConnected) return;
+  const reqBox = host.querySelector("#tcReqBox");
+  if (reqBox) reqBox.hidden = taskCenter.view === "logs";
   const logsToggle = host.querySelector("#tcLogsToggle");
   if (logsToggle) {
     logsToggle.classList.toggle("primary", taskCenter.view === "logs");
@@ -15984,10 +15995,49 @@ function mountTaskCenterPage(host) {
         </div>
       </div>
       <div class="vt-page-body vt-stack" id="tcBody">
+        <div class="tc-req-box" id="tcReqBox">
+          <textarea id="tcReqInput" rows="2" placeholder="输入需求，生成待办… 例如：任务中心太乱，简化启动按钮，改为输入需求生成待办"></textarea>
+          <div class="tc-req-side">
+            <button class="btn btn-primary" id="tcReqAdd" type="button">${icon("plus", 13)} 生成待办</button>
+            <span class="tc-req-hint">按项目规范整理需求；提交后进入待办，勾选后点「开始迭代所选」才会在本机实现，不上传 GitHub。</span>
+          </div>
+        </div>
         <div class="tc-main" id="tcMain"></div>
       </div>
     </div>`;
   const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "tasks" && host.dataset.tcSession === String(session);
+  const reqInput = host.querySelector("#tcReqInput");
+  const reqBtn = host.querySelector("#tcReqAdd");
+  const submitRequirement = async () => {
+    const raw = String(reqInput?.value || "").trim();
+    if (!raw) { toast("请先输入需求内容", "error"); reqInput?.focus(); return; }
+    const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const title = (lines[0] || raw).slice(0, 120);
+    const summary = lines.slice(1).join("\n").slice(0, 2000);
+    if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = "生成中…"; }
+    try {
+      await invoke("self_upgrade_todo_add", {
+        title,
+        summary,
+        category: "feature",
+        project: S.active?.path || "",
+      });
+      if (reqInput) reqInput.value = "";
+      taskCenter.tab = "todo";
+      toast("已生成待办；勾选后点「开始迭代所选」即可在本机实现", "success");
+      await refreshSelfUpgradeTodos();
+      renderTaskCenterDynamic();
+      renderTaskCenterSelfExtras();
+    } catch (e) {
+      toast(`生成待办失败：${e}`, "error");
+    } finally {
+      if (reqBtn) { reqBtn.disabled = false; reqBtn.innerHTML = `${icon("plus", 13)} 生成待办`; }
+    }
+  };
+  reqBtn?.addEventListener("click", () => void submitRequirement());
+  reqInput?.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); void submitRequirement(); }
+  });
   const bugBox = host.querySelector("#setBugCollect");
   const wheelBox = host.querySelector("#setWheelCollect");
   const saveInsights = async () => {

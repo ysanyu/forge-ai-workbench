@@ -7042,10 +7042,17 @@ pub async fn self_upgrade_todo_add(
     title: String,
     summary: String,
     category: Option<String>,
+    project: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::self_upgrade::add_manual_todo(&app2, &title, &summary, category.as_deref())
+        crate::self_upgrade::add_manual_todo(
+            &app2,
+            &title,
+            &summary,
+            category.as_deref(),
+            project.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("新增手动待办异常: {}", e))?

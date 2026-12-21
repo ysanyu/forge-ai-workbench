@@ -1587,6 +1587,7 @@ pub fn add_manual_todo(
     title: &str,
     summary: &str,
     category: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
@@ -1618,13 +1619,24 @@ pub fn add_manual_todo(
         &[],
         &[],
     );
+    // 项目内需求：记录项目规范摘要，迭代实现时由 spec::wrap 注入完整项目规范。
+    let spec_summary = project
+        .map(std::path::Path::new)
+        .filter(|p| p.is_dir())
+        .map(|p| crate::spec::discover(p).summary)
+        .unwrap_or_default();
+    let source = if spec_summary.is_empty() {
+        "手动提需求".to_string()
+    } else {
+        format!("手动提需求 · 项目规范：{}", spec_summary)
+    };
     let todo = TodoItem {
         id,
         title: title.to_string(),
         summary: summary.to_string(),
         features: Vec::new(),
         changes: Vec::new(),
-        source: "手动提需求".into(),
+        source,
         effort: "medium".into(),
         category,
         status: "todo".into(),
@@ -2584,7 +2596,18 @@ pub fn release_ready(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState
         }
     };
     let bundle_str = bundle.to_string_lossy().to_string();
-    let script = build_install_script(&bundle, &install_dest());
+    let release_msg = format!(
+        "feat: 自升级发布 v{}（{}）",
+        new_version,
+        picked.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join("、")
+    );
+    let script = build_release_install_script(
+        &bundle,
+        &install_dest(),
+        &src,
+        &new_version,
+        &release_msg,
+    );
     let data_root = app_data_root(app).ok_or_else(|| "无法获取应用数据目录".to_string())?;
     let script_path = data_root.join("install.sh");
     fs::write(&script_path, script).map_err(|e| format!("写入本地安装脚本失败：{}", e))?;
@@ -2601,13 +2624,13 @@ pub fn release_ready(app: &AppHandle, ids: &[String]) -> Result<SelfUpgradeState
         .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(log2))
         .spawn().map_err(|e| format!("启动本地安装脚本失败：{}", e))?;
     append_log_event(app, &log_id, "release", "update", &format!(
-        "发布完成：v{} → v{}；只在本机替换 {} 并重启，不上传 GitHub。\n产物：{}",
+        "发布完成：v{} → v{}；先本地替换 {} 并重启，再提交推送 git/tag。\n产物：{}",
         old_version, new_version, install_dest().to_string_lossy(), bundle_str
     ));
     mark_todos_released(app, &picked_ids, &new_version, &bundle_str);
     let st = mutate(app, |st| {
         st.release_running = true;
-        st.message = format!("正在本机替换为 v{} 并重启（不会上传 GitHub）…", new_version);
+        st.message = format!("正在先更新本地到 v{}，再发布 git…", new_version);
         st.detail.clear();
         st.error.clear();
     });
@@ -3153,7 +3176,10 @@ fn run_implement_phase(app: &AppHandle) {
             saved
         }
     };
-    let prompt = build_implement_prompt(&old_version, &items, &acceptance_inheritance_context(app));
+    let base_prompt = build_implement_prompt(&old_version, &items, &acceptance_inheritance_context(app));
+    // 自升级也是改 Forge 项目本身：把仓库 CLAUDE.md / 坑点 / 项目规范强制注入，避免实现偏离项目约定。
+    let spec_pack = crate::spec::discover(&src);
+    let prompt = crate::spec::wrap(&spec_pack, &base_prompt, true);
     let mut reason_text = format!(
         "触发原因：用户在候选多选弹窗中确认自我迭代，勾选 {} 项；目标基线版本 v{}；只在本机源码仓库修改并构建，不 push、不上传 GitHub。\n本次要实现的改进：\n",
         items.len(),
@@ -3373,8 +3399,8 @@ fn build_implement_prompt(old_version: &str, items: &[UpgradeItem], inheritance:
    前端渲染转义、错误信息说人话、页面 iframe 保持 sandbox 且不要 allow-same-origin、绝不删除用户文件等）。\n\
 2. 端到端完整实现：需要的前端界面 / 交互（src/main.js、src/styles.css）、Rust 命令（commands.rs + lib.rs 注册）、\n\
    以及对应的 Rust 单元测试 / UI 冒烟断言（scripts/ui_smoke.py）。\n\
-3. **只在本机修改，绝不上传 GitHub**：禁止运行 `git push`、`gh`、`npm run gitee:sync`、`git tag` 推送、\n\
-   `curl` / `wget` 上传、发布相关命令；不要改 git remote；只需在本地工作区留下代码改动。\n\
+3. **实现阶段只改本机工作区、不上传 GitHub**：禁止运行 `git push`、`gh`、`npm run gitee:sync`、`git tag` 推送、\n\
+   `curl` / `wget` 上传、发布相关命令；不要改 git remote。发布顺序由外层流水线保证：先本地构建并替换 Forge.app 验证，再 git 提交/推送/tag；不要在实现阶段提前推 git。\n\
 4. 用 `node scripts/version.mjs patch` 升级版本号（不要手改三处版本号），并在新版本对应的 CHANGELOG.md 小节里写清楚新增功能。\n\
 5. 只允许使用读取 / 编辑仓库文件的工具，以及这些本地命令：`node scripts/version.mjs ...`、`npm run build`、\n\
    `npm run ver:check`、`cargo test --lib`（在 src-tauri 下或 `cd src-tauri && cargo test --lib`）、`cargo check`、\n\
@@ -3748,6 +3774,37 @@ if command -v codesign >/dev/null 2>&1; then\n\
 fi\n\
 open -a \"$APP_DEST\"\n\
 trap - ERR\n\
+"
+    )
+}
+
+/// 发布流水线的安装脚本：先本地替换 Forge.app 并重启，再提交并推送 git/tag。
+/// 自升级实现阶段仍只改本地工作区；git 发布只在这里、且严格排在本地更新之后。
+fn build_release_install_script(
+    bundle: &Path,
+    dest: &Path,
+    src: &Path,
+    version: &str,
+    message: &str,
+) -> String {
+    let base = build_install_script(bundle, dest);
+    let src_q = sh_quote(&src.to_string_lossy());
+    let msg_q = sh_quote(message);
+    let tag = format!("v{}", version);
+    let tag_q = sh_quote(&tag);
+    format!(
+        "{base}# 本地已替换并重启；下面再发布 git（顺序：本地更新 → git 提交/推送/tag）
+cd {src_q}
+if [ -d .git ]; then
+  set +e
+  git add -A
+  if ! git diff --cached --quiet; then
+    git commit -m {msg_q}
+  fi
+  git tag {tag_q} 2>/dev/null || true
+  git push origin HEAD
+  git push origin {tag_q}
+fi
 "
     )
 }
@@ -4222,6 +4279,23 @@ mod tests {
         assert!(imp.contains("收口清单"));
         assert!(imp.contains("上一轮本地验收遗留"));
         assert!(imp.contains("修正合计"));
+    }
+
+    #[test]
+    fn release_install_script_updates_local_before_git_publish() {
+        let s = build_release_install_script(
+            Path::new("/tmp/build/Forge.app"),
+            Path::new("/Applications/Forge.app"),
+            Path::new("/tmp/forge-src"),
+            "2.33.121",
+            "feat: 测试发布",
+        );
+        let open_pos = s.find("open -a").unwrap();
+        let git_pos = s.find("git add -A").unwrap();
+        let push_pos = s.find("git push origin HEAD").unwrap();
+        assert!(open_pos < git_pos && git_pos < push_pos, "必须先本地替换并重启，再 git 提交推送: {}", s);
+        assert!(s.contains("git tag 'v2.33.121'"));
+        assert!(s.contains("git push origin 'v2.33.121'"));
     }
 
     #[test]
