@@ -4902,12 +4902,38 @@ async function renderProto(container) {
     try {
       const saved = await invoke("prototype_skeleton_state", { project: path });
       if (saved && Array.isArray(saved.tasks) && saved.tasks.length) {
+        let status = saved.status || "done";
+        let tasks = saved.tasks;
+        let recovered = false;
+        // 上次生成过程中应用退出 / 重启：落盘的 running / planning 已没有活进程，不能一直显示实现中
+        if (status === "planning" || status === "running") {
+          status = "failed";
+          tasks = tasks.map((t) => t.status === "running" ? { ...t, status: "failed" } : t.status === "queued" ? { ...t, status: "paused" } : t);
+          recovered = true;
+        }
         P.skeletonTask = {
           brief: saved.brief || "",
-          status: saved.status || "done",
-          tasks: saved.tasks,
+          status,
+          tasks,
           collapsed: false,
         };
+        if (recovered) {
+          invoke("prototype_skeleton_save", {
+            project: path,
+            skeleton: {
+              brief: saved.brief || "",
+              status,
+              tasks: tasks.map((t) => ({
+                title: t.title || "",
+                page: t.page || "",
+                blocks: t.blocks || [],
+                status: t.status || "",
+                fallback: !!t.fallback,
+              })),
+            },
+          }).catch(() => {});
+          setTimeout(() => toast("上次首版骨架生成被中断，已标记为失败；点左侧「重试」可从当前页继续", "info"), 350);
+        }
       }
     } catch {
       /* 读取失败不阻断原型页 */
@@ -8584,8 +8610,30 @@ if (PROTO_BRIDGE) {
       var l = String(item.label).replace(/^(点击|单击|双击|输入|选择|滑动|长按|拖动|右键)/, '').trim();
       if (l && l.length >= 2) phrases.push(l);
     }
+    // 自动标签常写成「今日合约卡片 / 兄弟会排行入口」，页面元素可能只写「今日合约 / 兄弟会排行」：
+    // 去掉常见后缀再匹配，避免永远落不到元素上。
+    var variants = [];
+    var suffixes = ['推荐卡', '卡片', '入口', '按钮', '标签', '搜索框', '切换项', '切换条', '列表', '区域', '页面', '弹窗', '栏', '项', '卡'];
+    for (var vi = 0; vi < phrases.length; vi++) {
+      var base = String(phrases[vi] || '').trim();
+      if (!base) continue;
+      if (variants.indexOf(base) < 0) variants.push(base);
+      var changed = true;
+      while (changed) {
+        changed = false;
+        for (var si = 0; si < suffixes.length; si++) {
+          var suf = suffixes[si];
+          if (base.length > suf.length + 1 && base.slice(-suf.length) === suf) {
+            base = base.slice(0, -suf.length).trim();
+            if (base && variants.indexOf(base) < 0) variants.push(base);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
     var seen = {};
-    phrases = phrases.filter(function(x){ if (!x || seen[x]) return false; seen[x] = 1; return true; });
+    phrases = variants.filter(function(x){ if (!x || seen[x]) return false; seen[x] = 1; return true; });
     phrases.sort(function(a, b){ return b.length - a.length; });
     for (var p = 0; p < phrases.length; p++) {
       var needle = phrases[p].toLowerCase();
