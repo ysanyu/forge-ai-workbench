@@ -7,10 +7,23 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 pub const DEFAULT_BUDGET_TOKENS: u32 = 200_000;
 pub const WARN_THRESHOLD_PERCENT: u32 = 70;
 pub const DEFAULT_KEEP_RECENT: usize = 6;
+pub const MAX_SEGMENTS: usize = 20;
+
+/// 会话段：压缩前把原对话完整归档到本机，随时可回溯查看。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub id: String,
+    pub created_at: String,
+    pub reason: String,
+    pub summary: String,
+    pub messages: Vec<ContextMessage>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +69,36 @@ pub struct SummaryResult {
     pub tokens_after: u32,
     pub path: String,
     pub saved_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressionPreview {
+    pub summary: String,
+    pub dropped_count: usize,
+    pub kept_count: usize,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+    pub keep: Vec<ContextMessage>,
+    pub drop: Vec<ContextMessage>,
+    pub paths: Vec<String>,
+    pub decisions: Vec<String>,
+    pub todos: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressionResult {
+    pub summary: String,
+    pub dropped_count: usize,
+    pub kept_count: usize,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+    pub path: String,
+    pub saved_at: String,
+    pub segment_id: String,
+    pub session_reset: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +150,22 @@ pub fn estimate_context(
     budget: Option<u32>,
     summary: Option<&str>,
 ) -> ContextEstimate {
+    estimate_context_with(messages, budget, summary, None, None)
+}
+
+/// 带可选配置阈值与 CLI 真实用量的估算。
+/// `usage` 为（input, output, cache_read, cache_creation）；同一轮里多次usage会由前端累加。
+pub fn estimate_context_with(
+    messages: &[ContextMessage],
+    budget: Option<u32>,
+    summary: Option<&str>,
+    warn_percent: Option<u32>,
+    usage: Option<(u32, u32, u32, u32)>,
+) -> ContextEstimate {
     let budget = budget.unwrap_or(DEFAULT_BUDGET_TOKENS).max(1000);
+    let warn = warn_percent
+        .unwrap_or(WARN_THRESHOLD_PERCENT)
+        .clamp(40, 95);
     let mut user = 0u32;
     let mut assistant = 0u32;
     let mut thinking = 0u32;
@@ -121,11 +179,18 @@ pub fn estimate_context(
         thinking += estimate_tokens(&m.thinking);
     }
     let summary_tokens = summary.map(estimate_tokens).unwrap_or(0);
-    // 每条消息的角色 / 格式开销 + 固定系统提示词开销
+    let cli_tokens = usage
+        .map(|(input, output, cache_read, cache_creation)| {
+            input.saturating_add(cache_read).saturating_add(cache_creation).saturating_add(output)
+        })
+        .unwrap_or(0);
+    // 每条消息的角色 / 格式开销 + 固定系统提示词开销。
+    // CLI 有真实用量时优先用它，避免长对话的字符估算明显低估。
     let overhead = messages.len() as u32 * 12 + 1600;
-    let used = user + assistant + thinking + summary_tokens + overhead;
+    let estimated = user + assistant + thinking + summary_tokens + overhead;
+    let used = if cli_tokens > 0 { cli_tokens.max(estimated) } else { estimated };
     let percent = (used as f32 / budget as f32 * 1000.0).round() / 10.0;
-    let over = percent >= WARN_THRESHOLD_PERCENT as f32;
+    let over = percent >= warn as f32;
     let suggestion = if percent >= 90.0 {
         "上下文接近上限：建议立即生成摘要并压缩历史，保留最近轮次与关键结论。".to_string()
     } else if over {
@@ -137,7 +202,7 @@ pub fn estimate_context(
         used_tokens: used,
         budget,
         percent,
-        threshold_percent: WARN_THRESHOLD_PERCENT,
+        threshold_percent: warn,
         over_threshold: over,
         message_count: messages.len(),
         breakdown: ContextBreakdown {
@@ -145,7 +210,7 @@ pub fn estimate_context(
             assistant,
             thinking,
             summary: summary_tokens,
-            overhead,
+            overhead: overhead.saturating_add(cli_tokens),
         },
         suggestion,
     }
@@ -204,11 +269,36 @@ pub fn summarize_conversation(
     let mut asks: Vec<String> = Vec::new();
     let mut points: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
+    let mut decisions: Vec<String> = Vec::new();
+    let mut todos: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
     for m in dropped {
         for p in extract_paths(&m.text) {
             if !files.contains(&p) && files.len() < 24 {
                 files.push(p);
             }
+        }
+        // 关键决策 / 待办 / 报错经常出现在用户消息里（例如「决定用 X」「待办：补测试」），
+        // 不能只扫 assistant 消息，否则压缩摘要会把这些关键约束丢掉。
+        for raw in m.text.lines() {
+            let l = raw.trim();
+            if l.is_empty() { continue; }
+            let low = l.to_lowercase();
+            let is_decision = l.starts_with("决策") || l.starts_with("决定")
+                || low.starts_with("decision") || low.contains("已决定");
+            let is_todo = l.starts_with("待办") || l.starts_with("TODO")
+                || l.starts_with("- [ ]") || low.contains("next step");
+            let is_error = l.starts_with("报错") || l.starts_with("错误")
+                || l.starts_with("异常") || low.contains("error:") || low.contains("failed:");
+            let mut push = |list: &mut Vec<String>| {
+                let entry = truncate_chars(l, 140);
+                if !entry.is_empty() && !list.contains(&entry) && list.len() < 12 {
+                    list.push(entry);
+                }
+            };
+            if is_decision { push(&mut decisions); }
+            if is_todo { push(&mut todos); }
+            if is_error { push(&mut errors); }
         }
         if m.role == "user" {
             let line = m.text.lines().map(str::trim).filter(|l| !l.is_empty()).next().unwrap_or("");
@@ -285,6 +375,27 @@ pub fn summarize_conversation(
         }
         summary.push('\n');
     }
+    if !decisions.is_empty() {
+        summary.push_str("## 关键决策\n");
+        for x in &decisions {
+            summary.push_str(&format!("- {}\n", x));
+        }
+        summary.push('\n');
+    }
+    if !todos.is_empty() {
+        summary.push_str("## 待办\n");
+        for x in &todos {
+            summary.push_str(&format!("- {}\n", x));
+        }
+        summary.push('\n');
+    }
+    if !errors.is_empty() {
+        summary.push_str("## 报错与修复\n");
+        for x in &errors {
+            summary.push_str(&format!("- {}\n", x));
+        }
+        summary.push('\n');
+    }
 
     let mut path = String::new();
     if let Some(dir) = project_dir {
@@ -314,6 +425,121 @@ pub fn summarize_conversation(
 
 fn context_dir(dir: &Path) -> PathBuf {
     dir.join(".forge").join("context")
+}
+
+/// 摘要按标题分段，供压缩预览弹窗展示「将保留 / 将丢弃」时分类列要点。
+#[derive(Debug, Clone, Default)]
+struct SummaryExtras {
+    paths: Vec<String>,
+    decisions: Vec<String>,
+    todos: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn summary_sections(md: &str) -> SummaryExtras {
+    let mut out = SummaryExtras::default();
+    let mut section = "";
+    for raw in md.lines() {
+        let line = raw.trim();
+        if line.starts_with("## ") {
+            section = &line[3..];
+            continue;
+        }
+        let entry = line.trim_start_matches(['-', '*', ' ']).trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let target = match section {
+            "涉及文件" => &mut out.paths,
+            "关键决策" => &mut out.decisions,
+            "待办" => &mut out.todos,
+            "报错与修复" => &mut out.errors,
+            _ => continue,
+        };
+        if target.len() < 12 {
+            target.push(entry.to_string());
+        }
+    }
+    out
+}
+
+/// 压缩前预览：只计算，不写盘、不删消息。
+pub fn preview_compression(
+    messages: &[ContextMessage],
+    keep_recent: usize,
+) -> CompressionPreview {
+    let r = summarize_conversation(messages, keep_recent, None);
+    let split = messages.len().saturating_sub(r.kept_count);
+    let extras = summary_sections(&r.summary);
+    CompressionPreview {
+        summary: r.summary,
+        dropped_count: r.dropped_count,
+        kept_count: r.kept_count,
+        tokens_before: r.tokens_before,
+        tokens_after: r.tokens_after,
+        keep: messages[split..].to_vec(),
+        drop: messages[..split].to_vec(),
+        paths: extras.paths,
+        decisions: extras.decisions,
+        todos: extras.todos,
+        errors: extras.errors,
+    }
+}
+
+fn segments_path(dir: &Path) -> PathBuf {
+    context_dir(dir).join("segments.json")
+}
+
+fn segment_file(dir: &Path, id: &str) -> PathBuf {
+    context_dir(dir).join("segments").join(format!("{}.json", id))
+}
+
+fn read_segments(dir: &Path) -> Vec<ContextSegment> {
+    let text = std::fs::read_to_string(segments_path(dir)).unwrap_or_default();
+    serde_json::from_str::<Vec<ContextSegment>>(&text).unwrap_or_default()
+}
+
+/// 压缩归档：把原对话完整写到项目 `.forge/context/segments/`，索引只保留最近 20 段。
+/// 只写应用产物，绝不改用户源文件；归档失败时压缩仍可继续，不阻塞用户。
+pub fn archive_segment(
+    dir: &Path,
+    messages: &[ContextMessage],
+    summary: &str,
+    reason: &str,
+) -> ContextSegment {
+    let id = Uuid::new_v4().simple().to_string();
+    let segment = ContextSegment {
+        id: id.clone(),
+        created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        reason: reason.to_string(),
+        summary: summary.to_string(),
+        messages: messages.to_vec(),
+    };
+    let _ = std::fs::create_dir_all(context_dir(dir).join("segments"));
+    if let Ok(json) = serde_json::to_string_pretty(&segment) {
+        let _ = std::fs::write(segment_file(dir, &id), json);
+    }
+    let mut list = read_segments(dir);
+    list.insert(0, segment.clone());
+    list.truncate(MAX_SEGMENTS);
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(segments_path(dir), json);
+    }
+    segment
+}
+
+pub fn list_segments(dir: &Path) -> Vec<ContextSegment> {
+    read_segments(dir)
+}
+
+pub fn read_segment(dir: &Path, id: &str) -> Result<ContextSegment, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("会话段编号不合法".to_string());
+    }
+    let path = segment_file(dir, id);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| "找不到这段原对话，可能已被清理".to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("读取原对话失败：{}", e))
 }
 
 pub fn summary_path(dir: &Path) -> Result<PathBuf, String> {
@@ -753,6 +979,44 @@ mod tests {
         let low = estimate_context(&msgs, Some(200_000), None);
         assert!(!low.over_threshold);
         assert_eq!(low.threshold_percent, 70);
+    }
+
+    #[test]
+    fn usage_and_warn_threshold_are_respected() {
+        let msgs = vec![ContextMessage { role: "user".into(), text: "你好".into(), thinking: String::new() }];
+        let est = estimate_context_with(&msgs, Some(10000), None, Some(85), Some((5000, 200, 0, 0)));
+        assert_eq!(est.threshold_percent, 85);
+        assert_eq!(est.used_tokens, 5200);
+        assert_eq!(est.percent, 52.0);
+        assert!(!est.over_threshold, "52% 未达 85% 阈值");
+        let high = estimate_context_with(&msgs, Some(6000), None, Some(85), Some((5000, 200, 0, 0)));
+        assert!(high.over_threshold, "真实用量应压过字符估算并触发阈值");
+        let low = estimate_context_with(&msgs, Some(10000), None, Some(60), None);
+        assert_eq!(low.threshold_percent, 60);
+        assert!(!low.over_threshold);
+    }
+
+    #[test]
+    fn preview_and_segment_archive_roundtrip() {
+        let d = tmp();
+        let msgs = vec![
+            ContextMessage { role: "user".into(), text: "决定使用 `src/a.ts`\n待办：补测试".into(), thinking: String::new() },
+            ContextMessage { role: "assistant".into(), text: "报错 failed: 构建失败\n- 已修复 `src/b.ts`".into(), thinking: String::new() },
+            ContextMessage { role: "user".into(), text: "最近消息".into(), thinking: String::new() },
+        ];
+        let p = preview_compression(&msgs, 1);
+        assert_eq!(p.keep.len(), 1);
+        assert_eq!(p.drop.len(), 2);
+        assert!(p.decisions.iter().any(|x| x.contains("决定")));
+        assert!(p.todos.iter().any(|x| x.contains("补测试")));
+        assert!(p.errors.iter().any(|x| x.contains("构建失败")));
+        assert!(p.paths.iter().any(|x| x.contains("a.ts")));
+        let seg = archive_segment(&d, &msgs, &p.summary, "一键压缩");
+        assert_eq!(seg.messages.len(), 3);
+        assert_eq!(list_segments(&d)[0].id, seg.id);
+        assert_eq!(read_segment(&d, &seg.id).unwrap().messages.len(), 3);
+        assert!(read_segment(&d, "../outside").is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

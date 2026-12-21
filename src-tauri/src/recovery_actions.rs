@@ -20,6 +20,8 @@ pub enum RecoveryAction {
     BackToProjects,
     /// 查看本地错误摘要（验收失败 / 需要定位时的首选动作）。
     ViewSummary,
+    /// 复制本机诊断（TDZ / 初始化异常崩溃时给用户可带回本地排查的文本）。
+    CopyDiagnostics,
 }
 
 impl RecoveryAction {
@@ -29,6 +31,7 @@ impl RecoveryAction {
             Self::ReloadView => "reload_view",
             Self::BackToProjects => "back_to_projects",
             Self::ViewSummary => "view_summary",
+            Self::CopyDiagnostics => "copy_diagnostics",
         }
     }
 
@@ -39,6 +42,7 @@ impl RecoveryAction {
             Self::ReloadView => "rfReload",
             Self::BackToProjects => "rfBackToProjects",
             Self::ViewSummary => "rfViewSummary",
+            Self::CopyDiagnostics => "rfCopyDiagnostics",
         }
     }
 
@@ -49,6 +53,7 @@ impl RecoveryAction {
             Self::ReloadView => "refresh-cw",
             Self::BackToProjects => "arrow-left",
             Self::ViewSummary => "file-text",
+            Self::CopyDiagnostics => "clipboard-check",
         }
     }
 
@@ -59,6 +64,7 @@ impl RecoveryAction {
             Self::ReloadView => "重载视图",
             Self::BackToProjects => "回到项目列表",
             Self::ViewSummary => "查看错误摘要",
+            Self::CopyDiagnostics => "复制本机诊断",
         }
     }
 
@@ -69,6 +75,7 @@ impl RecoveryAction {
             Self::ReloadView => "界面状态错乱时先重载，不会改动任何项目文件。",
             Self::BackToProjects => "回到项目列表重新选择，不碰你的源码。",
             Self::ViewSummary => "查看本机证据与失败明细，再决定怎么修。",
+            Self::CopyDiagnostics => "复制错误码 / 触发页面 / 状态路径，仅在本机，不会上传。",
         }
     }
 }
@@ -77,6 +84,8 @@ impl RecoveryAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryErrorKind {
+    /// 顶层 const / let 初始化顺序异常（TDZ：Cannot access 'E' before initialization）。
+    TdzError,
     /// 空值 / 半初始化状态（null state、e.state 空引用）。
     NullState,
     /// 升级冲突 / 活任务互斥 / 陈旧锁冲突。
@@ -95,6 +104,7 @@ pub enum RecoveryErrorKind {
 impl RecoveryErrorKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::TdzError => "tdz_error",
             Self::NullState => "null_state",
             Self::UpgradeConflict => "upgrade_conflict",
             Self::VerificationFailure => "verification_failure",
@@ -108,6 +118,7 @@ impl RecoveryErrorKind {
     /// 人话原因：哪里错了 + 下一步能做什么，不摊原始堆栈。
     pub fn reason(self) -> &'static str {
         match self {
+            Self::TdzError => "页面初始化顺序异常（脚本在声明前读取了常量），界面暂时没有绘制。建议先重载当前视图；仍失败可回到项目列表或复制本机诊断，源码不会被改动。",
             Self::NullState => "界面状态还没准备好就被读取，页面暂时无法绘制。建议先重载视图，项目文件不会被改动。",
             Self::UpgradeConflict => "自升级任务正忙或锁状态有冲突，重复启动不会生效。建议重试失败项，或先查看本机运行摘要。",
             Self::VerificationFailure => "本地验收发现了未通过的项目，证据已留在本机。建议先看失败摘要，再按明细重试。",
@@ -124,6 +135,11 @@ impl RecoveryErrorKind {
 pub fn classify_error(kind: Option<&str>, message: Option<&str>) -> RecoveryErrorKind {
     let k = kind.unwrap_or("").trim().to_ascii_lowercase();
     let msg = message.unwrap_or("");
+
+    // TDZ（顶层 const / let 在声明前被读取）优先级最高：即使来源是 window-error 也要落到专门恢复动作。
+    if msg.to_ascii_lowercase().contains("before initialization") {
+        return RecoveryErrorKind::TdzError;
+    }
 
     match k.as_str() {
         "null_state" | "state_guard" | "state-guard" | "empty_state" => return RecoveryErrorKind::NullState,
@@ -206,6 +222,11 @@ pub struct RecoveryPlan {
 /// - 未知错误：重载视图 → 查看摘要 → 回到项目。
 pub fn actions_for(kind: RecoveryErrorKind) -> Vec<RecoveryAction> {
     match kind {
+        RecoveryErrorKind::TdzError => vec![
+            RecoveryAction::ReloadView,
+            RecoveryAction::BackToProjects,
+            RecoveryAction::CopyDiagnostics,
+        ],
         RecoveryErrorKind::NullState => vec![
             RecoveryAction::ReloadView,
             RecoveryAction::BackToProjects,
@@ -314,6 +335,26 @@ mod tests {
         assert_eq!(plan.actions[0].id, "view_summary");
         assert_eq!(plan.actions[1].id, "retry");
         assert!(plan.actions.iter().any(|a| a.id == "reload_view"));
+    }
+
+    #[test]
+    fn tdz_error_prioritizes_reload_back_and_copy_diagnostics() {
+        let plan = build_recovery_plan(
+            Some("window-error"),
+            Some("ReferenceError: Cannot access 'E' before initialization"),
+            Some("发生位置：boot"),
+        );
+        assert_eq!(plan.kind, "tdz_error");
+        assert_eq!(plan.primary_action, "reload_view");
+        assert_eq!(
+            plan.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["reload_view", "back_to_projects", "copy_diagnostics"]
+        );
+        assert_eq!(plan.actions[0].button_id, "rfReload");
+        assert_eq!(plan.actions[2].button_id, "rfCopyDiagnostics");
+        assert_eq!(plan.actions[2].label, "复制本机诊断");
+        assert!(plan.actions[2].hint.contains("不会上传"));
+        assert!(plan.reason.contains("初始化顺序"));
     }
 
     #[test]

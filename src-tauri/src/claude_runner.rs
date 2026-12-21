@@ -185,6 +185,13 @@ pub enum StreamEvent {
     Tool { name: String, input: String },
     /// 一轮完成
     Result { text: String, session_id: String, is_error: bool },
+    /// Claude CLI 汇报的本轮模型用量（input/output/cache），用于更准的上下文预算
+    Usage {
+        input_tokens: u32,
+        output_tokens: u32,
+        cache_read_input_tokens: u32,
+        cache_creation_input_tokens: u32,
+    },
     /// 提示（如会话失效已重建）
     Notice { message: String },
     /// 错误
@@ -235,6 +242,44 @@ fn emit_assistant_blocks(
             _ => {}
         }
     }
+}
+
+/// 从 stream-json 的 result / assistant 消息里提取模型真实用量。
+/// 字段名同时兼容 Claude CLI 的 `input_tokens` / `cache_read_input_tokens` 与
+/// Anthropic API 风格的别名；拿不到时返回 None，前端继续用字符估算兜底。
+pub fn parse_usage(value: &serde_json::Value) -> Option<(u32, u32, u32, u32)> {
+    // 按层级从具体到外层：message.usage > message > usage > 顶层
+    let mut candidates = vec![value];
+    if let Some(u) = value.get("usage") {
+        candidates.push(u);
+    }
+    if let Some(m) = value.get("message") {
+        if let Some(u) = m.get("usage") {
+            candidates.push(u);
+        }
+        candidates.push(m);
+    }
+    let num = |keys: &[&str]| -> u32 {
+        for c in candidates.iter().rev() {
+            for k in keys {
+                if let Some(v) = c.get(*k).and_then(|v| v.as_u64()) {
+                    return v.min(u32::MAX as u64) as u32;
+                }
+            }
+        }
+        0
+    };
+    let input = num(&["input_tokens", "inputTokens"]);
+    let output = num(&["output_tokens", "outputTokens"]);
+    if input == 0 && output == 0 {
+        return None;
+    }
+    Some((
+        input,
+        output,
+        num(&["cache_read_input_tokens", "cacheReadInputTokens"]),
+        num(&["cache_creation_input_tokens", "cacheCreationInputTokens"]),
+    ))
 }
 
 /// 处理 CLI 的 system 消息：只有 `subtype == "init"` 需要告诉前端会话信息。
@@ -595,6 +640,14 @@ fn run_once(
         if !sid.is_empty() {
             final_session = sid.clone();
         }
+        if let Some((input, output, cache_read, cache_creation)) = parse_usage(&value) {
+            emit(StreamEvent::Usage {
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_input_tokens: cache_read,
+                cache_creation_input_tokens: cache_creation,
+            });
+        }
 
         match kind {
             "system" => emit_system_event(&value, &sid, emit),
@@ -729,6 +782,21 @@ mod tests {
         assert_eq!(result_text, "好的，我来改首页。");
         assert!(!result_text.contains("目录结构"));
         assert_eq!(ev.len(), 3, "redacted_thinking 等未知块应被忽略");
+    }
+
+    #[test]
+    fn usage_is_parsed_from_result_and_assistant_shapes() {
+        let result = serde_json::json!({
+            "type": "result",
+            "usage": { "input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 4000 },
+        });
+        assert_eq!(parse_usage(&result), Some((1200, 300, 4000, 0)));
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "message": { "usage": { "inputTokens": 50, "outputTokens": 9, "cacheCreationInputTokens": 7 } },
+        });
+        assert_eq!(parse_usage(&assistant), Some((50, 9, 0, 7)));
+        assert_eq!(parse_usage(&serde_json::json!({"type": "system"})), None);
     }
 
     #[test]

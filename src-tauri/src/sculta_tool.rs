@@ -638,6 +638,9 @@ fn run_streaming(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法执行 {}：{}", program.display(), e))?;
+    // 同一 taskId 的取消操作必须能结束这棵进程树；退出后立刻回收登记。
+    let pid = child.id();
+    crate::busy::global().add_pid(pid);
     let (tx, rx) = mpsc::channel::<(bool, String)>();
     let mut handles = Vec::new();
     if let Some(out) = child.stdout.take() {
@@ -678,6 +681,7 @@ fn run_streaming(
         let _ = h.join();
     }
     let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    crate::busy::global().remove_pid(pid);
     Ok((ok, merged))
 }
 

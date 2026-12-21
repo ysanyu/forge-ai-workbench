@@ -27,6 +27,9 @@ const LOG_LIMIT: usize = 50;
 #[serde(rename_all = "camelCase")]
 pub struct JobEnvelope {
     pub job_id: String,
+    /// 与 jobId 相同的统一 taskId；前端按它分片订阅，不再有「同类任务互相覆盖」。
+    #[serde(default)]
+    pub task_id: String,
     /// started | progress | cancelled | exited | failed
     pub event: String,
     pub kind: String,
@@ -57,6 +60,7 @@ impl JobEnvelope {
         };
         Self {
             job_id: rec.id.clone(),
+            task_id: rec.id.clone(),
             event: event.to_string(),
             kind: rec.kind.clone(),
             status: rec.status.clone(),
@@ -377,6 +381,31 @@ mod tests {
     fn log_reader_bounds_limit() {
         assert_eq!(read_log_limit(0), 1);
         assert_eq!(read_log_limit(999), LOG_LIMIT);
+    }
+
+    #[test]
+    fn output_dir_binding_is_removable_without_touching_files() {
+        let dir = std::env::temp_dir().join(format!("forge-jobdir-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("partial.png"), "已产生的部分产物").unwrap();
+        let id = "job-dir-test";
+        bind_output_dir(id, dir.to_string_lossy().as_ref());
+        assert_eq!(output_dir(id), dir.to_string_lossy());
+        unbind_output_dir(id);
+        assert!(output_dir(id).is_empty());
+        // 只回收内存索引，磁盘上的部分产物必须原样保留。
+        assert_eq!(fs::read_to_string(dir.join("partial.png")).unwrap(), "已产生的部分产物");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cancelled_receipt_never_claims_partial_artifacts_deleted() {
+        let rec = task("cancelled");
+        let receipt = cancel_receipt(&rec, 1, true, "log".into(), "/tmp/out".into());
+        assert!(receipt.kept_partial_artifacts);
+        assert!(receipt.message.contains("保留"));
+        assert!(!receipt.message.contains("已删除"));
+        assert_eq!(receipt.output_dir, "/tmp/out");
     }
 
     fn read_log_limit_for_test(limit: usize) -> usize {

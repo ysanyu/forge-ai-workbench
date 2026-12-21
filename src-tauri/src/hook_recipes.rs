@@ -89,12 +89,12 @@ fn hook_entry(_event_suffix: &str, command: &str) -> Value {
     }])
 }
 
-/// 本地只读检查：列出项目规范入口，供会话启动时确认上下文文件是否存在。
-const LOCAL_PROJECT_MEMORY: &str = "for f in CLAUDE.md .forge/product-spec.md .forge/game-design.md; do if [ -f \"$f\" ]; then echo \"forge: found $f\"; fi; done; exit 0";
+/// 本地只读检查：列出项目规范入口、问题记录与坑点库，供会话启动时自动带上项目上下文。
+const LOCAL_PROJECT_MEMORY: &str = "for f in CLAUDE.md .claude/CLAUDE.md 问题记录.md 坑点记录.md .forge/product-spec.md .forge/game-design.md .forge/CLAUDE.md; do if [ -f \"$f\" ]; then echo \"forge: found $f\"; fi; done; exit 0";
 /// 列出已安装的项目级技能，不安装、不修改。
 const LOCAL_SKILLS: &str = "if [ -d .claude/skills ]; then ls -1 .claude/skills 2>/dev/null | head -50; fi; exit 0";
 /// 写文件前的本地提醒（打印到 stderr，供 Claude Code 会话看到）。
-const LOCAL_WRITE_GUARD: &str = "echo 'forge: 写文件前请确认已读 CLAUDE.md / .forge/product-spec.md，不覆盖用户文件' >&2; exit 0";
+const LOCAL_WRITE_GUARD: &str = "echo 'forge: 写文件前请确认已读 CLAUDE.md / 问题记录.md / 坑点记录.md，不覆盖用户文件' >&2; exit 0";
 /// 改动后的本地构建 / 测试提醒，不替用户执行。
 const LOCAL_VERIFY: &str = "echo 'forge: 请按项目脚本运行本地构建或测试（npm run build / cargo test --lib）' >&2; exit 0";
 /// 原型结构自检：只读检查尾部标签与占位符。
@@ -120,7 +120,7 @@ pub fn builtin_recipes() -> Vec<HookRecipe> {
     vec![
         recipe(
             "session-project-memory", "启动时读取项目记忆与问题记录", "对话",
-            "SessionStart 时提示 Claude 先读 CLAUDE.md、.forge 下的问题记录与坑点，会话自动带上项目上下文。",
+            "SessionStart 时提示 Claude 先读 CLAUDE.md、问题记录.md、坑点记录.md 与 .forge 下的验收卡，会话自动带上项目上下文。",
             "SessionStart", &["memory", "chat"], LOCAL_PROJECT_MEMORY,
         ),
         recipe(
@@ -384,7 +384,7 @@ pub fn plan_from_sniff(input: &SniffRecipeInput) -> SniffRecipePlan {
     if !local_ready {
         recipe.entry = hook_entry(event, "echo 'forge: 该嗅探结果需要外部安装或联网，已拒绝写入' >&2; exit 0");
     }
-    let method_note = format!("- {title}（{stage}）：{detail}\n  - 本地落地：{reason}\n  - 嗅探来源：{}\n", input.source);
+    let method_note = format!("- {title}（{stage}）：{detail}\n  - 本地落地：{reason}\n  - 会话上下文：先读 CLAUDE.md / 问题记录.md / 坑点记录.md，再按配方执行本地只读检查\n  - 嗅探来源：{}\n", input.source);
     SniffRecipePlan {
         id: recipe.id.clone(), title: title.into(), stage: stage.into(), source: input.source.clone(),
         detail: detail.into(), local_ready, reason, target: ".claude/settings.json".into(), recipe, method_note,
@@ -698,6 +698,24 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join(".claude/settings.json")).unwrap(), settings);
         assert_eq!(fs::read_to_string(d.join(".forge/CLAUDE.md")).unwrap(), method);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn maintained_recipe_template_stays_in_sync() {
+        // 随仓库维护的模板目录是内置配方的可读副本；命令漂移会让文档与写入内容不一致。
+        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("hook-recipes")
+            .join("commands.yaml");
+        let text = fs::read_to_string(&template)
+            .unwrap_or_else(|e| panic!("配方模板缺失或无法读取 {:?}：{}", template, e));
+        for recipe in builtin_recipes() {
+            let command = recipe.command_text();
+            assert!(text.contains(command), "配方 {} 的命令未同步到 hook-recipes/commands.yaml：{}", recipe.id, command);
+        }
+        // 会话启动必须带项目记忆与问题记录入口
+        let memory = builtin_recipes().into_iter().find(|r| r.id == "session-project-memory").unwrap();
+        assert!(memory.command_text().contains("问题记录.md"));
+        assert!(memory.command_text().contains("坑点记录.md"));
     }
 
     #[test]

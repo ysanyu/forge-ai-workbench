@@ -12,6 +12,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// 迭代记录目录：同一面板反复复刻时，前后评分与改进清单都按轮次留在这里。
+/// 只写应用产物目录，不碰用户的原型 / 设计稿源文件。
+pub fn iteration_dir(project: &Path) -> PathBuf {
+    reports_dir(project).join("iterations")
+}
+
 /// 项目内应用产物目录：审查报告存在这里，不碰用户的原型 / 设计稿源文件。
 pub fn reports_dir(project: &Path) -> PathBuf {
     project.join(".forge").join("design-review")
@@ -1428,6 +1434,86 @@ pub struct DualTrackScores {
     pub visual: Vec<ScoreItem>,
     pub structure_score: u32,
     pub visual_score: u32,
+    /// 四维细分：结构还原 / 间距 / 色彩 / 字体。
+    pub dimensions: Vec<FourDimension>,
+}
+
+/// 四维评分：覆盖结构、间距、色彩、字体；每维可点击定位到对应评分项。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FourDimension {
+    pub id: String,
+    pub label: String,
+    pub score: u32,
+    pub max: u32,
+    pub status: String,
+    pub item_id: String,
+    pub summary: String,
+}
+
+/// 从六维审查结果映射到「结构 / 间距 / 色彩 / 字体」四个维度。
+/// 色彩取对比度 + Token 一致性均值，字体取排版分，结构取响应式分，保证四维都可回链到原评分项。
+pub fn four_dimensions(report: &ReviewReport, tracks: &DualTrackScores) -> Vec<FourDimension> {
+    let get = |id: &str| -> (u32, &str, &str) {
+        report
+            .categories
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.score, c.status.as_str(), c.summary.as_str()))
+            .unwrap_or((0, "fail", "没有对应审查项"))
+    };
+    let (layout, layout_status, layout_summary) = get("layout");
+    let (spacing, spacing_status, spacing_summary) = get("spacing");
+    let (contrast, contrast_status, contrast_summary) = get("contrast");
+    let (tokens, tokens_status, tokens_summary) = get("tokens");
+    let (responsive, responsive_status, responsive_summary) = get("responsive");
+    let color = (contrast + tokens) / 2;
+    let color_status = if contrast_status == "fail" || tokens_status == "fail" {
+        "fail"
+    } else if contrast_status == "warn" || tokens_status == "warn" {
+        "warn"
+    } else {
+        "pass"
+    };
+    let _ = tracks; // 四维由报告项直接派生，保留参数便于后续扩展轨权重
+    vec![
+        FourDimension {
+            id: "structure".into(),
+            label: "结构还原".into(),
+            score: responsive,
+            max: 100,
+            status: responsive_status.to_string(),
+            item_id: "responsive".into(),
+            summary: format!("响应式：{}", truncate(responsive_summary, 80)),
+        },
+        FourDimension {
+            id: "spacing".into(),
+            label: "间距".into(),
+            score: spacing,
+            max: 100,
+            status: spacing_status.to_string(),
+            item_id: "spacing".into(),
+            summary: truncate(spacing_summary, 90),
+        },
+        FourDimension {
+            id: "color".into(),
+            label: "色彩".into(),
+            score: color,
+            max: 100,
+            status: color_status.to_string(),
+            item_id: "contrast".into(),
+            summary: format!("对比度 {} · Token {}（{}）", contrast, tokens, truncate(tokens_summary, 60)),
+        },
+        FourDimension {
+            id: "typography".into(),
+            label: "字体".into(),
+            score: layout,
+            max: 100,
+            status: layout_status.to_string(),
+            item_id: "layout".into(),
+            summary: truncate(layout_summary, 90),
+        },
+    ]
 }
 
 /// 把六维 + 反模板化评分归到「结构还原」与「视觉规范」两轨，便于同面板反复迭代对比。
@@ -1454,12 +1540,15 @@ pub fn dual_track(report: &ReviewReport) -> DualTrackScores {
     let avg = |items: &[ScoreItem]| -> u32 {
         if items.is_empty() { 0 } else { items.iter().map(|i| i.score).sum::<u32>() / items.len() as u32 }
     };
-    DualTrackScores {
+    let mut tracks = DualTrackScores {
         structure_score: avg(&structure),
         visual_score: avg(&visual),
         structure,
         visual,
-    }
+        dimensions: Vec::new(),
+    };
+    tracks.dimensions = four_dimensions(report, &tracks);
+    tracks
 }
 
 /// 生成逐条可点击定位的改进清单（按严重度与分数排序）。
@@ -1473,6 +1562,140 @@ pub fn improvement_list(report: &ReviewReport) -> Vec<ReviewFinding> {
         .collect();
     out.sort_by(|a, b| rank(&a.severity).cmp(&rank(&b.severity)).then(a.id.cmp(&b.id)));
     out
+}
+
+/// 一次迭代的评分快照（双轨 + 四维 + 改进清单），只落本机项目应用产物目录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewIteration {
+    pub id: String,
+    pub scope: String,
+    pub label: String,
+    pub checked_at: String,
+    pub overall: u32,
+    pub structure_score: u32,
+    pub visual_score: u32,
+    pub dimensions: Vec<FourDimension>,
+    pub improvements: Vec<ReviewFinding>,
+}
+
+/// 同一 scope / 页面的一轮迭代记录，最多保留 30 轮，历史只增不删用户文件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewIterationState {
+    pub scope: String,
+    pub rounds: Vec<ReviewIteration>,
+}
+
+fn iteration_file(project: &Path, scope: &str) -> PathBuf {
+    let safe: String = scope
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(80)
+        .collect();
+    iteration_dir(project).join(format!("{}.json", if safe.is_empty() { "all" } else { &safe }))
+}
+
+/// 读取某 scope 的迭代记录；文件不存在 / 损坏时返回空列表，不阻断审查。
+pub fn load_iterations(project: &Path, scope: &str) -> ReviewIterationState {
+    let text = fs::read_to_string(iteration_file(project, scope)).unwrap_or_default();
+    serde_json::from_str::<ReviewIterationState>(&text)
+        .unwrap_or_else(|_| ReviewIterationState { scope: scope.to_string(), rounds: Vec::new() })
+}
+
+/// 记录一轮自检评分，返回最新状态（最多 30 轮）。失败时给人话错误，不写用户项目文件。
+pub fn append_iteration(
+    project: &Path,
+    scope: &str,
+    label: &str,
+    report: &ReviewReport,
+    tracks: &DualTrackScores,
+) -> Result<ReviewIterationState, String> {
+    let mut state = load_iterations(project, scope);
+    state.scope = scope.to_string();
+    state.rounds.push(ReviewIteration {
+        id: chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string(),
+        scope: scope.to_string(),
+        label: label.trim().chars().take(120).collect(),
+        checked_at: report.checked_at.clone(),
+        overall: report.overall,
+        structure_score: tracks.structure_score,
+        visual_score: tracks.visual_score,
+        dimensions: tracks.dimensions.clone(),
+        improvements: improvement_list(report),
+    });
+    if state.rounds.len() > 30 {
+        state.rounds.drain(0..state.rounds.len() - 30);
+    }
+    fs::create_dir_all(iteration_dir(project))
+        .map_err(|e| format!("创建迭代评分目录失败：{}（请确认项目 .forge 目录可写）", e))?;
+    let text = serde_json::to_string_pretty(&state)
+        .map_err(|e| format!("序列化迭代评分失败：{}", e))?;
+    fs::write(iteration_file(project, scope), text)
+        .map_err(|e| format!("保存迭代评分失败：{}（请确认 .forge/design-review/iterations 可写）", e))?;
+    Ok(state)
+}
+
+/// 把最近两轮评分拼成「修复前 → 修复后」对比文本，供面板与提示词复用。
+pub fn iteration_compare_text(state: &ReviewIterationState) -> String {
+    let n = state.rounds.len();
+    if n < 2 {
+        return "这是第一轮自检，完成修复后再次审查即可看到前后评分变化。".to_string();
+    }
+    let prev = &state.rounds[n - 2];
+    let curr = &state.rounds[n - 1];
+    let delta = |a: u32, b: u32| -> String {
+        let d = b as i32 - a as i32;
+        if d > 0 { format!("+{}", d) } else { d.to_string() }
+    };
+    let mut out = format!(
+        "第 {} 轮 → 第 {} 轮：总分 {} → {}（{}）· 结构 {} → {}（{}）· 视觉 {} → {}（{}）",
+        n - 1, n, prev.overall, curr.overall, delta(prev.overall, curr.overall),
+        prev.structure_score, curr.structure_score, delta(prev.structure_score, curr.structure_score),
+        prev.visual_score, curr.visual_score, delta(prev.visual_score, curr.visual_score),
+    );
+    let prev_ids: BTreeSet<&str> = prev.improvements.iter().map(|f| f.id.as_str()).collect();
+    let curr_ids: BTreeSet<&str> = curr.improvements.iter().map(|f| f.id.as_str()).collect();
+    let fixed = prev_ids.difference(&curr_ids).count();
+    let added = curr_ids.difference(&prev_ids).count();
+    if fixed > 0 || added > 0 {
+        out.push_str(&format!("；已修复 {} 项，新出现 {} 项", fixed, added));
+    }
+    out
+}
+
+/// 单项重检的前后分数变化，前端用它展示「修复前 → 修复后」并判定门禁是否解除。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecheckDelta {
+    pub score_before: u32,
+    pub score_after: u32,
+    /// after - before
+    pub delta: i32,
+    pub status_before: String,
+    pub status_after: String,
+    pub blocking_before: bool,
+    pub blocking_after: bool,
+    pub resolved: bool,
+    pub summary_before: String,
+    pub summary_after: String,
+}
+
+/// 对比单项重检前后的分数与阻断状态。`resolved` 只在「原来阻断、现在不阻断」时为真，
+/// 避免把单纯分数上涨误报成问题已修复（门禁只认阻断级问题是否消除）。
+pub fn recheck_delta(before: &ScoreItem, after: &ScoreItem) -> RecheckDelta {
+    RecheckDelta {
+        score_before: before.score,
+        score_after: after.score,
+        delta: after.score as i32 - before.score as i32,
+        status_before: before.status.clone(),
+        status_after: after.status.clone(),
+        blocking_before: before.blocking,
+        blocking_after: after.blocking,
+        resolved: before.blocking && !after.blocking,
+        summary_before: before.summary.clone(),
+        summary_after: after.summary.clone(),
+    }
 }
 
 /// 单项重检：只返回指定分类的最新评分与问题（前端用于对比前后分数）。
@@ -1636,6 +1859,13 @@ pub fn fix_prompt(report: &ReviewReport, page_label: &str, scope: &str) -> Resul
             f.suggestion,
         ));
     }
+    let tracks = dual_track(report);
+    out.push_str(&format!(
+        "\n\n双轨基线：结构还原 {}/100、视觉规范 {}/100；四维：{}。\n",
+        tracks.structure_score,
+        tracks.visual_score,
+        tracks.dimensions.iter().map(|d| format!("{} {}/100", d.label, d.score)).collect::<Vec<_>>().join("、"),
+    ));
     out.push_str(&format!(
         "\n\n修复范围是{}（不要动项目业务代码）。修完自查：五项评分是否提升、反模板化告警是否消失、是否引入新的对比度 / 可访问性问题。\n",
         if scope == "proto" { " prototype/ 目录下的原型产物" } else { "当前 UI 设计稿（.forge/ui/designs/）" }
@@ -1767,6 +1997,58 @@ h1 { font-size: 16px; color: #777777; }
             let rank = |s: &str| match s { "blocking" => 0, "warn" => 1, _ => 2 };
             rank(&w[0].severity) <= rank(&w[1].severity)
         }));
+        let dims: Vec<&str> = tracks.dimensions.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(dims, vec!["structure", "spacing", "color", "typography"]);
+        assert!(tracks.dimensions.iter().all(|d| d.score <= 100 && !d.item_id.is_empty()));
+    }
+
+    #[test]
+    fn iteration_rounds_keep_history_and_compare_before_after() {
+        let dir = std::env::temp_dir().join(format!("forge-review-iter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = run_review(BAD, None, None);
+        let good = run_review(GOOD, None, None);
+        let bad_tracks = dual_track(&bad);
+        let good_tracks = dual_track(&good);
+        let first = append_iteration(&dir, "proto", "首页", &bad, &bad_tracks).unwrap();
+        assert_eq!(first.rounds.len(), 1);
+        let state = append_iteration(&dir, "proto", "首页", &good, &good_tracks).unwrap();
+        assert_eq!(state.rounds.len(), 2);
+        let text = iteration_compare_text(&state);
+        assert!(text.contains("第 1 轮 → 第 2 轮"), "{}", text);
+        assert!(text.contains("+"), "修复后应有正向分数变化: {}", text);
+        // 历史只增不删，重复读取与损坏文件都不影响主流程
+        assert_eq!(load_iterations(&dir, "proto").rounds.len(), 2);
+        let _ = fs::write(iteration_file(&dir, "ui"), "not json");
+        assert!(load_iterations(&dir, "ui").rounds.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recheck_delta_reports_score_change_and_only_resolves_cleared_blockers() {
+        let before = recheck_category(BAD, None, "contrast", None).unwrap();
+        assert!(before.blocking, "坏页面的对比度分项应阻断");
+        let after = recheck_category(GOOD, None, "contrast", None).unwrap();
+        let d = recheck_delta(&before, &after);
+        assert_eq!(d.score_before, before.score);
+        assert_eq!(d.score_after, after.score);
+        assert_eq!(d.delta, after.score as i32 - before.score as i32);
+        assert!(d.delta > 0, "修复后分数应提升: {:?}", d);
+        assert!(d.resolved, "阻断解除才算已修复: {:?}", d);
+        assert_eq!(d.status_before, "fail");
+        assert_eq!(d.status_after, "pass");
+
+        // 分数上涨但仍阻断（或未阻断只是分数变化）都不能算「已修复」。
+        let still_blocked = ScoreItem {
+            score: before.score + 5,
+            blocking: true,
+            status: "fail".into(),
+            ..before.clone()
+        };
+        assert!(!recheck_delta(&before, &still_blocked).resolved);
+        assert_eq!(recheck_delta(&before, &still_blocked).delta, 5);
+        assert!(!recheck_delta(&after, &after).resolved);
+        assert_eq!(recheck_delta(&after, &after).delta, 0);
     }
 
     #[test]

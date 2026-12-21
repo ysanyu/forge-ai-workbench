@@ -123,10 +123,15 @@ const K: [u32; 64] = [
     0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> String {
+/// 对内存中的字节计算 SHA-256（清单索引的校验和复用同一实现）。
+pub fn sha256_text(data: &[u8]) -> String {
     let mut stream = Sha256Stream::new();
     stream.update(data);
     stream.finish()
+}
+
+fn sha256(data: &[u8]) -> String {
+    sha256_text(data)
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

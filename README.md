@@ -550,6 +550,7 @@ Cookie 的静态检查专门拦常见粘贴事故：整段带 `Cookie:` 前缀�
   - **退出清单**：`busy_state` 返回两项在跑任务时，确认弹窗逐条列出类型 / 项目名 / 已跑时长，文案说明「退出会中止这些任务并结束进行中的解析与对话」，默认焦点落在「取消」，点确认才调 `quit_app`
   - **圆角不吃色**：滑开时露出的置顶 / 移除按钮默认 `opacity:0; pointer-events:none`，只有 `.open` / `.swiping` 才显形——卡片四个圆角不再透出红蓝像素
 - PHP 脚手架产物人工核对：`backend/` 下为 `composer.json` + `public/index.php`（CORS / OPTIONS / 路由 / 405 / 异常兜底）+ `app/{bootstrap,Response,Database,routes}.php` + `.env.example` + `README.md`，`DATABASE_URL` 按选型在 `mysql:` 与 `pgsql:` 之间切换
+- v2.33.115 工具命令参数契约：`tests/tool-contract.test.js` 直接 import `src/tool-contract.js` 校验缺 input / 空 input / 畸形 input 均在本地拦截且不发起 invoke；Rust `cargo test --lib` 含 8 个 `tool_contract` 单测通过；`scripts/ui_smoke.py` 补齐结构化作响应 `args.input`、错误横幅与「复制诊断」断言
 
 ## 后续可扩展
 

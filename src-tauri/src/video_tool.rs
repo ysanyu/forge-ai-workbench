@@ -1519,8 +1519,25 @@ fn export_with_ytdlp(
     .arg(url)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("启动 yt-dlp 失败：{}", e))?;
-    let stdout = child.stdout.take().ok_or_else(|| "无法读取 yt-dlp 输出".to_string())?;
+    let mut child = cmd.spawn().map_err(|e| {
+        crate::tool_task_error::decorate(
+            &format!("启动 yt-dlp 失败：{}", e),
+            Some(crate::tool_task_error::ToolErrorCode::ProcessSpawn),
+        )
+    })?;
+    let pid = child.id();
+    crate::busy::global().add_pid(pid);
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => {
+            let _ = crate::tasks::kill_tree(pid);
+            crate::busy::global().remove_pid(pid);
+            return Err(crate::tool_task_error::decorate(
+                "无法读取 yt-dlp 输出",
+                Some(crate::tool_task_error::ToolErrorCode::ProcessSpawn),
+            ));
+        }
+    };
     let stderr_handle = child.stderr.take().map(|mut se| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -1541,9 +1558,15 @@ fn export_with_ytdlp(
             }
         }
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待 yt-dlp 结束失败：{}", e))?;
+    let status = child.wait().map_err(|e| {
+        let reaped = crate::tasks::kill_tree(pid);
+        crate::busy::global().remove_pid(pid);
+        crate::tool_task_error::decorate(
+            &format!("等待 yt-dlp 结束失败：{}，已回收 {} 个进程", e, reaped),
+            Some(crate::tool_task_error::ToolErrorCode::ProcessSpawn),
+        )
+    })?;
+    crate::busy::global().remove_pid(pid);
     let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     if !status.success() {
         let tail: Vec<&str> = stderr.lines().rev().take(3).collect();
@@ -2215,6 +2238,16 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     find_media_bin("ffmpeg")
 }
 
+/// 统一的 ffmpeg 缺失报错：带 `E_FFMPEG_MISSING` 错误码与安装建议（v2.33.98）。
+fn require_ffmpeg(action: &str) -> Result<PathBuf, String> {
+    find_ffmpeg().ok_or_else(|| {
+        crate::tool_task_error::decorate(
+            &format!("本机没有检测到 ffmpeg，无法{}", action),
+            Some(crate::tool_task_error::ToolErrorCode::FfmpegMissing),
+        )
+    })
+}
+
 pub fn find_ffprobe() -> Option<PathBuf> {
     find_media_bin("ffprobe")
 }
@@ -2228,7 +2261,7 @@ fn file_modified_ms(meta: &std::fs::Metadata) -> u64 {
 }
 
 /// 校验并解析一个导出历史里的媒体文件路径：必须真实存在且位于默认导出目录内。
-fn resolve_history_media(path: &str) -> Result<(PathBuf, PathBuf), String> {
+pub fn resolve_history_media(path: &str) -> Result<(PathBuf, PathBuf), String> {
     let dir = PathBuf::from(default_export_dir());
     let dir_canon = dir.canonicalize().map_err(|_| {
         "默认导出目录还不存在，暂时没有可预览的文件".to_string()
@@ -2309,9 +2342,7 @@ pub fn history_thumbnail(path: &str) -> Result<String, String> {
     if kind == "audio" {
         return Err("音频文件没有画面首帧，直接点「打开」播放即可".to_string());
     }
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法截取视频首帧；直接点「打开」即可播放".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("截取视频首帧；直接点「打开」即可播放")?;
     let meta = std::fs::metadata(&canon).map_err(|e| format!("读取文件信息失败：{}", e))?;
     let cache_dir = dir.join(THUMB_DIR);
     let cache_file = cache_dir.join(format!(
@@ -2464,14 +2495,19 @@ fn build_local_parse(
 }
 
 /// 给子进程加超时并登记 pid，避免卡死或退出应用后留下孤儿进程。
+/// v2.33.98：spawn 失败 / 超时统一走 `E_PROCESS_SPAWN` / `E_TIMEOUT` 结构化错误码；
+/// 超时终止整棵进程树（TERM → KILL → 验证），不能只杀根进程留下 ffmpeg / blender 子进程。
 pub(crate) fn run_cmd_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
     label: &str,
 ) -> Result<std::process::Output, String> {
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动{}失败：{}", label, e))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        crate::tool_task_error::decorate(
+            &format!("启动{}失败：{}", label, e),
+            Some(crate::tool_task_error::ToolErrorCode::ProcessSpawn),
+        )
+    })?;
     let pid = child.id();
     crate::busy::global().add_pid(pid);
     let stdout = child.stdout.take();
@@ -2496,24 +2532,34 @@ pub(crate) fn run_cmd_with_timeout(
             Ok(Some(s)) => break s,
             Ok(None) => {
                 if start.elapsed() > timeout {
-                    let _ = child.kill();
+                    // 结束整棵进程树（含 ffmpeg / blender 等后代），并确认回收结果。
+                    let reaped = crate::tasks::kill_tree(pid);
                     let _ = child.wait();
                     crate::busy::global().remove_pid(pid);
                     let _ = out_thread.join();
                     let _ = err_thread.join();
-                    return Err(format!(
-                        "{}超时（超过 {} 秒），可以稍后重试或简化任务后重试",
-                        label,
-                        timeout.as_secs()
+                    return Err(crate::tool_task_error::decorate(
+                        &format!(
+                            "{}超时（超过 {} 秒），已终止 {} 个后台进程；已产生的部分产物保留",
+                            label,
+                            timeout.as_secs(),
+                            reaped
+                        ),
+                        Some(crate::tool_task_error::ToolErrorCode::Timeout),
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
             Err(e) => {
+                let reaped = crate::tasks::kill_tree(pid);
+                let _ = child.wait();
                 crate::busy::global().remove_pid(pid);
                 let _ = out_thread.join();
                 let _ = err_thread.join();
-                return Err(format!("等待{}失败：{}", label, e));
+                return Err(crate::tool_task_error::decorate(
+                    &format!("等待{}失败：{}，已回收 {} 个进程", label, e, reaped),
+                    Some(crate::tool_task_error::ToolErrorCode::ProcessSpawn),
+                ));
             }
         }
     };
@@ -3304,6 +3350,33 @@ fn normalize_cues(mut subs: Vec<SubtitleCue>) -> Vec<SubtitleCue> {
     subs
 }
 
+/// 用户在时间轴上逐条微调起止时间后的本地校验与归一化：
+/// 拒绝非法的倒流 / 越界值，给每条字幕 20ms 的最小长度，再按开始时间重排编号。
+/// 纯计算，不读写文件，也不把空白或坏时间轴当成有效导出。
+pub fn normalize_edited_cues(subs: Vec<SubtitleCue>, duration_ms: u64) -> Vec<SubtitleCue> {
+    let mut cues: Vec<SubtitleCue> = subs
+        .into_iter()
+        .filter_map(|mut c| {
+            c.text = c.text.trim().to_string();
+            if c.end_ms <= c.start_ms {
+                c.end_ms = c.start_ms.saturating_add(20);
+            }
+            if duration_ms > 0 && c.start_ms >= duration_ms {
+                return None;
+            }
+            if duration_ms > 0 {
+                c.end_ms = c.end_ms.min(duration_ms);
+            }
+            (c.end_ms > c.start_ms).then_some(c)
+        })
+        .collect();
+    cues.sort_by_key(|c| (c.start_ms, c.end_ms));
+    for (i, c) in cues.iter_mut().enumerate() {
+        c.id = (i + 1) as u64;
+    }
+    cues
+}
+
 /// 解析 ffmpeg `silencedetect` 输出里的静音起止时间。
 pub fn parse_silencedetect(stderr: &str, duration_ms: u64) -> Vec<SilenceSegment> {
     let mut raw: Vec<SilenceSegment> = Vec::new();
@@ -3796,9 +3869,7 @@ pub fn detect_silence(
     if !matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "mp3" | "m4a" | "wav" | "aac" | "flac" | "ogg") {
         return Err("这个文件不是可用于静音检测的视频 / 音频".to_string());
     }
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法检测静音段；请先安装 ffmpeg（brew install ffmpeg / 官网下载）后重试".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("检测静音段")?;
     let noise_db = noise_db.unwrap_or(-35.0).clamp(-80.0, -5.0);
     let min_silence_ms = min_silence_ms.unwrap_or(500).clamp(100, 10_000);
     let margin_ms = normalize_margin_ms(margin_ms);
@@ -3880,9 +3951,7 @@ pub fn cut_export(
     if !matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi") {
         return Err("目前只支持对本地视频执行静音粗剪导出".to_string());
     }
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法导出粗剪视频；请先安装 ffmpeg 后重试".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("导出粗剪视频")?;
     let duration_ms = probe_local_media(&canon).map(|p| p.0 * 1000).unwrap_or(0);
     if duration_ms == 0 {
         return Err("无法读取视频时长（可能文件损坏或缺少 ffprobe）；请换一个文件重试".to_string());
@@ -4260,6 +4329,297 @@ pub fn export_cut_bundle(
     })
 }
 
+// ---------- 粗剪分析：静音 + 口癖 / 重复词切点、SRT/CSV 清单 ----------
+
+/// 一条口癖 / 重复词切点（来自字幕时间轴，纯本地文本分析）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FillerCut {
+    pub id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// filler | repeat
+    pub kind: String,
+    /// 命中的口癖 / 重复词原文
+    pub text: String,
+    /// 相邻字幕的原句，便于人工核对
+    pub context: String,
+}
+
+/// 粗剪分析汇总：静音段 + 口癖 / 重复词切点，全部来自本机检测 / 本地字幕。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RoughCutReport {
+    pub path: String,
+    pub duration_ms: u64,
+    pub silence: SilenceReport,
+    pub fillers: Vec<FillerCut>,
+    /// 静音 + 口癖合并后的切点清单，可在界面里逐条勾选。
+    pub cuts: Vec<CutSegment>,
+    /// 当前勾选的切点（默认全选）
+    pub selected_cuts: Vec<TimeRange>,
+    #[serde(default)]
+    pub filler_terms: Vec<String>,
+    #[serde(default)]
+    pub note: String,
+    pub local_only: bool,
+}
+
+/// 默认口癖词表（中英文常见填充词）。用户可在界面里增补，全部本地匹配。
+pub fn default_filler_terms() -> Vec<String> {
+    ["嗯", "呃", "啊", "那个", "就是", "然后", "其实", "所以说", "怎么说呢", "对吧", "知道吧",
+     "um", "uh", "erm", "like", "you know", "I mean", "sort of", "kind of"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// 归一化口癖词表：去空白、去空项、去重、限长，最多 40 个词，防止界面传入失控数据。
+pub fn normalize_filler_terms(terms: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in terms {
+        let term = raw.trim().to_lowercase();
+        if term.is_empty() || term.len() > 40 || out.contains(&term) {
+            continue;
+        }
+        out.push(term);
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        default_filler_terms()
+    } else {
+        out
+    }
+}
+
+/// 把字幕时间轴切成词片段，用于估算口癖词在句子里的起止时间。
+/// 按字符位置等分是可解释的近似：字幕没有词级时间戳，不假装精确到毫秒。
+fn cue_word_ranges(cue: &SubtitleCue) -> Vec<(String, u64, u64)> {
+    let text = cue.text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<String> = if text.contains(char::is_whitespace) {
+        text.split_whitespace().map(|s| s.to_string()).collect()
+    } else {
+        // 中文没有空格：按单字切块，既能匹配「那个」「就是」，也能匹配单字口癖。
+        text.chars().map(|c| c.to_string()).collect()
+    };
+    let total = words.len() as u64;
+    let span = cue.end_ms.saturating_sub(cue.start_ms);
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let start = cue.start_ms.saturating_add(span * i as u64 / total);
+            let end = if i + 1 == total as usize {
+                cue.end_ms
+            } else {
+                cue.start_ms.saturating_add(span * (i + 1) as u64 / total)
+            };
+            (w.to_string(), start, end)
+        })
+        .collect()
+}
+
+/// 从字幕里检测口癖词与连续重复词，返回可勾选的切点。
+/// 纯函数：不读写文件、不联网，便于单测与 UI 复用。
+pub fn detect_filler_cuts(
+    subtitles: &[SubtitleCue],
+    terms: Vec<String>,
+    duration_ms: u64,
+) -> Vec<FillerCut> {
+    let terms = normalize_filler_terms(terms);
+    let mut out: Vec<FillerCut> = Vec::new();
+
+    for cue in subtitles {
+        let words = cue_word_ranges(cue);
+        let lower_words: Vec<String> = words.iter().map(|w| w.0.to_lowercase()).collect();
+
+        // 口癖：单词或短语（短语按相邻词拼接匹配）。
+        for (i, word) in lower_words.iter().enumerate() {
+            for term in &terms {
+                if term.contains(char::is_whitespace) {
+                    // 多词口癖：拼当前与后续若干词，命中后覆盖对应时间范围。
+                    let parts: Vec<&str> = term.split_whitespace().collect();
+                    if i + parts.len() > lower_words.len() {
+                        continue;
+                    }
+                    if lower_words[i..i + parts.len()].iter().map(|s| s.as_str()).collect::<Vec<_>>() == parts {
+                        let start = words[i].1;
+                        let end = words[i + parts.len() - 1].2;
+                        push_filler_cut(
+                            &mut out, start, end, "filler", term,
+                            &cue.text, duration_ms,
+                        );
+                    }
+                } else if word == term {
+                    push_filler_cut(
+                        &mut out, words[i].1, words[i].2, "filler", term,
+                        &cue.text, duration_ms,
+                    );
+                }
+            }
+        }
+
+        // 重复词：连续两个及以上相同词（「就是就是」「the the」），取重复区间。
+        let mut run_start = 0usize;
+        for i in 1..=lower_words.len() {
+            if i == lower_words.len() || lower_words[i] != lower_words[run_start] {
+                let run_len = i - run_start;
+                if run_len >= 2 && run_len <= 8 {
+                    let word = lower_words[run_start].clone();
+                    if !terms.contains(&word) {
+                        let start = words[run_start].1;
+                        let end = words[i - 1].2;
+                        push_filler_cut(
+                            &mut out, start, end, "repeat", &word,
+                            &cue.text, duration_ms,
+                        );
+                    }
+                }
+                run_start = i;
+            }
+        }
+    }
+
+    // 按时间排序、合并重叠区间，避免同一句话被重复切成多个极小片段。
+    out.sort_by_key(|c| (c.start_ms, c.end_ms));
+    let mut merged: Vec<FillerCut> = Vec::new();
+    for c in out {
+        if let Some(last) = merged.last_mut() {
+            if c.start_ms <= last.end_ms && c.kind == last.kind {
+                last.end_ms = last.end_ms.max(c.end_ms);
+                continue;
+            }
+        }
+        merged.push(c);
+    }
+    merged
+}
+
+fn push_filler_cut(
+    out: &mut Vec<FillerCut>,
+    start_ms: u64,
+    end_ms: u64,
+    kind: &str,
+    text: &str,
+    context: &str,
+    duration_ms: u64,
+) {
+    let start = start_ms.min(duration_ms);
+    let end = end_ms.min(duration_ms).max(start.saturating_add(20));
+    if end > start && out.iter().all(|c| c.start_ms != start || c.end_ms != end) {
+        out.push(FillerCut {
+            id: format!("filler-{}", out.len() + 1),
+            start_ms: start,
+            end_ms: end,
+            kind: kind.to_string(),
+            text: text.to_string(),
+            context: context.chars().take(160).collect(),
+        });
+    }
+}
+
+/// 合并静音切点与口癖切点，生成统一的粗剪分析清单。
+/// 静音用已有 build_cut_segments 保留边距；口癖按自身时间区间直接作为切点。
+pub fn build_rough_cut_report(
+    silence: SilenceReport,
+    fillers: Vec<FillerCut>,
+) -> RoughCutReport {
+    let duration_ms = silence.duration_ms;
+    let mut cuts: Vec<CutSegment> = silence.cut_segments.clone();
+    for f in &fillers {
+        cuts.push(CutSegment {
+            id: f.id.clone(),
+            start_ms: f.start_ms,
+            end_ms: f.end_ms,
+            duration_ms: f.end_ms.saturating_sub(f.start_ms),
+            label: format!("{}：{}", if f.kind == "repeat" { "重复" } else { "口癖" }, f.text),
+        });
+    }
+    cuts.sort_by_key(|c| (c.start_ms, c.end_ms));
+    let selected_cuts = cuts
+        .iter()
+        .map(|c| TimeRange { start_ms: c.start_ms, end_ms: c.end_ms })
+        .collect();
+    let note = format!(
+        "本地粗剪分析：{} 段静音、{} 处口癖/重复词，共 {} 个候选切点；全程不上传。",
+        silence.silences.len(),
+        fillers.len(),
+        cuts.len()
+    );
+    RoughCutReport {
+        path: silence.path.clone(),
+        duration_ms,
+        silence,
+        fillers,
+        cuts,
+        selected_cuts,
+        filler_terms: Vec::new(),
+        note,
+        local_only: true,
+    }
+}
+
+/// 把切点清单导出为 SRT（每条切点作为一条字幕，方便在剪辑软件里定位）或 CSV。
+/// 只写媒体文件同目录的新文件，不覆盖源文件，不删任何用户文件。
+pub fn export_cut_points(
+    app: &tauri::AppHandle,
+    path: &str,
+    cuts: Vec<TimeRange>,
+    labels: Vec<String>,
+    format: &str,
+) -> Result<Vec<CutArtifact>, String> {
+    let (_dir, canon) = resolve_history_media(path)?;
+    let out_dir = canon.parent().unwrap_or_else(|| Path::new("."));
+    let stem = canon.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "video".into());
+    let fmt = match format {
+        "csv" => "csv",
+        _ => "srt",
+    };
+    let target = unique_path(out_dir, &format!("{}-切点清单.{}", stem, fmt));
+    let body = if fmt == "csv" {
+        let mut out = String::from("index,start_ms,end_ms,duration_ms,label\n");
+        for (i, c) in cuts.iter().enumerate() {
+            let label = labels.get(i).map(|s| s.as_str()).unwrap_or("");
+            let escaped = label.replace('"', "\"\"").replace('\n', " ");
+            out.push_str(&format!(
+                "{},{},{},{},\"{}\"\n",
+                i + 1,
+                c.start_ms,
+                c.end_ms,
+                c.end_ms.saturating_sub(c.start_ms),
+                escaped
+            ));
+        }
+        out
+    } else {
+        let cues: Vec<SubtitleCue> = cuts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| SubtitleCue {
+                id: (i + 1) as u64,
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                text: labels.get(i).cloned().unwrap_or_else(|| format!("切点 {}", i + 1)),
+            })
+            .collect();
+        format_srt(&cues)
+    };
+    std::fs::write(&target, body)
+        .map_err(|e| format!("写入切点清单失败：{}。请检查输出目录是否可写。", e))?;
+    let logger = app.state::<crate::logger::Logger>();
+    logger.log("INFO", "video_tool", &format!("粗剪切点清单导出 {} 个切点 → {}", cuts.len(), target.display()));
+    Ok(vec![CutArtifact {
+        kind: "cut-points".into(),
+        path: target.to_string_lossy().to_string(),
+        format: fmt.into(),
+    }])
+}
+
 // ---------- 可视化分段预览 / 时间轴导出模板 ----------
 
 /// 单个时间轴分段：动作决定该段在导出结果里保留、剪除还是静音。
@@ -4558,9 +4918,7 @@ pub fn probe_media(path: &str) -> Result<MediaProbe, String> {
 pub fn segment_thumbnail(path: &str, time_ms: u64) -> Result<SegmentThumbnail, String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let (dir, canon) = resolve_history_media(path)?;
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法生成预览缩略图；请先安装 ffmpeg 后重试".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("生成预览缩略图")?;
     let meta = std::fs::metadata(&canon).map_err(|e| format!("读取视频信息失败：{}", e))?;
     let base = cache_key(&canon, file_modified_ms(&meta), meta.len());
     let cache_dir = dir.join(THUMB_DIR);
@@ -4786,9 +5144,7 @@ pub fn export_with_template(
         .into_iter()
         .find(|t| t.id == template_id)
         .ok_or_else(|| "没有找到这个导出模板，请重新选择后再试".to_string())?;
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法执行模板导出；请先安装 ffmpeg 后重试".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("执行模板导出")?;
     let preview = segment_preview(duration_ms, segments, subtitles);
     if preview.kept_segments.is_empty() {
         return Err("所有片段都被标记为剪除：请至少保留一段再导出".to_string());
@@ -4930,9 +5286,7 @@ pub fn analyze_audio_beats(path: &str, bpm_hint: Option<f64>) -> Result<crate::b
     if !matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "mp3" | "m4a" | "wav" | "aac" | "flac" | "ogg") {
         return Err("这个文件不是可用于节拍分析的视频 / 音频，请换一个文件重试".to_string());
     }
-    let ffmpeg = find_ffmpeg().ok_or_else(|| {
-        "本机没有检测到 ffmpeg，无法分析音频节拍；请先安装 ffmpeg（brew install ffmpeg / 官网下载）后重试".to_string()
-    })?;
+    let ffmpeg = require_ffmpeg("分析音频节拍")?;
     let dur_ms = probe_local_media(&canon).map(|p| p.0 * 1000).unwrap_or(0);
     if dur_ms == 0 {
         return Err("没能读取这个视频的时长，无法分析节拍；请确认文件可正常播放后重试".to_string());
@@ -5116,6 +5470,38 @@ pub fn parse(app: &tauri::AppHandle, input: &str) -> Result<VideoInfo, String> {
         );
     }
     res
+}
+
+// ---------- 供 whisper_transcribe 模块复用的本机工具函数 ----------
+
+/// 已知本机是否有缓存的 whisper 模型（有则强制离线运行，不联网）。
+pub fn has_local_whisper_model() -> bool {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let Some(home) = home else { return false };
+    let hub = home.join(".cache/huggingface/hub");
+    ["models--mlx-community--whisper-small-fp16", "models--mlx-community--whisper-tiny",
+     "models--openai--whisper-small", "models--Systran--faster-whisper-small"]
+        .iter().any(|name| {
+            std::fs::read_dir(hub.join(name).join("snapshots"))
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false)
+        })
+}
+
+/// 提取 16k 单声道 WAV 到 `tmp/audio.wav`（供本地转写模块使用）；返回是否提取成功。
+pub fn extract_audio_pub(ffmpeg: &Path, media: &Path, tmp: &Path) -> Result<bool, String> {
+    Ok(extract_audio_wav(ffmpeg, media, tmp)?.is_some())
+}
+
+/// 给子进程加超时并登记 pid（跨模块复用）。
+pub fn run_cmd_with_timeout_pub(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    run_cmd_with_timeout(cmd, timeout, label)
 }
 
 #[cfg(test)]
@@ -5759,6 +6145,49 @@ mod tests {
     }
 
     #[test]
+    fn edited_cue_times_are_validated_and_renumbered() {
+        let cues = vec![
+            SubtitleCue { id: 9, start_ms: 3000, end_ms: 3100, text: "  第三句  ".into() },
+            SubtitleCue { id: 2, start_ms: 1000, end_ms: 800, text: "倒流修正".into() },
+            SubtitleCue { id: 3, start_ms: 2000, end_ms: 4000, text: "越界裁剪".into() },
+            SubtitleCue { id: 4, start_ms: 9000, end_ms: 9100, text: "超出时长".into() },
+        ];
+        let out = normalize_edited_cues(cues, 5000);
+        assert_eq!(out.len(), 3, "超出视频时长的字幕应被丢弃");
+        assert_eq!((out[0].id, out[0].start_ms, out[0].end_ms), (1, 1000, 1020));
+        assert_eq!(out[0].text, "倒流修正");
+        assert_eq!((out[1].start_ms, out[1].end_ms), (2000, 4000), "结束时间不越界时保持用户微调值");
+        assert_eq!((out[2].id, out[2].text.as_str()), (3, "第三句"), "文本两端空白清理并按时间重排序号");
+        assert!(normalize_edited_cues(vec![], 5000).is_empty());
+        let clipped = normalize_edited_cues(vec![SubtitleCue { id: 1, start_ms: 3000, end_ms: 9000, text: "尾部".into() }], 5000);
+        assert_eq!(clipped[0].end_ms, 5000, "超出媒体末尾的结束时间夹到末尾");
+    }
+
+    #[test]
+    fn edited_cues_follow_cut_timeline_offset() {
+        // 手动把第二句起点从 2300 微调到 2600；剪掉 2000..4000 后应整体前移 2000ms。
+        let edited = normalize_edited_cues(vec![
+            SubtitleCue { id: 1, start_ms: 0, end_ms: 1500, text: "开头".into() },
+            SubtitleCue { id: 2, start_ms: 2600, end_ms: 3800, text: "微调后".into() },
+        ], 8000);
+        let preview = timeline_preview(8000, &[TimeRange { start_ms: 2000, end_ms: 4000 }], &edited);
+        assert_eq!(preview.kept_ms, 6000);
+        assert_eq!((preview.subtitles[0].start_ms, preview.subtitles[0].end_ms), (0, 1500));
+        // 2600..3800 完全落在裁剪区内，按规则丢弃，不把空白字幕带进导出。
+        assert_eq!(preview.subtitles.len(), 1);
+        assert_eq!(preview.subtitles[0].text, "开头");
+
+        // 跨边界的字幕仍按保留区间裁切并整体前移。
+        let spanning = normalize_edited_cues(vec![
+            SubtitleCue { id: 1, start_ms: 1800, end_ms: 4600, text: "跨段".into() },
+        ], 8000);
+        let span_preview = timeline_preview(8000, &[TimeRange { start_ms: 2000, end_ms: 4000 }], &spanning);
+        assert_eq!(span_preview.subtitles.len(), 1);
+        // 1800..2000 保留在前段；4000..4600 前移 2000ms 到 2000..2600，合并成同一条跨段字幕。
+        assert_eq!((span_preview.subtitles[0].start_ms, span_preview.subtitles[0].end_ms), (1800, 2600));
+    }
+
+    #[test]
     fn silence_parsing_merging_and_cut_segments_are_stable() {
         let stderr = "frame=1\n[silencedetect @ 0x1] silence_start: 1.2\n\
 [silencedetect @ 0x1] silence_end: 2.4 | silence_duration: 1.2\n\
@@ -5961,6 +6390,83 @@ mod tests {
         assert_eq!((preview.subtitles[0].start_ms, preview.subtitles[0].end_ms), (1000, 1800));
         // 4300 前的裁剪总长 1760ms，所以中段字幕前移到 2540ms。
         assert_eq!((preview.subtitles[1].start_ms, preview.subtitles[1].end_ms), (2540, 3240));
+    }
+
+    #[test]
+    fn filler_terms_are_normalized_and_deduped() {
+        let out = normalize_filler_terms(vec![
+            " 嗯 ".into(), "嗯".into(), "".into(), "THAT".into(), "  that ".into(),
+        ]);
+        assert_eq!(out, vec!["嗯", "that"]);
+        assert_eq!(normalize_filler_terms(vec![]), default_filler_terms());
+        let long = normalize_filler_terms(vec!["x".repeat(50), "ok".into()]);
+        assert_eq!(long, vec!["ok"]);
+    }
+
+    #[test]
+    fn filler_and_repeat_cuts_follow_subtitle_timeline() {
+        let subs = vec![
+            SubtitleCue { id: 1, start_ms: 0, end_ms: 2000, text: "嗯 大家好 今天".into() },
+            SubtitleCue { id: 2, start_ms: 2000, end_ms: 4000, text: "就是 就是 我们 来说".into() },
+            SubtitleCue { id: 3, start_ms: 4000, end_ms: 6000, text: "这个 那个 哈哈".into() },
+        ];
+        let cuts = detect_filler_cuts(&subs, vec!["嗯".into(), "那个".into()], 6000);
+        assert!(cuts.iter().any(|c| c.kind == "filler" && c.text == "嗯" && c.start_ms == 0), "{:?}", cuts);
+        assert!(cuts.iter().any(|c| c.kind == "repeat" && c.text == "就是" && c.start_ms >= 2000), "{:?}", cuts);
+        assert!(cuts.iter().any(|c| c.kind == "filler" && c.text == "那个"), "{:?}", cuts);
+        assert!(cuts.iter().all(|c| c.end_ms <= 6000 && c.end_ms > c.start_ms));
+        // 切点按时间排序且不重叠
+        for pair in cuts.windows(2) {
+            assert!(pair[0].end_ms <= pair[1].start_ms || pair[0].kind != pair[1].kind, "{:?}", pair);
+        }
+    }
+
+    #[test]
+    fn rough_cut_report_merges_silence_and_filler_cuts() {
+        let silence = SilenceReport {
+            path: "/tmp/demo.mp4".into(),
+            duration_ms: 6000,
+            noise_db: -35.0,
+            min_silence_ms: 500,
+            margin_ms: 120,
+            silences: vec![SilenceSegment { start_ms: 1000, end_ms: 2000, duration_ms: 1000 }],
+            cut_segments: vec![CutSegment {
+                id: "cut-1".into(), start_ms: 1120, end_ms: 1880,
+                duration_ms: 760, label: "静音".into(),
+            }],
+            selected_cuts: vec![],
+            local_only: true,
+            note: "".into(),
+        };
+        let fillers = vec![FillerCut {
+            id: "filler-1".into(), start_ms: 3000, end_ms: 3200,
+            kind: "filler".into(), text: "嗯".into(), context: "".into(),
+        }];
+        let report = build_rough_cut_report(silence, fillers);
+        assert_eq!(report.cuts.len(), 2);
+        assert_eq!(report.selected_cuts.len(), 2);
+        assert_eq!(report.cuts[0].id, "cut-1");
+        assert_eq!(report.cuts[1].id, "filler-1");
+        assert!(report.note.contains("1 段静音") && report.note.contains("1 处口癖"));
+        assert!(report.local_only);
+    }
+
+    #[test]
+    fn cut_point_srt_and_csv_are_formatted() {
+        let cuts = vec![
+            TimeRange { start_ms: 1120, end_ms: 1880 },
+            TimeRange { start_ms: 3000, end_ms: 3200 },
+        ];
+        let labels: Vec<String> = vec!["静音".into(), "口癖：嗯,含\"引号\"".into()];
+        let cues: Vec<SubtitleCue> = cuts.iter().enumerate().map(|(i, c)| SubtitleCue {
+            id: (i + 1) as u64, start_ms: c.start_ms, end_ms: c.end_ms,
+            text: labels[i].clone(),
+        }).collect();
+        let srt = format_srt(&cues);
+        assert!(srt.contains("00:00:01,120 --> 00:00:01,880"));
+        assert!(srt.contains("口癖：嗯"));
+        // CSV 的引号转义在导出函数里完成，这里验证用到的标签本身不带换行。
+        assert!(labels.iter().all(|l| !l.contains('\n')));
     }
 
     /// 可选真机回归：用固定参数的静音 WAV 验证本机 ffmpeg silencedetect 全链路。

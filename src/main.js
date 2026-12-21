@@ -9,15 +9,64 @@ import workspaceHero from "./assets/workspace-hero.jpg";
 import codeHero from "./assets/code-hero.jpg";
 import uiAuditScript from "./assets/ui-audit.js?raw";
 import { icon } from "./icons.js";
+import {
+  createToolInvoker,
+  normalizeToolCommandName,
+  STRUCTURE_INPUT_FIELDS,
+  toolContractDiagnosticText,
+  toolErrorInfo,
+} from "./tool-contract.js";
+import {
+  classifyCrash,
+  createCrashTracker,
+  crashCardHtml,
+  crashDiagnosticsText,
+  crashRecoveryActions,
+  errorCodeFor,
+  executeRecoveryAction,
+  extractTdzBinding,
+  isTdzError,
+  lazyState,
+  lazyValue,
+  runLazyInit,
+} from "./error-recovery.js";
 
 const app = document.getElementById("app");
 
 // 新命令统一用 snake_case 命名；这里集中做 camelCase → snake_case 别名，
 // 让界面代码和 Rust 命令保持同一套名字，冒烟桩也只需拦一个名字。
 const invokeCommand = (name, args = {}) => invoke(
-  name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase(),
+  normalizeToolCommandName(name),
   args
 );
+
+// 工具命令统一入口：调用前按 src/tool-contract.js 的本地参数契约校验，
+// 缺必填参数 / 空 input / 畸形 input 直接阻止 invoke，并返回结构化诊断信息。
+const invokeTool = createToolInvoker((command, payload) => invoke(command, payload));
+
+// 短视频与 UP 主共用的结构化参数契约：从同一份字段列表挑字段，避免表单改动漏传。
+// 调用时统一包成 { input: {...} }，Rust 侧 video_transcript_structure / export_categories 共用。
+function structureContractPayload(input) {
+  const picked = {};
+  for (const field of STRUCTURE_INPUT_FIELDS) {
+    if (input && input[field] !== undefined) picked[field] = input[field];
+  }
+  return { input: picked };
+}
+
+function toolContractFailureInfo(error) {
+  return toolErrorInfo(error);
+}
+
+function copyContractDiagnostic(info, label) {
+  if (!info) {
+    toast("当前没有可复制的工具契约诊断，请先重试生成", "info");
+    return;
+  }
+  copyTextSafe(toolContractDiagnosticText(info))
+    .then(() => toast(`已复制${label || "工具契约"}诊断（错误码 ${info.code}，仅本机，不上传）`, "success"))
+    .catch((err) => toast(`复制诊断失败：${err}`, "error"));
+}
 
 const fmtSrtTimeGlobal = (ms) => {
   const n = Math.max(0, Number(ms) || 0);
@@ -44,7 +93,7 @@ function structurePanelHtml(st, opts) {
       <span class="vt-method-tag" title="本机结构化，不依赖外部技能">${icon("sparkles", 12)} 本地生成 · 不需 API Key</span>
     </div>
     ${st.structureBusy ? `<div class="vt-history-empty"><span class="spinner"></span> 正在结构化转写内容…</div>` : ""}
-    ${st.structureError ? `<div class="vt-banner error">${icon("triangle-alert", 13)} ${esc(st.structureError)}</div>` : ""}
+    ${st.structureError ? `<div class="vt-banner error vt-contract-error" id="${prefix}StructureError"${st.structureErrorInfo ? ` data-error-code="${esc(st.structureErrorInfo.code || "")}" data-error-command="${esc(st.structureErrorInfo.command || "")}"` : ""}>${icon("triangle-alert", 13)}<span>${esc(st.structureError)}</span>${st.structureErrorInfo ? `<button class="btn-sm" type="button" data-act="copyStructureDiag" data-dest="${dest}" data-which="structure">${icon("clipboard-check", 12)} 复制诊断</button>` : ""}</div>` : ""}
     <div class="vt-structure-controls">
       <label class="vt-field">每章秒数 <input id="${prefix}StructureSpan" type="number" min="1" step="1" value="30" /></label>
       <label class="vt-field">金句/章 <input id="${prefix}StructureQuoteLimit" type="number" min="1" max="20" value="3" /></label>
@@ -89,7 +138,7 @@ function structurePanelHtml(st, opts) {
       <button class="btn btn-primary btn-sm" type="button" data-act="structureExport" data-dest="${dest}" ${st.structureExportBusy ? "disabled" : ""}>${st.structureExportBusy ? '<span class="spinner"></span> 导出中' : `${icon("download", 12)} 导出到本地`}</button>
       <span class="vt-hint-mini">同名文件自动加 -2，绝不覆盖</span>
     </div>
-    ${st.structureExportError ? `<div class="vt-banner error">${icon("triangle-alert", 13)} ${esc(st.structureExportError)}</div>` : ""}
+    ${st.structureExportError ? `<div class="vt-banner error vt-contract-error" id="${prefix}StructureExportError"${st.structureExportErrorInfo ? ` data-error-code="${esc(st.structureExportErrorInfo.code || "")}" data-error-command="${esc(st.structureExportErrorInfo.command || "")}"` : ""}>${icon("triangle-alert", 13)}<span>${esc(st.structureExportError)}</span>${st.structureExportErrorInfo ? `<button class="btn-sm" type="button" data-act="copyStructureDiag" data-dest="${dest}" data-which="export">${icon("clipboard-check", 12)} 复制诊断</button>` : ""}</div>` : ""}
     ${st.structuredExportResult ? `<div class="vt-cut-result">${icon("circle-check", 14)} 已导出 ${st.structuredExportResult.files?.length || 0} 个文件：<div class="vt-beat-export-paths">${(st.structuredExportResult.files || []).map((f) => `<span>${esc(f.name || "")} <code>${esc(f.path || "")}</code></span>`).join("")}</div><button class="btn-sm" type="button" data-act="structureOpenDir" data-dest="${dest}">打开目录</button></div>` : ""}
     ` : ""}
   </section>`;
@@ -149,16 +198,20 @@ async function generateStructure(st, opts, dest, repaint) {
   }
   st.structureBusy = true;
   st.structureError = "";
+  st.structureErrorInfo = null;
   repaint();
   try {
-    const result = await invokeCommand("videoTranscriptStructure", input);
+    // 短视频与 UP 主共用同一份 { input } 参数契约，修复直接把字段平铺传给 Rust 导致 missing input。
+    const result = await invokeTool("video_transcript_structure", structureContractPayload(input));
     st.structuredResult = result;
     st.structuredExportResult = null;
     st.structureError = "";
+    st.structureErrorInfo = null;
     toast(`已生成 ${result.chapters?.length || 0} 章 / ${result.quotes?.length || 0} 条金句`, "success");
   } catch (e) {
     st.structureError = String(e);
-    toast(`章节结构化失败：${e}`, "error");
+    st.structureErrorInfo = toolContractFailureInfo(e);
+    toast(`章节结构化失败：${String(e).split("\n")[0]}`, "error");
   } finally {
     st.structureBusy = false;
     repaint();
@@ -175,11 +228,12 @@ async function exportStructure(st, opts, dest, repaint) {
   if (!formats.length) { toast("请至少勾选 Markdown / SRT / CSV 中的一种", "info"); return; }
   st.structureExportBusy = true;
   st.structureExportError = "";
+  st.structureExportErrorInfo = null;
   st.structuredExportResult = null;
   repaint();
   try {
-    const res = await invokeCommand("videoTranscriptExportCategories", {
-      input,
+    const res = await invokeTool("video_transcript_export_categories", {
+      ...structureContractPayload(input),
       dir,
       formats,
       subtitleKind: st.subtitleKind || "simple",
@@ -189,7 +243,8 @@ async function exportStructure(st, opts, dest, repaint) {
     toast(`已导出 ${res.files?.length || 0} 个本地文件`, "success");
   } catch (e) {
     st.structureExportError = String(e);
-    toast(`章节导出失败：${e}`, "error");
+    st.structureExportErrorInfo = toolContractFailureInfo(e);
+    toast(`章节导出失败：${String(e).split("\n")[0]}`, "error");
   } finally {
     st.structureExportBusy = false;
     repaint();
@@ -235,6 +290,12 @@ function bindStructureActions(host, st, optsGetter, repaint) {
     const opts = optsGetter();
     if (btn.dataset.act === "structureGenerate") { void generateStructure(st, opts, dest, repaint); return; }
     if (btn.dataset.act === "structureExport") { void exportStructure(st, opts, dest, repaint); return; }
+    if (btn.dataset.act === "copyStructureDiag") {
+      const which = btn.dataset.which === "export" ? "export" : "structure";
+      const info = which === "export" ? st.structureExportErrorInfo : st.structureErrorInfo;
+      copyContractDiagnostic(info, which === "export" ? "章节导出" : "章节结构化");
+      return;
+    }
     if (btn.dataset.act === "structurePickDir") {
       open({ directory: true, multiple: false, title: "选择章节导出目录" })
         .then((picked) => {
@@ -247,7 +308,7 @@ function bindStructureActions(host, st, optsGetter, repaint) {
     }
     if (btn.dataset.act === "structureOpenDir") {
       const dir = st.structuredExportResult?.dir || st.structureDir;
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
   });
 }
@@ -257,7 +318,7 @@ function bindStructureActions(host, st, optsGetter, repaint) {
 // 切项目会把上一个项目的问答记录清空，而且所有项目会共用同一个运行态。
 const chatByPath = new Map();
 function newChatState() {
-  return { messages: [], chatting: false, stopping: false, loaded: false, summary: "", compressed: false, estimate: null };
+  return { messages: [], chatting: false, stopping: false, loaded: false, summary: "", compressed: false, estimate: null, usage: null, segments: [], segmentsLoaded: false };
 }
 function chatState(path) {
   if (!path) return newChatState();
@@ -269,7 +330,7 @@ function activeChatState() {
 }
 /** 用某个项目自己的状态重置对话（新建项目 / 清空历史时用）。 */
 function resetChatState(path, loaded = true) {
-  chatByPath.set(path, { messages: [], chatting: false, stopping: false, loaded, summary: "", compressed: false, estimate: null });
+  chatByPath.set(path, { messages: [], chatting: false, stopping: false, loaded, summary: "", compressed: false, estimate: null, usage: null, segments: [], segmentsLoaded: false });
 }
 
 // 全局状态
@@ -504,27 +565,132 @@ function isStaleEpoch(epoch, path = "async.epoch") {
   return stale;
 }
 
+/**
+ * 视图生命周期守卫：renderApp 每次都会替换 viewContainer 的节点，旧视图持有者
+ * 必须在换代后拒绝异步回包，否则回调会拿着旧 state / 已卸载节点继续渲染。
+ * token 形如 `proto#12`，由视图名 + 渲染世代组成；卸载后当前 token 清空。
+ */
+const VIEW_TOKENS = new Map();
+let VIEW_GENERATION = 0;
+/** 被跳过的晚到回包计数（内存，供冒烟与本机诊断核对）。 */
+const ASYNC_SKIPS = [];
+const ASYNC_SKIP_LIMIT = 40;
+
+function mountView(view, { silent = false } = {}) {
+  const name = String(view || "boot").slice(0, 80);
+  VIEW_GENERATION += 1;
+  const token = `${name}#${VIEW_GENERATION}`;
+  VIEW_TOKENS.set(name, token);
+  if (!silent) noteAction(`视图挂载：${name}（${token}）`);
+  return token;
+}
+function unmountView(view) {
+  const name = String(view || "").slice(0, 80);
+  if (!name) return false;
+  const had = VIEW_TOKENS.delete(name);
+  if (had) noteAction(`视图卸载：${name}`);
+  return had;
+}
+function currentViewToken(view = ACTIVE_VIEW) {
+  return String(VIEW_TOKENS.get(String(view || ACTIVE_VIEW)) || "");
+}
+/** 异步请求发起时捕获：回包时和当前 token 比对，不一致就跳过渲染。 */
+function captureViewToken(view = ACTIVE_VIEW) {
+  return { view: String(view || ACTIVE_VIEW).slice(0, 80), token: currentViewToken(view), epoch: PROJECT_EPOCH };
+}
+function isCurrentViewToken(captured, view = null) {
+  const c = safeState(captured, null, "async.token");
+  const name = String(view || c?.view || ACTIVE_VIEW).slice(0, 80);
+  const token = String(c?.token || "");
+  const current = currentViewToken(name);
+  if (!token || !current || token !== current) return false;
+  return typeof c?.epoch !== "number" || c.epoch === PROJECT_EPOCH;
+}
+/** 晚到回包只记结构化本机日志，不写 DOM、不读旧 state，避免 e.state 空引用。 */
+function recordAsyncSkip(captured, path = "async.reply", view = null) {
+  const c = safeState(captured, null, "async.token");
+  const name = String(view || c?.view || ACTIVE_VIEW).slice(0, 80);
+  const token = String(c?.token || "");
+  const at = Date.now();
+  ASYNC_SKIPS.push({ at, view: name, token, path: String(path || "async.reply").slice(0, 120) });
+  if (ASYNC_SKIPS.length > ASYNC_SKIP_LIMIT) ASYNC_SKIPS.shift();
+  noteAction(`跳过晚到回包：${name} / ${path}`);
+  invokeCommand("record_ui_error_event", {
+    project: S.active?.path || null,
+    event: "async:late-reply-skipped",
+    view: name,
+    statePath: String(path || "async.reply").slice(0, 120),
+    taskStage: currentTaskStage(),
+    message: `视图已卸载或换代，晚到回包已跳过（token=${token.slice(0, 40)}）`,
+    recentActions: RECENT_ACTIONS.slice(-1),
+  }).catch(() => {});
+  // 与 Rust 的纯函数判定同源：结构化回执只留内存，供调试钩子读取。
+  invokeCommand("check_view_mount", {
+    view: name,
+    token,
+    currentToken: currentViewToken(name),
+  }).catch(() => {});
+  return false;
+}
+/**
+ * 统一的安全状态 getter：持有 `.state` 的外壳、事件 payload 与裸对象都走 safeState，
+ * 统一记录空值路径，所有视图挂载 / 渲染前都用它，不再直接读 e.state。
+ */
+function getSafeState(source, fallback = EMPTY_STATE, path = "state") {
+  if (source && typeof source === "object" && "state" in source) {
+    return safeState(source.state, fallback, path);
+  }
+  return safeState(source, fallback, path);
+}
+/** 带视图世代断言的状态读取：视图已卸载 / 换代时返回 null，调用方直接跳过渲染。 */
+function assertViewState(captured, source, fallback = EMPTY_STATE, path = "view.state") {
+  if (!isCurrentViewToken(captured)) {
+    recordAsyncSkip(captured, path);
+    return null;
+  }
+  return getSafeState(source, fallback, path);
+}
+/** 异步回包的统一包装：过期回包跳过；有效回包仍走 withStateGuard 的空值防护。 */
+function withViewGuard(captured, fn, { label = "view:async", event = null, path = "async.state", container = null } = {}) {
+  if (!isCurrentViewToken(captured)) {
+    recordAsyncSkip(captured, path);
+    return undefined;
+  }
+  return withStateGuard(label, event, (state) => fn(state), { path, container });
+}
+
 /** 骨架占位：状态未就绪 / 异步加载中 / 切项目竞态时显示，而不是空白页或 null 崩溃。 */
-function statePlaceholderHtml(label = "正在加载…", detail = "") {
+function statePlaceholderHtml(label = "正在加载…", detail = "", stale = false) {
   const text = esc(String(label || "正在加载…").slice(0, 120));
   const sub = esc(String(detail || "").slice(0, 200));
-  return `<div class="state-placeholder" role="status" aria-live="polite" data-state-placeholder="1">
+  return `<div class="state-placeholder${stale ? " is-stale" : ""}" role="status" aria-live="polite" data-state-placeholder="1"${stale ? ' data-stale="1"' : ""}>
     <div class="sp-row"><span class="sp-block sp-a"></span><span class="sp-block sp-b"></span><span class="sp-block sp-c"></span></div>
     <div class="sp-text">${text}</div>${sub ? `<div class="sp-sub">${sub}</div>` : ""}
+    <div class="sp-note">${stale ? "晚到的旧回包已跳过，项目文件未被改写" : "状态就绪后自动显示内容"}</div>
   </div>`;
 }
 /** 在容器里显示骨架；已有恢复卡片时保留卡片（并列，不覆盖错误入口）。 */
-function showStatePlaceholder(container, label = "正在加载…", detail = "") {
+function showStatePlaceholder(container, label = "正在加载…", detail = "", stale = false) {
+  if (container && !container.isConnected) {
+    recordAsyncSkip({ view: ACTIVE_VIEW, token: currentViewToken(ACTIVE_VIEW) }, "state.placeholder", ACTIVE_VIEW);
+    return;
+  }
   const host = container && container.isConnected ? container : document.getElementById("viewContainer");
   if (!host) return;
   if (host.querySelector(".render-fallback.recovery-card")) return;
-  host.innerHTML = statePlaceholderHtml(label, detail);
+  host.innerHTML = statePlaceholderHtml(label, detail, stale);
 }
 function setActiveView(name) {
   const view = String(name || "boot").slice(0, 80);
-  if (ACTIVE_VIEW === view) return;
-  ACTIVE_VIEW = view;
-  noteAction(`进入页面：${view}`);
+  if (ACTIVE_VIEW !== view) {
+    unmountView(ACTIVE_VIEW);
+    ACTIVE_VIEW = view;
+    noteAction(`进入页面：${view}`);
+    mountView(view, { silent: true });
+  } else {
+    // renderApp 会替换整棵 DOM：同页重渲染也换代，旧回包不得再写已销毁节点。
+    mountView(view, { silent: true });
+  }
 }
 const EMPTY_STATE = Object.freeze({});
 
@@ -572,7 +738,12 @@ function restoreWorkspaceSnapshot() {
 /** 错误边界：渲染失败时不再把整页清空成白屏，而是保留可恢复的友好提示。
  *  恢复入口：重试上一步 / 重载 / 回到项目 / 回到上一可用项目快照 / 复制本地诊断信息。
  *  发布态只展示可读原因；开发态保留原始堆栈（控制台始终保留一份）。 */
-function renderFailureUi(label, error, container = null) {
+function renderFailureUi(label, error, container = null, crashRecord = null, opts = {}) {
+  // 视图已销毁 / 异步回包晚到：不再写旧节点、不记崩溃次数，只记结构化本机日志。
+  if (container && !container.isConnected) {
+    recordAsyncSkip({ view: ACTIVE_VIEW, token: currentViewToken(ACTIVE_VIEW) }, `render:${label}`, ACTIVE_VIEW);
+    return;
+  }
   const msg = String(error?.message || error || "未知错误");
   const stack = String(error?.stack || "");
   // 发布态卡片只给可读原因，不摊出原始堆栈；开发态仍展示首帧便于本地排查。
@@ -585,28 +756,65 @@ function renderFailureUi(label, error, container = null) {
   const localSummary = recoverySummary(label, msg, statePath, taskStage);
   const plan = recoveryPlan(label, msg, localSummary);
   const summaryEntry = rememberRecoverySummary(plan, label, msg, statePath, taskStage);
+  // 统一走崩溃记录：相同错误码自动合并计数；外部已记录过（全局错误）时复用，避免重复计数。
+  const crash = effectiveCrash(crashRecord || recordFrontendCrash(label, error, {
+    context: `${componentStack()}\n${localSummary}`,
+    localSummary,
+    view: ACTIVE_VIEW,
+    statePath,
+    taskStage,
+  }));
+  crashContexts.set(crash.code, {
+    ...(crashContexts.get(crash.code) || {}),
+    localSummary: opts.localSummary || localSummary,
+    label,
+  });
   const host = container && container.isConnected ? container : app;
   // 开发态控制台保留原始堆栈（发布态也给一份，便于真机问题复现；界面不展示）。
   console.error(`[state-guard] ${label} · ${reason}`, error);
-  const html = `
-      <div class="render-fallback recovery-card" role="alert" data-recovery-label="${esc(label)}" data-state-path="${esc(statePath)}" data-task-stage="${esc(taskStage)}" data-view="${esc(ACTIVE_VIEW)}" data-dev="${IS_DEV ? "1" : "0"}">
-        <div class="rf-icon">${icon("circle-x", 26)}</div>
-        <h2>这个页面暂时没能加载</h2>
-        <p>${esc(reason)}</p>
-        <p class="rf-meta">触发页面：<code>${esc(ACTIVE_VIEW)}</code> · 状态路径：<code>${esc(statePath)}</code> · 任务阶段：<code>${esc(taskStage)}</code></p>
-        <p class="rf-hint">${failedStep ? `上一步「${esc(failedStep.label)}」失败，` : ""}${crashCount > 1 ? `最近 5 秒内连续失败 ${crashCount} 次，` : ""}错误已记录到本机诊断目录（不上传）。可使用下面三个入口恢复；反复出现请查看本地错误摘要。</p>
-        <div class="rf-actions" role="group" aria-label="崩溃恢复入口">
-          <button class="btn btn-primary" id="rfReload" type="button" title="重新载入工作台（不会删除任何项目文件）">${icon("refresh-cw", 14)} 重载视图</button>
-          <button class="btn" id="rfBackToProjects" type="button" title="回到项目列表，重新选择项目">${icon("arrow-left", 14)} 回到项目列表</button>
-          <button class="btn" id="rfViewSummary" type="button" title="只读本机错误摘要，不上传任何内容">${icon("file-text", 14)} 查看本地错误摘要</button>
-        </div>
-        <details class="rf-detail"><summary>${IS_DEV ? "技术细节（开发态：原始堆栈）" : "为什么会出现这个问题"}</summary><pre>${esc(IS_DEV ? firstFrame : reasonExplanation(msg))}</pre></details>
-        <div class="rf-kept-summary" id="rfKeptSummary" data-kept-summary hidden>${esc(recoverySummaryLine(summaryEntry))}</div>
-        ${recoveryPanelHtml(plan)}
-        <div class="rf-summary-panel" id="rfSummaryPanel" hidden></div>
-      </div>`;
+  const crashHint = `${failedStep ? `上一步「${failedStep.label}」失败，` : ""}${crashCount > 1 ? `最近 5 秒内连续失败 ${crashCount} 次，` : ""}${crash.count > 1 ? `相同错误已自动合并到 ${crash.code}（第 ${crash.count} 次），` : ""}错误已记录到本机诊断目录（不上传）。可使用下面三个入口恢复；反复出现请复制本机诊断。`;
+  const diagnostics = crashDiagnosticsText(crash, {
+    localSummary: crashContexts.get(crash.code)?.localSummary || localSummary,
+    recentActions: RECENT_ACTIONS.slice(),
+  });
+  const html = crashCardHtml(crash, {
+    label,
+    reason,
+    localSummary: diagnostics,
+    dev: IS_DEV,
+    devDetail: firstFrame,
+    detail: reasonExplanation(msg),
+    hint: crashHint,
+    panelHtml: recoveryPanelHtml(plan),
+    icon: (name, size) => icon(name, size),
+  });
   try {
     host.innerHTML = html;
+    const keptEl = host.querySelector("#rfKeptSummary");
+    if (keptEl) keptEl.textContent = recoverySummaryLine(summaryEntry);
+    // 验收失败项快照：把 ui-error 提示文案与 DOM 关键片段落到项目本地，便于一键复现。
+    // 只在本机写 .forge/verify/failure-repro/，不删用户文件、不上传。
+    if (S.active?.path) {
+      invoke("failure_repro_save", {
+        project: S.active.path,
+        screenshotDataUrl: null,
+        snapshot: {
+          project: S.active.path,
+          summary: `ui-error：${reason.slice(0, 120)}`,
+          channel: "ui-error",
+          localOnly: true,
+          items: [{
+            id: "ui-error",
+            label: "页面脚本",
+            category: "ui",
+            command: "ui-smoke",
+            message: `${reason} · ${msg.slice(0, 200)}`,
+            domSnippet: host.querySelector(".render-fallback")?.outerHTML?.slice(0, 4000) || "",
+            screenshot: "",
+          }],
+        },
+      }).catch(() => {});
+    }
     // 恢复入口同时写一条项目内本地上下文：事件名 / 调用栈 / 最近操作，供下次自升级定位。
     const recordContext = (eventName) => {
       invokeCommand("record_local_error_context", {
@@ -742,10 +950,35 @@ function renderFailureUi(label, error, container = null) {
         toast("没有可单独重试的步骤，先用「重载视图」回到正常页面", "info");
       }
     };
+    /** 复制本机诊断：错误码 / 触发页面 / 状态路径 / 最近操作 / 堆栈，仅本机不上传。 */
+    const copyDiagnostics = () => {
+      const latest = effectiveCrash(crashTracker.get(crash.code) || crash);
+      const ctx = crashContexts.get(latest.code) || {};
+      void executeRecoveryAction("copy_diagnostics", latest, {
+        diagnosticsExtras: { localSummary: ctx.localSummary || localSummary },
+        copy: async (text) => {
+          await copyTextSafe(text);
+          const status = host.querySelector("#rfCopyStatus");
+          if (status) {
+            status.hidden = false;
+            status.textContent = `已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`;
+          }
+          toast(`已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`, "success");
+        },
+      }).catch((e) => {
+        const status = host.querySelector("#rfCopyStatus");
+        if (status) {
+          status.hidden = false;
+          status.textContent = `复制本机诊断失败：${readableErrorReason(e)}`;
+        }
+        toast(`复制本机诊断失败：${readableErrorReason(e)}`, "error");
+      });
+    };
     const actionFns = {
       reload_view: ["recovery:reload", reloadView],
       back_to_projects: ["recovery:back-to-projects", backToProjects],
       view_summary: ["recovery:view-summary", viewSummary],
+      copy_diagnostics: ["recovery:copy-diagnostics", copyDiagnostics],
       retry: ["recovery:retry-step", retryStep],
     };
     /** 给恢复面板里的优先级按钮绑定动作（后端回包重绘后复用）。 */
@@ -775,9 +1008,10 @@ function renderFailureUi(label, error, container = null) {
         bindRecoveryActions(nextPlan);
       })
       .catch(() => {});
-    // 三个原有恢复入口继续可用；统一经 runAction 记录动作 + 保留摘要。
+    // 三个主恢复入口（重载当前视图 / 回到项目列表 / 复制本机诊断）与摘要入口统一经 runAction 记录动作 + 保留摘要。
     host.querySelector("#rfReload")?.addEventListener("click", () => runAction("reload_view", "recovery:reload", reloadView));
     host.querySelector("#rfBackToProjects")?.addEventListener("click", () => runAction("back_to_projects", "recovery:back-to-projects", backToProjects));
+    host.querySelector("#rfCopyDiagnostics")?.addEventListener("click", () => runAction("copy_diagnostics", "recovery:copy-diagnostics", copyDiagnostics));
     host.querySelector("#rfViewSummary")?.addEventListener("click", () => runAction("view_summary", "recovery:view-summary", viewSummary));
   } catch (_) {
     // 连错误 UI 都崩了，至少保证不是完全空白
@@ -788,6 +1022,10 @@ function renderFailureUi(label, error, container = null) {
 /** 发布态只给一句人话：把 JS 异常翻成「哪里错了 + 下一步能做什么」。 */
 function readableErrorReason(message) {
   const msg = String(message || "").trim();
+  if (isTdzError(msg)) {
+    const binding = extractTdzBinding(msg);
+    return `页面初始化顺序异常${binding ? `（${binding} 在声明前被读取）` : ""}，脚本中断导致页面没有绘制。可以重载当前视图或回到项目列表，项目文件不会被改动。`;
+  }
   if (/null is not an object|Cannot read properties of (null|undefined)|undefined is not an object/i.test(msg)) {
     return `界面状态读取到了空值（${msg.slice(0, 80)}），页面暂时无法绘制。可以重载视图或回到项目列表，项目文件不会被改动。`;
   }
@@ -799,7 +1037,7 @@ function readableErrorReason(message) {
 
 /** 发布态「技术细节」区只给可读说明，不摊原始堆栈。 */
 function reasonExplanation(message) {
-  return `原因：${readableErrorReason(message)}\n原始堆栈已记录在本机诊断目录；开发态或复制诊断可查看。`;
+  return `原因：${readableErrorReason(message)}\n堆栈已保存在本机诊断里，发布态不展示原始帧；可点「复制本机诊断」查看。`;
 }
 
 // ---------- 全局错误恢复动作面板 ----------
@@ -809,6 +1047,7 @@ function reasonExplanation(message) {
 // 动作执行后错误摘要仍保留，方便回溯；后端 resolve_recovery_actions 给正式映射，
 // 这里保留只读兜底映射，保证 IPC 不可用时面板照样能渲染。
 const RECOVERY_KIND_LABEL = {
+  tdz_error: "脚本初始化顺序异常（TDZ）",
   null_state: "界面状态错乱",
   upgrade_conflict: "自升级任务冲突",
   verification_failure: "本地验收失败",
@@ -819,6 +1058,7 @@ const RECOVERY_KIND_LABEL = {
 };
 /** 错误类型 → 动作优先级（与 Rust recovery_actions.rs 保持一致；后端返回时以后端为准）。 */
 const RECOVERY_ACTION_MAP = {
+  tdz_error: ["reload_view", "back_to_projects", "copy_diagnostics"],
   null_state: ["reload_view", "back_to_projects", "view_summary"],
   upgrade_conflict: ["retry", "view_summary", "reload_view"],
   verification_failure: ["view_summary", "retry", "reload_view"],
@@ -832,6 +1072,7 @@ const RECOVERY_ACTION_META = {
   reload_view: { id: "rfReload", label: "重载视图", hint: "界面状态错乱时先重载，不会改动任何项目文件。", icon: "refresh-cw" },
   back_to_projects: { id: "rfBackToProjects", label: "回到项目列表", hint: "回到项目列表重新选择，不碰你的源码。", icon: "arrow-left" },
   view_summary: { id: "rfViewSummary", label: "查看错误摘要", hint: "查看本机证据与失败明细，再决定怎么修。", icon: "file-text" },
+  copy_diagnostics: { id: "rfCopyDiagnostics", label: "复制本机诊断", hint: "复制错误码 / 触发页面 / 状态路径，仅在本机，不会上传。", icon: "clipboard-check" },
 };
 
 /** 把任意错误源（render / window-error / js-error / 升级冲突 / 验收失败）归一成错误类型。 */
@@ -839,6 +1080,8 @@ function classifyRecoveryError(kind, message) {
   const k = String(kind || "").trim().toLowerCase();
   const msg = String(message || "");
   const lower = msg.toLowerCase();
+  // TDZ（顶层 const / let 在声明前被读取）优先于来源类型，落到专门恢复动作。
+  if (isTdzError(msg)) return "tdz_error";
   const explicit = {
     state_guard: "null_state", "state-guard": "null_state", null_state: "null_state", empty_state: "null_state",
     upgrade_conflict: "upgrade_conflict", busy_queued: "upgrade_conflict", stale_recovered: "upgrade_conflict", stale_lock: "upgrade_conflict",
@@ -947,6 +1190,122 @@ function recoveryHistory() {
   return RECOVERY_HISTORY.slice();
 }
 
+// ---------- 前端崩溃恢复与 TDZ 防护 ----------
+// 历史高频报错 [window-error]/[js-error] Cannot access 'E' before initialization：
+// WebView 里顶层初始化顺序异常会直接中断脚本导致白屏。这里集中：
+//   1. 记录崩溃并按「归一化文案」生成稳定错误码（FE-TDZ-xxxxxxxx），相同错误自动合并计数；
+//   2. 写入本机 local-insights/frontend-crashes.json（record_frontend_crash，仅本机不上传）；
+//   3. 恢复卡片固定提供「重载当前视图 / 回到项目列表 / 复制本机诊断」三个并列入口；
+//   4. showRecoveryNotice 作为 window.onerror / unhandledrejection / 渲染错误边界的统一入口。
+const crashTracker = createCrashTracker();
+const crashContexts = new Map();
+const crashPersistCounts = new Map();
+
+/** 把进程内合并计数与 Rust 本机落盘计数取较大值，跨重启也能看到累计次数。 */
+function effectiveCrash(record) {
+  if (!record) return record;
+  const persisted = crashPersistCounts.get(record.code) || 0;
+  const runtime = crashTracker.get(record.code)?.count || 0;
+  return { ...record, count: Math.max(1, Number(record.count) || 1, runtime, persisted) };
+}
+
+/** 记录一次前端崩溃并写入本机日志；相同错误返回同一个错误码且 count 自增。 */
+function recordFrontendCrash(source, error, opts = {}) {
+  const message = String(error?.message || error || opts.message || "未知错误").slice(0, 400);
+  const record = crashTracker.record({
+    source: source || "window-error",
+    kind: source || "window-error",
+    message,
+    stack: String(error?.stack || opts.stack || "").slice(0, 2000),
+    view: opts.view || ACTIVE_VIEW,
+    statePath: opts.statePath || LAST_STATE_PATH || "S",
+    taskStage: opts.taskStage || currentTaskStage(),
+    recentActions: Array.isArray(opts.recentActions) ? opts.recentActions : RECENT_ACTIONS.slice(),
+  });
+  if (opts.localSummary) {
+    crashContexts.set(record.code, { ...(crashContexts.get(record.code) || {}), localSummary: String(opts.localSummary).slice(0, 1200) });
+  }
+  invokeCommand("record_frontend_crash", {
+    code: record.code,
+    kind: record.kind,
+    message: record.message,
+    stack: record.stack,
+    view: record.view,
+    statePath: record.statePath,
+    taskStage: record.taskStage,
+    recentActions: record.recentActions,
+    source: record.source,
+    context: opts.context || "",
+  }).then((res) => {
+    const persisted = Number(res?.count ?? res?.record?.count ?? 0);
+    if (persisted > 0) {
+      crashPersistCounts.set(record.code, Math.max(persisted, crashPersistCounts.get(record.code) || 0));
+      patchCrashUi(effectiveCrash(crashTracker.get(record.code) || record));
+    }
+  }).catch(() => {});
+  return record;
+}
+
+/** 相同错误码已经在界面上时只更新次数 / 诊断摘要并高亮「已合并」，不再叠第二张卡片。 */
+function patchCrashUi(record) {
+  if (!record?.code) return;
+  const code = String(record.code);
+  const count = Math.max(1, Number(record.count) || 1);
+  const ctx = crashContexts.get(code) || {};
+  const cards = document.querySelectorAll(".recovery-card, .forge-recovery-float");
+  cards.forEach((card) => {
+    if (card.dataset.errorCode !== code) return;
+    card.dataset.errorCount = String(count);
+    card.classList.toggle("is-merged", count > 1);
+    const countEl = card.querySelector("[data-merge-count]");
+    if (countEl) {
+      countEl.dataset.mergeCount = String(count);
+      countEl.textContent = `已自动合并 ${count} 次`;
+    }
+    const codeText = card.querySelector(".rf-error-code [data-code-text]");
+    if (codeText) codeText.textContent = code;
+    const floatCode = card.querySelector("[data-float-code]");
+    if (floatCode) floatCode.textContent = `${code} · 已自动合并 ${count} 次`;
+    const summaryEl = card.querySelector("[data-diag-summary]");
+    if (summaryEl) {
+      summaryEl.textContent = crashDiagnosticsText(record, {
+        localSummary: ctx.localSummary || "",
+        recentActions: record.recentActions,
+      });
+    }
+  });
+}
+
+/**
+ * 集中恢复入口：window.onerror / unhandledrejection / 渲染错误边界都走这里。
+ * 先记录并合并错误码（即使重复也累计次数），再更新已有卡片或渲染新的恢复卡片。
+ */
+function showRecoveryNotice(source, error, opts = {}) {
+  const base = opts.crashRecord || recordFrontendCrash(source, error, opts);
+  const record = effectiveCrash(base);
+  if (opts.localSummary) {
+    crashContexts.set(record.code, { ...(crashContexts.get(record.code) || {}), localSummary: String(opts.localSummary).slice(0, 1200) });
+  }
+  const existing = Array.from(document.querySelectorAll(".recovery-card, .forge-recovery-float"))
+    .find((el) => el.dataset.errorCode === record.code);
+  if (opts.patchOnly || existing) {
+    patchCrashUi(record);
+    return record;
+  }
+  if (opts.renderCard === false) return record;
+  if (opts.floating) {
+    showFloatingRecoveryPanel(source, error, String(record.message || error?.message || error || "未知错误"), record);
+    return record;
+  }
+  const container = opts.container === undefined ? document.getElementById("viewContainer") : opts.container;
+  renderFailureUi(source, error, container, record, opts);
+  return record;
+}
+
+function crashInfoList() {
+  return crashTracker.list().map((r) => effectiveCrash(r));
+}
+
 /** 包住 renderApp / 各视图 render 函数：捕获同步异常 + 上报含组件栈的本地 bug。 */
 function withRenderBoundary(label, fn, { container = null, args = [] } = {}) {
   RENDER_STACK.push(label);
@@ -1016,14 +1375,19 @@ function reportRenderError(error, label, stack) {
  */
 function reportGlobalError(error, source, context) {
   const message = String(error?.message || error || "未知错误").slice(0, 400);
-  const key = `${source}|${message}`;
-  if (globalErrorSeen.has(key)) return;
-  if (globalErrorSeen.size > 80) globalErrorSeen.clear();
-  globalErrorSeen.add(key);
-  setTimeout(() => globalErrorSeen.delete(key), 60_000);
   const statePath = LAST_STATE_PATH || "S";
   const taskStage = currentTaskStage();
   const fullContext = `${context} | view:${ACTIVE_VIEW} | stage:${taskStage} | statePath:${statePath}`;
+  // 先去重合并：相同错误即使被 60 秒窗口抑制，也累计出现次数并更新错误码卡片。
+  const crash = recordFrontendCrash(source, error, { context: fullContext, view: ACTIVE_VIEW, statePath, taskStage });
+  const key = `${source}|${message}`;
+  if (globalErrorSeen.has(key)) {
+    patchCrashUi(effectiveCrash(crash));
+    return crash;
+  }
+  if (globalErrorSeen.size > 80) globalErrorSeen.clear();
+  globalErrorSeen.add(key);
+  setTimeout(() => globalErrorSeen.delete(key), 60_000);
   reportLocalBug(source === "unhandled-rejection" ? "unhandled-rejection" : "js-error", message, fullContext, {
     eventName: source,
     stack: String(error?.stack || "").slice(0, 2000),
@@ -1057,23 +1421,34 @@ function reportGlobalError(error, source, context) {
   // 用 info 样式的 toast 避免 toast("error") 再次触发 reportLocalBug 重复落盘
   toast(`界面遇到问题：${message.slice(0, 80)}。已记录到本机，可继续使用。`);
   // 统一恢复入口：window-error / js-error 也进 RecoveryPanel（浮动侧栏，不覆盖主视图）。
-  showFloatingRecoveryPanel(source, error, message);
+  showRecoveryNotice(source, error, {
+    crashRecord: crash,
+    floating: true,
+    context: fullContext,
+    localSummary: recoverySummary(source, message, statePath, taskStage),
+  });
+  return crash;
 }
 const globalErrorSeen = new Set();
 
 /** 非渲染类全局错误（window-error / js-error）的并列恢复入口：浮动面板不挤压原内容，
  *  动作走与错误卡片相同的优先级映射；点击后只收起面板，错误摘要留在本地可回溯。 */
-function showFloatingRecoveryPanel(source, error, message) {
+function showFloatingRecoveryPanel(source, error, message, crashRecord = null) {
   if (document.querySelector(".forge-recovery-float")) return;
   const localSummary = recoverySummary(source, message, LAST_STATE_PATH || "S", currentTaskStage());
   const plan = recoveryPlan(source, message, localSummary);
+  const crash = effectiveCrash(crashRecord || recordFrontendCrash(source, error, { localSummary }));
+  crashContexts.set(crash.code, { ...(crashContexts.get(crash.code) || {}), localSummary });
   rememberRecoverySummary(plan, source, message, LAST_STATE_PATH || "S", currentTaskStage());
   const float = document.createElement("aside");
   float.className = "forge-recovery-float";
   float.dataset.recoveryPanel = "float";
+  float.dataset.errorCode = crash.code;
   float.setAttribute("role", "alert");
   float.innerHTML = `<div class="frf-head">${icon("circle-alert", 14)} <b>遇到问题？按优先级恢复</b><button class="frf-close" type="button" aria-label="收起恢复面板">${icon("x", 14)}</button></div>
+    <div class="frf-code-row"><span class="rf-error-code" data-error-code="${esc(crash.code)}">${icon("bug", 12)} <span data-float-code>${esc(crash.code)} · 已自动合并 ${crash.count} 次</span></span></div>
     ${recoveryPanelHtml(plan)}
+    <pre class="rf-diag-summary frf-diag-summary" data-diag-summary>${esc(crashDiagnosticsText(crash, { localSummary }))}</pre>
     <div class="frf-summary" hidden>${esc(recoverySummaryLine(lastRecoverySummary()))}</div>`;
   document.body.appendChild(float);
   const close = () => float.remove();
@@ -1097,6 +1472,17 @@ function showFloatingRecoveryPanel(source, error, message) {
       if (id === "reload_view") relaunch().catch(() => {});
       else if (id === "back_to_projects") { S.active = null; render(); toast("已回到项目列表", "info"); }
       else if (id === "view_summary") { toast(`本机摘要：${recoverySummaryLine(entry)}`, "info"); }
+      else if (id === "copy_diagnostics") {
+        const latest = effectiveCrash(crashTracker.get(crash.code) || crash);
+        void executeRecoveryAction("copy_diagnostics", latest, {
+          diagnosticsExtras: { localSummary },
+          copy: async (text) => {
+            await copyTextSafe(text);
+            if (kept) { kept.hidden = false; kept.textContent = `已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`; }
+            toast(`已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`, "success");
+          },
+        }).catch((e) => toast(`复制本机诊断失败：${readableErrorReason(e)}`, "error"));
+      }
       else if (id === "retry" && lastFailedStep()) toast(`已记录重试：${lastFailedStep().label}（不删除任何文件）`, "info");
       else toast("已记录恢复动作，详细摘要见本机诊断", "info");
       setTimeout(close, 1600);
@@ -1108,14 +1494,51 @@ function showFloatingRecoveryPanel(source, error, message) {
       const nextPlan = mergeRecoveryPlan(plan, remote);
       const panel = float.querySelector("[data-recovery-panel]");
       if (panel) { panel.innerHTML = recoveryPanelHtml(nextPlan).replace(/^<section[^>]*>|<\/section>$/g, ""); }
-      // 重绘后重新绑定。
+      // 后端重绘后重新绑定：三个动作必须与主卡片一致（重载 / 回项目 / 看摘要），
+      // 不能只剩「重载」，否则用户点优先级最高的动作却没反应。
       float.querySelectorAll("[data-recovery-action]").forEach((btn) => {
         btn.onclick = () => {
           const id = btn.dataset.recoveryAction || "reload_view";
-          recordRecoveryAction(id, lastRecoverySummary());
-          toast(`已按优先级执行恢复动作「${RECOVERY_ACTION_META[id]?.label || id}」`, "info");
+          const entry = rememberRecoverySummary(nextPlan, source, message, LAST_STATE_PATH || "S", currentTaskStage());
+          recordRecoveryAction(id, entry);
+          invokeCommand("record_ui_error_event", {
+            project: S.active?.path || null,
+            event: `recovery:float:${id}`,
+            view: ACTIVE_VIEW,
+            taskStage: currentTaskStage(),
+            statePath: LAST_STATE_PATH || "S",
+            message: `action=${id} · ${recoverySummaryLine(entry)}`.slice(0, 300),
+            recentActions: [id],
+          }).catch(() => {});
+          const kept = float.querySelector(".frf-summary");
+          if (kept) { kept.hidden = false; kept.textContent = `已执行 ${id} · 摘要：${recoverySummaryLine(entry)}`; }
           if (id === "reload_view") relaunch().catch(() => {});
-          setTimeout(close, 1200);
+          else if (id === "back_to_projects") { S.active = null; render(); toast("已回到项目列表", "info"); }
+          else if (id === "view_summary") {
+            toast(`本机摘要：${recoverySummaryLine(entry)}`, "info");
+            // 并列展示现场摘要，不覆盖主视图；可从本机事件列表补历史记录。
+            if (!float.querySelector(".frf-local-summary")) {
+              const local = document.createElement("pre");
+              local.className = "frf-local-summary";
+              local.textContent = recoverySummary(source, message, LAST_STATE_PATH || "S", currentTaskStage());
+              float.appendChild(local);
+            }
+            invokeCommand("list_ui_error_events", { project: S.active?.path || null, limit: 12 }).catch(() => {});
+          } else if (id === "copy_diagnostics") {
+            const latest = effectiveCrash(crashTracker.get(crash.code) || crash);
+            void executeRecoveryAction("copy_diagnostics", latest, {
+              diagnosticsExtras: { localSummary },
+              copy: async (text) => {
+                await copyTextSafe(text);
+                if (kept) { kept.hidden = false; kept.textContent = `已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`; }
+                toast(`已复制本机诊断（错误码 ${latest.code}，仅本机，不上传）`, "success");
+              },
+            }).catch((e) => toast(`复制本机诊断失败：${readableErrorReason(e)}`, "error"));
+          } else if (id === "retry") {
+            const step = lastFailedStep();
+            toast(step ? `已请求重试「${step.label}」（不删除任何文件）` : "没有可单独重试的步骤，请重载视图", "info");
+          } else toast("已记录恢复动作，详细摘要见本机诊断", "info");
+          setTimeout(close, 1600);
         };
       });
     })
@@ -1139,6 +1562,15 @@ window.__forgeStateGuard = {
   normalizeState,
   withStateGuard,
   renderGuard,
+  getSafeState,
+  assertViewState,
+  captureViewToken,
+  currentViewToken,
+  isCurrentViewToken,
+  withViewGuard,
+  mountView,
+  unmountView,
+  asyncSkips: () => ASYNC_SKIPS.slice(),
   setActiveView,
   projectEpoch,
   bumpProjectEpoch,
@@ -1176,6 +1608,19 @@ window.__forgeStateGuard = {
   recordRecoveryAction,
   recoveryHistory,
   showFloatingRecoveryPanel,
+  showRecoveryNotice,
+  recordFrontendCrash,
+  crashInfo: () => crashInfoList(),
+  crashRecord: (code) => {
+    const hit = crashTracker.get(code);
+    return hit ? effectiveCrash(hit) : null;
+  },
+  crashActions: (record) => crashRecoveryActions(record),
+  crashDiagnostics: (record) => crashDiagnosticsText(record || {}),
+  parseCrash: (source, message) => {
+    const kind = classifyCrash(source, message);
+    return { kind, code: errorCodeFor(kind, message), tdz: isTdzError(message), binding: extractTdzBinding(message) };
+  },
 };
 
 // 冒烟/诊断用：直接切到某个工具页（闸门等入口已从工具箱收起，但仍需可回归验证）。
@@ -1184,6 +1629,332 @@ window.__forgeDebugSetTool = (page) => {
   S.toolPage = String(page || "");
   renderApp();
 };
+
+// ---------- 本地产物安全打开 / 定位 / 重新扫描（报告 / 3D / 视频统一入口） ----------
+// 路径来自报告 / 模型 / 远端，可能含中文标点、冒号、超长文件名、空格 / 省略号或已不存在。
+// 统一走 Rust 的 `open_local_artifact`（Command::arg 逐个传参、不经 shell；打开前校验存在 / 可读 / 长度，
+// 超长路径自动用应用内短别名）；失败返回结构化错误码，侧栏给出可执行恢复动作：
+// 打开所在目录、复制完整路径、重新扫描产物。角色质量报告与普通报告共用同一个恢复入口。
+const artifactOpen = {
+  panel: null,
+  path: "",
+  error: "",
+  errorCode: "",
+  actions: [],
+  busy: false,
+  result: null,
+  command: "open_local_artifact",
+  title: "本地产物安全打开",
+  rescanning: false,
+  rescan: null,
+};
+const ARTIFACT_CODE_LABEL = {
+  not_found: "文件不存在",
+  path_too_long: "路径过长",
+  permission_denied: "权限不足",
+  invalid_path: "路径无效",
+  not_allowed: "不允许打开",
+  open_failed: "打开失败",
+};
+
+/** 路径中间截断显示，悬浮看完整路径；中文按字符数，不切坏 UTF-8。 */
+function artifactPathLabel(raw, max = 46) {
+  const chars = String(raw || "").trim().split("");
+  if (chars.length <= max) return chars.join("");
+  const head = Math.floor(max / 2);
+  const tail = max - head - 1;
+  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
+}
+
+/** 解析 Rust 结构化失败（JSON 字符串 / 对象 / 旧版纯文本），统一成 code + message + actions。 */
+function parseArtifactFailure(err) {
+  const fallbackActions = ["reveal_parent", "copy_path", "rescan"];
+  if (err && typeof err === "object" && !(err instanceof Error)) {
+    if (err.code || err.message) {
+      return {
+        code: String(err.code || ""),
+        message: String(err.message || ""),
+        actions: Array.isArray(err.actions) && err.actions.length ? err.actions.map(String) : fallbackActions,
+      };
+    }
+  }
+  const text = String(err instanceof Error ? err.message : err ?? "").trim();
+  if (text.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object") {
+        const message = String(parsed.message || parsed.error || "").trim();
+        if (parsed.code || message) {
+          return {
+            code: String(parsed.code || ""),
+            message,
+            actions: Array.isArray(parsed.actions) && parsed.actions.length ? parsed.actions.map(String) : fallbackActions,
+          };
+        }
+      }
+    } catch {}
+  }
+  return { code: "", message: text.split("\n")[0].trim(), actions: fallbackActions };
+}
+
+/** 把打开失败归类成可执行的下一步，不把 Launcher / open 原始报错抛给界面。 */
+function classifyArtifactError(err) {
+  const failure = parseArtifactFailure(err);
+  const rawMsg = String(failure.message || "").trim();
+  const lower = rawMsg.toLowerCase();
+  let code = failure.code;
+  if (!code) {
+    if (/no such file|not found|不存在|不在本机|找不到/.test(lower)) code = "not_found";
+    else if (/too long|太长|路径过长|name too long/.test(lower)) code = "path_too_long";
+    else if (/permission|denied|权限|eacces|只读/.test(lower)) code = "permission_denied";
+    else if (/launcher|\/usr\/bin\/open/.test(lower)) code = "open_failed";
+  }
+  let message = "";
+  switch (code) {
+    case "not_found":
+      message = "这个文件不在本机了，可能已被移动或删除。可点「打开所在目录」查看旁边文件，或「重新扫描产物」查找新位置。";
+      break;
+    case "path_too_long":
+      message = "路径太长，系统默认程序无法直接打开。请点「复制完整路径」手动打开，或把产物移到更浅的目录后重试。";
+      break;
+    case "permission_denied":
+      message = "没有读取这个产物的权限。请在 Finder 中检查文件权限（或关闭只读 / 解锁所在目录）后再重试。";
+      break;
+    case "not_allowed":
+      message = rawMsg || "这个路径不在允许打开的范围内，已拒绝打开。";
+      break;
+    case "open_failed":
+      message = "系统默认程序无法打开这个路径（可能是中文标点、冒号或路径过长）。可点「打开所在目录」在 Finder 中定位，或复制完整路径手动打开。";
+      break;
+    default:
+      message = rawMsg || "打开失败，请检查路径后重试。";
+  }
+  return {
+    code: code || "open_failed",
+    message,
+    actions: failure.actions.length ? failure.actions : ["reveal_parent", "copy_path", "rescan"],
+  };
+}
+
+function artifactOpenHint(err) {
+  return classifyArtifactError(err).message;
+}
+
+/** 统一安全打开入口：失败不弹原始错误，直接在侧栏展示原因与恢复动作。 */
+async function openLocalArtifact(raw, opts = {}) {
+  const path = String(raw || "").trim();
+  if (!path) { toast("这个产物没有本机路径，请先在报告里选择文件或设置导出目录", "info"); return; }
+  if (opts.title) artifactOpen.title = opts.title;
+  artifactOpen.command = opts.command || "open_local_artifact";
+  artifactOpen.path = path;
+  artifactOpen.error = "";
+  artifactOpen.errorCode = "";
+  artifactOpen.actions = [];
+  artifactOpen.result = null;
+  artifactOpen.rescan = null;
+  // 成功时只提示，不弹侧栏；只有失败才打开侧栏给出原因与恢复动作，
+  // 避免打开一个产物就把后面的报告 / 历史主视图挡住。
+  const panelWasOpen = !!artifactOpen.panel && !artifactOpen.panel.hidden;
+  artifactOpen.busy = true;
+  if (panelWasOpen) renderArtifactPanel();
+  try {
+    const result = await invoke(artifactOpen.command, { path });
+    artifactOpen.result = result && typeof result === "object" ? result : { note: String(result || "") };
+    artifactOpen.error = "";
+    artifactOpen.errorCode = "";
+    toast(artifactOpen.result?.note || "已用系统默认程序打开本机产物", "success");
+  } catch (e) {
+    const failure = classifyArtifactError(e);
+    artifactOpen.error = failure.message;
+    artifactOpen.errorCode = failure.code;
+    artifactOpen.actions = failure.actions;
+    // 错误只显示在独立侧栏，不弹 toast 的 ui-error 上报（这是用户可恢复的路径问题）。
+    openArtifactPanel(opts.title || "本地产物打开失败");
+  } finally {
+    artifactOpen.busy = false;
+    if (artifactOpen.panel && !artifactOpen.panel.hidden) renderArtifactPanel();
+  }
+}
+
+/** 打开所在目录：即使文件已被删除也能在 Finder 里定位父目录。 */
+async function revealArtifactParent(raw) {
+  const path = String(raw || artifactOpen.path || "").trim();
+  if (!path) { toast("没有可定位的路径", "info"); return; }
+  artifactOpen.path = path;
+  artifactOpen.busy = true;
+  renderArtifactPanel();
+  try {
+    const result = await invoke("reveal_artifact_parent", { path });
+    artifactOpen.result = result && typeof result === "object" ? result : { note: String(result || "") };
+    artifactOpen.error = "";
+    artifactOpen.errorCode = "";
+    toast(artifactOpen.result?.note || "已在 Finder 中打开所在目录", "success");
+  } catch (e) {
+    const failure = classifyArtifactError(e);
+    artifactOpen.error = failure.message;
+    artifactOpen.errorCode = failure.code;
+    artifactOpen.actions = failure.actions;
+  } finally {
+    artifactOpen.busy = false;
+    renderArtifactPanel();
+  }
+}
+
+/** 重新扫描产物：原路径不在时列出同目录 / 上级目录候选，可直接打开或复制路径。 */
+async function rescanLocalArtifact(raw) {
+  const path = String(raw || artifactOpen.path || "").trim();
+  if (!path) { toast("没有可重新扫描的路径", "info"); return; }
+  artifactOpen.path = path;
+  artifactOpen.rescanning = true;
+  artifactOpen.rescan = null;
+  renderArtifactPanel();
+  try {
+    const result = await invoke("rescan_local_artifact", { path });
+    artifactOpen.rescan = result && typeof result === "object" ? result : null;
+    if (result?.note && !artifactOpen.error) toast(result.note, "success");
+  } catch (e) {
+    const failure = classifyArtifactError(e);
+    artifactOpen.error = failure.message;
+    artifactOpen.errorCode = failure.code;
+    artifactOpen.actions = failure.actions;
+  } finally {
+    artifactOpen.rescanning = false;
+    renderArtifactPanel();
+  }
+}
+
+/** 打开本机目录 / 文件（替代散落的 open_path 调用，失败统一进恢复侧栏）。 */
+function openLocalPath(raw, title) {
+  const path = String(raw || "").trim();
+  if (!path) return;
+  void openLocalArtifact(path, { title: title || "本地产物安全打开" });
+}
+
+function openArtifactPanel(title) {
+  if (!artifactOpen.panel) {
+    const panel = document.createElement("aside");
+    panel.className = "artifact-open-host";
+    panel.addEventListener("input", (ev) => {
+      if (ev.target?.id === "aoPathInput") artifactOpen.path = ev.target.value;
+    });
+    panel.addEventListener("click", (ev) => {
+      const el = ev.target.closest("[data-ao-act]");
+      if (!el) return;
+      const act = el.dataset.aoAct;
+      if (act === "close") { artifactOpen.panel.hidden = true; return; }
+      if (act === "reveal") { void revealArtifactParent(el.dataset.path || artifactOpen.path); return; }
+      if (act === "retry") {
+        void openLocalArtifact(el.dataset.path || artifactOpen.path, { command: artifactOpen.command, title: artifactOpen.title });
+        return;
+      }
+      if (act === "rescan") { void rescanLocalArtifact(el.dataset.path || artifactOpen.path); return; }
+      if (act === "copy") { void copyCodeText(artifactOpen.path, "产物完整路径"); return; }
+      if (act === "open-match") {
+        const p = String(el.dataset.path || "").trim();
+        if (p) void openLocalArtifact(p, { title: "候选产物安全打开" });
+        return;
+      }
+      if (act === "copy-match") {
+        const p = String(el.dataset.path || "").trim();
+        if (p) void copyCodeText(p, "候选产物路径");
+      }
+    });
+    document.body.appendChild(panel);
+    artifactOpen.panel = panel;
+  }
+  artifactOpen.panel.hidden = false;
+  artifactOpen.panel.dataset.title = title || artifactOpen.title || "本地产物安全打开";
+  renderArtifactPanel();
+}
+
+function artifactRescanHtml() {
+  const r = artifactOpen.rescan;
+  if (!r) return "";
+  const matches = Array.isArray(r.matches) ? r.matches : [];
+  const dir = String(r.scannedDir || "");
+  const list = matches.length
+    ? `<div class="ao-rescan-list">${matches.map((m) => {
+        const p = String(m.path || "");
+        const meta = [m.reason, m.modified, m.size ? `${m.size} 字节` : ""].filter(Boolean).join(" · ");
+        return `<div class="ao-rescan-item">
+          <div class="ao-rescan-info">
+            <b title="${esc(p)}">${esc(m.name || artifactPathLabel(p, 32))}</b>
+            <span>${esc(meta)}</span>
+          </div>
+          <div class="ao-rescan-acts">
+            <button class="btn-sm btn-primary" type="button" data-ao-act="open-match" data-path="${esc(p)}">打开</button>
+            <button class="btn-sm" type="button" data-ao-act="copy-match" data-path="${esc(p)}">复制路径</button>
+          </div>
+        </div>`;
+      }).join("")}</div>`
+    : `<div class="ao-rescan-empty">没有找到候选产物；请确认导出目录，或重新生成报告。</div>`;
+  return `<div class="ao-rescan">
+    <div class="ao-rescan-head">${icon("refresh-cw", 12)}<span>${esc(r.note || "重新扫描完成")}</span></div>
+    ${dir ? `<div class="ao-rescan-dir">扫描目录：<code title="${esc(dir)}">${esc(artifactPathLabel(dir, 54))}</code></div>` : ""}
+    ${list}
+  </div>`;
+}
+
+function renderArtifactPanel() {
+  const host = artifactOpen.panel;
+  if (!host?.isConnected || host.hidden) return;
+  const title = host.dataset.title || artifactOpen.title || "本地产物安全打开";
+  const full = artifactOpen.path;
+  if (!host.querySelector(".ao-panel")) {
+    // 输入框只建一次；状态更新时只改文本 / class，不重建 DOM，避免打字被打断。
+    host.innerHTML = `<div class="ao-panel">
+      <div class="ao-head">
+        <div class="ao-title">${icon("folder-open", 15)}<span data-ao-title></span></div>
+        <button class="icon-btn" type="button" data-ao-act="close" title="关闭侧栏">${icon("x", 15)}</button>
+      </div>
+      <div class="ao-body">
+        <div class="ao-field"><span>产物路径（可粘贴 / 编辑）</span>
+          <input id="aoPathInput" class="ao-input" type="text" spellcheck="false" placeholder="粘贴报告 / 3D / 视频的本机路径" />
+        </div>
+        <div class="ao-field"><span>显示路径（悬浮看完整原文）</span>
+          <code class="ao-path" data-ao-path title=""></code>
+        </div>
+        <div class="ao-status idle" data-ao-status></div>
+        <div class="ao-alias" data-ao-alias hidden></div>
+        <div class="ao-actions">
+          <button class="btn-sm btn-primary" type="button" data-ao-act="retry">${icon("external-link", 12)} 打开产物</button>
+          <button class="btn-sm" type="button" data-ao-act="reveal">${icon("folder-open", 12)} 打开所在目录</button>
+          <button class="btn-sm" type="button" data-ao-act="copy">${icon("copy", 12)} 复制完整路径</button>
+          <button class="btn-sm" type="button" data-ao-act="rescan">${icon("refresh-cw", 12)} 重新扫描产物</button>
+        </div>
+        <div data-ao-results></div>
+        <div class="ao-note">打开前会校验路径存在、可读与长度；超长路径自动改用应用内短别名，中文标点 / 冒号 / 空格都按原文传给系统，不拼接 shell。只启动本机系统程序，不上传文件。</div>
+      </div>
+    </div>`;
+  }
+  host.querySelector("[data-ao-title]").textContent = title;
+  const pathEl = host.querySelector("[data-ao-path]");
+  pathEl.textContent = artifactPathLabel(full, 58);
+  pathEl.title = full;
+  const input = host.querySelector("#aoPathInput");
+  if (input && input.value !== full) input.value = full;
+  const status = host.querySelector("[data-ao-status]");
+  const codeLabel = ARTIFACT_CODE_LABEL[artifactOpen.errorCode] || "";
+  status.className = `ao-status ${artifactOpen.error ? "bad" : artifactOpen.result ? "ok" : "idle"}`;
+  status.dataset.code = artifactOpen.errorCode || "";
+  status.innerHTML = artifactOpen.busy ? `${icon("loader", 13)} 正在打开…`
+    : artifactOpen.rescanning ? `${icon("loader", 13)} 正在重新扫描产物…`
+    : artifactOpen.error ? `${icon("triangle-alert", 13)} <span>${codeLabel ? `<span class="ao-code">${esc(codeLabel)}</span>` : ""}${esc(artifactOpen.error)}</span>`
+    : artifactOpen.result ? `${icon("circle-check", 13)} ${esc(artifactOpen.result.note || "已打开")}`
+    : "点击产物上的「打开」按钮，或粘贴路径后点「打开产物」";
+  const aliasEl = host.querySelector("[data-ao-alias]");
+  const viaAlias = !!(artifactOpen.result && artifactOpen.result.viaAlias && artifactOpen.result.aliasPath);
+  aliasEl.hidden = !viaAlias;
+  if (viaAlias) {
+    aliasEl.innerHTML = `${icon("link", 12)}<span>应用内短别名：<code title="${esc(artifactOpen.result.aliasPath)}">${esc(artifactOpen.result.aliasPath)}</code></span>`;
+  }
+  const resultsEl = host.querySelector("[data-ao-results]");
+  resultsEl.innerHTML = artifactRescanHtml();
+  host.querySelectorAll("[data-ao-act='retry'], [data-ao-act='reveal'], [data-ao-act='rescan']").forEach((b) => {
+    b.disabled = artifactOpen.busy || artifactOpen.rescanning;
+  });
+  host.querySelector("[data-ao-act='copy']").disabled = !full;
+}
 
 // ---------- 工具函数 ----------
 function esc(s = "") {
@@ -1317,6 +2088,18 @@ document.addEventListener("click", (e) => {
   else if (act === "stop") void taskRunner.stop();
   else if (act === "recover") void taskRunner.recover();
 });
+// 顶部自升级任务状态条：刷新 / 取消 / 重试 / 本地日志（事件委托，重绘不丢绑定）。
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-su-top-act]");
+  if (!b) return;
+  e.preventDefault();
+  const act = b.dataset.suTopAct;
+  if (act === "refresh") void refreshSelfFlight();
+  else if (act === "start") void selfFlightStartFromUi();
+  else if (act === "retry") void selfFlightRetryFromUi();
+  else if (act === "cancel") void selfFlightCancelFromUi();
+  else if (act === "logs") showSelfUpgradeLogsModal();
+});
 // 原型 / UI 进度面板里的「停止」按钮（面板重绘频繁，用事件委托）
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-stop-task]");
@@ -1357,6 +2140,13 @@ document.addEventListener("click", (e) => {
   p.skeletonTask.collapsed = !p.skeletonTask.collapsed;
   updateProtoCluesDom(p);
 });
+// 工具页「诊断信息」按钮：复制任务事件时间线 / 错误码 / 最近日志（并列侧栏，不覆盖原报告）
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tool-diagnostic]");
+  if (!b) return;
+  e.preventDefault();
+  void openToolDiagnostic(b.dataset.toolDiagnostic);
+});
 function avatarColor(name = "") {
   const colors = ["#3a7bd5", "#5b8cff", "#7b5bff", "#2e9e7b", "#c9782a", "#b84b8a"];
   let h = 0;
@@ -1373,13 +2163,14 @@ function projectName(path) {
 const THEME_MODES = ["system", "light", "dark"];
 const THEME_LABEL = { system: "跟随系统", light: "浅色", dark: "深色" };
 const THEME_KEY = "forge.theme";
-const sysDark = window.matchMedia?.("(prefers-color-scheme: dark)") || null;
+// 惰性读取系统外观：顶层只放工厂，不在模块求值阶段碰 matchMedia / 其它初始化入口。
+const sysDark = lazyValue(() => window.matchMedia?.("(prefers-color-scheme: dark)") || null);
 
 let themeMode = "system";
 
 function resolveTheme(mode = themeMode) {
   if (mode === "light" || mode === "dark") return mode;
-  return sysDark?.matches ? "dark" : "light";
+  return sysDark()?.matches ? "dark" : "light";
 }
 
 /** 应用主题。persist=true 时同步写回本机配置（菜单/设置里点的那次）。 */
@@ -1398,17 +2189,18 @@ function applyTheme(mode, { persist = false } = {}) {
   if (persist) invoke("update_settings", { theme: themeMode }).catch(() => {});
 }
 
-// 系统外观变了：只有「跟随系统」才需要跟着重算，手选的浅/深不动
-sysDark?.addEventListener?.("change", () => {
-  if (themeMode === "system") applyTheme("system");
-});
-
-// 首屏先套缓存值（bootstrap 回来后会以配置为准再套一次）
-try {
-  const cached = localStorage.getItem(THEME_KEY);
-  if (cached) applyTheme(cached);
-} catch {
-  /* 读不到就按跟随系统走 */
+// 首屏主题缓存与系统外观监听收拢成惰性初始化入口，在 boot() 里显式调用：
+// 避免模块顶层按顺序求值时依赖后续常量或 localStorage 异常导致整段脚本中断。
+function initThemeFromCache() {
+  return runLazyInit("theme.cache", () => {
+    const dark = sysDark();
+    dark?.addEventListener?.("change", () => {
+      if (themeMode === "system") applyTheme("system");
+    });
+    const cached = localStorage.getItem(THEME_KEY);
+    if (cached) applyTheme(cached);
+    return true;
+  }, { fallback: false });
 }
 
 function themeBtnIcon() {
@@ -1739,8 +2531,9 @@ async function installUpdate(btn, info, channel) {
     let downloadHost = "";
     // Rust 侧下载时逐块发进度；事件名是应用私有前缀，不用通配
     unlisten = await listen("forge://update-progress", (e) => {
-      const p = e.payload || {};
-      if (p.event === "Progress") {
+      withStateGuard("event:forge://update-progress", e, (p) => {
+        if (!p || typeof p !== "object") return;
+        if (p.event === "Progress") {
         got = p.got || got + (p.chunk || 0);
         if (p.total) total = p.total;
         if (p.channel) downloadHost = p.channel;
@@ -1759,6 +2552,7 @@ async function installUpdate(btn, info, channel) {
         btn.textContent = "正在安装…";
         setProg("下载完成，正在安装…", 100);
       }
+      }, { path: "event:forge://update-progress" });
     });
 
     await invoke("install_update", { manifest, channel: channel || "github" });
@@ -2020,6 +2814,8 @@ async function openShortcuts() {
 async function boot() {
   // 状态未就绪时先给骨架，不再白屏
   renderBootSkeleton();
+  // 顶层缓存主题 / 系统外观监听在这里惰性初始化；失败也不打断启动。
+  initThemeFromCache();
   try {
     const bootState = await invoke("bootstrap");
     // bootstrap 偶尔会返回 null（配置损坏 / IPC 异常）；统一规整成对象，
@@ -2493,6 +3289,8 @@ function renderApp() {
         </div>
         <div id="setupBanner"></div>
         <div id="readinessBanner"></div>
+        <div id="qualityBanner"></div>
+        ${selfUpgradeTopBarHtml()}
         ${taskFlightBarHtml(safeState(taskRunner?.state, null, "taskRunner.state"))}
         <div id="viewContainer"></div>
       </main>
@@ -2526,10 +3324,10 @@ function renderApp() {
     if (S.active?.path) void openSnapshotManager(S.active.path);
   });
   document.getElementById("openProtoBtn")?.addEventListener("click", () => {
-    invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
+    openLocalPath(`${S.active.path}/prototype/index.html`, "原型页面安全打开");
   });
   document.getElementById("openDirBtn")?.addEventListener("click", () => {
-    invoke("open_path", { path: S.active.path }).catch((e) => toast(String(e), "error"));
+    openLocalPath(S.active.path, "项目目录安全打开");
   });
   document.getElementById("openGameAssetsBtn")?.addEventListener("click", openGameAssetsModal);
   bindSidebarFooter();
@@ -2546,8 +3344,22 @@ function renderApp() {
         mountAcceptanceEvidencePage(host);
       } else if (S.toolPage === "acceptance-report") {
         mountAcceptancePanelPage(host);
+      } else if (S.toolPage === "project-verify") {
+        mountProjectVerifyPage(host);
+      } else if (S.toolPage === "acceptance-gate") {
+        mountAcceptanceGatePage(host);
+      } else if (S.toolPage === "failure-repro") {
+        mountFailureReproPage(host);
       } else if (S.toolPage === "artifact-manifest") {
         mountArtifactManifestPage(host);
+      } else if (S.toolPage === "artifact-qa") {
+        mountArtifactQaPage(host);
+      } else if (S.toolPage === "artifact-review") {
+        mountArtifactReviewPage(host);
+      } else if (S.toolPage === "blocker-review") {
+        mountBlockerReviewPage(host);
+      } else if (S.toolPage === "quality-report") {
+        mountQualityReportPage(host);
       } else if (S.toolPage === "video") {
         mountVideoToolPage(host);
       } else if (S.toolPage === "blender") {
@@ -2579,6 +3391,7 @@ function renderApp() {
   // 首次启动引导：Claude CLI 是内核，没它对话/分析全是空转。
   // 装好或用户主动关掉后不再打扰（localStorage 只存「不再提示」这个意图）。
   renderSetupBanner();
+  renderQualityBanner();
   renderView();
   syncTabBusy();
 
@@ -2679,10 +3492,15 @@ function loadProjectGroupPrefs() {
   }
   return { order, pinned, collapsed };
 }
-const projectGroupPrefs = loadProjectGroupPrefs();
+// 惰性读取分类偏好：顶层不再直接调用 loadProjectGroupPrefs()，避免初始化顺序 / 存储异常打断脚本。
+let projectGroupPrefsCache = null;
+function projectGroupPrefs() {
+  if (!projectGroupPrefsCache) projectGroupPrefsCache = loadProjectGroupPrefs();
+  return projectGroupPrefsCache;
+}
 function saveProjectGroupPrefs() {
   try {
-    localStorage.setItem(PROJECT_GROUPS_KEY, JSON.stringify(projectGroupPrefs));
+    localStorage.setItem(PROJECT_GROUPS_KEY, JSON.stringify(projectGroupPrefs()));
   } catch {
     /* localStorage 不可用时只在本次运行内生效 */
   }
@@ -2691,19 +3509,21 @@ function projectKindKey(kind) {
   return PROJECT_GROUP_KINDS.includes(kind) ? kind : "pc";
 }
 function toggleCollapseProjectGroup(kind) {
-  const list = projectGroupPrefs.collapsed;
-  projectGroupPrefs.collapsed = list.includes(kind) ? list.filter((k) => k !== kind) : [...list, kind];
+  const prefs = projectGroupPrefs();
+  const list = prefs.collapsed;
+  prefs.collapsed = list.includes(kind) ? list.filter((k) => k !== kind) : [...list, kind];
   saveProjectGroupPrefs();
   renderProjectList();
 }
 function togglePinProjectGroup(kind) {
-  const pinned = projectGroupPrefs.pinned;
+  const prefs = projectGroupPrefs();
+  const pinned = prefs.pinned;
   if (pinned.includes(kind)) {
-    projectGroupPrefs.pinned = pinned.filter((k) => k !== kind);
+    prefs.pinned = pinned.filter((k) => k !== kind);
     toast(`已取消置顶「${PROJECT_GROUP_LABEL[kind] || kind}」分类`, "success");
   } else {
-    projectGroupPrefs.pinned = [kind, ...pinned.filter((k) => k !== kind)];
-    projectGroupPrefs.order = [kind, ...projectGroupPrefs.order.filter((k) => k !== kind)];
+    prefs.pinned = [kind, ...pinned.filter((k) => k !== kind)];
+    prefs.order = [kind, ...prefs.order.filter((k) => k !== kind)];
     toast(`已置顶「${PROJECT_GROUP_LABEL[kind] || kind}」分类`, "success");
   }
   saveProjectGroupPrefs();
@@ -2751,14 +3571,14 @@ function renderProjectList() {
     byKind.get(projectKindKey(p.kind))?.push(p);
   }
   const groups = [];
-  for (const kind of projectGroupPrefs.order) {
+  for (const kind of projectGroupPrefs().order) {
     const items = byKind.get(kind) || [];
     if (!items.length) continue;
     groups.push({
       kind,
       items: orderProjects(items),
-      pinned: projectGroupPrefs.pinned.includes(kind),
-      collapsed: projectGroupPrefs.collapsed.includes(kind),
+      pinned: projectGroupPrefs().pinned.includes(kind),
+      collapsed: projectGroupPrefs().collapsed.includes(kind),
     });
   }
   // 置顶分类排在前面（保持手动拖拽后的相对顺序），其余按手动顺序
@@ -2864,8 +3684,9 @@ function bindProjectGroupDrag(group, list, handle) {
       }
       if (!moved) return;
       const domKinds = [...list.querySelectorAll(".project-group")].map((g) => g.dataset.kind);
-      const rest = projectGroupPrefs.order.filter((k) => !domKinds.includes(k));
-      projectGroupPrefs.order = [...domKinds, ...rest];
+      const prefs = projectGroupPrefs();
+      const rest = prefs.order.filter((k) => !domKinds.includes(k));
+      prefs.order = [...domKinds, ...rest];
       saveProjectGroupPrefs();
       swipeState.path = null;
       swipeState.offset = 0;
@@ -3139,7 +3960,7 @@ function openProjectMenu(x, y, project) {
       if (act === "pin") await togglePinProject(project);
       else if (act === "rename") await promptRenameProject(project);
       else if (act === "openDir")
-        invoke("open_path", { path: project.path }).catch((e) => toast(String(e), "error"));
+        openLocalPath(project.path, "项目目录安全打开");
       else if (act === "remove") await removeProjectFlow(project);
       else if (act === "select") await selectProject(project.path);
     };
@@ -4012,7 +4833,9 @@ function protoState(path) {
   if (!protoByPath.has(path)) protoByPath.set(path, newProtoState());
   return protoByPath.get(path);
 }
-let P = newProtoState(); // 当前展示项目的原型状态指针（renderProto 重新绑定）
+// 惰性状态指针：顶层只创建轻量 Proxy，首次访问属性时才真正 newProtoState()，
+// 避免初始化入口在模块顶层读取后续声明的常量触发 TDZ。renderProto 绑定时仍可整体替换。
+let P = lazyState(newProtoState); // 当前展示项目的原型状态指针（renderProto 重新绑定）
 
 function resetProtoImport(p) {
   p.pickType = "file";
@@ -4049,7 +4872,7 @@ async function renderProto(container) {
   try {
     const st = await invoke("prototype_state", { project: path });
     if (isStaleEpoch(epoch, "renderProto.prototype_state")) {
-      showStatePlaceholder(container, "已切换到其他项目", "原型状态正在为新项目重新加载，原项目的数据不会被改写。");
+      showStatePlaceholder(container, "已切换到其他项目", "原型状态正在为新项目重新加载，原项目的数据不会被改写。", true);
       return;
     }
     safeAssign(P, st, "P.state");
@@ -5344,7 +6167,7 @@ function renderProtoPreview(container) {
       toast("正在看历史版本；先点「恢复此版本」再在浏览器打开", "error");
       return;
     }
-    invoke("open_path", { path: `${S.active.path}/prototype/index.html` }).catch((e) => toast(String(e), "error"));
+    openLocalPath(`${S.active.path}/prototype/index.html`, "原型页面安全打开");
   };
   document.getElementById("protoAuditBtn")?.addEventListener("click", () => {
     const path = S.active?.path;
@@ -6673,6 +7496,12 @@ async function doProtoReplicate(container) {
       toast(`${projectLabel}：原型已按 UI 规范生成代码，切回原型页可查看`, "success");
     }
     notifyDone("原型复刻完成", `${projectLabel}：已按项目 UI 规范把原型落成源码`);
+    queueQualityChecklist(path, "原型复刻");
+    if (!window.__skipAutoDesignReview) {
+      setTimeout(() => {
+        if (S.active?.path === path) void openDesignReview(path, "proto", p.presetId || defaultDesignPresetId());
+      }, 500);
+    }
   } catch (e) {
     p.replicating = false;
     updateProtoProgress(p);
@@ -6700,15 +7529,20 @@ function readGlobalLeaderLines() {
     return false;
   }
 }
-let globalLeaderLines = readGlobalLeaderLines();
+// 惰性读取全局牵引线偏好：顶层只保留工厂，不在模块求值阶段依赖 localStorage / 后续常量。
+let globalLeaderLinesCache = null;
+function globalLeaderLines() {
+  if (globalLeaderLinesCache === null) globalLeaderLinesCache = readGlobalLeaderLines();
+  return globalLeaderLinesCache;
+}
 function setGlobalLeaderLines(on) {
-  globalLeaderLines = !!on;
+  globalLeaderLinesCache = !!on;
   try {
-    localStorage.setItem(LEADER_LINES_KEY, globalLeaderLines ? "1" : "0");
+    localStorage.setItem(LEADER_LINES_KEY, globalLeaderLinesCache ? "1" : "0");
   } catch (e) {
     /* localStorage 不可用时仅本次生效 */
   }
-  for (const state of uiByPath.values()) state.leaderLines = globalLeaderLines;
+  for (const state of uiByPath.values()) state.leaderLines = globalLeaderLinesCache;
 }
 
 // UI 分析状态：按项目隔离，切项目不会打断进行中的分析/复刻，切回来能看到进度/结果
@@ -6742,7 +7576,7 @@ function newUIState() {
     pageDesigns: {}, // 页面名 → { rel, html }：按 UI 规范重绘的设计稿缓存
     designing: false, // 是否正在生成 UI 设计稿
     designDirty: false, // 生成过程中设计稿文件被重写，需清缓存重读
-    leaderLines: globalLeaderLines, // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS，全局记忆）
+    leaderLines: globalLeaderLines(), // 设计稿预览是否开启牵引线（悬停元素显示具体 CSS，全局记忆）
   };
 }
 const uiByPath = new Map();
@@ -6751,7 +7585,7 @@ function uiState(path) {
   if (!uiByPath.has(path)) uiByPath.set(path, newUIState());
   return uiByPath.get(path);
 }
-let U = newUIState(); // 当前展示项目的 UI 状态指针（renderUI 重新绑定）
+let U = lazyState(newUIState); // 当前展示项目的 UI 状态指针（renderUI 重新绑定）
 
 function resetUIProgress(u) {
   u.progress = "";
@@ -6966,7 +7800,7 @@ async function renderUI(container) {
   try {
     const state = await invoke("ui_state", { project: path });
     if (isStaleEpoch(epoch, "renderUI.ui_state")) {
-      showStatePlaceholder(container, "已切换到其他项目", "UI 状态正在为新项目重新加载，原项目的数据不会被改写。");
+      showStatePlaceholder(container, "已切换到其他项目", "UI 状态正在为新项目重新加载，原项目的数据不会被改写。", true);
       return;
     }
     safeAssign(U, state, "U.state");
@@ -8331,7 +9165,7 @@ function bindUIPageControls(container, path, cur) {
   if (leaderBtn) {
     leaderBtn.onclick = () => {
       setGlobalLeaderLines(!cur.leaderLines);
-      cur.leaderLines = globalLeaderLines;
+      cur.leaderLines = globalLeaderLines();
       leaderBtn.classList.toggle("active", cur.leaderLines);
       leaderBtn.title = cur.leaderLines
         ? "牵引线已开启：悬停设计稿元素查看 CSS，再点一次关闭"
@@ -8578,6 +9412,12 @@ async function doUIReplicate(container) {
       toast(`${projectLabel}：一键复刻已完成，切回 UI 页可查看`, "success");
     }
     notifyDone("UI 复刻完成", `${projectLabel}：设计稿已复刻进项目源码`);
+    queueQualityChecklist(path, "UI 复刻");
+    if (!window.__skipAutoDesignReview) {
+      setTimeout(() => {
+        if (S.active?.path === path) void openDesignReview(path, "ui", u.presetId || defaultDesignPresetId());
+      }, 500);
+    }
   } catch (e) {
     u.replicating = false;
     const msg = String(e);
@@ -8721,7 +9561,7 @@ function renderUIPreview() {
   });
   document.getElementById("pvErrOpen")?.addEventListener("click", () => {
     const dir = uiPreview.dir || (S.active ? `${S.active.path}/frontend` : "");
-    if (dir) invoke("open_path", { path: dir }).catch((e) => toast(String(e), "error"));
+    if (dir) openLocalPath(dir, "本机目录安全打开");
   });
 }
 
@@ -9886,14 +10726,12 @@ function openFailureArtifact(path, artifact) {
     toast("这个产物只记录了文件名（原路径含用户目录），已脱敏不能跳转；请打开项目日志目录查看", "info");
     return;
   }
-  invoke("open_path", { path: p }).catch((e) => toast(`打开产物失败：${String(e).split("\n")[0]}`, "error"));
+  void openLocalArtifact(p, { title: "验收失败产物安全打开" });
 }
 function openFailureLogs(path, logsDir, itemId) {
   const base = failureLogsPath(path, logsDir);
   const p = itemId ? `${base}/item-${String(itemId).replace(/[^A-Za-z0-9_-]/g, "")}.json` : base;
-  invoke("open_path", { path: p || base })
-    .catch(() => invoke("open_path", { path: base })
-      .catch((e) => toast(`打开本机日志失败：${String(e).split("\n")[0]}`, "error")));
+  openLocalPath(p || base, "本机日志安全打开");
 }
 /** 失败明细卡片：一条失败一张卡，字段固定，路径可点击跳转。 */
 function verifyFailureListHtml(path, details, st) {
@@ -10072,8 +10910,10 @@ function renderChatVerifyCard(path) {
     <button class="btn-sm" data-acc="run" ${st.busy ? "disabled" : ""}>${icon("refresh-cw", 12)} ${r ? "重跑" : "开始验收"}</button>
     <button class="btn-sm" data-acc="open-panel" type="button" title="打开逐项检查面板：命令 / 退出码 / stderr / 相关文件 / 单项重试">${icon("shield-check", 12)} 检查面板</button>
     ${failed ? `<button class="btn-sm" data-acc="run-failed" ${st.busy ? "disabled" : ""}>${icon("rotate-ccw", 12)} 仅重跑失败项</button>` : ""}
-    ${failed ? `<button class="btn btn-primary btn-sm" data-acc="fix" ${st.busy || chatState(path).chatting ? "disabled" : ""}>${icon("wrench", 13)} 发给 Claude 修复</button>` : ""}
+    ${failed ? `<button class="btn btn-primary btn-sm" data-acc="fix" ${st.busy || chatState(path).chatting ? "disabled" : ""}>${icon("wrench", 13)} 修复失败项</button>` : ""}
+    <button class="btn-sm" type="button" data-acc="open-verify-cfg" title="配置该项目的验证命令 / 超时 / 趋势">${icon("settings", 12)} 验证配置</button>
     ${failed ? `<button class="btn-sm" data-acc="open-history" type="button" title="打开同项目的验收失败历史与证据对比">${icon("history", 12)} 失败历史</button>` : ""}
+    ${failed ? `<button class="btn-sm" data-acc="open-repro" type="button" title="打开失败项快照：id / 提示 / DOM / 截图与一键复现">${icon("bug", 12)} 失败快照</button>` : ""}
     <span class="acc-note">${r ? esc(r.summary || "") : "验收只执行项目本地命令，不联网"}</span>
   </div>
   ${failed ? `<div class="acc-gate">${icon("triangle-alert", 13)} 本地验收未通过：${r.failed} 项。上面已逐条列出验收项、期望、实际与产物路径；修复或重跑失败项后再收尾，门禁会阻止带失败项结束迭代。</div>` : ""}`;
@@ -10106,6 +10946,7 @@ function renderChatVerifyCard(path) {
     btn.addEventListener("click", () => void copyAcceptanceEvidence(path, btn.dataset.id));
   });
   host.querySelector('[data-acc="open-history"]')?.addEventListener("click", () => openAcceptanceEvidencePage(path));
+  host.querySelector('[data-acc="open-repro"]')?.addEventListener("click", () => openFailureReproPage(path));
   host.querySelector('[data-acc="confirm"]')?.addEventListener("change", (e) => {
     st.confirmed = !!e.target.checked;
     if (!st.confirmed) st.context = null;
@@ -10113,6 +10954,7 @@ function renderChatVerifyCard(path) {
   });
   host.querySelector('[data-acc="prepare-fix"]')?.addEventListener("click", () => void prepareVerifyFixContext(path));
   host.querySelector('[data-acc="fix"]')?.addEventListener("click", () => sendVerifyFix(path));
+  host.querySelector('[data-acc="open-verify-cfg"]')?.addEventListener("click", () => openProjectVerifyPage(path, "chat"));
   host.querySelectorAll('[data-acc="fix-one"]').forEach((btn) => {
     btn.addEventListener("click", () => void sendOneVerifyFix(path, btn.dataset.ctx));
   });
@@ -10310,6 +11152,7 @@ async function runChatVerify(path, { auto = false, compareBase = null, onlyIds =
   if (st.busy) return;
   const before = compareBase || st.report;
   if (before && !before.ok && compareBase === null && st.report) st.prev = st.report;
+  st.fromProjectVerify = false;
   st.busy = true;
   st.error = "";
   st.compare = null;
@@ -10375,6 +11218,281 @@ async function runChatVerify(path, { auto = false, compareBase = null, onlyIds =
   } finally {
     st.busy = false;
     renderChatVerifyCard(path);
+  }
+}
+
+// ---------- 项目验证闭环：命令配置 / 趋势 / 单次执行 / 失败日志折叠（QA 子页） ----------
+const VP = {
+  project: "", pageEl: null, config: null, trend: [], selected: "", lastResult: null,
+  loading: false, running: false, saving: false, error: "", dirtyCommands: [],
+};
+function vpResetCommands(cfg) {
+  VP.dirtyCommands = (cfg?.commands || []).map((c) => ({
+    id: String(c.id || ""), label: String(c.label || ""), command: String(c.command || ""),
+    category: String(c.category || "custom"), enabled: c.enabled !== false,
+    timeoutSecs: c.timeoutSecs == null ? "" : String(c.timeoutSecs),
+  }));
+  if (!VP.dirtyCommands.length) vpAddCommand();
+}
+function vpAddCommand() {
+  VP.dirtyCommands.push({ id: "", label: "", command: "", category: "build", enabled: true, timeoutSecs: "" });
+}
+function vpSelected() {
+  return VP.dirtyCommands.find((c) => c.id === VP.selected) || VP.dirtyCommands[0] || null;
+}
+/** 打开项目验证配置页（任务中心 QA 子页，不覆盖原验收报告 / 收口清单）。 */
+function openProjectVerifyPage(project, from = "qa") {
+  const path = project || S.active?.path || "";
+  if (!path) { toast("请先选择一个项目，再配置验证命令", "info"); return; }
+  VP.project = path;
+  VP.error = "";
+  VP.lastResult = null;
+  VP.backTo = from;
+  S.toolsOpen = true;
+  S.toolPage = "project-verify";
+  renderApp();
+}
+function vpTrendHtml(items) {
+  if (!items.length) return `<div class="vp-empty">还没有验证记录。保存命令后点「运行项目验证」，最近 12 次结果会按时间显示在这里。</div>`;
+  return `<div class="vp-trend">${items.slice().reverse().map((t, i) => {
+    const cls = t.skippedOnce ? "skip" : t.failed ? "bad" : "ok";
+    const iconName = t.skippedOnce ? "circle-stop" : t.failed ? "circle-x" : "circle-check";
+    return `<div class="vp-trend-row ${cls} ${i === 0 ? "latest" : ""}">
+      <span class="vp-trend-ico">${icon(iconName, 13)}</span>
+      <div class="vp-trend-main">
+        <b>${t.skippedOnce ? "本轮跳过" : t.failed ? `${t.failed} 项失败` : "全部通过"}</b>
+        <span>${esc(t.ranAt || "")} · 通过 ${t.passed || 0} · 失败 ${t.failed || 0} · 跳过 ${t.skipped || 0} · ${esc(fmtMs(t.durationMs))}</span>
+        ${(t.failedLabels || []).length ? `<em>${esc(t.failedLabels.join("、"))}</em>` : ""}
+      </div>
+      <span class="vp-trend-ch">${esc(t.channel || "chat")}</span>
+    </div>`;
+  }).join("")}</div>`;
+}
+function vpResultHtml(r) {
+  if (!r) return `<div class="vp-empty">点「运行项目验证」执行已启用的命令。输出按 stdout / stderr 分段显示，失败日志可展开。</div>`;
+  if (Array.isArray(r)) {
+    return `<div class="vp-result-list">${r.map((x) => vpResultHtmlOne(x)).join("")}</div>`;
+  }
+  return vpResultHtmlOne(r);
+}
+function vpResultHtmlOne(x) {
+  const cls = x.status === "pass" ? "ok" : x.status === "fail" ? "bad" : "skip";
+  const label = verifyStatusLabel(x.status);
+  const stdout = String(x.stdout || "").trim();
+  const stderr = String(x.stderr || "").trim();
+  return `<div class="vp-result ${cls}">
+    <div class="vp-result-head"><b>${esc(x.label || x.id || "验证命令")}</b><span class="ap-status ${cls}">${label}${x.timedOut ? " · 超时" : ""}</span><span>${esc(fmtMs(x.durationMs))}</span></div>
+    <div class="vp-result-cmd"><code>${esc(x.command || "")}</code>${x.exitCode != null ? ` · 退出码 ${esc(String(x.exitCode))}` : ""}</div>
+    ${x.hint ? `<div class="vp-hint">${esc(x.hint)}</div>` : ""}
+    ${stdout ? `<details class="vp-log"><summary>stdout（${stdout.length} 字）</summary><pre>${esc(stdout)}</pre></details>` : ""}
+    ${stderr ? `<details class="vp-log"><summary>stderr（${stderr.length} 字）</summary><pre>${esc(stderr)}</pre></details>` : ""}
+  </div>`;
+}
+function renderProjectVerifyPage() {
+  const host = VP.pageEl;
+  if (!host?.isConnected || S.toolPage !== "project-verify") return;
+  const cfg = VP.config || { commands: [], timeoutSecs: 180, auto: null, trendLimit: 12 };
+  const sel = vpSelected();
+  const left = `<div class="vp-left">
+    <div class="vp-list-head"><b>${icon("terminal", 14)} 验证命令</b><span>${VP.dirtyCommands.length} 条</span></div>
+    <div class="vp-cmd-list">${VP.dirtyCommands.map((c, i) => {
+      const active = (c.id || `new-${i}`) === VP.selected || (!VP.selected && i === 0);
+      return `<div class="vp-cmd ${active ? "selected" : ""}" data-vp-cmd="${esc(c.id || `new-${i}`)}" data-vp-index="${i}">
+        <label class="vp-cmd-toggle"><input type="checkbox" data-vp-field="enabled" data-vp-index="${i}" ${c.enabled ? "checked" : ""} /><span></span></label>
+        <div class="vp-cmd-body"><b>${esc(c.label || c.command || "新命令")}</b><code>${esc(c.command || "（未填写命令）")}</code><span>${esc(c.category)} · ${c.timeoutSecs ? `${esc(c.timeoutSecs)}s` : "默认超时"}</span></div>
+        <button class="vp-cmd-del" type="button" data-vp-act="del" data-vp-index="${i}" title="移除这条命令（只改配置，不删文件）">${icon("trash-2", 12)}</button>
+      </div>`;
+    }).join("") || `<div class="vp-empty">还没有命令，点「添加命令」开始配置。</div>`}</div>
+    <button class="btn-sm vp-add" type="button" data-vp-act="add">${icon("plus", 12)} 添加命令</button>
+    <div class="vp-list-head vp-trend-head"><b>${icon("history", 14)} 最近验证趋势</b><span>${VP.trend.length} 次</span></div>
+    <div class="vp-trend-list">${vpTrendHtml(VP.trend)}</div>
+  </div>`;
+  const right = `<div class="vp-right">
+    ${VP.error ? `<div class="ap-error">${icon("triangle-alert", 13)} ${esc(VP.error)}</div>` : ""}
+    ${VP.loading ? `<div class="ap-loading"><span class="spinner"></span> 正在读取本机项目验证配置…</div>` : ""}
+    ${sel ? `<div class="vp-editor">
+      <div class="vp-editor-head"><b>${icon("terminal", 14)} 编辑验证命令</b><span>只保存在当前项目 .forge/verify/config.json</span></div>
+      <div class="vp-form">
+        <label>显示名称<input type="text" data-vp-field="label" data-vp-index="${VP.dirtyCommands.indexOf(sel)}" value="${esc(sel.label)}" placeholder="例如：前端构建" /></label>
+        <label>执行命令<code class="vp-form-hint">直接执行，不经过 shell；支持引号包住带空格的参数</code><input type="text" data-vp-field="command" data-vp-index="${VP.dirtyCommands.indexOf(sel)}" value="${esc(sel.command)}" placeholder="例如：npm run build / cargo check" /></label>
+        <div class="vp-form-row">
+          <label>类别<select data-vp-field="category" data-vp-index="${VP.dirtyCommands.indexOf(sel)}">
+            ${["build", "test", "lint", "typecheck", "custom"].map((k) => `<option value="${k}" ${sel.category === k ? "selected" : ""}>${k}</option>`).join("")}
+          </select></label>
+          <label>单条超时（秒）<input type="number" min="10" max="1800" data-vp-field="timeoutSecs" data-vp-index="${VP.dirtyCommands.indexOf(sel)}" value="${esc(sel.timeoutSecs)}" placeholder="沿用项目超时" /></label>
+        </div>
+      </div>
+    </div>` : ""}
+    <div class="vp-project-row">
+      <label>项目默认超时（秒）<input type="number" id="vpTimeout" min="10" max="1800" value="${esc(String(cfg.timeoutSecs || 180))}" /></label>
+      <label class="vp-auto"><input type="checkbox" id="vpAuto" ${cfg.auto === false ? "" : "checked"} ${cfg.auto == null ? "data-inherit" : ""} /> 每轮对话后运行（留空沿用全局设置）</label>
+      <label>趋势保留条数<input type="number" id="vpTrendLimit" min="3" max="50" value="${esc(String(cfg.trendLimit || 12))}" /></label>
+    </div>
+    <div class="vp-actions">
+      <button class="btn btn-primary btn-sm" type="button" data-vp-act="save" ${VP.saving ? "disabled" : ""}>${VP.saving ? "保存中…" : "保存配置"}</button>
+      <button class="btn-sm" type="button" data-vp-act="run" ${VP.running ? "disabled" : ""}>${icon("play", 12)} ${VP.running ? "验证中…" : "运行项目验证"}</button>
+      <button class="btn-sm" type="button" data-vp-act="skip" ${VP.running ? "disabled" : ""}>${icon("circle-stop", 12)} 跳过下一轮</button>
+      <button class="btn-sm" type="button" data-vp-act="refresh">${icon("refresh-cw", 12)} 刷新</button>
+    </div>
+    <div class="vp-result-panel"><div class="vp-result-headline"><b>${icon("scroll-text", 14)} 单次执行输出</b><span>失败日志可展开，不覆盖原验收报告</span></div>${vpResultHtml(VP.lastResult)}</div>
+  </div>`;
+  host.querySelector("#vpBody").innerHTML = `<div class="vp-split">
+    <div class="vt-split-left">${left}</div>
+    <div class="vt-split-right">${right}</div>
+  </div>`;
+  host.querySelectorAll("[data-vp-cmd]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-vp-act]") || e.target.closest('[data-vp-field="enabled"]')) return;
+      VP.selected = el.dataset.vpCmd;
+      renderProjectVerifyPage();
+    });
+  });
+  host.querySelectorAll('[data-vp-field]:not([type="checkbox"])').forEach((el) => {
+    el.addEventListener("input", () => {
+      const idx = Number(el.dataset.vpIndex);
+      const c = VP.dirtyCommands[idx];
+      if (c) c[el.dataset.vpField] = el.value;
+    });
+  });
+  host.querySelectorAll('[data-vp-field][type="checkbox"]').forEach((el) => {
+    el.addEventListener("change", () => {
+      const idx = Number(el.dataset.vpIndex);
+      const c = VP.dirtyCommands[idx];
+      if (c) { c.enabled = !!el.checked; renderProjectVerifyPage(); }
+    });
+  });
+  host.querySelectorAll('[data-vp-act="del"]').forEach((el) => {
+    el.addEventListener("click", () => {
+      VP.dirtyCommands.splice(Number(el.dataset.vpIndex), 1);
+      VP.selected = "";
+      if (!VP.dirtyCommands.length) vpAddCommand();
+      renderProjectVerifyPage();
+    });
+  });
+  host.querySelector('[data-vp-act="add"]')?.addEventListener("click", () => {
+    vpAddCommand();
+    VP.selected = `new-${VP.dirtyCommands.length - 1}`;
+    renderProjectVerifyPage();
+  });
+  host.querySelector('[data-vp-act="save"]')?.addEventListener("click", () => void vpSave());
+  host.querySelector('[data-vp-act="run"]')?.addEventListener("click", () => void vpRun());
+  host.querySelector('[data-vp-act="skip"]')?.addEventListener("click", () => void vpSkipOnce());
+  host.querySelector('[data-vp-act="refresh"]')?.addEventListener("click", () => void vpLoad());
+}
+function mountProjectVerifyPage(host) {
+  if (!host) return;
+  VP.pageEl = host;
+  host.innerHTML = `
+    <div class="vt-page vp-page">
+      <div class="vt-page-head vp-head">
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("shield-check", 21)}<span>项目验证闭环</span></div>
+          <div class="vt-sub toolbox-sub">每个项目独立配置验证命令与超时 · 对话后自动运行 · 最近 12 次趋势 · 失败日志展开</div>
+        </div>
+        <div class="vp-head-actions">
+          <button class="toolbox-back" id="vpBack" type="button" data-vp-act="back">${icon("arrow-left", 14)}<span>${VP.backTo === "chat" ? "返回对话" : "返回质检 / 证据"}</span></button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="vpBody"></div>
+    </div>`;
+  host.querySelector("#vpBack")?.addEventListener("click", () => {
+    if (VP.backTo === "chat") {
+      S.toolsOpen = false;
+      S.toolPage = "";
+      renderApp();
+      return;
+    }
+    S.toolsOpen = true;
+    S.toolPage = "tasks";
+    if (taskCenter) taskCenter.view = "qa";
+    renderApp();
+  });
+  renderProjectVerifyPage();
+  void vpLoad();
+}
+async function vpLoad() {
+  if (!VP.project) return;
+  VP.loading = true;
+  VP.error = "";
+  renderProjectVerifyPage();
+  try {
+    const [cfg, trend] = await Promise.all([
+      invoke("verify_config_get", { project: VP.project }),
+      invoke("verify_trend", { project: VP.project }),
+    ]);
+    VP.config = cfg || { commands: [], timeoutSecs: 180, auto: null, trendLimit: 12 };
+    VP.trend = Array.isArray(trend) ? trend : [];
+    vpResetCommands(VP.config);
+  } catch (e) {
+    VP.error = `读取项目验证配置失败：${String(e).split("\n")[0]}。请点「刷新」重试。`;
+  } finally {
+    VP.loading = false;
+    renderProjectVerifyPage();
+  }
+}
+async function vpSave() {
+  if (!VP.project || VP.saving) return;
+  VP.saving = true;
+  VP.error = "";
+  renderProjectVerifyPage();
+  const commands = VP.dirtyCommands.filter((c) => c.command.trim()).map((c) => ({
+    id: c.id, label: c.label.trim() || c.command.trim(), command: c.command.trim(),
+    category: c.category || "custom", enabled: c.enabled !== false,
+    timeoutSecs: c.timeoutSecs === "" ? null : Math.max(10, Math.min(1800, Number(c.timeoutSecs) || 10)),
+  }));
+  const autoEl = document.getElementById("vpAuto");
+  const cfg = {
+    commands,
+    timeoutSecs: Math.max(10, Math.min(1800, Number(document.getElementById("vpTimeout")?.value) || 180)),
+    auto: autoEl?.hasAttribute("data-inherit") ? null : !!autoEl?.checked,
+    trendLimit: Math.max(3, Math.min(50, Number(document.getElementById("vpTrendLimit")?.value) || 12)),
+  };
+  try {
+    VP.config = await invoke("verify_config_save", { project: VP.project, config: cfg });
+    vpResetCommands(VP.config);
+    toast("项目验证配置已保存（只写本机 .forge/verify/config.json）", "success");
+  } catch (e) {
+    VP.error = `保存失败：${String(e).split("\n")[0]}。请检查 .forge/verify 目录是否可写。`;
+  } finally {
+    VP.saving = false;
+    renderProjectVerifyPage();
+  }
+}
+async function vpRun() {
+  if (!VP.project || VP.running) return;
+  VP.running = true;
+  VP.error = "";
+  renderProjectVerifyPage();
+  try {
+    const report = await invoke("run_project_verification", { project: VP.project, channel: "project-verify" });
+    VP.lastResult = report;
+    // 同步对话验收卡片，复用既有失败明细 / 修复回灌链路
+    const st = acceptState(VP.project);
+    st.report = report;
+    st.fromProjectVerify = true;
+    st.clusters = [];
+    st.confirmed = false;
+    st.context = null;
+    if (!report.ok) {
+      try { st.evidence = await invoke("acceptance_failure_evidence", { project: VP.project }); } catch { st.evidence = null; }
+      try { st.details = await invoke("acceptance_failure_details", { project: VP.project }); } catch { st.details = null; }
+    }
+    VP.trend = await invoke("verify_trend", { project: VP.project }) || [];
+    toast(report.ok ? "项目验证通过" : `项目验证有 ${report.failed} 项失败，已在对话验收卡列出`, report.ok ? "success" : "error");
+  } catch (e) {
+    VP.error = `运行项目验证失败：${String(e).split("\n")[0]}。请检查命令与超时配置。`;
+  } finally {
+    VP.running = false;
+    renderProjectVerifyPage();
+  }
+}
+async function vpSkipOnce() {
+  if (!VP.project) return;
+  try {
+    await invoke("verify_skip_once", { project: VP.project, channel: "chat" });
+    toast("已标记跳过下一轮验证；只生效一次，之后自动恢复", "success");
+  } catch (e) {
+    toast(`标记跳过失败：${String(e).split("\n")[0]}`, "error");
   }
 }
 
@@ -10447,6 +11565,9 @@ function openAcceptanceEvidencePage(project) {
 const AP = {
   project: "", pageEl: null, report: null, running: false, busyIds: new Set(),
   selected: "", loading: false, error: "", progress: null,
+  // v2.33.103：逐项明细 / 勾选失败项 / 历史通过率对比（并列侧栏，不覆盖原报告）
+  view: null, history: [], historyId: "", historical: null, comparison: null,
+  checked: new Set(), activeTab: "detail", fixing: false,
 };
 function apState() { return AP; }
 function apItemStatus(s) { return s === "pass" ? "通过" : s === "fail" ? "失败" : s === "running" ? "进行中" : "跳过"; }
@@ -10506,6 +11627,88 @@ function apDetailHtml(it) {
       <span class="ap-note">只重跑当前检查，已通过的检查保留。</span>
     </div>`;
 }
+/** 逐项明细卡片：期望 / 实际 / 产物路径 / 日志入口 + 勾选框；所有文本经 esc()。 */
+function apDetailCardHtml(d, view) {
+  const fail = d.status === "fail";
+  const artifacts = Array.isArray(d.artifacts) ? d.artifacts : [];
+  const path = AP.project;
+  const safeRel = (raw) => {
+    const s = String(raw || "").replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "");
+    return s && !s.startsWith("/") && !s.includes("..") && !/^[A-Za-z]:/.test(s) ? s : "";
+  };
+  return `<article class="ap-detail-card ${fail ? "bad" : "ok"}">
+    <div class="ap-detail-card-head">
+      ${fail ? `<label class="ap-pick" title="勾选后生成修复请求"><input type="checkbox" data-ap-act="pick" data-id="${esc(d.id)}" ${AP.checked.has(d.id) ? "checked" : ""}><span>选中</span></label>` : `<span class="ap-pick-static">${icon("check", 11)} 通过</span>`}
+      <b>${esc(d.label || d.id)}</b>
+      <code>${esc(d.id)}</code>
+      <span class="ap-status ${fail ? "bad" : "ok"}">${esc(apItemStatus(d.status))}</span>
+    </div>
+    <div class="ap-pair-grid">
+      <div class="ap-pair expected"><span>期望行为</span><code>${esc(d.expected || "—")}</code>${d.expectedSource ? `<em>${esc(d.expectedSource)}</em>` : ""}</div>
+      <div class="ap-pair actual"><span>实际行为</span><code>${esc(d.actual || "—")}</code>${d.actualSource ? `<em>${esc(d.actualSource)}</em>` : ""}</div>
+    </div>
+    <div class="ap-detail-meta"><span>命令：<code>${esc(d.command || "本机检查")}</code></span><span>退出码：${d.exitCode != null ? esc(String(d.exitCode)) : "未知"}${d.timedOut ? " · 超时" : ""}</span></div>
+    <div class="ap-artifacts"><b>相关产物路径</b>${artifacts.length
+      ? artifacts.map((a) => safeRel(a)
+          ? `<button type="button" class="ap-path-link" data-ap-act="open-artifact" data-path="${esc(a)}" title="在本机打开这个产物">${icon("external-link", 10)} <code>${esc(a)}</code></button>`
+          : `<span class="ap-path-masked"><code>${esc(a)}</code>（已脱敏，请到日志目录查看）</span>`).join("")
+      : `<span class="ap-muted">未解析到明确文件，可按命令手动复现。</span>`}</div>
+    <div class="ap-detail-actions">
+      <button class="btn-sm" type="button" data-ap-act="open-log" data-id="${esc(d.id)}">${icon("file-text", 11)} 查看本机日志</button>
+      <button class="btn-sm" type="button" data-ap-act="retry-one" data-id="${esc(d.id)}" ${AP.running || AP.busyIds.has(d.id) ? "disabled" : ""}>${icon("rotate-ccw", 11)} ${AP.busyIds.has(d.id) ? "正在重试…" : "重试这一项"}</button>
+      ${fail ? `<button class="btn-sm btn-primary" type="button" data-ap-act="fix-one" data-id="${esc(d.id)}" ${AP.fixing ? "disabled" : ""}>${icon("wrench", 11)} 发给 Claude 修复这一项</button>` : ""}
+    </div>
+  </article>`;
+}
+
+function apDetailsHtml() {
+  const view = AP.view;
+  const details = Array.isArray(view?.details) ? view.details : [];
+  if (!details.length) return `<div class="ap-empty">还没有逐项明细。点「全部重跑」后，这里会按期望行为 / 实际行为 / 相关产物逐条列出。</div>`;
+  const failed = details.filter((d) => d.status === "fail");
+  return `<div class="ap-report-head">
+      <b>${icon("clipboard-check", 14)} 验收失败明细</b>
+      <span>通过率 ${Number(view.passRate) || 0}% · 失败 ${failed.length} 项 · 日志入口 ${esc(view.logsDir || ".forge/verify/")}</span>
+    </div>
+    <div class="ap-fix-bar">
+      <label class="ap-pick all"><input type="checkbox" data-ap-act="pick-all" ${failed.length > 0 && failed.every((d) => AP.checked.has(d.id)) ? "checked" : ""}><span>全选失败项</span></label>
+      <button class="btn-sm btn-primary" type="button" data-ap-act="fix-selected" ${AP.fixing || !AP.checked.size ? "disabled" : ""}>${icon("wrench", 12)} ${AP.fixing ? "整理中…" : `生成修复请求（已选 ${AP.checked.size} 项）`}</button>
+      <span class="ap-note">只预填到 Claude 输入框，不会自动发送；不发外网。</span>
+    </div>
+    <div class="ap-detail-list">${details.map((d) => apDetailCardHtml(d, view)).join("")}</div>`;
+}
+
+function apHistoryHtml() {
+  const history = Array.isArray(AP.history) ? AP.history : [];
+  const current = AP.view;
+  return `<div class="ap-history-head"><b>${icon("history", 14)} 验收历史</b><span>${history.length} / 30 条</span></div>
+    <div class="ap-history-list">${history.length ? history.map((h) => {
+      const delta = h.passRate == null ? 0 : (Number(current?.passRate) || 0) - Number(h.passRate);
+      return `<button type="button" class="ap-history-item ${AP.historyId === h.id ? "active" : ""}" data-ap-act="history" data-id="${esc(h.id)}">
+        <b>${esc(h.ranAt || "未知时间")}</b>
+        <span>${esc(h.summary || "本机验收")}</span>
+        <em>通过率 ${Number(h.passRate) || 0}% · 失败 ${Number(h.failed) || 0} · 通过 ${Number(h.passed) || 0}</em>
+        ${current ? `<i class="${delta > 0 ? "up" : delta < 0 ? "down" : ""}">${delta > 0 ? "↑" : delta < 0 ? "↓" : "→"} ${Math.abs(delta)} 个百分点</i>` : ""}
+      </button>`;
+    }).join("") : `<div class="ap-empty">还没有历史。每次验收都会记一条，含通过轮次，最多 30 条。</div>`}</div>
+    ${AP.comparison ? `<div class="ap-compare">
+      <b>${icon("trending-up", 13)} 迭代前后通过率</b>
+      <div class="ap-compare-rate">${Number(AP.comparison.previousRate) || 0}% <span>→</span> ${Number(AP.comparison.currentRate) || 0}%</div>
+      <p>${esc(AP.comparison.headline || "")}</p>
+      <div class="ap-compare-row good"><span>已修复</span><em>${esc((AP.comparison.fixed || []).join("、") || "无")}</em></div>
+      <div class="ap-compare-row bad"><span>仍失败</span><em>${esc((AP.comparison.stillFailed || []).join("、") || "无")}</em></div>
+      <div class="ap-compare-row warn"><span>新增失败</span><em>${esc((AP.comparison.regressed || []).join("、") || "无")}</em></div>
+    </div>` : ""}`;
+}
+
+function apHistoricalHtml() {
+  const h = AP.historical;
+  if (!h) return "";
+  return `<details class="ap-historical" open><summary>历史明细：${esc(h.ranAt || "")}</summary>
+    <div class="ap-detail-list">${(h.details || []).map((d) => apDetailCardHtml(d, h)).join("")}</div>
+  </details>`;
+}
+
 function renderAcceptancePanel() {
   const host = AP.pageEl;
   if (!host?.isConnected) return;
@@ -10514,23 +11717,66 @@ function renderAcceptancePanel() {
   const left = `<div class="ap-left">
     <div class="ap-list-head"><b>${icon("shield-check", 14)} 检查清单</b><span>${r ? `${(r.items || []).length} 项` : "未运行"}</span></div>
     ${AP.progress ? `<div class="ap-progress">${icon("refresh-cw", 12)} ${esc(AP.progress.label || "正在检查…")} · ${Number(AP.progress.index) || 0}/${Number(AP.progress.total) || 0}</div>` : ""}
-    <div class="ap-list">${apListHtml(r)}</div>
+    <div class="ap-tabs">
+      <button type="button" class="ap-tab ${AP.activeTab === "detail" ? "active" : ""}" data-ap-act="tab" data-id="detail">逐项报告</button>
+      <button type="button" class="ap-tab ${AP.activeTab === "history" ? "active" : ""}" data-ap-act="tab" data-id="history">历史 / 通过率</button>
+    </div>
+    ${AP.activeTab === "history" ? apHistoryHtml() : `<div class="ap-list">${apListHtml(r)}</div>`}
   </div>`;
   const right = `<div class="ap-right">
     ${AP.error ? `<div class="ap-error">${icon("triangle-alert", 13)} ${esc(AP.error)}</div>` : ""}
     ${AP.loading ? `<div class="ap-loading"><span class="spinner"></span> 正在读取本机验收报告…</div>` : ""}
     ${apResultHtml(r)}
+    ${AP.activeTab === "history" ? (apHistoricalHtml() || apDetailsHtml()) : apDetailsHtml()}
     <div class="ap-detail" data-ap-detail>${apDetailHtml(selected)}</div>
   </div>`;
   host.querySelector("#apBody").innerHTML = `<div class="ap-split">
     <div class="vt-split-left">${left}</div>
     <div class="vt-split-right">${right}</div>
   </div>`;
+  host.querySelectorAll('[data-ap-act="tab"]').forEach((btn) => {
+    btn.addEventListener("click", () => { AP.activeTab = btn.dataset.id; renderAcceptancePanel(); });
+  });
   host.querySelectorAll('[data-ap-act="select"]').forEach((btn) => {
     btn.addEventListener("click", () => { AP.selected = btn.dataset.id; renderAcceptancePanel(); });
   });
-  host.querySelector('[data-ap-act="retry-one"]')?.addEventListener("click", (e) => {
-    void retryAcceptanceItems([e.currentTarget.dataset.id]);
+  host.querySelectorAll('[data-ap-act="pick"]').forEach((box) => {
+    box.addEventListener("change", () => {
+      if (box.checked) AP.checked.add(box.dataset.id); else AP.checked.delete(box.dataset.id);
+      renderAcceptancePanel();
+    });
+  });
+  host.querySelector('[data-ap-act="pick-all"]')?.addEventListener("change", (e) => {
+    const failed = (AP.view?.details || []).filter((d) => d.status === "fail");
+    AP.checked = e.currentTarget.checked ? new Set(failed.map((d) => d.id)) : new Set();
+    renderAcceptancePanel();
+  });
+  host.querySelector('[data-ap-act="fix-selected"]')?.addEventListener("click", () => void generateFixPrompt([...AP.checked]));
+  host.querySelectorAll('[data-ap-act="history"]').forEach((btn) => {
+    btn.addEventListener("click", () => void selectApHistory(btn.dataset.id));
+  });
+  host.querySelectorAll('[data-ap-act="open-artifact"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rel = String(btn.dataset.path || "").replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "");
+      if (!rel || rel.startsWith("/") || rel.includes("..") || /^[A-Za-z]:/.test(rel)) {
+        toast("这个产物只记录了文件名（原路径含用户目录），已脱敏不能跳转；请打开日志目录查看", "info");
+        return;
+      }
+      void openLocalArtifact(`${AP.project}/${rel.replace(/^\.\//, "")}`, { title: "验收报告产物安全打开" });
+    });
+  });
+  host.querySelectorAll('[data-ap-act="open-log"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const logs = String(AP.view?.logsDir || ".forge/verify/").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+      if (!logs || logs.startsWith("/") || logs.includes("..") || /^[A-Za-z]:/.test(logs)) return;
+      openLocalPath(`${AP.project}/${logs}`, "本机日志安全打开");
+    });
+  });
+  host.querySelectorAll('[data-ap-act="fix-one"]').forEach((btn) => {
+    btn.addEventListener("click", () => void generateFixPrompt([btn.dataset.id]));
+  });
+  host.querySelectorAll('[data-ap-act="retry-one"]').forEach((btn) => {
+    btn.addEventListener("click", () => void retryAcceptanceItems([btn.dataset.id]));
   });
 }
 function mountAcceptancePanelPage(host) {
@@ -10557,6 +11803,68 @@ function mountAcceptancePanelPage(host) {
   renderAcceptancePanel();
   void loadAcceptanceReport();
 }
+async function loadApDetails() {
+  if (!AP.project) return;
+  try {
+    AP.view = await invoke("acceptance_report_view", { project: AP.project }) || null;
+    AP.history = await invoke("acceptance_report_history", { project: AP.project }) || [];
+    AP.checked = new Set();
+    if (AP.history.length && !AP.historyId) AP.historyId = AP.history[0].id;
+    if (AP.historyId) await selectApHistory(AP.historyId, true);
+  } catch (e) {
+    AP.error = `读取验收明细 / 历史失败：${String(e).split("\n")[0]}。请点「刷新报告」重试。`;
+  }
+}
+
+/** 选中一条历史：同时展示当轮明细与「那条 → 当前」的通过率对比。 */
+async function selectApHistory(id, skipRender = false) {
+  AP.historyId = id;
+  AP.historical = null;
+  AP.comparison = null;
+  if (!skipRender) renderAcceptancePanel();
+  try {
+    AP.historical = await invoke("acceptance_report_history_detail", { project: AP.project, id });
+    AP.comparison = await invoke("acceptance_report_compare", { project: AP.project, historyId: id });
+  } catch (e) {
+    AP.comparison = { headline: `对比失败：${String(e).split("\n")[0]}`, fixed: [], stillFailed: [], regressed: [] };
+  }
+  if (!skipRender) renderAcceptancePanel();
+}
+
+/** 生成结构化修复摘要并预填 Claude 对话输入框；不自动发送、不发外网。 */
+function generateFixPrompt(ids) {
+  const input = document.getElementById("promptInput");
+  if (!input) {
+    // 工具页里没有对话输入框：先切回对话页，由 fillChatPrompt 统一预填。
+    void invoke("acceptance_fix_prompt", { project: AP.project, ids: ids || [] }).then((prompt) => {
+      if (!prompt) { toast("没有可修复的失败项，请先勾选失败项", "info"); return; }
+      fillChatPrompt(prompt, "已预填验收失败明细，确认后再发送");
+    }).catch((e) => {
+      AP.error = `生成修复请求失败：${String(e).split("\n")[0]}。请重试或手动描述现象。`;
+    });
+    return;
+  }
+  if (chatState(AP.project)?.chatting) {
+    toast("当前对话还在进行中，等这一轮结束再整理修复请求", "info");
+    return;
+  }
+  AP.fixing = true;
+  renderAcceptancePanel();
+  void invoke("acceptance_fix_prompt", { project: AP.project, ids: ids || [] }).then((prompt) => {
+    if (!prompt) { toast("没有可修复的失败项，请先勾选失败项", "info"); return; }
+    input.value = prompt;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 240) + "px";
+    input.focus();
+    toast("已把验收失败明细预填到对话输入框，确认后可发给 Claude 修复", "success");
+  }).catch((e) => {
+    AP.error = `生成修复请求失败：${String(e).split("\n")[0]}。请重试或手动描述现象。`;
+  }).finally(() => {
+    AP.fixing = false;
+    renderAcceptancePanel();
+  });
+}
+
 async function loadAcceptanceReport() {
   if (!AP.project) return;
   AP.loading = true;
@@ -10569,6 +11877,7 @@ async function loadAcceptanceReport() {
   } finally {
     AP.loading = false;
     renderAcceptancePanel();
+    void loadApDetails();
   }
 }
 async function runAllAcceptance() {
@@ -10579,6 +11888,8 @@ async function runAllAcceptance() {
   renderAcceptancePanel();
   try {
     AP.report = await invokeCommand("runLocalAcceptance", { project: AP.project });
+    if (AP.report?.ok) await frClearAfterPass(AP.project);
+    await loadApDetails();
   } catch (e) {
     AP.error = `本地验收失败：${String(e).split("\n")[0]}。请检查项目配置后重试。`;
   } finally {
@@ -10597,6 +11908,8 @@ async function retryAcceptanceItems(ids) {
   try {
     AP.report = await invokeCommand("retryAcceptanceItem", { project: AP.project, ids });
     if (ids.length === 1) AP.selected = ids[0];
+    if (AP.report?.ok) await frClearAfterPass(AP.project);
+    await loadApDetails();
   } catch (e) {
     AP.error = `重试失败：${String(e).split("\n")[0]}。请修复后重试这一项。`;
   } finally {
@@ -10604,6 +11917,480 @@ async function retryAcceptanceItems(ids) {
     AP.busyIds.clear();
     AP.progress = null;
     renderAcceptancePanel();
+  }
+}
+
+// ---------- 验收失败项快照与一键复现（并列质检页，不覆盖原报告） ----------
+const FR = {
+  project: "", pageEl: null, snapshot: null, selected: "", loading: false, busy: false,
+  error: "", exportDir: "", lastExport: "", shotUrls: {},
+};
+function frSelectedItem() {
+  const items = Array.isArray(FR.snapshot?.items) ? FR.snapshot.items : [];
+  return items.find((x) => x.id === FR.selected) || items[0] || null;
+}
+/** 打开失败项快照页；任务中心 QA 与对话验收卡片共用同一入口。 */
+function openFailureReproPage(project) {
+  const path = project || S.active?.path || "";
+  if (!path) { toast("请先选择一个项目，再查看失败项快照", "info"); return; }
+  FR.project = path;
+  S.toolsOpen = true;
+  S.toolPage = "failure-repro";
+  renderApp();
+}
+/** 重跑通过后清除旧错误快照（调用方负责刷新面板）。 */
+async function frClearAfterPass(project) {
+  try { await invoke("failure_repro_clear", { project }); } catch { /* 清失败快照不阻断主流程 */ }
+}
+/** 把当前对话验收报告里的 ui-error 同步成失败项快照（含 DOM 与截图）。 */
+async function frCaptureFromVerification(project, domSnippet = "", screenshot = "") {
+  try {
+    const snap = await invoke("failure_repro_from_verification", {
+      project, channel: "chat", domSnippet: domSnippet || null, screenshot: screenshot || null,
+    });
+    if (snap) {
+      FR.snapshot = snap;
+      FR.selected = snap.items?.[0]?.id || "";
+    }
+    return snap;
+  } catch (e) {
+    toast(`保存失败快照失败：${String(e).split("\n")[0]}`, "error");
+    return null;
+  }
+}
+async function frLoad() {
+  if (!FR.project) return;
+  FR.loading = true;
+  FR.error = "";
+  renderFailureReproPage();
+  try {
+    FR.snapshot = await invoke("failure_repro_load", { project: FR.project }) || null;
+    if (!FR.snapshot?.items?.some((x) => x.id === FR.selected)) {
+      FR.selected = FR.snapshot?.items?.[0]?.id || "";
+    }
+    FR.shotUrls = {};
+  } catch (e) {
+    FR.error = `读取失败快照失败：${String(e).split("\n")[0]}。请点「刷新」重试。`;
+    FR.snapshot = null;
+  } finally {
+    FR.loading = false;
+    renderFailureReproPage();
+    void frLoadScreenshot();
+  }
+}
+async function frLoadScreenshot() {
+  const item = frSelectedItem();
+  if (!item?.screenshot || FR.shotUrls[item.screenshot]) return;
+  try {
+    const url = await invoke("failure_repro_screenshot", { project: FR.project, name: item.screenshot });
+    FR.shotUrls = { ...FR.shotUrls, [item.screenshot]: url };
+    renderFailureReproPage();
+  } catch { /* 截图读不到时保留路径文本，不阻断其它信息 */ }
+}
+function frItemHtml(item) {
+  const items = Array.isArray(FR.snapshot?.items) ? FR.snapshot.items : [];
+  if (!items.length) {
+    return `<div class="ap-empty">还没有失败项快照。运行一次本地验收，或在对话验收卡片点「保存失败快照」后即可在这里查看。</div>`;
+  }
+  return items.map((it) => `<button type="button" class="ap-check ${it.id === FR.selected ? "selected" : ""}" data-fr-act="select" data-id="${esc(it.id)}">
+    <span class="ap-check-top"><b>${esc(it.label || it.id)}</b><span class="ap-status bad">失败</span></span>
+    <code>${esc(it.id)}</code>
+    <span class="ap-check-meta"><span>${esc(it.category || "验收")}</span><span>${esc(it.savedAt || "")}</span></span>
+  </button>`).join("");
+}
+function frDetailHtml(item) {
+  if (!item) return `<div class="ap-empty">点左侧失败项查看提示文案、DOM 关键片段与截图。</div>`;
+  const shotUrl = item.screenshot ? FR.shotUrls[item.screenshot] : "";
+  return `<div class="fr-detail">
+    <div class="ap-detail-head"><b>${esc(item.label || item.id)}</b><span class="ap-status bad">失败</span></div>
+    <div class="ap-detail-grid">
+      <div><span>检查 id</span><code>${esc(item.id)}</code></div>
+      <div><span>类别</span><code>${esc(item.category || "验收")}</code></div>
+    </div>
+    <div class="ap-detail-block"><b>失败提示文案</b><div class="ap-hint">${esc(item.message || "未记录提示文案")}</div></div>
+    <div class="ap-detail-block"><b>复现命令</b><code class="fr-command">${esc(item.command || "（无本地命令；请在界面冒烟 / 页面审查里复现）")}</code></div>
+    <details class="fr-fold" open>
+      <summary>${icon("file-code", 12)} DOM 关键片段</summary>
+      <pre>${esc(item.domSnippet || "未采集到 DOM 片段")}</pre>
+    </details>
+    <details class="fr-fold" ${shotUrl ? "open" : ""}>
+      <summary>${icon("image", 12)} 失败截图</summary>
+      ${shotUrl
+        ? `<img class="fr-shot" src="${esc(shotUrl)}" alt="${esc(item.label || item.id)} 失败截图" />`
+        : `<div class="ap-muted">${item.screenshot ? `截图文件：${esc(item.screenshot)}（点「刷新截图」重试读取）` : "本次未附截图；可在验收失败时从界面捕获。"}</div>`}
+    </details>
+    <div class="fr-actions">
+      <button class="btn-sm btn-primary" type="button" data-fr-act="rerun-failed" ${FR.busy ? "disabled" : ""}>${icon("rotate-ccw", 12)} ${FR.busy ? "正在重跑…" : "仅重跑失败项"}</button>
+      <button class="btn-sm" type="button" data-fr-act="rerun-one" data-id="${esc(item.id)}" ${FR.busy ? "disabled" : ""}>${icon("refresh-cw", 12)} 重跑这一项</button>
+      <button class="btn-sm" type="button" data-fr-act="copy-repro" data-id="${esc(item.id)}">${icon("copy", 12)} 复制复现步骤</button>
+    </div>
+    <div class="fr-note">重跑通过后会自动清除旧错误快照；全程只在本机执行，不上传任何内容。</div>
+  </div>`;
+}
+function renderFailureReproPage() {
+  const host = FR.pageEl;
+  if (!host?.isConnected) return;
+  const items = Array.isArray(FR.snapshot?.items) ? FR.snapshot.items : [];
+  const left = `<div class="ap-left">
+    <div class="ap-list-head"><b>${icon("bug", 14)} 失败项</b><span>${items.length} 项</span></div>
+    ${FR.error ? `<div class="ap-error">${icon("triangle-alert", 13)} ${esc(FR.error)}</div>` : ""}
+    ${FR.loading ? `<div class="ap-loading"><span class="spinner"></span> 正在读取本机失败快照…</div>` : ""}
+    <div class="ap-list">${frItemHtml(frSelectedItem())}</div>
+  </div>`;
+  const right = `<div class="ap-right">
+    ${FR.snapshot ? `<div class="ap-verdict bad"><span class="ap-badge">${items.length} 项失败</span><span>${esc(FR.snapshot.summary || "")}</span><span>${esc(FR.snapshot.updatedAt || "")}</span></div>` : ""}
+    <div class="ap-detail" data-fr-detail>${frDetailHtml(frSelectedItem())}</div>
+    <div class="fr-export">
+      <div class="fr-export-head"><b>${icon("folder", 13)} 本机诊断目录</b><span>把最近一次验收失败打包，便于后续排查（不上传）</span></div>
+      <div class="fr-export-row">
+        <label>项目内相对目录 <input type="text" id="frExportDir" value="${esc(FR.exportDir || ".forge/verify/diagnostic-export")}" placeholder=".forge/verify/diagnostic-export" /></label>
+        <button class="btn-sm" type="button" data-fr-act="export" ${FR.busy || !items.length ? "disabled" : ""}>${icon("download", 12)} 打包诊断目录</button>
+      </div>
+      ${FR.lastExport ? `<div class="fr-export-result">${icon("check", 12)} 已生成：<code>${esc(FR.lastExport)}</code></div>` : ""}
+    </div>
+  </div>`;
+  host.querySelector("#frBody").innerHTML = `<div class="ap-split">
+    <div class="vt-split-left">${left}</div>
+    <div class="vt-split-right">${right}</div>
+  </div>`;
+  host.querySelectorAll('[data-fr-act="select"]').forEach((btn) => {
+    btn.addEventListener("click", () => { FR.selected = btn.dataset.id; renderFailureReproPage(); void frLoadScreenshot(); });
+  });
+  host.querySelector('[data-fr-act="rerun-failed"]')?.addEventListener("click", () => void frRerunFailed());
+  host.querySelectorAll('[data-fr-act="rerun-one"]').forEach((btn) => {
+    btn.addEventListener("click", () => void frRerunFailed([btn.dataset.id]));
+  });
+  host.querySelectorAll('[data-fr-act="copy-repro"]').forEach((btn) => {
+    btn.addEventListener("click", () => void frCopyRepro(btn.dataset.id));
+  });
+  host.querySelector('[data-fr-act="export"]')?.addEventListener("click", () => void frExport());
+  host.querySelector("#frExportDir")?.addEventListener("input", (e) => { FR.exportDir = e.target.value; });
+}
+function mountFailureReproPage(host) {
+  if (!host) return;
+  FR.pageEl = host;
+  host.innerHTML = `
+    <div class="vt-page ap-page fr-page">
+      <div class="vt-page-head ap-head">
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("bug", 21)}<span>验收失败项快照</span></div>
+          <div class="vt-sub toolbox-sub">失败项 id / 提示文案 / DOM 关键片段 / 截图 · 一键复现 · 本机诊断目录</div>
+        </div>
+        <div class="ap-head-actions">
+          <button class="btn-sm" id="frRefresh" type="button">${icon("refresh-cw", 13)} 刷新快照</button>
+          <button class="btn-sm" id="frCapture" type="button">${icon("bug", 13)} 保存失败快照</button>
+          <button class="toolbox-back" id="frBack" type="button">${icon("arrow-left", 14)}<span>返回任务中心</span></button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="frBody"></div>
+    </div>`;
+  host.querySelector("#frRefresh")?.addEventListener("click", () => void frLoad());
+  host.querySelector("#frCapture")?.addEventListener("click", () => void frCaptureFromVerification(FR.project));
+  host.querySelector("#frBack")?.addEventListener("click", () => {
+    S.toolsOpen = true; S.toolPage = "tasks"; renderApp();
+  });
+  renderFailureReproPage();
+  void frLoad();
+}
+/** 仅重跑失败项：ui-error 无本地命令时跳过并给说明；通过后清除旧快照。 */
+async function frRerunFailed(ids = null) {
+  if (FR.busy || !FR.project) return;
+  FR.busy = true;
+  FR.error = "";
+  renderFailureReproPage();
+  try {
+    let runIds = ids;
+    if (!runIds?.length) {
+      const plan = await invoke("failure_repro_rerun_ids", { project: FR.project });
+      runIds = Array.isArray(plan?.ids) ? plan.ids : [];
+      if (plan?.note) toast(plan.note, "info");
+    }
+    if (!runIds.length) {
+      toast("没有可重跑的本地检查项；ui-error 请在界面冒烟 / 页面审查里复现。", "info");
+      return;
+    }
+    await runChatVerify(FR.project, { onlyIds: runIds });
+    // runChatVerify 更新 acceptState；通过时清快照
+    const st = acceptState(FR.project);
+    if (st.report?.ok) {
+      await frClearAfterPass(FR.project);
+      FR.snapshot = null;
+      FR.selected = "";
+      toast("失败项重跑通过，旧错误快照已清除", "success");
+    } else {
+      toast(`重跑后仍有 ${st.report?.failed || 0} 项失败，快照已更新`, "error");
+    }
+  } catch (e) {
+    FR.error = `重跑失败：${String(e).split("\n")[0]}。请修复后重试。`;
+  } finally {
+    FR.busy = false;
+    renderFailureReproPage();
+    void frLoad();
+  }
+}
+/** 复制可复现步骤：项目目录 + 命令 + DOM / 截图路径，只写剪贴板。 */
+async function frCopyRepro(id) {
+  const item = (FR.snapshot?.items || []).find((x) => x.id === id) || frSelectedItem();
+  if (!item) return;
+  const steps = [
+    `cd ${FR.project}`,
+    item.command || "（无本地命令）在界面冒烟 / 页面审查里复现",
+    item.domSnippet ? `DOM 关键片段：${item.domSnippet.slice(0, 300)}` : "",
+    item.screenshot ? `截图文件：${item.screenshot}` : "",
+  ].filter(Boolean);
+  const text = `【验收失败项复现 · 仅本机】\n${steps.join("\n")}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("复现步骤已复制（仅本机）", "success");
+  } catch {
+    toast("复制失败，请手动选择文本复制", "error");
+  }
+}
+/** 打包最近一次失败快照为独立本机诊断目录，不上传。 */
+async function frExport() {
+  if (FR.busy || !FR.project) return;
+  FR.busy = true;
+  renderFailureReproPage();
+  try {
+    const dest = FR.exportDir || ".forge/verify/diagnostic-export";
+    const out = await invoke("failure_repro_export", { project: FR.project, dest });
+    FR.lastExport = out;
+    toast("失败诊断目录已在本机生成（未上传）", "success");
+  } catch (e) {
+    FR.error = `打包失败：${String(e).split("\n")[0]}。请确认目录可写后重试。`;
+  } finally {
+    FR.busy = false;
+    renderFailureReproPage();
+  }
+}
+
+// ---------- 本地验收收口清单：迭代完成前逐项确认，失败项阻止收尾（仅本机） ----------
+const CG = {
+  project: "", pageEl: null, state: null, selected: "", loading: false, error: "",
+  finishing: false, inheritance: "",
+};
+const CG_STORAGE_KEY = "forge.acceptanceGate.inheritance.v1";
+function cgCachedInheritance() {
+  try { return localStorage.getItem(CG_STORAGE_KEY) || ""; } catch { return ""; }
+}
+function cgRememberInheritance(state) {
+  try {
+    const fail = state?.lastFailure?.status === "fail"
+      ? `${state.lastFailure.label || "验收项"}：${state.lastFailure.detail || "原因未填写"} → ${state.lastFailure.repairAction || "修复动作未填写"}`
+      : "";
+    // 这是本机只读继承缓存：一旦记下最近一次失败，就不因后端状态被清空 / 重新从报告生成而抹掉。
+    // 下一轮自升级要依靠它继续修同一处问题；只有用户明确清理本机数据时才会消失。
+    if (fail) localStorage.setItem(CG_STORAGE_KEY, fail);
+  } catch { /* 本机存储不可用时只影响提示，不影响门禁落盘 */ }
+}
+function cgStatusLabel(s) { return s === "pass" ? "通过" : s === "fail" ? "失败" : "跳过"; }
+function cgSelectedItem() {
+  const items = Array.isArray(CG.state?.items) ? CG.state.items : [];
+  return items.find((x) => x.id === CG.selected) || items.find((x) => x.status === "fail") || items[0] || null;
+}
+function openAcceptanceGate(project) {
+  const path = project || S.active?.path || "";
+  if (!path) { toast("请先选择一个项目，再查看本地验收收口清单", "info"); return; }
+  CG.project = path;
+  S.toolsOpen = true;
+  S.toolPage = "acceptance-gate";
+  renderApp();
+}
+function cgListHtml(st) {
+  const items = Array.isArray(st?.items) ? st.items : [];
+  if (!items.length) return `<div class="ap-empty">还没有收口清单。点「从验收报告生成」把最近一次本地验收结果逐条带入。</div>`;
+  return items.map((it) => {
+    const cls = it.status === "pass" ? "ok" : it.status === "fail" ? "bad" : "skip";
+    return `<button type="button" class="ap-check ${cls} ${it.id === CG.selected ? "selected" : ""}" data-cg-act="select" data-id="${esc(it.id)}">
+      <span class="ap-check-top"><b>${esc(it.label || it.id)}</b><span class="ap-status ${cls}">${cgStatusLabel(it.status)}</span></span>
+      <code>${esc(it.command || "本机检查")}</code>
+      <span class="ap-check-meta"><span>${esc(it.category || "验收")}</span><span>${esc((it.updatedAt || "").split(" ").pop() || "")}</span></span>
+    </button>`;
+  }).join("");
+}
+function cgVerdictHtml(st) {
+  if (!st) return `<div class="ap-empty">尚未读取到本机收口清单。</div>`;
+  const failed = (st.items || []).filter((i) => i.status === "fail").length;
+  const can = st.canFinish !== false && failed === 0;
+  return `<div class="ap-verdict ${can ? "ok" : "bad"}">
+    <span class="ap-badge">${can ? "可以收尾" : `${failed} 项失败 · 阻止收尾`}</span>
+    <span>逐项确认后才会允许结束迭代；最近一次失败与修复动作会留给下一轮。</span>
+  </div>
+  <div class="ap-summary">${esc(st.gateMessage || "")}</div>`;
+}
+function cgDetailHtml(it) {
+  if (!it) return `<div class="ap-empty">点左侧任一检查项查看原因、修复动作与下一步。</div>`;
+  const fail = it.status === "fail";
+  return `<div class="ap-detail-head"><b>${esc(it.label || it.id)}</b><span class="ap-status ${fail ? "bad" : it.status === "pass" ? "ok" : "skip"}">${cgStatusLabel(it.status)}</span></div>
+    <div class="ap-detail-grid">
+      <div><span>命令</span><code>${esc(it.command || "本机检查")}</code></div>
+      <div><span>类别</span><code>${esc(it.category || "验收")}</code></div>
+    </div>
+    <div class="ap-detail-block"><b>失败原因 / 检查说明</b><pre>${esc(it.detail || (fail ? "未填写失败原因" : "无"))}</pre></div>
+    <div class="ap-detail-block"><b>修复动作（失败必填）</b><div class="ap-hint ${fail && !it.repairAction ? "cg-missing" : ""}">${esc(it.repairAction || (fail ? "未填写：下一轮自升级无法继承，请补写后再收尾" : "该项无需修复"))}</div></div>
+    <div class="cg-editor">
+      <label>结论 <select id="cgStatus"><option value="pass" ${it.status === "pass" ? "selected" : ""}>通过</option><option value="fail" ${fail ? "selected" : ""}>失败</option><option value="skip" ${it.status === "skip" ? "selected" : ""}>跳过</option></select></label>
+      <label>原因 / 说明 <input id="cgDetail" type="text" maxlength="400" value="${esc(it.detail || "")}" placeholder="例如：Expected: 3 / Received: 2" /></label>
+      <label>修复动作 <input id="cgRepair" type="text" maxlength="300" value="${esc(it.repairAction || "")}" placeholder="失败项必填：改哪里 + 怎么重跑" /></label>
+      <button class="btn-sm btn-primary" type="button" data-cg-act="update" data-id="${esc(it.id)}">${icon("save", 12)} 保存这一项</button>
+    </div>`;
+}
+function renderAcceptanceGate() {
+  const host = CG.pageEl;
+  if (!host?.isConnected) return;
+  const st = CG.state;
+  const selected = cgSelectedItem();
+  const left = `<div class="ap-left">
+    <div class="ap-list-head"><b>${icon("clipboard-check", 14)} 收口清单</b><span>${(st?.items || []).length} 项</span></div>
+    <div class="cg-actions">
+      <button class="btn-sm" type="button" data-cg-act="refresh">${icon("refresh-cw", 12)} 刷新清单</button>
+      <button class="btn-sm" type="button" data-cg-act="from-report">${icon("file-text", 12)} 从验收报告生成</button>
+    </div>
+    <div class="ap-list">${cgListHtml(st)}</div>
+  </div>`;
+  const inherited = st?.lastFailure?.status === "fail"
+    ? `${st.lastFailure.label || "验收项"}：${st.lastFailure.detail || "原因未填写"} → ${st.lastFailure.repairAction || "修复动作未填写"}`
+    : cgCachedInheritance();
+  const right = `<div class="ap-right">
+    ${CG.error ? `<div class="ap-error">${icon("triangle-alert", 13)} ${esc(CG.error)}</div>` : ""}
+    ${CG.loading ? `<div class="ap-loading"><span class="spinner"></span> 正在读取本机收口清单…</div>` : ""}
+    ${cgVerdictHtml(st)}
+    <div class="ap-detail" data-cg-detail>${cgDetailHtml(selected)}</div>
+    <div class="cg-inherit">
+      <b>${icon("history", 13)} 下一轮继承（最近一次失败 + 修复动作）</b>
+      <div class="cg-inherit-text">${esc(inherited ? `${inherited}（本机缓存，下一轮继续继承）` : "当前没有待继承的失败项")}</div>
+      <div class="cg-inherit-actions">
+        <button class="btn-sm" type="button" data-cg-act="copy-inherit">${icon("copy", 12)} 复制继承提示词</button>
+        <button class="btn-sm btn-primary" type="button" data-cg-act="finish" ${st?.canFinish === true ? "" : "disabled"} title="${st?.canFinish === true ? "确认本机收口完成" : "本地验收清单为空或有失败项，不能收尾"}">${icon("check", 12)} ${CG.finishing ? "收尾中…" : "确认收尾"}</button>
+      </div>
+      <div class="ap-note">${esc(st?.gateMessage || "所有检查只在本机执行；失败会阻止带病收尾，并把原因与修复动作留给下一轮自升级。")}</div>
+    </div>
+  </div>`;
+  host.querySelector("#cgBody").innerHTML = `<div class="ap-split">
+    <div class="vt-split-left">${left}</div>
+    <div class="vt-split-right">${right}</div>
+  </div>`;
+  host.querySelectorAll('[data-cg-act="select"]').forEach((btn) => {
+    btn.addEventListener("click", () => { CG.selected = btn.dataset.id; renderAcceptanceGate(); });
+  });
+  host.querySelectorAll('[data-cg-act="refresh"],[data-cg-act="from-report"],[data-cg-act="copy-inherit"],[data-cg-act="finish"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.cgAct;
+      if (act === "refresh") void loadAcceptanceGate();
+      else if (act === "from-report") void generateGateFromReport();
+      else if (act === "copy-inherit") void copyGateInheritance();
+      else if (act === "finish") void finishWithGate();
+    });
+  });
+  host.querySelector('[data-cg-act="update"]')?.addEventListener("click", (e) => {
+    void saveGateItem(e.currentTarget.dataset.id);
+  });
+}
+function mountAcceptanceGatePage(host) {
+  if (!host) return;
+  CG.pageEl = host;
+  host.innerHTML = `
+    <div class="vt-page ap-page cg-page">
+      <div class="vt-page-head ap-head">
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("clipboard-check", 21)}<span>本地验收收口清单</span></div>
+          <div class="vt-sub toolbox-sub">迭代完成前逐项确认 · 失败项阻止收尾 · 最近失败与修复动作留给下一轮 · 全程本机</div>
+        </div>
+        <div class="ap-head-actions">
+          <button class="toolbox-back" id="cgBack" type="button" data-cg-act="back">${icon("arrow-left", 14)}<span>返回任务中心</span></button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="cgBody"></div>
+    </div>`;
+  host.querySelector("#cgBack")?.addEventListener("click", () => {
+    S.toolPage = "tasks";
+    renderApp();
+  });
+  renderAcceptanceGate();
+  void loadAcceptanceGate();
+}
+async function loadAcceptanceGate() {
+  if (!CG.project) return;
+  CG.loading = true;
+  CG.error = "";
+  renderAcceptanceGate();
+  try {
+    CG.state = await invoke("acceptance_checklist_load", { project: CG.project });
+    cgRememberInheritance(CG.state);
+  } catch (e) {
+    CG.error = `读取本地验收收口清单失败：${String(e).split("\n")[0]}。请点「刷新清单」重试。`;
+  } finally {
+    CG.loading = false;
+    renderAcceptanceGate();
+  }
+}
+async function generateGateFromReport() {
+  if (!CG.project) return;
+  CG.loading = true;
+  CG.error = "";
+  renderAcceptanceGate();
+  try {
+    CG.state = await invoke("acceptance_checklist_from_report", { project: CG.project });
+    cgRememberInheritance(CG.state);
+    CG.selected = "";
+    toast("已从本机验收报告生成收口清单", "success");
+  } catch (e) {
+    CG.error = `生成收口清单失败：${String(e).split("\n")[0]}。请先跑一次本地验收。`;
+  } finally {
+    CG.loading = false;
+    renderAcceptanceGate();
+  }
+}
+async function saveGateItem(id) {
+  const status = document.getElementById("cgStatus")?.value || "skip";
+  const detail = document.getElementById("cgDetail")?.value || "";
+  const repair = document.getElementById("cgRepair")?.value || "";
+  if (status === "fail" && !repair.trim()) {
+    CG.error = "这一项标记为失败时必须写明修复动作，否则下一轮自升级无法继承。";
+    renderAcceptanceGate();
+    return;
+  }
+  CG.loading = true;
+  CG.error = "";
+  renderAcceptanceGate();
+  try {
+    CG.state = await invoke("acceptance_checklist_update", {
+      project: CG.project, id, status, detail, repairAction: repair,
+    });
+    cgRememberInheritance(CG.state);
+    CG.selected = id;
+    toast("收口清单已更新，只保存在本机", "success");
+  } catch (e) {
+    CG.error = String(e).split("\n")[0];
+  } finally {
+    CG.loading = false;
+    renderAcceptanceGate();
+  }
+}
+async function copyGateInheritance() {
+  try {
+    const text = await invoke("acceptance_inheritance_prompt");
+    if (!text) { toast("当前没有待继承的失败项", "info"); return; }
+    await copyCodeText(text, "上一轮验收继承提示词");
+  } catch (e) {
+    toast(`复制继承提示词失败：${String(e).split("\n")[0]}`, "error");
+  }
+}
+async function finishWithGate() {
+  if (CG.finishing || !CG.project) return;
+  CG.finishing = true;
+  CG.error = "";
+  renderAcceptanceGate();
+  try {
+    await invoke("acceptance_checklist_finish", { project: CG.project, outcome: "done" });
+    await loadAcceptanceGate();
+    toast("本地验收收口通过，迭代可以结束", "success");
+  } catch (e) {
+    CG.error = `收尾被阻止：${String(e).split("\n")[0]}`;
+    toast("本地验收未通过，收尾已被阻止", "error");
+  } finally {
+    CG.finishing = false;
+    renderAcceptanceGate();
   }
 }
 
@@ -10623,32 +12410,92 @@ async function sendVerifyFix(path) {
   }
   const input = document.getElementById("promptInput");
   if (!input) return;
-  // verify-gate：一键修复前先确认诊断卡片，再附日志片段与失败截图路径，
-  // 不再只丢一句「1 项失败」。用户取消即停止，不发送。
-  const context = st.context || await prepareVerifyFixContext(path);
-  if (!context) return;
+  // 项目验证闭环：把 Rust 生成的结构化失败摘要（命令 / 退出码 / 分段输出）作为下一轮上下文；
+  // 旧的自动探测验收仍走 verify-gate 确认流程，保留既有诊断 / 日志 / 截图能力。
+  let prompt = "";
+  if (st.fromProjectVerify) {
+    try {
+      const summary = await invoke("verify_failure_summary", { project: path });
+      if (summary && !summary.startsWith("当前没有可读取的验证报告")) prompt = summary;
+    } catch { /* 老版本 Rust 无该命令时回落到既有聚类上下文 */ }
+  }
+  if (!prompt) {
+    // verify-gate：一键修复前先确认诊断卡片，再附日志片段与失败截图路径，
+    // 不再只丢一句「1 项失败」。用户取消即停止，不发送。
+    const context = st.context || await prepareVerifyFixContext(path);
+    if (!context) return;
+    prompt = context.prompt || buildVerifyFixPrompt(st.report, verifyFailureDetails(path, st.report, st));
+  }
   st.fixing = true;
-  input.value = context.prompt || buildVerifyFixPrompt(st.report, verifyFailureDetails(path, st.report, st));
+  input.value = prompt;
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 240) + "px";
   input.focus();
-  toast("已把聚类诊断、日志片段与截图路径填入对话，正在发给 Claude 修复", "success");
+  toast("已把结构化失败摘要填入对话，正在发给 Claude 修复", "success");
   sendMessage();
 }
 
-/** 对话 / 原型生成结束后自动验收（受设置页开关控制）。 */
+/**
+ * 对话 / 原型生成结束后自动验证（全局开关 + 项目级开关 + 跳过单次）。
+ * 项目配置了自定义验证命令时走项目验证闭环（趋势 + 单次跳过 + 结构化失败摘要）；
+ * 没配置时沿用既有自动探测验收，保证老项目行为不变。
+ */
 function autoVerifyAfterTurn(path) {
   if (!path) return;
   const st = acceptState(path);
-  const should = S.boot?.verifyAuto !== false || st.fixing;
-  if (!should) {
-    st.fixing = false;
-    return;
-  }
   setTimeout(() => {
     if (!S.projects.some((p) => p.path === path)) return;
-    void runChatVerify(path, { auto: true });
+    void invoke("verify_config_get", { project: path }).then((cfg) => {
+      const auto = cfg?.auto == null ? S.boot?.verifyAuto !== false : cfg.auto !== false;
+      const should = auto || st.fixing;
+      if (!should) { st.fixing = false; return; }
+      const hasCommands = (cfg?.commands || []).some((c) => c.enabled !== false && String(c.command || "").trim());
+      if (hasCommands) void runProjectVerifyAuto(path, cfg);
+      else void runChatVerify(path, { auto: true });
+    }).catch(() => {
+      const should = S.boot?.verifyAuto !== false || st.fixing;
+      if (should) void runChatVerify(path, { auto: true });
+      else st.fixing = false;
+    });
   }, 350);
+}
+
+/** 自动执行项目验证闭环：把报告同步到对话验收卡，失败自动展示可展开摘要。 */
+async function runProjectVerifyAuto(path, cfg) {
+  const st = acceptState(path);
+  if (st.busy) return;
+  st.busy = true;
+  st.error = "";
+  renderChatVerifyCard(path);
+  try {
+    const report = await invoke("run_project_verification", { project: path, channel: "chat" });
+    st.report = report;
+    st.fromProjectVerify = true;
+    st.prev = null;
+    st.fixing = false;
+    st.confirmed = false;
+    st.context = null;
+    st.clusters = [];
+    st.checklist = null;
+    st.evidence = null;
+    st.details = null;
+    st.trend = await invoke("verify_trend", { project: path }).catch(() => []);
+    if (!report.ok) {
+      try { st.evidence = await invoke("acceptance_failure_evidence", { project: path }); } catch { st.evidence = null; }
+      try { st.details = await invoke("acceptance_failure_details", { project: path }); } catch { st.details = null; }
+      toast(`自动验证：${report.failed} 项失败，已在验收卡列出，可点「修复失败项」`, "error");
+      notifyDone("项目验证未通过", `${projectName(path)}：${report.summary || ""}`);
+    } else {
+      notifyDone("项目验证通过", `${projectName(path)}：${report.summary || ""}`);
+    }
+  } catch (e) {
+    st.error = String(e);
+    st.fixing = false;
+    toast(`自动验证失败：${String(e).split("\n")[0]}`, "error");
+  } finally {
+    st.busy = false;
+    renderChatVerifyCard(path);
+  }
 }
 
 // ---------- 2. 上下文预算与摘要压缩 ----------
@@ -10662,7 +12509,7 @@ function roughTokens(text) {
   }
   return cjk + Math.ceil(other / 4);
 }
-function localEstimateContext(session, budget, summary) {
+function localEstimateContext(session, budget, summary, warnPercent, usage) {
   let user = 0, assistant = 0, thinking = 0;
   for (const m of session.messages || []) {
     const t = roughTokens(m.text || "");
@@ -10671,15 +12518,20 @@ function localEstimateContext(session, budget, summary) {
   }
   const sum = roughTokens(summary || "");
   const overhead = (session.messages || []).length * 12 + 1600;
-  const used = user + assistant + thinking + sum + overhead;
+  const estimated = user + assistant + thinking + sum + overhead;
+  const cli = usage ? (usage[0] || 0) + (usage[1] || 0) + (usage[2] || 0) + (usage[3] || 0) : 0;
+  const used = cli > 0 ? Math.max(cli, estimated) : estimated;
   const b = Math.max(1000, Number(budget) || 200000);
+  const warn = Math.max(40, Math.min(95, Number(warnPercent) || 70));
   const percent = Math.round((used / b) * 1000) / 10;
+  const level = percent >= 90 ? "critical" : percent >= warn ? "high" : percent >= 45 ? "medium" : "low";
   return {
     usedTokens: used,
     budget: b,
     percent,
-    thresholdPercent: 70,
-    overThreshold: percent >= 70,
+    thresholdPercent: warn,
+    overThreshold: percent >= warn,
+    level,
     messageCount: (session.messages || []).length,
     suggestion: percent >= 90
       ? "上下文接近上限：建议立即生成摘要并压缩历史，保留最近轮次与关键结论。"
@@ -10703,12 +12555,15 @@ function renderContextBudgetDom(path) {
   }
   const pct = Math.max(0, Math.min(100, Number(est.percent) || 0));
   const over = !!est.overThreshold;
+  const level = est.level || (over ? "high" : pct >= 45 ? "medium" : "low");
+  const levelLabel = { low: "充裕", medium: "偏高", high: "即将超限", critical: "即将超限" }[level] || "充裕";
+  el.dataset.level = level;
   el.innerHTML = `<div class="ctxbar-top">
       <span class="ctxbar-label">${icon("list-tree", 13)} 上下文预算</span>
-      <span class="ctxbar-num ${over ? "over" : ""}">≈ ${esc(fmtTokens(est.usedTokens))} / ${esc(fmtTokens(est.budget))} tokens · ${esc(String(est.percent))}%</span>
+      <span class="ctxbar-num ${over ? "over" : ""}">≈ ${esc(fmtTokens(est.usedTokens))} / ${esc(fmtTokens(est.budget))} tokens · ${esc(String(est.percent))}% · ${esc(levelLabel)}</span>
     </div>
     <div class="ctxbar-track" title="提醒阈值 ${esc(String(est.thresholdPercent || 70))}%">
-      <div class="ctxbar-fill ${over ? "over" : pct >= 45 ? "warn" : ""}" style="width:${pct}%"></div>
+      <div class="ctxbar-fill ${esc(level)}" style="width:${pct}%"></div>
       <div class="ctxbar-thresh" style="left:${esc(String(est.thresholdPercent || 70))}%"></div>
     </div>
     ${over ? `<div class="ctxbar-warn">${icon("triangle-alert", 12)} ${esc(est.suggestion || "上下文已超过阈值，建议压缩历史")}<button class="ctxbar-link" type="button" id="ctxWarnCompress">立即压缩</button></div>` : ""}`;
@@ -10724,10 +12579,13 @@ async function refreshContextBudget(path) {
   const session = chatState(path);
   const messages = (session.messages || []).map((m) => ({ role: m.role || "assistant", text: String(m.text || ""), thinking: String(m.thinking || "") }));
   const budget = Number(S.boot?.contextBudget) || 200000;
-  session.estimate = localEstimateContext(session, budget, session.summary);
+  const warn = Number(S.boot?.contextWarnPercent) || 70;
+  session.estimate = localEstimateContext(session, budget, session.summary, warn, session.usage);
   renderContextBudgetDom(path);
   try {
-    const est = await invoke("estimate_context", { messages, budget, summary: session.summary || "" });
+    const est = await invoke("estimate_context", {
+      messages, budget, summary: session.summary || "", warnPercent: warn, usage: session.usage || null,
+    });
     if (est && typeof est === "object") {
       session.estimate = est;
       if (S.active?.path === path) renderContextBudgetDom(path);
@@ -10776,35 +12634,156 @@ function renderCtxSummaryBox(path) {
     }
   });
 }
-async function compressContext(path) {
+function chatMessagesPayload(session) {
+  return (session.messages || []).map((m) => ({
+    role: m.role || "assistant",
+    text: String(m.text || ""),
+    thinking: String(m.thinking || ""),
+  }));
+}
+const COMPRESS_KEEP_RECENT = 4;
+async function compressContext(path, { auto = false } = {}) {
   const session = chatState(path);
   if (!path) return;
   if (session.chatting) {
     toast("对话进行中，等这一轮结束再压缩", "info");
     return;
   }
-  const messages = (session.messages || []).map((m) => ({ role: m.role || "assistant", text: String(m.text || ""), thinking: String(m.thinking || "") }));
-  if (messages.length <= 4) {
-    toast("对话还很短，不需要压缩", "info");
+  const messages = chatMessagesPayload(session);
+  if (messages.length <= COMPRESS_KEEP_RECENT) {
+    if (!auto) toast("对话还很短，不需要压缩", "info");
     return;
   }
   const btn = document.getElementById("chatCompressBtn");
   if (btn) btn.disabled = true;
   try {
-    const keepRecent = 4;
-    const res = await invoke("generate_context_summary", { project: path, messages, keepRecent });
+    const preview = await invoke("preview_context_compression", { messages, keepRecent: COMPRESS_KEEP_RECENT });
     if (S.active?.path !== path) return;
-    const keep = Math.min(keepRecent, session.messages.length);
-    session.messages = session.messages.slice(session.messages.length - keep);
-    session.summary = res?.summary || "";
-    session.compressed = true;
-    renderChat(document.getElementById("viewContainer"));
-    toast(`已生成摘要并压缩 ${res?.droppedCount ?? 0} 条较早消息`, "success");
+    if (auto && S.boot?.contextAutoCompress) {
+      await applyContextCompression(path, preview, "自动压缩");
+      return;
+    }
+    openCompressPreviewModal(path, preview);
   } catch (e) {
-    toast(`压缩上下文失败：${e}`, "error");
+    toast(`生成压缩预览失败：${e}`, "error");
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+async function applyContextCompression(path, preview, reason) {
+  const session = chatState(path);
+  const messages = chatMessagesPayload(session);
+  const res = await invoke("compress_context", {
+    project: path, messages, keepRecent: COMPRESS_KEEP_RECENT, reason,
+  });
+  if (S.active?.path !== path) return;
+  const keep = Math.min(COMPRESS_KEEP_RECENT, session.messages.length);
+  // 原对话已完整归档到 .forge/context/segments/，当前段只保留摘要 + 最近消息。
+  session.messages = session.messages.slice(session.messages.length - keep);
+  session.summary = res?.summary || preview?.summary || "";
+  session.compressed = true;
+  session.usage = null; // 新会话段：CLI token 计数从零开始
+  session.segmentsLoaded = false;
+  const fresh = S.projects.find((p) => p.path === path);
+  if (fresh && S.active?.path === path) {
+    S.active = { ...fresh, sessionId: "" };
+    fresh.sessionId = "";
+  }
+  renderChat(document.getElementById("viewContainer"));
+  toast(`已生成摘要并开启新会话段：压缩 ${res?.droppedCount ?? 0} 条，原对话可在「历史会话段」回溯`, "success");
+}
+function renderMessageList(items, emptyText) {
+  if (!items?.length) return `<div class="ctxp-empty">${esc(emptyText)}</div>`;
+  return `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+}
+function openCompressPreviewModal(path, preview) {
+  const closeOld = document.getElementById("ctxPreviewOverlay");
+  if (closeOld) closeOld.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.id = "ctxPreviewOverlay";
+  const count = (preview.keep || []).length;
+  const dropText = `较早的 ${preview.droppedCount || 0} 条消息会折叠成摘要，原对话完整保存在本机「历史会话段」，不会删除。`;
+  overlay.innerHTML = `<div class="modal ctxp-modal" style="width:720px">
+    <div class="modal-head"><div><h2>压缩前预览</h2><div class="field-hint">确认后将开启新会话段；原对话只在本机归档，可随时回溯</div></div><button class="icon-btn" id="ctxpClose" type="button">${icon("x", 16)}</button></div>
+    <div class="modal-body ctxp-body">
+      <div class="ctxp-stats">${esc(String(preview.droppedCount || 0))} 条折叠为摘要 · 保留最近 ${esc(String(count))} 条 · 估算 ${esc(fmtTokens(preview.tokensBefore))} → ${esc(fmtTokens(preview.tokensAfter))} tokens</div>
+      <div class="ctxp-grid">
+        <section><h3>${icon("file-text", 13)} 将保留（摘要）</h3>
+          <div class="ctxp-summary">${esc(preview.summary || "")}</div>
+          <h4>文件路径</h4>${renderMessageList(preview.paths, "未提取到文件路径")}
+          <h4>关键决策</h4>${renderMessageList(preview.decisions, "未提取到关键决策")}
+          <h4>待办</h4>${renderMessageList(preview.todos, "未提取到待办")}
+          <h4>报错</h4>${renderMessageList(preview.errors, "未提取到报错")}
+        </section>
+        <section><h3>${icon("layers", 13)} 将丢弃（仍可回溯）</h3>
+          <div class="ctxp-hint">${esc(dropText)}</div>
+          <div class="ctxp-drop-list">${(preview.drop || []).map((m) => `<div class="ctxp-drop-item"><b>${esc(m.role === "user" ? "我" : "Claude")}</b><span>${esc(String(m.text || "").slice(0, 160) || "（无正文）")}</span></div>`).join("")}</div>
+        </section>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" id="ctxpCancel" type="button">取消</button><div style="flex:1"></div><button class="btn btn-primary" id="ctxpConfirm" type="button">确认压缩并开启新会话段</button></div>
+  </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelector("#ctxpClose").onclick = close;
+  overlay.querySelector("#ctxpCancel").onclick = close;
+  overlay.querySelector("#ctxpConfirm").onclick = async () => {
+    const confirm = overlay.querySelector("#ctxpConfirm");
+    confirm.disabled = true;
+    try {
+      await applyContextCompression(path, preview, "手动压缩");
+      close();
+    } catch (e) {
+      confirm.disabled = false;
+      toast(`压缩失败：${e}`, "error");
+    }
+  };
+}
+async function loadContextSegments(path) {
+  const session = chatState(path);
+  try {
+    session.segments = await invoke("context_segments_list", { project: path }) || [];
+  } catch (e) {
+    session.segments = [];
+    toast(`读取历史会话段失败：${e}`, "error");
+  }
+  session.segmentsLoaded = true;
+  renderContextSegments(path);
+}
+async function openContextSegment(path, id) {
+  try {
+    const seg = await invoke("context_segment_detail", { project: path, id });
+    const closeOld = document.getElementById("ctxSegOverlay");
+    if (closeOld) closeOld.remove();
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.id = "ctxSegOverlay";
+    overlay.innerHTML = `<div class="modal ctxp-modal" style="width:760px">
+      <div class="modal-head"><div><h2>历史会话段 · ${esc(seg.createdAt || "")}</h2><div class="field-hint">${esc(seg.reason || "压缩归档")} · 只读回溯，原对话未删除</div></div><button class="icon-btn" id="ctxsegClose" type="button">${icon("x", 16)}</button></div>
+      <div class="modal-body ctxp-body"><div class="ctxp-summary">${esc(seg.summary || "")}</div>
+        ${(seg.messages || []).map((m) => `<div class="ctxseg-msg"><b>${esc(m.role === "user" ? "我" : "Claude")}</b><div>${esc(String(m.text || ""))}</div></div>`).join("")}
+      </div>
+      <div class="modal-foot"><button class="btn btn-ghost" id="ctxsegClose2" type="button">关闭</button></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector("#ctxsegClose").onclick = () => overlay.remove();
+    overlay.querySelector("#ctxsegClose2").onclick = () => overlay.remove();
+  } catch (e) {
+    toast(`打开历史会话段失败：${e}`, "error");
+  }
+}
+function renderContextSegments(path) {
+  const box = document.getElementById("ctxSegmentsBox");
+  if (!box) return;
+  const session = chatState(path);
+  if (!session.compressed || !session.segments?.length) { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = `<div class="ctxseg-head">${icon("history", 13)} <b>历史会话段</b><span>压缩前的原对话，仅存本机</span></div>
+    <div class="ctxseg-list">${session.segments.map((s) => `<button class="ctxseg-item" type="button" data-seg="${esc(s.id)}"><span>${esc(s.createdAt || "")}</span><em>${esc(s.reason || "压缩归档")}</em><small>${esc(String((s.messages || []).length))} 条消息</small></button>`).join("")}</div>`;
+  box.querySelectorAll("[data-seg]").forEach((b) => {
+    b.onclick = () => void openContextSegment(path, b.dataset.seg);
+  });
 }
 function openSummaryModal(path) {
   const session = chatState(path);
@@ -11201,6 +13180,10 @@ const taskCenter = {
   logData: null,
   upgrade: null,
   upgradeState: null,
+  selfFlight: null,
+  selfFlightTimer: null,
+  selfFlightBusy: false,
+  selfFlightPending: false,
   upgradeFailures: [],
   upgradeSummary: null,
   summaryOpen: false,
@@ -11213,24 +13196,33 @@ const taskCenter = {
   flight: null,
   recovery: [],
   recoveryExpanded: "",
+  clusterOpen: {},
 };
 
-/** 工具任务统一进度信箱：jobId 由 Rust 生成，tool://job 事件是唯一权威来源。 */
+/** 工具任务统一进度信箱：taskId(=jobId) 由 Rust 生成，tool://job 事件是唯一权威来源。 */
 const toolJobCenter = {
   envelopes: new Map(),
   receipts: {},
   logs: {},
   logSeq: 0,
   filtered: "all",
+  retrying: "",
+  diagOpen: {},
+  // 协议守卫：同一 taskId 的终态黏性，迟到 progress 不能让已取消 / 已结束的任务复活。
+  terminal: {},
 };
+
+const TOOL_TASK_EVENTS = new Set(["started", "progress", "cancelled", "exited", "failed"]);
+const TOOL_TASK_TERMINAL = new Set(["cancelled", "exited", "failed"]);
 
 function normalizeJobEnvelope(p) {
   if (!p || typeof p !== "object") return null;
-  const id = String(p.jobId || p.id || "").trim();
+  const id = String(p.jobId || p.taskId || p.id || "").trim();
   if (!id) return null;
   return {
     jobId: id,
-    event: String(p.event || "progress"),
+    taskId: id,
+    event: TOOL_TASK_EVENTS.has(p.event) ? p.event : "progress",
     kind: String(p.kind || ""),
     status: String(p.status || "running"),
     label: String(p.label || ""),
@@ -11249,15 +13241,29 @@ function upsertJobEnvelope(p) {
   const env = normalizeJobEnvelope(p);
   if (!env) return;
   const prev = toolJobCenter.envelopes.get(env.jobId) || {};
+  // 同一 taskId 独立存储；终态后不再接受迟到的进度 / 退出事件。
+  if (TOOL_TASK_TERMINAL.has(prev.event) && !TOOL_TASK_TERMINAL.has(env.event)) return;
+  if (prev.at && env.at < prev.at) return;
   toolJobCenter.envelopes.set(env.jobId, { ...prev, ...env });
+  if (TOOL_TASK_TERMINAL.has(env.event)) toolJobCenter.terminal[env.jobId] = true;
   scheduleTaskCenterRender();
 }
 
 async function refreshJobEnvelopes() {
   try {
-    const list = await invoke("tool_job_events", { limit: 120 });
+    const [list, state] = await Promise.all([
+      invoke("tool_job_events", { limit: 120 }),
+      invoke("tool_task_state", { limit: 120 }),
+    ]);
     if (Array.isArray(list)) {
       for (const env of list) upsertJobEnvelope(env);
+    }
+    // 按 taskId 的权威快照：即使任务中心事件尚未到达，也能恢复最新状态，
+    // 且终态不会被其它任务的进度覆盖。
+    const tasks = state && Array.isArray(state.tasks) ? state.tasks : [];
+    for (const t of tasks) {
+      if (!t || !t.taskId) continue;
+      upsertJobEnvelope({ ...t, jobId: t.taskId, kind: t.kind || "", label: t.label || "" });
     }
   } catch (e) {
     /* IPC 不可用时以本地缓存为准，不阻断任务中心 */
@@ -11303,13 +13309,25 @@ function toolJobCardsHtml() {
       <div class="tj-progress"><div class="tj-progress-fill" style="width:${pct == null ? 4 : pct}%"></div></div>
       <div class="tj-meta"><span>百分比：${pct == null ? "—" : `${pct}%`}</span><span>输出目录：${job.outputDir ? `<code>${esc(job.outputDir)}</code>` : "任务结束后记录"}</span></div>
       ${job.error ? `<div class="tj-error"><b>${esc(job.error.title || "失败")}</b> ${esc(job.error.message || "")}<div>${esc(job.error.suggestion || "")}</div></div>` : ""}
-      ${receipt ? `<div class="tj-receipt">${esc(receipt.message)}</div>` : ""}
+      ${job.error && (job.error.command || job.error.exitCode != null || job.error.logSnippet) ? `
+        <div class="tj-diagnostic" data-diag-id="${esc(job.jobId)}">
+          <button class="tj-diag-toggle" type="button" data-job-act="diag-toggle" data-id="${esc(job.jobId)}" aria-expanded="${toolJobCenter.diagOpen[job.jobId] ? "true" : "false"}">
+            ${icon("chevron-right", 12)} 失败诊断（命令 / 退出码 / 日志片段）
+          </button>
+          ${toolJobCenter.diagOpen[job.jobId] ? `
+            <div class="tj-diagnostic-body">
+              <div><span>执行命令</span><code>${esc(job.error.command || "—")}</code></div>
+              <div><span>退出码</span><code>${job.error.exitCode == null ? "—" : esc(String(job.error.exitCode))}</code></div>
+              <div><span>日志片段</span><pre>${esc(job.error.logSnippet || "—")}</pre></div>
+            </div>` : ""}
+        </div>` : ""}
+      ${receipt?.message ? `<div class="tj-receipt">${esc(receipt.message)}</div>` : ""}
       ${logs.length ? `<pre class="tj-log">${esc(logs.slice(-6).join("\\n"))}</pre>` : ""}
       <div class="tj-actions">
         ${job.status === "running" ? `<button class="btn-sm danger" type="button" data-job-act="cancel" data-id="${esc(job.jobId)}">${icon("square", 11)} 取消任务</button>` : ""}
         ${canFinish ? `<button class="btn-sm" type="button" data-job-act="open-output" data-id="${esc(job.jobId)}">${icon("folder-open", 12)} 打开输出目录</button>` : ""}
         ${canFinish ? `<button class="btn-sm" type="button" data-job-act="copy-diag" data-id="${esc(job.jobId)}">${icon("clipboard-check", 12)} 复制脱敏诊断</button>` : ""}
-        ${canFinish ? `<button class="btn-sm primary" type="button" data-job-act="retry" data-id="${esc(job.jobId)}">${icon("rotate-ccw", 12)} 一键重试</button>` : ""}
+        ${canFinish ? `<button class="btn-sm primary" type="button" data-job-act="retry" data-id="${esc(job.jobId)}" ${toolJobCenter.retrying === job.jobId ? "disabled" : ""}>${icon("rotate-ccw", 12)} ${toolJobCenter.retrying === job.jobId ? "正在重启…" : "一键重试"}</button>` : ""}
         <button class="btn-sm" type="button" data-job-act="log" data-id="${esc(job.jobId)}">${icon("scroll-text", 12)} 本地日志</button>
         <button class="btn-sm" type="button" data-job-act="log-dir" data-id="${esc(job.jobId)}">${icon("folder-open", 12)} 日志目录</button>
       </div>
@@ -11361,15 +13379,24 @@ function mountToolJobCenter(host) {
     }
     if (act === "refresh") { void refreshJobEnvelopes(); return; }
     if (act === "back-tasks") { openTaskCenter(true); return; }
+    if (act === "diag-toggle") {
+      toolJobCenter.diagOpen[id] = !toolJobCenter.diagOpen[id];
+      scheduleTaskCenterRender();
+      return;
+    }
     if (act === "cancel") void cancelCenterTask(id);
     if (act === "copy-diag") void copyTaskDiagnostic(id);
     if (act === "open-output") void openJobOutput(id);
     if (act === "log-dir") void openJobLogDir(id);
     if (act === "log") void loadJobLog(id);
     if (act === "retry") {
-      const job = toolJobCenter.envelopes.get(id);
-      const task = taskCenter.items.find((t) => t.id === id) || { id, kind: job?.kind || "", retry: job?.retry || null };
-      void taskCenterRetryTool(task);
+      if (toolJobCenter.retrying) return;
+      toolJobCenter.retrying = id;
+      scheduleTaskCenterRender();
+      void taskCenterRetryTool(id).finally(() => {
+        toolJobCenter.retrying = "";
+        scheduleTaskCenterRender();
+      });
     }
   });
   void refreshJobEnvelopes();
@@ -11512,15 +13539,15 @@ function taskFlightBarHtml(raw) {
   </div>`;
 }
 const UPGRADE_STATE_LABEL = {
-  idle: "空闲", running: "运行中", queued: "已排队", verifying: "验收中", accepting: "验收中", succeeded: "已完成", done: "已完成", failed: "失败", cancelled: "已取消", stale: "陈旧锁", released: "已释放",
+  idle: "空闲", running: "运行中", cancelling: "取消收尾中", queued: "已排队", verifying: "验收中", accepting: "验收中", succeeded: "已完成", done: "已完成", failed: "失败", cancelled: "已取消", stale: "陈旧锁", released: "已释放",
 };
 const UPGRADE_GATE_STATE_LABEL = {
   idle: "空闲", running: "运行中", queued: "已排队", verifying: "验收中", succeeded: "已完成", done: "已完成", failed: "失败", cancelled: "已取消", stale: "陈旧锁",
 };
-// 后端五态：idle / running / verifying / succeeded / failed；旧 done/cancelled 只做兼容入口。
+// 后端五态：idle / running / cancelling / done / failed；旧 verifying/succeeded/cancelled 为兼容别名。
 const UPGRADE_PUBLIC_STATE = {
-  running: "running", queued: "running", verifying: "verifying", accepting: "verifying",
-  succeeded: "succeeded", done: "succeeded", failed: "failed", cancelled: "failed", stale: "failed", error: "failed",
+  running: "running", queued: "running", verifying: "running", accepting: "running", cancelling: "cancelling",
+  succeeded: "done", done: "done", failed: "failed", cancelled: "failed", stale: "failed", error: "failed",
 };
 function upgradePublicState(state) {
   return UPGRADE_PUBLIC_STATE[state] || "idle";
@@ -11603,6 +13630,7 @@ const UPGRADE_CODE_LABEL = {
 const UPGRADE_TASK_VIEW = {
   idle: { label: "可启动", action: "启动自升级", act: "upgrade-start" },
   running: { label: "运行中", action: "查看进度", act: "upgrade-queue" },
+  cancelling: { label: "取消收尾中", action: "等待收尾", act: "upgrade-queue" },
   done: { label: "已完成", action: "重新启动", act: "upgrade-start" },
   failed: { label: "失败", action: "重新发起", act: "upgrade-start" },
 };
@@ -11614,12 +13642,12 @@ function upgradeTaskView(u = {}) {
   const holder = v.holder;
   return {
     ...v,
-    mode: queued ? "running" : mode,
-    modeLabel: queued ? "已排队" : UPGRADE_TASK_VIEW[mode].label,
-    actionLabel: queued ? "查看进度" : UPGRADE_TASK_VIEW[mode].action,
-    actionAct: queued ? "upgrade-queue" : UPGRADE_TASK_VIEW[mode].act,
-    // 运行中允许重复点击查看进度（后端排队，不报错）；终态由结果决定能否重新启动。
-    canStart: queued || mode === "running" || mode === "done" || mode === "failed",
+    mode: queued && mode !== "cancelling" ? "running" : mode,
+    modeLabel: queued && mode !== "cancelling" ? "已排队" : UPGRADE_TASK_VIEW[mode].label,
+    actionLabel: queued && mode !== "cancelling" ? "查看进度" : UPGRADE_TASK_VIEW[mode].action,
+    actionAct: queued && mode !== "cancelling" ? "upgrade-queue" : UPGRADE_TASK_VIEW[mode].act,
+    // 运行中允许重复点击查看进度（后端排队，不报错）；取消中禁止启动，等待锁释放。
+    canStart: mode !== "cancelling" && (queued || mode === "running" || mode === "done" || mode === "failed"),
     canCancel: !!v.canCancel || (queued && !!holder),
     canRelease: mode === "failed" || v.code === "stale_recovered" || !holder,
     progress: holder ? `${holder.stage || "准备中"}${holder.ids.length ? ` · 仅重试 ${holder.ids.length} 项` : ""}` : "",
@@ -11653,10 +13681,230 @@ function upgradeUnifiedView(u = {}) {
   };
 }
 
+/** 自升级单飞状态（lock.json）：独立权威视图，不覆盖统一状态栏 / 任务主视图 / 证据栏。 */
+const SELF_FLIGHT_LABEL = {
+  idle: "空闲", queued: "排队中", running: "运行中", cancelling: "取消中",
+  cancelled: "已取消", failed: "失败", done: "完成", stuck: "疑似卡死",
+};
+const SELF_FLIGHT_CODES = ["none", "busy_queued", "cancelling", "cancelled", "stale_recovered", "heartbeat_timeout", "process_exited", "invalid_request", "unavailable"];
+function fmtSuFlightClock(ms) {
+  if (!ms) return "—";
+  const d = new Date(Number(ms));
+  if (isNaN(d)) return "—";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function fmtSuFlightAge(ms) {
+  const secs = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (secs < 60) return `${secs} 秒`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins} 分 ${secs % 60} 秒`;
+  return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
+}
+function selfFlightView(raw = {}) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const state = SELF_FLIGHT_LABEL[s.state] ? s.state : "idle";
+  const code = SELF_FLIGHT_CODES.includes(s.code) ? s.code : "none";
+  const start = Number(s.startedAt) || 0;
+  const heartbeatAt = Number(s.heartbeatAt) || 0;
+  const active = ["queued", "running", "cancelling", "stuck"].includes(state);
+  const elapsed = Math.max(0, Number(s.elapsedMs) || (start && Date.now() > start ? Date.now() - start : 0));
+  const heartbeatAgeMs = Math.max(0, Number(s.heartbeatAgeMs) || (active && heartbeatAt && Date.now() > heartbeatAt ? Date.now() - heartbeatAt : 0));
+  const secs = Math.floor(elapsed / 1000);
+  return {
+    state, code,
+    label: SELF_FLIGHT_LABEL[state],
+    taskId: String(s.taskId || ""),
+    stage: String(s.stage || "idle"),
+    stageLabel: UPGRADE_PHASE_LABEL[s.stage] || (s.stage || "空闲"),
+    pid: Number(s.pid) || 0,
+    startedAt: start,
+    startedLabel: fmtSuFlightClock(start),
+    heartbeatAt,
+    heartbeatAgeMs,
+    heartbeatLabel: heartbeatAt ? `${fmtSuFlightClock(heartbeatAt)}（${fmtSuFlightAge(heartbeatAgeMs)}前）` : "—",
+    elapsed: secs >= 60 ? `${Math.floor(secs / 60)} 分 ${secs % 60} 秒` : `${secs} 秒`,
+    queued: !!s.queued,
+    cancelRequested: !!s.cancelRequested,
+    canStart: s.canStart !== false,
+    canCancel: !!s.canCancel,
+    canRetry: !!s.canRetry || ["stuck", "failed", "cancelled", "done"].includes(state),
+    stuck: state === "stuck",
+    reason: String(s.reason || ""),
+    lastResult: String(s.lastResult || ""),
+  };
+}
+
+function paintSelfUpgradeTopBar() {
+  const bar = document.getElementById("suTopBar");
+  if (bar) bar.outerHTML = selfUpgradeTopBarHtml();
+}
+
+/** 顶部自升级任务状态条：PID / 启动时间 / 最后心跳 / 取消 / 重试 / 本地日志；心跳超时只给取消与重试。 */
+function selfUpgradeTopBarHtml() {
+  const f = taskCenter.selfFlight || selfFlightView();
+  const stuck = f.state === "stuck";
+  const live = ["running", "queued"].includes(f.state);
+  const retryable = stuck || ["failed", "cancelled", "done"].includes(f.state);
+  return `<div class="su-topbar state-${esc(f.state)}" id="suTopBar" data-su-top-state="${esc(f.state)}" data-su-top-code="${esc(f.code)}" data-su-top-can-cancel="${f.canCancel ? "1" : "0"}" data-su-top-can-retry="${retryable ? "1" : "0"}">
+    <span class="su-top-dot"></span>
+    <b>自升级</b>
+    <span class="su-top-state" data-su-top-label>${esc(f.label)}</span>
+    <span class="su-top-meta">PID <code data-su-top-pid>${f.pid || "—"}</code></span>
+    <span class="su-top-meta">启动 <span data-su-top-started>${esc(f.startedLabel)}</span></span>
+    <span class="su-top-meta">最后心跳 <span data-su-top-heartbeat>${esc(f.heartbeatLabel)}</span></span>
+    <span class="su-top-reason" title="${esc(f.reason)}">${esc(f.reason || "当前没有自升级任务；本机执行，不上传 GitHub。")}</span>
+    <span class="su-top-spacer"></span>
+    <button class="btn-sm" type="button" data-su-top-act="refresh">${icon("refresh-cw", 12)} 刷新</button>
+    ${f.canCancel ? `<button class="btn-sm danger" type="button" data-su-top-act="cancel">${icon("square", 11)} 请求取消</button>` : ""}
+    ${retryable ? `<button class="btn-sm primary" type="button" data-su-top-act="retry">${icon("rotate-ccw", 12)} ${stuck || f.state === "failed" ? "重试" : "重新发起"}</button>` : ""}
+    ${f.state === "idle" ? `<button class="btn-sm primary" type="button" data-su-top-act="start">${icon("play", 12)} 启动自升级</button>` : ""}
+    <button class="btn-sm" type="button" data-su-top-act="logs">${icon("scroll-text", 12)} 本地日志</button>
+  </div>`;
+}
+
+async function refreshSelfFlight() {
+  if (taskCenter.selfFlightBusy) {
+    taskCenter.selfFlightPending = true;
+    return taskCenter.selfFlight || selfFlightView();
+  }
+  taskCenter.selfFlightBusy = true;
+  try {
+    taskCenter.selfFlight = selfFlightView(await invokeCommand("getSelfUpgradeStatus"));
+  } catch (e) {
+    taskCenter.selfFlight = selfFlightView({
+      state: "failed", code: "unavailable",
+      reason: `读取自升级任务状态失败：${e}。请点「刷新」重试。`,
+      canStart: true, canRetry: true,
+    });
+  } finally {
+    taskCenter.selfFlightBusy = false;
+  }
+  paintSelfUpgradeTopBar();
+  scheduleTaskCenterRender();
+  if (taskCenter.selfFlightPending) {
+    taskCenter.selfFlightPending = false;
+    return refreshSelfFlight();
+  }
+  return taskCenter.selfFlight;
+}
+
+async function selfFlightStartFromUi() {
+  if (taskCenter.busy) return;
+  taskCenter.busy = true;
+  scheduleTaskCenterRender();
+  try {
+    const taskId = `su-${Date.now()}`;
+    const next = selfFlightView(await invokeCommand("startSelfUpgrade", { taskId, stage: "implementing" }));
+    taskCenter.selfFlight = next;
+    paintSelfUpgradeTopBar();
+    toast(next.state === "stuck"
+      ? next.reason
+      : next.code === "busy_queued"
+        ? `自升级任务 ${next.taskId || "已在运行"} 仍在进行（PID ${next.pid || "—"}）；已记录本次请求，可查看进度或请求取消`
+        : next.state === "cancelling"
+          ? "当前任务正在取消收尾，锁释放后可重新发起；不要重复点击"
+          : `已启动自升级任务 ${next.taskId || taskId}，可在顶部状态条查看 PID 与心跳`, "success");
+    await Promise.all([refreshSelfFlight(), refreshUpgradeUnified()]);
+  } catch (e) {
+    toast(`启动自升级任务失败：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+    scheduleTaskCenterRender();
+  }
+}
+
+async function selfFlightRetryFromUi() {
+  if (taskCenter.busy) return;
+  taskCenter.busy = true;
+  scheduleTaskCenterRender();
+  try {
+    const taskId = `su-${Date.now()}`;
+    const next = selfFlightView(await invokeCommand("retrySelfUpgrade", { taskId, stage: "implementing" }));
+    taskCenter.selfFlight = next;
+    paintSelfUpgradeTopBar();
+    toast(next.code === "busy_queued"
+      ? `自升级任务 ${next.taskId || "仍在运行"}（PID ${next.pid || "—"}）心跳正常，未重复创建任务`
+      : next.state === "running"
+        ? `已重试并启动自升级任务 ${next.taskId || taskId}，可在顶部状态条查看 PID 与心跳`
+        : next.reason || "已处理自升级任务", next.code === "busy_queued" ? "info" : "success");
+    await Promise.all([refreshSelfFlight(), refreshUpgradeUnified()]);
+  } catch (e) {
+    toast(`重试自升级任务失败：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+    scheduleTaskCenterRender();
+  }
+}
+
+async function selfFlightCancelFromUi() {
+  if (taskCenter.busy) return;
+  taskCenter.busy = true;
+  try {
+    const next = selfFlightView(await invokeCommand("cancelSelfUpgrade"));
+    taskCenter.selfFlight = next;
+    paintSelfUpgradeTopBar();
+    toast(next.state === "cancelled"
+      ? `已取消自升级任务 ${next.taskId || ""}，本机锁已清理；可点「重试」重新发起`
+      : next.state === "cancelling"
+        ? `已请求取消任务 ${next.taskId || ""}（PID ${next.pid || "—"}），等待当前阶段收尾后自动释放锁`
+        : next.reason || "当前没有需要取消的自升级任务", next.state === "cancelled" ? "success" : "info");
+    await Promise.all([refreshSelfFlight(), refreshUpgradeUnified()]);
+  } catch (e) {
+    toast(`请求取消失败：${e}`, "error");
+  } finally {
+    taskCenter.busy = false;
+    scheduleTaskCenterRender();
+  }
+}
+
+/** 单飞状态栏：排队 / 运行 / 取消中 / 疑似卡死 / 已取消 / 失败 / 完成 + PID / 启动 / 最后心跳。 */
+function selfFlightHtml() {
+  const f = taskCenter.selfFlight || selfFlightView();
+  const stuck = f.state === "stuck";
+  const active = ["queued", "running", "cancelling", "stuck"].includes(f.state);
+  const actions = f.state === "cancelling" || (f.cancelRequested && active && !stuck)
+    ? `<span class="sf-wait" data-self-flight-wait>${icon("clock", 12)} 取消收尾中，锁释放后可重新发起</span>`
+    : stuck
+    ? `<button class="btn-sm danger" type="button" data-tc-act="self-flight-cancel" data-self-flight-btn="cancel">${icon("square", 11)} 请求取消</button>
+       <button class="btn-sm primary" type="button" data-tc-act="self-flight-retry" data-self-flight-btn="retry">${icon("rotate-ccw", 12)} 重试</button>`
+    : ["running", "queued"].includes(f.state)
+    ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-start" data-self-flight-btn="queue">${icon("eye", 12)} ${f.queued ? "查看排队进度" : "查看进度"}</button>
+       <button class="btn-sm danger" type="button" data-tc-act="self-flight-cancel" data-self-flight-btn="cancel">${icon("square", 11)} 请求取消</button>`
+    : f.state === "failed"
+    ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-retry" data-self-flight-btn="retry">${icon("rotate-ccw", 12)} 重试</button>`
+    : `<button class="btn-sm primary" type="button" data-tc-act="self-flight-start" data-self-flight-btn="start">${icon("play", 12)} ${f.state === "idle" ? "启动自升级" : "重新发起"}</button>`;
+  return `<section class="sf-flight state-${esc(f.state)}" id="selfFlightPanel" data-self-flight-state="${esc(f.state)}" data-self-flight-code="${esc(f.code)}" data-self-flight-can-start="${f.canStart ? "1" : "0"}" data-self-flight-can-retry="${f.canRetry ? "1" : "0"}">
+    <div class="sf-head">
+      <b>${icon("shield-check", 14)} 自升级任务单飞</b>
+      <span class="sf-state" data-self-flight-label>${esc(f.label)}</span>
+      ${f.queued ? `<span class="sf-queued" data-self-flight-queued>${icon("clock", 12)} 已排队</span>` : ""}
+      ${f.state === "cancelled" ? `<span class="sf-cancelled">已取消 · 可安全重启</span>` : ""}
+      ${stuck ? `<span class="sf-stuck" data-self-flight-stuck>心跳超时 · 只可取消 / 重试</span>` : ""}
+      ${f.code === "stale_recovered" ? `<span class="sf-stale">陈旧锁已回收</span>` : ""}
+      <span class="sf-spacer"></span>
+      <button class="btn-sm" type="button" data-tc-act="self-flight-logs">${icon("scroll-text", 12)} 本地日志</button>
+      <button class="btn-sm" type="button" data-tc-act="self-flight-refresh">${icon("refresh-cw", 12)} 刷新</button>
+    </div>
+    <div class="sf-body">
+      <div class="sf-meta">
+        <span>阶段：<b data-self-flight-stage>${esc(f.stageLabel)}</b></span>
+        <span>任务：<code data-self-flight-task>${esc(f.taskId || "—")}</code></span>
+        <span>PID：<code data-self-flight-pid>${f.pid || "—"}</code></span>
+        <span>启动时间：<b data-self-flight-started>${esc(f.startedLabel)}</b></span>
+        <span>最后心跳：<b data-self-flight-heartbeat>${esc(f.heartbeatLabel)}</b></span>
+        <span>耗时：<b data-self-flight-elapsed>${esc(f.startedAt ? f.elapsed : "—")}</b></span>
+      </div>
+      <div class="sf-reason" data-self-flight-reason>${esc(f.reason || "当前没有自升级任务；本机执行，不上传 GitHub。")}</div>
+      <div class="sf-actions">${actions}</div>
+    </div>
+  </section>`;
+}
+
 /** 读取统一状态；失败时给出可刷新的中文回执，不把原始异常直接抛给界面。 */
 async function refreshUpgradeUnified() {
   try {
-    const raw = await invokeCommand("upgradeTaskState", { project: S.active?.path || "" });
+    const raw = await invokeCommand("upgradeMachineState", { project: S.active?.path || "" });
     taskCenter.upgradeState = upgradeUnifiedView(raw);
   } catch (e) {
     taskCenter.upgradeState = upgradeUnifiedView({
@@ -11875,34 +14123,56 @@ function restartStateView(u = {}) {
   };
 }
 
-/** 设置页「自升级锁状态」：展示当前锁 / 阶段，提供本机手动释放入口。 */
+/** 设置页「自升级任务状态」：展示排队 / 运行 / 取消 / 完成 / 失败 / 疑似卡死，
+ * 以及 PID、启动时间、最后心跳；心跳超时只提供取消 / 重试，不提供手动释放。 */
 async function refreshSettingsLock(overlay) {
+  const card = overlay.querySelector("#suLockCard");
   const badge = overlay.querySelector("#suLockBadge");
   const detail = overlay.querySelector("#suLockDetail");
+  const meta = overlay.querySelector("#suLockMeta");
   const reason = overlay.querySelector("#suLockReason");
-  const releaseBtn = overlay.querySelector("#suLockRelease");
-  if (!badge || !detail || !reason) return null;
-  let st;
+  const cancelBtn = overlay.querySelector("#suLockCancel");
+  const retryBtn = overlay.querySelector("#suLockRetry");
+  if (!card || !badge || !detail || !reason) return null;
+  let f;
   try {
-    st = upgradeStateView(await invokeCommand("getUpgradeStatus", { project: S.active?.path || "" }));
-    taskCenter.upgradeState = st.raw;
+    f = selfFlightView(await invokeCommand("getSelfUpgradeStatus"));
+    taskCenter.selfFlight = f;
+    paintSelfUpgradeTopBar();
   } catch (e) {
-    st = { state: "failed", stateLabel: "读取失败", phase: "idle", phaseLabel: "空闲", reason: `读取自升级状态失败：${e}。请点「刷新」重试。`, failureSummary: "", lock: null, queued: false, canForce: false };
-    taskCenter.upgradeState = upgradeUnifiedView({ state: "failed", code: "unavailable", reason: st.reason });
+    f = selfFlightView({
+      state: "failed", code: "unavailable",
+      reason: `读取自升级任务状态失败：${e}。请点「刷新状态」重试。`,
+      canStart: true, canRetry: true,
+    });
   }
-  badge.textContent = `${UPGRADE_STATE_LABEL[st.state] || UPGRADE_STATE_LABEL[st.raw?.state] || st.stateLabel || "空闲"} · ${st.phaseLabel}`;
-  badge.dataset.lockState = st.state;
-  detail.textContent = st.lock
-    ? `PID ${st.lock.pid || 0} · ${st.phaseLabel} · ${st.lock.taskId || "本地任务"}`
-    : st.phaseLabel;
-  reason.textContent = st.failureSummary || st.reason || "当前没有自升级任务；本机执行，不上传 GitHub。";
-  if (releaseBtn) {
-    const busy = st?.state === "running" || st?.state === "queued";
-    releaseBtn.disabled = busy;
-    releaseBtn.title = busy ? "任务仍在运行，请先取消任务或确认强制重启" : "只清理残留锁文件，不结束任务、不删除用户文件";
+  card.dataset.suSettingsState = f.state;
+  badge.textContent = f.label;
+  badge.dataset.lockState = f.state;
+  detail.textContent = f.pid ? `PID ${f.pid} · ${f.stageLabel} · ${f.taskId || "本地任务"}` : f.stageLabel;
+  if (meta) {
+    meta.textContent = `启动时间：${f.startedLabel} · 最后心跳：${f.heartbeatLabel} · 耗时：${f.startedAt ? f.elapsed : "—"}`;
+    meta.dataset.suHeartbeatAt = String(f.heartbeatAt || 0);
+    meta.dataset.suHeartbeatAge = String(f.heartbeatAgeMs || 0);
   }
-  taskCenter.upgrade = st;
-  return st;
+  reason.textContent = f.reason || "当前没有自升级任务；本机执行，不上传 GitHub。";
+  const activeLive = ["running", "queued", "cancelling"].includes(f.state);
+  if (cancelBtn) {
+    cancelBtn.hidden = !f.canCancel;
+    cancelBtn.disabled = !f.canCancel;
+  }
+  if (retryBtn) {
+    const showRetry = ["idle", "failed", "cancelled", "done", "stuck"].includes(f.state);
+    retryBtn.hidden = !showRetry;
+    retryBtn.disabled = !showRetry;
+    if (showRetry) {
+      const label = f.state === "idle" ? "启动自升级" : (f.state === "stuck" || f.state === "failed") ? "重试" : "重新发起";
+      retryBtn.innerHTML = `${icon(f.state === "idle" ? "play" : "rotate-ccw", 12)} ${label}`;
+    }
+  }
+  if (activeLive && cancelBtn) cancelBtn.disabled = !f.canCancel;
+  taskCenter.upgrade = taskCenter.upgrade || null;
+  return f;
 }
 const TASK_KIND_LABEL = { video: "短视频", blender: "Blender 3D", sculta: "Sculta 3D", creator: "UP 主解析", radar: "技能 / 工具嗅探" };
 const TODO_CATEGORY_LABEL = { feature: "功能类", tool: "工具类", bugfix: "Bug 类", optimize: "优化类" };
@@ -12247,6 +14517,70 @@ function upgradeStatusHtml() {
   </div>`;
 }
 
+const TC_CLUSTER_LABELS = {
+  "state-guard": "前端空状态 / 恢复面板",
+  "command-contract": "Tauri 命令参数契约",
+  "project-checkpoint": "项目流程检查点",
+  "quality-report": "质量报告 / 阻断项",
+  "context-budget": "对话上下文预算",
+  "verify-loop": "对话自动验证闭环",
+  "beat-grid": "短视频节拍网格",
+  "local-whisper": "本地转写字幕",
+  "video-silence-cut": "短视频静音 / 字幕时间轴",
+  "transcript-chapters": "转写章节 / 导出包",
+  "import-preflight": "导入预检 / 快照",
+  "motion-gate": "动捕质量闸门",
+  "self-upgrade-lock": "自升级锁 / 状态机",
+  "acceptance-report": "验收失败证据 / 报告",
+  "blocker-report": "阻断项验收报告",
+  "artifact-manifest": "产物质检 / 清单",
+  "recipe-eval": "技能配方试跑评分",
+  "hooks-recipe": "Hooks 配方",
+  "ui-audit": "原型 / UI 复刻审查",
+  "diagnostics-bundle": "本地诊断包",
+  "readiness": "项目就绪检查",
+  "safe-open": "本地产物安全打开",
+  "task-center": "工具任务中心",
+  "tool-run": "工具运行记录",
+};
+
+/** 与 Rust self_upgrade::item_cluster_key 保持同一套关键词，用于把重复迭代归并成一簇。 */
+function taskClusterKey(text) {
+  const t = String(text || "").toLowerCase();
+  const has = (words) => words.some((w) => t.includes(w));
+  if (has(["e.state", "空状态", "空值", "空指针", "状态守卫", "状态防护", "状态护栏", "崩溃恢复", "崩溃防护", "恢复卡片", "错误边界", "错误恢复", "初始化崩溃", "tdz"])) return "state-guard";
+  if (has(["命令参数", "参数契约", "命令契约", "command-args", "invoke 参数", "tauri 命令", "schema 守卫"])) return "command-contract";
+  if (has(["检查点", "项目流程检查点"])) return "project-checkpoint";
+  if (has(["上下文预算", "上下文占用", "一键压缩"])) return "context-budget";
+  if (has(["自动验证", "验证闭环"])) return "verify-loop";
+  if (has(["节拍", "bpm", "按拍切段"])) return "beat-grid";
+  if (has(["whisper", "本地转写"])) return "local-whisper";
+  if (has(["静音", "粗剪", "口癖", "字幕时间轴"])) return "video-silence-cut";
+  if (has(["转写", "章节", "金句"]) && !has(["tauri", "命令", "参数"])) return "transcript-chapters";
+  if (has(["导入"]) && has(["预检", "快照", "冲突", "边界"])) return "import-preflight";
+  if (has(["动捕", "动作导入", "动作质量", "bvh", "角色质量"]) && has(["闸门", "门禁", "体检", "质量", "导入"])) return "motion-gate";
+  if (has(["自升级"]) && has(["锁", "状态机", "重启", "单飞", "心跳", "取消", "互斥", "生命周期", "任务状态"])) return "self-upgrade-lock";
+  if (has(["任务锁", "单飞锁", "升级锁", "陈旧锁"])) return "self-upgrade-lock";
+  if (has(["阻断项", "质量报告", "质量门禁", "质量闸门", "质量结论"])) return "quality-report";
+  if (has(["验收"]) && has(["失败", "证据", "明细", "报告", "修复", "重试", "门禁", "收口", "阻断", "聚类"])) return "acceptance-report";
+  if (has(["产物"]) && has(["清单", "质检", "一致性", "复核", "manifest"])) return "artifact-manifest";
+  if (has(["配方"]) && has(["试跑", "评分卡", "评分"])) return "recipe-eval";
+  if (has(["hooks", "hook", "钩子", "配方"])) return "hooks-recipe";
+  if (has(["复刻", "设计稿"]) && has(["审查", "自检", "评分", "反模板", "模板化", "质检"])) return "ui-audit";
+  if (has(["诊断包", "诊断信息", "错误上下文", "运行日志"])) return "diagnostics-bundle";
+  if (has(["就绪检查", "环境自检", "bootstrap"])) return "readiness";
+  if (has(["安全打开", "打开失败", "finder", "报告打开", "产物打开"])) return "safe-open";
+  if (has(["工具任务", "任务中心", "任务生命周期", "统一进度", "取消回执", "事件通道"])) return "task-center";
+  return "";
+}
+
+function taskClusterInfo(it) {
+  if (it.source === "tool") return { key: "tool-run", label: TC_CLUSTER_LABELS["tool-run"] };
+  const key = taskClusterKey(`${it.title || ""} ${it.summary || ""}`);
+  if (key) return { key, label: TC_CLUSTER_LABELS[key] || key };
+  return { key: `item-${it.id}`, label: it.categoryLabel || "其他" };
+}
+
 function taskCenterUnifiedItems() {
   const out = [];
   const todos = Array.isArray(selfUpgradeUi.todos?.todos) ? selfUpgradeUi.todos.todos : [];
@@ -12256,7 +14590,7 @@ function taskCenterUnifiedItems() {
     const group = st === "done" ? "done" : st === "ready" ? "ready" : "todo";
     const isQueued = st === "todo" && t.selected && !!safeState(selfUpgradeUi?.state, null, "selfUpgradeUi.state").buildRunning;
     const statusLabel = isQueued ? "排队中" : st === "todo" ? "未开始" : st === "running" ? "进行中" : st === "ready" ? "待发布" : st === "done" ? "已完成" : "失败";
-    out.push({
+    const item = {
       source: "todo",
       id: t.id,
       raw: t,
@@ -12269,14 +14603,18 @@ function taskCenterUnifiedItems() {
       status: st,
       statusLabel,
       createdAt: Number(t.createdAt) || 0,
-    });
+    };
+    const cluster = taskClusterInfo(item);
+    item.clusterKey = cluster.key;
+    item.clusterLabel = cluster.label;
+    out.push(item);
   }
   for (const t of taskCenter.items) {
     const status = t.status || "running";
     const group = status === "done" ? "done" : "todo";
     const statusLabel = status === "running" ? "进行中" : status === "done" ? "已完成" : status === "cancelled" ? "已取消" : "失败";
     const kind = ["video", "blender", "sculta", "creator", "radar"].includes(t.kind) ? t.kind : "other";
-    out.push({
+    const item = {
       source: "tool",
       id: t.id,
       raw: t,
@@ -12289,7 +14627,11 @@ function taskCenterUnifiedItems() {
       status,
       statusLabel,
       createdAt: Number(t.seq) || 0,
-    });
+    };
+    const cluster = taskClusterInfo(item);
+    item.clusterKey = cluster.key;
+    item.clusterLabel = cluster.label;
+    out.push(item);
   }
   return out;
 }
@@ -12327,16 +14669,20 @@ function updateTaskCenterUi() {
   }
 }
 
-function taskCenterGrouped(items) {
+function taskCenterGrouped(items, tab = "todo") {
   const groups = new Map();
   for (const it of items) {
-    if (!groups.has(it.categoryKey)) groups.set(it.categoryKey, { key: it.categoryKey, label: it.categoryLabel, items: [] });
-    groups.get(it.categoryKey).items.push(it);
+    const useCluster = tab === "done";
+    const key = useCluster ? (it.clusterKey || it.categoryKey) : it.categoryKey;
+    const label = useCluster ? (it.clusterLabel || it.categoryLabel) : it.categoryLabel;
+    if (!groups.has(key)) groups.set(key, { key, label, items: [] });
+    groups.get(key).items.push(it);
   }
   const ordered = [...groups.values()].sort((a, b) => {
-    const ia = TC_CATEGORY_ORDER.indexOf(a.key);
-    const ib = TC_CATEGORY_ORDER.indexOf(b.key);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    const la = Math.max(...a.items.map((x) => x.createdAt || 0));
+    const lb = Math.max(...b.items.map((x) => x.createdAt || 0));
+    if (lb !== la) return lb - la;
+    return b.items.length - a.items.length;
   });
   for (const g of ordered) g.items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   return ordered;
@@ -12406,19 +14752,21 @@ function upgradeUnifiedHtml() {
   const holder = u.holder
     ? `<span class="us-holder" data-upgrade-holder>任务：<code>${esc(u.holder.taskId || "本地任务")}</code> · 阶段：${esc(u.holder.stage || "准备中")}${u.holder.ids.length ? ` · 仅重试 ${u.holder.ids.length} 项` : ""}</span>`
     : "";
-  // 权威任务槽位的四态：idle 可启动 / running 显示进度 / done 与 failed 可重新发起。
+  // 权威任务槽位：idle 可启动 / running 显示进度 / cancelling 等待收尾 / done 与 failed 可重新发起。
   const stateText = `${esc(u.modeLabel)} · ${esc(u.phase)}`;
-  const actions = u.canCancel
+  const cancelling = u.mode === "cancelling";
+  const actions = cancelling
+    ? `<span class="us-waiting" data-upgrade-waiting>${icon("clock", 12)} 正在等待当前阶段收尾，锁释放后可重新发起</span>`
+    : u.canCancel
     ? `<button class="btn-sm" type="button" data-tc-act="${u.actionAct}" data-upgrade-btn="queue">${icon("eye", 12)} ${esc(u.actionLabel)}</button>
        <button class="btn-sm danger" type="button" data-tc-act="upgrade-cancel-task" data-upgrade-btn="cancel">${icon("square", 11)} 取消任务</button>`
     : `<button class="btn-sm primary" type="button" data-tc-act="upgrade-start-unified" data-upgrade-btn="start">${icon("play", 12)} ${esc(u.actionLabel)}</button>
-       ${u.canRetry ? `<button class="btn-sm" type="button" data-tc-act="upgrade-retry" data-upgrade-btn="retry">${icon("rotate-ccw", 12)} 重试失败项</button>` : ""}
-       ${u.canRelease ? `<button class="btn-sm" type="button" data-tc-act="upgrade-stale-release" data-upgrade-btn="cleanup">${icon("shield-check", 12)} 清理陈旧锁</button>` : ""}`;
+       ${u.canRetry ? `<button class="btn-sm" type="button" data-tc-act="upgrade-retry" data-upgrade-btn="retry">${icon("rotate-ccw", 12)} 重试失败项</button>` : ""}`;
   const failure = u.failureSummary
     ? `<span class="us-failure" data-upgrade-failure-summary>${icon("triangle-alert", 12)} 失败摘要：${esc(u.failureSummary)}</span>`
     : "";
-  const progress = u.mode === "running"
-    ? `<span class="us-progress" data-upgrade-progress>进度：${esc(u.progress || u.reason || "正在准备任务")}</span>`
+  const progress = (u.mode === "running" || cancelling)
+    ? `<span class="us-progress" data-upgrade-progress>${cancelling ? "取消中" : "进度"}：${esc(u.progress || u.reason || "正在准备任务")}</span>`
     : "";
   return `<section class="us-unified ${esc(u.mode)}" id="usUnified" data-upgrade-code="${esc(u.code)}" data-upgrade-state="${esc(u.state)}" data-upgrade-mode="${esc(u.mode)}" data-upgrade-can-start="${u.canStart ? "1" : "0"}">
     <span class="us-badge">${icon(u.queued ? "clock" : u.mode === "done" ? "circle-check" : "circle-check", 13)} ${esc(u.codeLabel)}</span>
@@ -12479,8 +14827,7 @@ function upgradeGateHtml() {
   if (active) {
     actions = `
       <button class="btn-sm" type="button" data-tc-act="upgrade-queue" data-upgrade-btn="queue" ${g.queued ? "disabled" : ""}>${icon("clock", 12)} ${g.queued ? "已排队 · 查看进度" : "等待当前任务（排队）"}</button>
-      <button class="btn-sm danger" type="button" data-tc-act="upgrade-task-cancel" data-upgrade-btn="cancel">${icon("square", 11)} 停止任务</button>
-      <button class="btn-sm" type="button" data-tc-act="upgrade-gate-stale" data-upgrade-btn="recover">${icon("shield-check", 11)} 清理陈旧锁</button>`;
+      <button class="btn-sm danger" type="button" data-tc-act="upgrade-task-cancel" data-upgrade-btn="cancel">${icon("square", 11)} 停止任务</button>`;
   } else {
     actions = `
       <button class="btn-sm primary" type="button" data-tc-act="upgrade-start" data-upgrade-btn="start" ${m.canStart ? "" : "disabled"}>${icon("play", 12)} ${esc(m.buttonLabel)}</button>
@@ -12589,7 +14936,7 @@ function taskCenterTasksHtml() {
   const tab = ["todo", "ready", "done", "qa"].includes(taskCenter.tab) ? taskCenter.tab : "todo";
   const st = safeState(selfUpgradeUi?.state, null, "selfUpgradeUi.state");
   const list = all.filter((x) => x.group === tab);
-  const groups = taskCenterGrouped(list);
+  const groups = taskCenterGrouped(list, tab);
   const selected = taskCenterSelectedTodoIds();
   const readySelected = taskCenterSelectedReadyIds();
   // 三条线完全独立：按钮启用只取决于本线勾选；构建中时按钮展示实时进度并禁用。
@@ -12605,6 +14952,7 @@ function taskCenterTasksHtml() {
     : `${icon("play", 12)} 开始迭代所选${selected.length ? `（${selected.length} 项）` : ""}`;
   if (tab === "todo") {
     toolbar = `
+      <button class="btn-sm" type="button" data-tc-act="manual-add" title="不依赖自动嗅探，直接写一条迭代需求加入待办">${icon("plus", 12)} 手动提需求</button>
       <button class="btn-sm" type="button" data-tc-act="select-all-todo" data-id="todo">全选待办</button>
       <button class="btn-sm" type="button" data-tc-act="clear-sel" data-id="${tab}">清空勾选</button>
       <span class="tc-sel-count">已选 ${selected.length} 项</span>
@@ -12618,7 +14966,7 @@ function taskCenterTasksHtml() {
       <button class="btn btn-primary btn-sm" id="tcReleaseBtn" type="button" data-tc-act="release-ready" ${releaseDisabled ? "disabled" : ""}>${icon("rocket", 12)} 启动发布${readySelected.length ? `（${readySelected.length} 项）` : ""}</button>
       <span class="tc-toolbar-note">勾选后可多选；发布时才生成版本号、本地构建并安装。构建流水线与发布流水线互不干扰。</span>`;
   } else if (tab === "done") {
-    toolbar = `<span class="tc-toolbar-note">已完成的自升级待办与工具任务；待办完成后会保留结果与版本号</span>
+    toolbar = `<span class="tc-toolbar-note">已完成项按功能簇归并：${groups.length} 簇 / ${list.length} 项（同簇重复迭代已折叠）</span>
       <button class="btn-sm" type="button" data-tc-act="clear-history">${icon("trash-2", 12)} 清空工具任务历史</button>`;
   }
   const emptyText = tab === "todo"
@@ -12628,11 +14976,21 @@ function taskCenterTasksHtml() {
       : tab === "done"
       ? "还没有已办项：待办完成实现并构建后会自动标记为「已完成」。"
       : "没有失败或取消的任务。";
-  const sections = groups.length ? groups.map((g) => `
-    <section class="tc-group" data-cat="${esc(g.key)}">
-      <div class="tc-group-head"><b>${esc(g.label)}</b><span class="tc-group-count">${g.items.length}</span></div>
-      <div class="tc-group-body">${g.items.map((it) => it.source === "todo" ? taskCenterTodoRow(it, tab) : taskCenterToolRow(it)).join("")}</div>
-    </section>`).join("") : `<div class="tc-empty">${icon("list-tree", 26)}<p>${emptyText}</p></div>`;
+  const sections = groups.length ? groups.map((g) => {
+    const collapsible = tab === "done" && g.items.length > 1;
+    const open = taskCenter.clusterOpen[g.key] === true;
+    const rep = g.items[0] || {};
+    return `
+    <section class="tc-group ${collapsible ? "tc-cluster" : ""}" data-cat="${esc(g.key)}">
+      <div class="tc-group-head">
+        <b>${esc(g.label)}</b><span class="tc-group-count">${g.items.length} 项</span>
+        ${collapsible ? `<button class="btn-sm" type="button" data-tc-act="cluster-toggle" data-id="${esc(g.key)}">${open ? "收起同簇" : "展开同簇"}</button>` : ""}
+      </div>
+      ${collapsible && !open
+        ? `<div class="tc-cluster-preview">最新：${esc(rep.title || "")}${rep.raw?.newVersion ? ` · v${esc(rep.raw.newVersion)}` : ""} · 同簇共 ${g.items.length} 项重复迭代</div>`
+        : `<div class="tc-group-body">${g.items.map((it) => it.source === "todo" ? taskCenterTodoRow(it, tab) : taskCenterToolRow(it)).join("")}</div>`}
+    </section>`;
+  }).join("") : `<div class="tc-empty">${icon("list-tree", 26)}<p>${emptyText}</p></div>`;
   const buildProgress = Number(st.buildQueueTotal || 0) > 0
     ? `<div class="tc-build-progress" data-build-progress>
         <b>${esc(st.buildCurrentTitle || "正在准备构建任务")}</b>
@@ -12641,6 +14999,7 @@ function taskCenterTasksHtml() {
       </div>`
     : "";
   return `
+    ${selfFlightHtml()}
     ${buildProgress}
     ${upgradeUnifiedHtml()}
     ${upgradeSummaryHtml()}
@@ -12674,6 +15033,9 @@ function taskCenterQaHtml() {
   const project = S.active?.path || "";
   const open = (page, opts = {}) => {
     if (page === "acceptance-report") { openAcceptancePanel(project); return; }
+    if (page === "project-verify") { openProjectVerifyPage(project); return; }
+    if (page === "acceptance-gate") { openAcceptanceGate(project); return; }
+    if (page === "failure-repro") { openFailureReproPage(project); return; }
     if (page === "acceptance-evidence") { AE.project = project; }
     S.toolsOpen = true;
     S.toolPage = page;
@@ -12685,6 +15047,18 @@ function taskCenterQaHtml() {
         <b>${icon("shield-check", 16)} 本地验收面板</b>
         <span>逐项查看构建 / 测试 / 静态检查，失败可定位与单项重试</span>
       </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="project-verify">
+        <b>${icon("terminal", 16)} 项目验证闭环</b>
+        <span>按项目配置验证命令与超时，查看趋势、执行输出与失败日志</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="failure-repro">
+        <b>${icon("bug", 16)} 失败项快照</b>
+        <span>验收失败项 id / 提示 / DOM / 截图一键复现与诊断打包</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="acceptance-gate">
+        <b>${icon("clipboard-check", 16)} 收口清单</b>
+        <span>迭代完成前逐项确认，失败项阻止收尾并留给下一轮</span>
+      </button>
       <button class="tc-qa-card" type="button" data-tc-qa="acceptance-evidence">
         <b>${icon("clipboard-check", 16)} 验收失败证据</b>
         <span>同项目失败历史、期望 / 实际与产物路径，对比下次验收</span>
@@ -12692,6 +15066,26 @@ function taskCenterQaHtml() {
       <button class="tc-qa-card" type="button" data-tc-qa="artifact-manifest">
         <b>${icon("list-checks", 16)} 产物清单</b>
         <span>导出后本地生成 manifest，列出缺失 / 损坏 / 规格不一致</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="artifact-qa">
+        <b>${icon("clipboard-check", 16)} 产物质检中心</b>
+        <span>短视频 / UP 主 / Blender / Sculta 四类产物的结构化查看与缺口待办</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="blocker-review">
+        <b>${icon("clipboard-check", 16)} 阻断项验收摘要</b>
+        <span>角色 / 动作质量报告按期望 / 实际 / 证据 / 建议定位，逐项处理后重新验收</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="quality-report">
+        <b>${icon("clipboard-check", 16)} 本地验收清单中心</b>
+        <span>原型 / UI / 角色 / 短视频质检汇成四栏报告，可勾选、定位证据、标记处理与重跑</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="artifact-review">
+        <b>${icon("archive", 16)} 产物复核</b>
+        <span>按项目 / 时间 / 状态筛选登记记录，查看来源参数与质检摘要，失败可回到工具重跑</span>
+      </button>
+      <button class="tc-qa-card" type="button" data-tc-qa="local-artifact">
+        <b>${icon("folder-open", 16)} 本地产物打开</b>
+        <span>报告 / 3D / 视频路径统一安全打开；中文标点与长路径可读，失败可定位父目录</span>
       </button>
       <button class="tc-qa-card" type="button" data-tc-qa="tool-jobs">
         <b>${icon("zap", 16)} 任务进度</b>
@@ -12812,6 +15206,77 @@ async function loadTaskCenterLog(id, force = false) {
   }
 }
 
+/** 手动提迭代需求：自动嗅探关闭时，用户仍可自己写一条需求进入任务中心待办。 */
+function openManualTodoDialog() {
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `<div class="modal" style="width:480px">
+    <div class="modal-head">
+      <h2>手动提迭代需求</h2>
+      <button class="icon-btn" id="mtClose" type="button" title="关闭">${icon("x", 16)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="mtTitle">需求标题</label>
+        <input id="mtTitle" type="text" maxlength="120" placeholder="例如：修复导入项目时缺少 package.json 的提示" />
+      </div>
+      <div class="field">
+        <label for="mtSummary">补充说明（可选）</label>
+        <textarea id="mtSummary" rows="4" placeholder="说明要改什么、用户会看到什么变化、验收标准…"></textarea>
+      </div>
+      <div class="field">
+        <label for="mtCategory">分类</label>
+        <select id="mtCategory">
+          <option value="feature">新功能</option>
+          <option value="tool">工具 / 工具流程</option>
+          <option value="bugfix">Bug 修复</option>
+          <option value="optimize">优化</option>
+        </select>
+      </div>
+      <div class="field-hint">提交后进入任务中心「待办」，不会自动改代码；勾选后点「开始迭代所选」才会在本机实现并构建，不上传 GitHub。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="mtCancel" type="button">取消</button>
+      <button class="btn btn-primary" id="mtOk" type="button">加入待办</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  const titleEl = overlay.querySelector("#mtTitle");
+  const summaryEl = overlay.querySelector("#mtSummary");
+  const categoryEl = overlay.querySelector("#mtCategory");
+  const okBtn = overlay.querySelector("#mtOk");
+  overlay.querySelector("#mtClose").onclick = close;
+  overlay.querySelector("#mtCancel").onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  const submit = async () => {
+    const title = String(titleEl.value || "").trim();
+    if (!title) { toast("请先填写需求标题", "error"); titleEl.focus(); return; }
+    okBtn.disabled = true;
+    okBtn.textContent = "加入中…";
+    try {
+      await invoke("self_upgrade_todo_add", {
+        title,
+        summary: String(summaryEl.value || "").trim(),
+        category: String(categoryEl.value || "feature"),
+      });
+      close();
+      toast("已加入任务中心待办；勾选后点「开始迭代所选」即可在本机实现", "success");
+      taskCenter.tab = "todo";
+      await refreshSelfUpgradeTodos();
+      renderTaskCenterDynamic();
+      renderTaskCenterSelfExtras();
+    } catch (e) {
+      okBtn.disabled = false;
+      okBtn.textContent = "加入待办";
+      toast(`加入待办失败：${e}`, "error");
+    }
+  };
+  okBtn.onclick = submit;
+  titleEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } });
+  titleEl.focus();
+}
+
 function confirmSelfUpgradeToggle(want) {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
@@ -12912,7 +15377,9 @@ async function taskCenterRetryTodo(id) {
     await refreshSelfUpgradeTodos();
     renderTaskCenterDynamic();
     updateTaskCenterUi();
-    toast("已重新启动失败待办，移入待办并开始迭代", "success");
+    toast(next?.buildRunning
+      ? "已重新推进失败待办，加入本机构建队列；当前任务结束后按顺序处理"
+      : "已重新启动失败待办，移入待办并开始迭代", "success");
   } catch (e) {
     toast(`重新启动失败：${e}`, "error");
   } finally {
@@ -12923,27 +15390,48 @@ async function taskCenterRetryTodo(id) {
 
 async function taskCenterRetryTool(id) {
   const job = toolJobCenter.envelopes.get(id);
-  const task = taskCenter.items.find((t) => t.id === id)
-    || { id, kind: job?.kind || "", retry: job?.retry || null };
+  let task = taskCenter.items.find((t) => t.id === id);
+  // 刚启动 / 刷新过页面时任务历史可能还没拉回：按 jobId 直接问后端取重试参数，
+  // 避免「按钮点了没反应」或误以为任务不可重试。
+  if (!task?.retry) {
+    try {
+      const retry = await invoke("tool_job_retry_payload", { id });
+      if (retry && typeof retry === "object") {
+        task = { ...(task || {}), id, retry, kind: task?.kind || job?.kind || "",
+                 label: task?.label || job?.label || "" };
+      }
+    } catch (e) {
+      // 命令不可用时继续走本地缓存，不阻断重试入口
+    }
+  }
+  task = task || { id, kind: job?.kind || "", retry: job?.retry || null, label: job?.label || "" };
   if (!task || !task.retry) {
     toast("这条任务没有保存可重试的输入参数，请打开对应工具重新发起", "info");
     return;
   }
   const cmd = task.retry?.command || "";
-  const supported = ["video_parse", "video_export", "blender_generate", "sculta_generate", "creator_analyze", "radar_search"].includes(cmd);
+  const supported = ["video_parse", "video_export", "blender_generate", "sculta_generate", "creator_analyze", "radar_search", "video_history_parse", "video_detect_silence", "video_export_cut_bundle"].includes(cmd);
   const exportReady = cmd !== "video_export" || !!task.retry?.info;
-  if (supported && exportReady) {
-    // 重新启动：旧失败 / 取消记录移出历史，新任务会出现在「待办 → 进行中」
+  if (!supported || !exportReady) {
+    toast("这条任务缺少可复用的输入参数，请打开对应工具重新发起；已产生的文件未被删除", "info");
+    return;
+  }
+  try {
+    // 旧失败 / 取消记录移出历史，新任务通过 tool://job 事件回到这里，不覆盖原报告。
     const rec = await retryCenterTask(task);
-    if (rec !== false) {
-      taskCenter.items = taskCenter.items.filter((t) => t.id !== id);
-      taskCenter.tab = "todo";
-      invoke("task_remove", { id }).catch(() => {});
-      updateTaskCenterUi();
-      toast("已重新启动，移入待办执行", "success");
+    if (rec === false) {
+      toast("重试参数不完整，请打开对应工具重新填写；已产生的文件未被删除", "info");
+      return;
     }
-  } else {
-    await retryCenterTask(task);
+    taskCenter.items = taskCenter.items.filter((t) => t.id !== id);
+    invoke("task_remove", { id }).catch(() => {});
+    toolJobCenter.envelopes.delete(id);
+    delete toolJobCenter.receipts[id];
+    delete toolJobCenter.logs[id];
+    scheduleTaskCenterRender();
+    toast("已按原参数重新启动，新任务会出现在任务中心；原产物保留", "success");
+  } catch (e) {
+    toast(`一键重试失败：${String(e).split("\n")[0]}；原任务与产物均保留，请到对应工具页重试`, "error");
   }
 }
 
@@ -12958,7 +15446,12 @@ async function taskCenterRetryLog(id, btn) {
     const next = await invoke("self_upgrade_retry_log", { id });
     if (next && typeof next === "object") handleSelfUpgradeState(next);
     await refreshSelfUpgradeTodos();
-    toast("已重新推进失败项，开始新的本地尝试", "success");
+    // 后端可能把失败项排进已有队列（buildRunning），此时不是「立刻开始新尝试」，
+    // 回执必须如实说明，避免用户以为重试没生效或重复点击。
+    const queued = !!next?.buildRunning;
+    toast(queued
+      ? "已重新推进失败项，已加入本机构建队列；当前任务结束后会按顺序处理"
+      : "已重新推进失败项，开始新的本地尝试", "success");
     await refreshTaskCenterLogs(true);
     scheduleTaskCenterRender();
   } catch (e) {
@@ -12996,18 +15489,32 @@ async function restartWithLockCheck() {
 
 async function handleTaskCenterAction(act, id, el, source = "") {
   // 统一状态栏的按钮名与旧闸门按钮名分开，避免两套事件互相串台。
-  const fromUnified = !!el?.closest?.("#usUnified") || taskCenter.upgradeMode === "unified";
-  if (act === "upgrade-start-unified") { taskCenter.upgradeMode = "unified"; act = "upgrade-start"; }
-  else if (act === "upgrade-queue-unified") { taskCenter.upgradeMode = "unified"; act = "upgrade-queue"; }
-  else if (act === "upgrade-start" || act === "retry-failed" || act === "upgrade-queue" || act === "upgrade-cleanup" || act === "upgrade-cancel-task" || act === "upgrade-retry") {
-    taskCenter.upgradeMode = "unified";
-  }
+  // 路由只按点击来源判定，不用粘性 upgradeMode：旧闸门按钮永远走闸门命令，
+  // 统一状态栏按钮永远走状态机命令，避免历史模式残留导致回执错位。
+  const fromUnified = !!el?.closest?.("#usUnified")
+    || act === "upgrade-start-unified"
+    || act === "upgrade-queue-unified"
+    || source === "failure-detail"
+    || taskCenter.upgradeMode === "unified" && act === "upgrade-cleanup";
+  if (act === "upgrade-start-unified") act = "upgrade-start";
+  else if (act === "upgrade-queue-unified") act = "upgrade-queue";
   const st = safeState(selfUpgradeUi?.state, null, "selfUpgradeUi.state");
   if (act === "close") {
     taskCenter.open = false;
+    if (taskCenter.selfFlightTimer) { clearInterval(taskCenter.selfFlightTimer); taskCenter.selfFlightTimer = null; }
     S.toolsOpen = false;
     S.toolPage = "";
     renderApp();
+  } else if (act === "self-flight-refresh") {
+    await refreshSelfFlight();
+  } else if (act === "self-flight-start") {
+    await selfFlightStartFromUi();
+  } else if (act === "self-flight-retry") {
+    await selfFlightRetryFromUi();
+  } else if (act === "self-flight-cancel") {
+    await selfFlightCancelFromUi();
+  } else if (act === "self-flight-logs") {
+    showSelfUpgradeLogsModal();
   } else if (act === "flight-refresh") {
     void taskRunner.status();
   } else if (act === "flight-start" || act === "flight-queue" || act === "flight-reject") {
@@ -13041,7 +15548,7 @@ async function handleTaskCenterAction(act, id, el, source = "") {
       }
       const project = S.active?.path || "";
       const next = fromUnified || taskCenter.upgradeMode === "unified"
-        ? upgradeUnifiedView(await invokeCommand("startUpgrade", { project, taskId: `su-${Date.now()}`, stage: onlyFailed ? "verifying" : "implementing", onlyFailedIds: ids }))
+        ? upgradeUnifiedView(await invokeCommand("upgradeMachineTryStart", { project, taskId: `su-${Date.now()}`, stage: onlyFailed ? "verifying" : "implementing", onlyFailedIds: ids }))
         : upgradeGateView(await invokeCommand("acquireUpgradeLock", { taskId: `su-${Date.now()}`, stage: onlyFailed ? "verifying" : "implementing", onlyFailedIds: ids }));
       if (fromUnified || taskCenter.upgradeMode === "unified") taskCenter.upgradeState = next; else taskCenter.gate = next;
       toast(next.queued
@@ -13115,9 +15622,11 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     if (taskCenter.busy) return;
     taskCenter.busy = true;
     try {
-      const next = upgradeUnifiedView(await invokeCommand("cancelUpgrade", { project: S.active?.path || "" }));
+      const next = upgradeUnifiedView(await invokeCommand("upgradeMachineRequestCancel", { project: S.active?.path || "" }));
       taskCenter.upgradeState = next;
-      toast(next.reason || "自升级任务已停止，可以从失败项重试", "info");
+      toast(next.state === "cancelling"
+        ? "已请求取消，正在等待当前阶段收尾；完成后会自动释放锁"
+        : next.reason || "当前没有需要取消的自升级任务", "info");
       await Promise.all([refreshUpgradeUnified(), refreshUpgradeGate()]);
     } catch (e) {
       toast(`停止自升级任务失败：${e}`, "error");
@@ -13184,13 +15693,15 @@ async function handleTaskCenterAction(act, id, el, source = "") {
       taskCenter.busy = false;
       scheduleTaskCenterRender();
     }
+  } else if (act === "manual-add") {
+    openManualTodoDialog();
   } else if (act === "evidence-refresh") {
     await Promise.all([refreshVerificationEvidence(), refreshUpgradeGate(), refreshUpgradeFailures(), refreshUpgradeUnified()]);
   } else if (act === "upgrade-queue") {
     // 查看进度 / 排队：重复启动得到 queued 回执，不触发重启编排。
     try {
       const next = fromUnified || taskCenter.upgradeMode === "unified"
-        ? upgradeUnifiedView(await invokeCommand("startUpgrade", { project: S.active?.path || "", taskId: `su-${Date.now()}`, stage: "building", onlyFailedIds: [] }))
+        ? upgradeUnifiedView(await invokeCommand("upgradeMachineTryStart", { project: S.active?.path || "", taskId: `su-${Date.now()}`, stage: "building", onlyFailedIds: [] }))
         : upgradeGateView(await invokeCommand("acquireUpgradeLock", { taskId: `su-${Date.now()}`, stage: "building", onlyFailedIds: [] }));
       if (fromUnified || taskCenter.upgradeMode === "unified") taskCenter.upgradeState = next; else taskCenter.gate = next;
       toast(next.queued ? "已排队：当前任务结束后自动执行，可随时查看进度" : "任务已在运行，可在证据栏查看进度", "success");
@@ -13269,7 +15780,7 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     } catch (e) { toast(`强制重启失败：${e}`, "error"); }
     renderTaskCenterDynamic();
   } else if (act === "refresh") {
-    await Promise.all([refreshSelfUpgradeState(), refreshSelfUpgradeTodos(), refreshLocalInsights(), refreshTaskCenter(), refreshUpgradeStatus(), refreshUpgradeGate(), refreshVerificationEvidence(), refreshUpgradeUnified(), refreshUpgradeFailures()]);
+    await Promise.all([refreshSelfUpgradeState(), refreshSelfUpgradeTodos(), refreshLocalInsights(), refreshTaskCenter(), refreshUpgradeStatus(), refreshUpgradeGate(), refreshVerificationEvidence(), refreshUpgradeUnified(), refreshUpgradeFailures(), refreshSelfFlight()]);
     if (taskCenter.view === "logs") await refreshTaskCenterLogs(true);
     renderTaskCenterDynamic();
     renderTaskCenterSelfExtras();
@@ -13280,6 +15791,9 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     if (taskCenter.view === "logs") void refreshTaskCenterLogs(true);
   } else if (act === "ftab") {
     taskCenter.tab = ["todo", "ready", "done", "qa"].includes(id) ? id : "todo";
+    renderTaskCenterDynamic();
+  } else if (act === "cluster-toggle") {
+    taskCenter.clusterOpen[id] = !taskCenter.clusterOpen[id];
     renderTaskCenterDynamic();
   } else if (act === "select-all-ready") {
     for (const t of (selfUpgradeUi.todos?.todos || [])) {
@@ -13409,7 +15923,7 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     renderTaskCenterDynamic();
   } else if (act === "logs-open-dir") {
     if (!taskCenter.logsDir) return toast("还没有日志目录可打开", "error");
-    invoke("open_path", { path: taskCenter.logsDir }).catch((e) => toast(`打开日志目录失败：${e}`, "error"));
+    openLocalPath(taskCenter.logsDir, "日志目录安全打开");
   } else if (act === "log-select") {
     taskCenter.selectedLogId = id;
     renderTaskCenterDynamic();
@@ -13521,6 +16035,11 @@ function mountTaskCenterPage(host) {
     if (qaEl && host.contains(qaEl)) {
       const page = qaEl.dataset.tcQa;
       if (page === "acceptance-report") openAcceptancePanel(S.active?.path || "");
+      else if (page === "project-verify") openProjectVerifyPage(S.active?.path || "");
+      else if (page === "acceptance-gate") openAcceptanceGate(S.active?.path || "");
+      else if (page === "failure-repro") openFailureReproPage(S.active?.path || "");
+      else if (page === "blocker-review") openBlockerReview("tasks");
+      else if (page === "local-artifact") { openArtifactPanel("本地产物安全打开"); return; }
       else { if (page === "acceptance-evidence") AE.project = S.active?.path || ""; S.toolsOpen = true; S.toolPage = page; renderApp(); }
       return;
     }
@@ -13546,6 +16065,11 @@ function mountTaskCenterPage(host) {
   void refreshTaskCenter();
   void refreshUpgradeUnified();
   void refreshUpgradeFailures();
+  void refreshSelfFlight();
+  taskCenter.selfFlightTimer = setInterval(() => {
+    if (!taskCenter.pageEl?.isConnected || !S.toolsOpen || S.toolPage !== "tasks") return;
+    void refreshSelfFlight();
+  }, 1500);
   if (taskCenter.view === "logs") void refreshTaskCenterLogs(true);
 }
 
@@ -13571,31 +16095,72 @@ function initTaskCenter() {
     const p = safeState(readEventState(e, EMPTY_STATE, "event:tool://job"), null);
     if (p && typeof p === "object") {
       upsertJobEnvelope(p);
+      // 取消事件可能比 tool_job_cancel 的回执更早到达：只补结构化字段，
+      // 绝不提前写一个空的回执（message 为 undefined 会让卡片停在半截状态）。
       const receipt = toolJobCenter.receipts[p.jobId];
-      if (p.event === "cancelled" && receipt) {
-        toolJobCenter.receipts[p.jobId] = { ...receipt, ...p, message: receipt.message };
+      if (p.event === "cancelled") {
+        toolJobCenter.receipts[p.jobId] = {
+          ...(receipt || {}),
+          jobId: p.jobId,
+          status: p.status || "cancelled",
+          stage: p.stage || "已取消",
+          ...(receipt?.message ? { message: receipt.message } : {}),
+        };
       }
     }
   }).catch(() => {});
+  // 统一任务事件通道：所有工具任务的 started / progress / cancelled / exited / failed
+  // 都走这一条事件，不再依赖各工具自己的 channel 推断状态。
+  // tool://job 是带完整信封的权威来源；这里只补按 taskId 分片的进度与终态，
+  // 保证「工具页取消后不再停留在运行中」。
+  listen("forge://task-event", (e) => {
+    const p = safeState(readEventState(e, EMPTY_STATE, "event:forge://task-event"), null);
+    if (!p || typeof p !== "object") return;
+    const id = String(p.taskId || p.jobId || "").trim();
+    if (!id) return;
+    const prev = toolJobCenter.envelopes.get(id) || {};
+    const event = TOOL_TASK_EVENTS.has(p.event) ? p.event : "progress";
+    // 终态黏性：迟到的 progress 不能复活已取消 / 已结束的任务。
+    if (TOOL_TASK_TERMINAL.has(prev.event) && !TOOL_TASK_TERMINAL.has(event)) return;
+    upsertJobEnvelope({
+      ...prev,
+      jobId: id,
+      taskId: id,
+      event,
+      kind: p.kind || prev.kind || "",
+      status: TOOL_TASK_TERMINAL.has(event)
+        ? (event === "exited" ? "done" : event === "cancelled" ? "cancelled" : "failed")
+        : (p.status || "running"),
+      stage: p.stage || prev.stage || "",
+      progress: p.progress ?? prev.progress,
+      summary: p.summary || prev.summary || "",
+      error: p.error || prev.error || null,
+      at: Number(p.at) || Date.now(),
+    });
+  }).catch(() => {});
   listen("forge://restart-status", (e) => {
-    if (!e.payload || typeof e.payload !== "object") return;
-    const prev = restartStateView(taskCenter.restart);
-    taskCenter.restart = restartStateView(e.payload);
-    if (prev.active && !taskCenter.restart.active) void refreshUpgradeStatus();
-    scheduleTaskCenterRender();
+    withStateGuard("event:forge://restart-status", e, (p) => {
+      if (!p || typeof p !== "object") return;
+      const prev = restartStateView(taskCenter.restart);
+      taskCenter.restart = restartStateView(p);
+      if (prev.active && !taskCenter.restart.active) void refreshUpgradeStatus();
+      scheduleTaskCenterRender();
+    }, { path: "event:forge://restart-status" });
   }).catch(() => {});
   listen("forge://upgrade-status", (e) => {
-    if (!e.payload || typeof e.payload !== "object") return;
-    const prev = upgradeStateView(taskCenter.upgrade);
-    taskCenter.upgrade = e.payload;
-    const next = upgradeStateView(e.payload);
+    withStateGuard("event:forge://upgrade-status", e, (p) => {
+      if (!p || typeof p !== "object") return;
+      const prev = upgradeStateView(taskCenter.upgrade);
+      taskCenter.upgrade = p;
+      const next = upgradeStateView(p);
     // Rust 侧执行完排队重启后会退出旧进程；这里只同步任务中心，不重复拉起新实例。
     if (prev.state === "running" && next.state !== "running") {
       void refreshSelfUpgradeState();
       void refreshSelfUpgradeTodos();
     }
-    if (next.state === "running" || next.state === "queued") void refreshUpgradeStatus();
-    scheduleTaskCenterRender();
+      if (next.state === "running" || next.state === "queued") void refreshUpgradeStatus();
+      scheduleTaskCenterRender();
+    }, { path: "event:forge://upgrade-status" });
   }).catch(() => {});
   listen("forge://task-flight", (e) => {
     const p = safeState(readEventState(e, EMPTY_STATE, "event:forge://task-flight"), null);
@@ -13605,44 +16170,50 @@ function initTaskCenter() {
     }
   }).catch(() => {});
   listen("forge://upgrade-gate", (e) => {
-    if (!e.payload || typeof e.payload !== "object") return;
-    // 统一状态机事件带 code / failures 字段；旧闸门事件只更新 gate，避免互相覆盖。
-    if (e.payload.code !== undefined) {
-      taskCenter.upgradeState = upgradeUnifiedView(e.payload);
-      if (Array.isArray(e.payload.failures)) taskCenter.recovery = e.payload.failures;
-    } else {
-      taskCenter.gate = upgradeGateView(e.payload);
-    }
-    scheduleTaskCenterRender();
+    withStateGuard("event:forge://upgrade-gate", e, (p) => {
+      if (!p || typeof p !== "object") return;
+      // 统一状态机事件带 code / failures 字段；旧闸门事件只更新 gate，避免互相覆盖。
+      if (p.code !== undefined) {
+        taskCenter.upgradeState = upgradeUnifiedView(p);
+        if (Array.isArray(p.failures)) taskCenter.recovery = p.failures;
+      } else {
+        taskCenter.gate = upgradeGateView(p);
+      }
+      scheduleTaskCenterRender();
+    }, { path: "event:forge://upgrade-gate" });
   }).catch(() => {});
   listen("acceptance:progress", (e) => {
-    const p = e.payload;
-    if (!p || typeof p !== "object") return;
-    if (p.done || !p.project) return;
-    AP.progress = { label: String(p.label || ""), index: Number(p.index) || 0, total: Number(p.total) || 0 };
-    if (AP.pageEl?.isConnected) renderAcceptancePanel();
+    withStateGuard("event:acceptance:progress", e, (p) => {
+      if (!p || typeof p !== "object") return;
+      if (p.done || !p.project) return;
+      AP.progress = { label: String(p.label || ""), index: Number(p.index) || 0, total: Number(p.total) || 0 };
+      if (AP.pageEl?.isConnected) renderAcceptancePanel();
+    }, { path: "event:acceptance:progress" });
   }).catch(() => {});
   listen("acceptance:result", (e) => {
-    if (e.payload && Array.isArray(e.payload.items)) {
-      // 新结构化报告：直接刷新验收面板，不与旧版 checks 报告互相覆盖。
-      if (e.payload.project === AP.project) {
-        AP.report = e.payload;
-        AP.running = false;
-        AP.progress = null;
-        renderAcceptancePanel();
+    withStateGuard("event:acceptance:result", e, (p) => {
+      if (!p || typeof p !== "object") return;
+      if (Array.isArray(p.items)) {
+        // 新结构化报告：直接刷新验收面板，不与旧版 checks 报告互相覆盖。
+        if (p.project === AP.project && AP.pageEl?.isConnected) {
+          AP.report = p;
+          AP.running = false;
+          AP.progress = null;
+          renderAcceptancePanel();
+        }
+        return;
       }
-      return;
-    }
-    if (e.payload && S.active?.path === e.payload.project) {
-      const st = acceptState(e.payload.project);
-      st.report = e.payload;
-      st.busy = false;
-      renderChatVerifyCard(e.payload.project);
-    }
-    // 验收跑完自动刷新证据卡与失败明细，失败项立即出现「仅重试失败项」。
-    void refreshVerificationEvidence();
-    void refreshUpgradeFailures();
-    void refreshUpgradeUnified();
+      if (S.active?.path === p.project) {
+        const st = acceptState(p.project);
+        st.report = p;
+        st.busy = false;
+        renderChatVerifyCard(p.project);
+      }
+      // 验收跑完自动刷新证据卡与失败明细，失败项立即出现「仅重试失败项」。
+      void refreshVerificationEvidence();
+      void refreshUpgradeFailures();
+      void refreshUpgradeUnified();
+    }, { path: "event:acceptance:result" });
   }).catch(() => {});
   void refreshUpgradeStatus();
   void refreshUpgradeUnified();
@@ -13784,14 +16355,57 @@ async function retryCenterTask(task) {
     s.input = r.query || s.input;
     s.retryFn?.();
     return true;
+  } else if (cmd === "video_history_parse") {
+    startTool("video");
+    const ch = new Channel();
+    ch.onmessage = (e) => {
+      if (e?.type === "progress") reportTaskProgress("video", `正在解析 ${e.file || ""} ${Number(e.percent) ? Number(e.percent).toFixed(0) + "%" : ""}`.trim(), Math.min(95, 40 + (Number(e.percent) || 0) * 0.55));
+      else if (e?.type === "notice") reportTaskProgress("video", String(e.message || "正在处理…"), null);
+    };
+    invoke("video_history_parse", { path: r.path || "", channel: ch })
+      .then(() => toast("视频拆解重试完成", "success"))
+      .catch((e) => toast(`视频拆解重试失败：${String(e).split("\n")[0]}`, "error"));
+    return true;
+  } else if (cmd === "video_detect_silence") {
+    startTool("video");
+    invoke("video_detect_silence", {
+      path: r.path || "",
+      noiseDb: r.noiseDb ?? r.noise_db ?? null,
+      minSilenceMs: r.minSilenceMs ?? r.min_silence_ms ?? null,
+      marginMs: r.marginMs ?? r.margin_ms ?? null,
+    })
+      .then(() => toast("静音检测重试完成", "success"))
+      .catch((e) => toast(`静音检测重试失败：${String(e).split("\n")[0]}`, "error"));
+    return true;
+  } else if (cmd === "video_export_cut_bundle") {
+    startTool("video");
+    if (!Array.isArray(r.cuts) || !Array.isArray(r.subtitles)) {
+      toast("粗剪参数不完整，请打开短视频工具重新选择时间轴；原产物保留", "info");
+      return false;
+    }
+    invoke("video_export_cut_bundle", {
+      path: r.path || "", cuts: r.cuts, subtitles: r.subtitles,
+      subtitleFormat: r.subtitleFormat || r.subtitle_format || "srt",
+    })
+      .then(() => toast("粗剪导出重试完成", "success"))
+      .catch((e) => toast(`粗剪导出重试失败：${String(e).split("\n")[0]}`, "error"));
+    return true;
   }
   toast("不支持直接重试该类型任务，请打开对应工具重新发起", "info");
   return false;
 }
-function reportTaskProgress(kind, stage, percent) {
+function reportTaskProgress(kind, stage, percent, taskId) {
   if (!stage) return;
   const now = Date.now();
-  const item = taskCenter.items.find((t) => t.kind === kind && t.status === "running");
+  // taskId 优先：同一工具并发跑多条任务时，进度只落到发起它的那张卡片。
+  const id = String(taskId || "").trim();
+  let item = id ? taskCenter.items.find((t) => t.id === id) : null;
+  if (!item) {
+    // 旧调用点没有显式 id：取最近启动且仍在运行的同类任务，而不是列表里第一条。
+    item = taskCenter.items
+      .filter((t) => t.kind === kind && t.status === "running")
+      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))[0];
+  }
   if (!item) {
     // 任务开始事件可能还在路上：低频同步一次列表
     const key = `__sync_${kind}`;
@@ -13802,13 +16416,27 @@ function reportTaskProgress(kind, stage, percent) {
     void refreshJobEnvelopes();
     return;
   }
-  if (now - (taskProgressThrottle[kind] || 0) < 450) return;
-  taskProgressThrottle[kind] = now;
+  const throttleKey = id || kind;
+  if (now - (taskProgressThrottle[throttleKey] || 0) < 450) return;
+  taskProgressThrottle[throttleKey] = now;
   item.stage = String(stage).slice(0, 160);
   if (percent != null) item.progress = Math.max(0, Math.min(100, Number(percent) || 0));
   scheduleTaskCenterRender();
   // 本地即时进度：不必等 Rust 回推，统一任务卡片先更新（事件到达后由权威信封覆盖）。
-  upsertJobEnvelope({ ...job, jobId: item.id, event: "progress", stage: item.stage, progress: percent ?? item.progress, at: Date.now() });
+  // 只补当前字段，绝不展开未定义的 job：短视频导出 / 解析会频繁走这条路径，
+  // 之前的 ReferenceError 会让「统一任务列表显示进度」在真实任务中直接失效。
+  const prev = toolJobCenter.envelopes.get(item.id) || {};
+  upsertJobEnvelope({
+    ...prev,
+    jobId: item.id,
+    event: "progress",
+    kind: prev.kind || item.kind || kind,
+    status: "running",
+    label: prev.label || item.label || "",
+    stage: item.stage,
+    progress: percent ?? item.progress,
+    at: Date.now(),
+  });
   invoke("task_progress", { id: item.id, stage: item.stage, percent: percent ?? null }).catch(() => {});
 }
 
@@ -13842,6 +16470,182 @@ async function copyTaskDiagnostic(id) {
   } catch (e) {
     toast(`复制诊断失败：${e}`, "error");
   }
+}
+
+/**
+ * 工具页「诊断信息」：一键复制任务事件时间线、错误码与最近日志（v2.33.98）。
+ * 面板作为并列侧栏挂载，不覆盖任何工具页原有主视图 / 历史 / 报告。
+ */
+const toolDiagnostic = {
+  panel: null,
+  taskId: "",
+  kind: "",
+  events: [],
+  loading: false,
+  text: "",
+};
+
+const TOOL_KIND_BY_PAGE = { video: "video", blender: "blender", sculta: "sculta", creator: "creator", radar: "radar" };
+
+/** 找当前工具页最近的一条任务（优先运行中，其次最新终态）。 */
+function latestToolJob(kind) {
+  const jobs = [...toolJobCenter.envelopes.values()]
+    .filter((j) => !kind || j.kind === kind)
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
+  return jobs.find((j) => j.status === "running") || jobs[0] || null;
+}
+
+/** 从信封恢复事件时间线：工具页本地事件 + 统一任务中心事件。 */
+function toolJobTimeline(id) {
+  const rows = [];
+  const fromCenter = [...toolJobCenter.envelopes.values()]
+    .filter((j) => j.jobId === id)
+    .map((j) => ({ at: j.at, event: j.event, status: j.status, stage: j.stage, errorCode: j.error?.code || "", detail: j.summary || "" }));
+  rows.push(...fromCenter);
+  const env = toolJobCenter.envelopes.get(id);
+  if (env?.error) {
+    rows.push({
+      at: env.at,
+      event: env.event,
+      status: env.status,
+      stage: env.stage || "失败",
+      errorCode: env.error.code || "",
+      detail: `${env.error.title || ""}：${env.error.message || ""}；建议：${env.error.suggestion || ""}`,
+    });
+  }
+  // 去重 + 按时间正序，最近 40 条。
+  const seen = new Set();
+  return rows.filter((r) => {
+    const key = `${r.at}|${r.event}|${r.stage}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-40);
+}
+
+function toolDiagnosticPanelHtml() {
+  const d = toolDiagnostic;
+  const job = d.taskId ? toolJobCenter.envelopes.get(d.taskId) : null;
+  const err = job?.error || null;
+  const lines = toolJobTimeline(d.taskId);
+  return `
+    <div class="td-panel" data-td-panel>
+      <div class="td-head">
+        <div class="td-title">${icon("clipboard-check", 15)}<span>诊断信息</span></div>
+        <button class="btn-sm" type="button" data-td-act="close" title="关闭诊断面板">${icon("x", 13)}</button>
+      </div>
+      <div class="td-body">
+        <div class="td-meta">
+          <div><span>任务 ID</span><code>${esc(d.taskId || "—")}</code></div>
+          <div><span>工具类型</span><code>${esc(d.kind || "—")}</code></div>
+          <div><span>当前状态</span><code>${esc(job?.status || "—")}</code></div>
+          <div><span>错误码</span><code class="td-code">${esc(err?.code || "—")}</code></div>
+        </div>
+        ${err ? `<div class="td-error"><b>${esc(err.title || "失败")}</b><div>${esc(err.message || "")}</div><div class="td-sug">建议：${esc(err.suggestion || "")}</div></div>` : ""}
+        <div class="td-section-head"><b>事件时间线</b><span>${lines.length} 条</span></div>
+        <div class="td-timeline">
+          ${lines.length ? lines.map((l) => `<div class="td-event"><code>${esc(String(l.at || ""))}</code><span class="td-event-name">${esc(l.event || "")}</span><span>${esc(l.stage || "")}</span>${l.errorCode ? `<span class="td-code">${esc(l.errorCode)}</span>` : ""}</div>`).join("") : `<div class="td-empty">还没有任务事件。启动一个工具任务后，这里会显示完整时间线。</div>`}
+        </div>
+        <div class="td-section-head"><b>最近日志</b><span>脱敏后仅本机可见</span></div>
+        <pre class="td-logs">${esc((toolJobCenter.logs[d.taskId] || []).slice(-12).join("\n") || "（暂无本地日志）")}</pre>
+        ${d.text ? `<pre class="td-preview">${esc(d.text)}</pre>` : ""}
+      </div>
+      <div class="td-actions">
+        <button class="btn-sm" type="button" data-td-act="refresh">${icon("refresh-cw", 12)} 刷新日志</button>
+        <button class="btn-sm primary" type="button" data-td-act="copy" ${d.loading ? "disabled" : ""}>${icon("clipboard-check", 12)} ${d.loading ? "正在生成…" : "复制诊断信息"}</button>
+      </div>
+    </div>`;
+}
+
+function renderToolDiagnosticPanel() {
+  if (!toolDiagnostic.panel) return;
+  toolDiagnostic.panel.innerHTML = toolDiagnosticPanelHtml();
+}
+
+/** 打开工具页诊断面板：并列侧栏，不覆盖原报告 / 历史 / 主视图。 */
+async function openToolDiagnostic(kind) {
+  const k = kind || S.toolPage || "";
+  const job = latestToolJob(TOOL_KIND_BY_PAGE[k] || k);
+  toolDiagnostic.kind = TOOL_KIND_BY_PAGE[k] || k;
+  toolDiagnostic.taskId = job?.jobId || "";
+  toolDiagnostic.text = "";
+  if (!toolDiagnostic.panel) {
+    toolDiagnostic.panel = document.createElement("aside");
+    toolDiagnostic.panel.className = "tool-diagnostic-host";
+    document.body.appendChild(toolDiagnostic.panel);
+    toolDiagnostic.panel.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-td-act]");
+      if (!el) return;
+      const act = el.dataset.tdAct;
+      if (act === "close") { closeToolDiagnostic(); return; }
+      if (act === "refresh") { void refreshToolDiagnosticLogs(); return; }
+      if (act === "copy") { void copyToolDiagnosticReport(); return; }
+    });
+  }
+  toolDiagnostic.panel.hidden = false;
+  renderToolDiagnosticPanel();
+  if (toolDiagnostic.taskId) await refreshToolDiagnosticLogs();
+}
+
+function closeToolDiagnostic() {
+  if (toolDiagnostic.panel) toolDiagnostic.panel.hidden = true;
+}
+
+async function refreshToolDiagnosticLogs() {
+  const id = toolDiagnostic.taskId;
+  if (!id) return;
+  try {
+    const lines = await invoke("tool_job_log", { id, limit: 30 });
+    toolJobCenter.logs[id] = Array.isArray(lines) ? lines : [];
+  } catch (e) {
+    toolJobCenter.logs[id] = [`读取日志失败：${e}`];
+  }
+  renderToolDiagnosticPanel();
+}
+
+/** 一键复制结构化诊断报告（错误码 + 事件时间线 + 最近日志），全程本机。 */
+async function copyToolDiagnosticReport() {
+  const id = toolDiagnostic.taskId;
+  if (!id) {
+    toast("当前工具还没有任务记录；先启动一个任务再复制诊断信息", "error");
+    return;
+  }
+  const job = toolJobCenter.envelopes.get(id) || {};
+  toolDiagnostic.loading = true;
+  renderToolDiagnosticPanel();
+  try {
+    const text = await invoke("tool_diagnostic_report", {
+      taskId: id,
+      kind: toolDiagnostic.kind || job.kind || "",
+      status: job.status || "",
+      errorCode: job.error?.code || "",
+      events: toolJobTimeline(id),
+      logLimit: 30,
+    });
+    const report = String(text || "");
+    toolDiagnostic.text = report;
+    await copyTextSafe(report);
+    toast("已复制诊断信息（错误码 / 事件时间线 / 最近日志，已脱敏，不上传）", "success");
+  } catch (e) {
+    toast(`生成诊断信息失败：${e}`, "error");
+  } finally {
+    toolDiagnostic.loading = false;
+    renderToolDiagnosticPanel();
+  }
+}
+
+/** 给当前工具页头部注入「诊断信息」按钮（幂等；不覆盖返回入口）。 */
+function bindToolDiagnosticButton(host, kind) {
+  if (!host) return;
+  const head = host.querySelector(".vt-page-head");
+  if (!head || head.querySelector("[data-tool-diagnostic]")) return;
+  const btn = document.createElement("button");
+  btn.className = "btn-sm td-open-btn";
+  btn.type = "button";
+  btn.dataset.toolDiagnostic = kind;
+  btn.title = "复制任务事件时间线、错误码与最近日志（仅本机）";
+  btn.innerHTML = `${icon("clipboard-check", 13)} 诊断信息`;
+  head.appendChild(btn);
 }
 
 async function copyTextSafe(text) {
@@ -14126,8 +16930,13 @@ async function runUiDesignCheck(path, pageName) {
 
 // ---------- 6b. 验收审查：分项评分 / 反模板化 / 问题定位 / 回灌修复 ----------
 const designReviewByKey = new Map();
+/** 单项重检结果按「文件|范围|分类」保存，复检/重开面板后仍可看到前后分数。 */
+const designRecheckByKey = new Map();
 function designReviewKey(path, scope) {
   return `${path}|${scope}`;
+}
+function designRecheckKey(path, scope, category) {
+  return `${path}|${scope}|${category}`;
 }
 function designReviewState(path, scope) {
   return designReviewByKey.get(designReviewKey(path, scope)) || null;
@@ -14160,7 +16969,7 @@ async function openDesignReview(path, scope, presetId = "") {
   overlay.querySelector("#drClose").onclick = close;
   overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
 
-  const run = async () => {
+  const rerun = async () => {
     body.innerHTML = `<div class="dr-loading"><span class="spinner"></span> 正在本地静态扫描产物，生成评分与问题清单…</div>`;
     try {
       const report = await invoke("inspect_design_review", {
@@ -14170,43 +16979,91 @@ async function openDesignReview(path, scope, presetId = "") {
       });
       const comparison = await invoke("save_design_review", { project: path, report });
       let tracks = null;
-      try { tracks = await invokeCommand("designReviewTracks", { report }); } catch (_) { /* 旧版本后端没有双轨命令时仍展示六维 */ }
-      designReviewByKey.set(key, { report, comparison, tracks, scope, label, presetId });
-      body.innerHTML = designReviewHtml(report, comparison, label, scope);
+      try { tracks = await invokeCommand("designReviewTracks", { report }); } catch (e) { /* 旧版本后端没有双轨命令时仍展示六维 */ }
+      let iterations = null;
+      try { iterations = await invokeCommand("designReviewIterations", { project: path, scope }); } catch (_) { /* 老版本后端没有迭代记录时只显示本轮 */ }
+      // 每轮自检（含首次）都记入评分历史，这样「复检」后才能看到前后变化。
+      try {
+        iterations = await invokeCommand("designReviewIterationSave", { project: path, scope, label, report });
+      } catch (e) {
+        // 评分历史写不进去不能让自检面板打不开；提示用户具体原因即可。
+        toast(`保存本轮评分失败：${e}`, "error");
+      }
+      designReviewByKey.set(key, { report, comparison, tracks, iterations, scope, label, presetId, path });
+      body.innerHTML = designReviewHtml(report, comparison, label, scope, iterations, path);
       foot.hidden = false;
       foot.innerHTML = `
         <button class="btn btn-primary btn-sm" id="drFixAll" type="button" ${report.blockingCount + report.warnCount ? "" : "disabled"}>${icon("wrench", 13)} 一键生成修复提示词</button>
-        <span class="dr-foot-note">提示词会回填到${scope === "proto" ? "原型修改" : "本页 UI 修改"}输入框，由你确认后执行</span>`;
-      bindDesignReviewEvents(overlay, path, scope, close, run);
+        <button class="btn-sm" id="drRecheck" type="button">${icon("refresh-cw", 13)} 复检</button>
+        <span class="dr-foot-note">提示词会回填到${scope === "proto" ? "原型修改" : "本页 UI 修改"}输入框，由你确认后执行；复检保留历次评分</span>`;
+      bindDesignReviewEvents(overlay, path, scope, close, rerun);
     } catch (e) {
       body.innerHTML = `<div class="dr-error">${icon("triangle-alert", 16)} ${esc(String(e))}</div>
         <div class="dr-error-hint">请确认项目里已有原型或设计稿产物后再审查；重新生成后可以再点一次。</div>`;
     }
   };
-  await run();
+  await rerun();
 }
 
-function designReviewStateFromReport() {
+const REVIEW_LOOKBACK_ROUNDS = 12;
+/** 当前审查弹窗的双轨数据必须按弹窗取，不能用「最近一次」——否则打开 UI 审查会混进原型分数。 */
+function designReviewStateFromReport(report) {
   const vals = [...designReviewByKey.values()];
+  if (report) {
+    const hit = vals.find((v) => v.report === report);
+    if (hit) return hit.tracks || null;
+  }
   return vals.length ? vals[vals.length - 1].tracks : null;
 }
-function designTracksHtml(tracks) {
+function designTracksHtml(tracks, iterations = null, scope = "proto", label = "") {
   if (!tracks) return "";
   const card = (id, title, score, items) => `<div class="dr-track ${score >= 80 ? "pass" : score >= 60 ? "warn" : "fail"}">
     <div class="dr-track-head"><b>${icon(id === "structure" ? "layout" : "palette", 14)} ${title}</b><span>${Number(score) || 0}<small>/100</small></span></div>
     <div class="dr-bar"><i style="width:${Math.max(0, Math.min(100, Number(score) || 0))}%"></i></div>
-    <div class="dr-track-items">${(items || []).map((i) => `<span class="dr-track-pill" title="${esc(i.summary || "")}">${esc(i.label || i.id)} ${Number(i.score) || 0}</span>`).join("")}</div>
+    <div class="dr-track-items">${(items || []).map((i) => `<span class="dr-track-pill" data-dr-jump="${esc(i.id)}" title="${esc(i.summary || "")}">${esc(i.label || i.id)} ${Number(i.score) || 0}</span>`).join("")}</div>
   </div>`;
+  const dims = Array.isArray(tracks.dimensions) ? tracks.dimensions : [];
+  const dimHtml = dims.length ? `<div class="dr-four">
+    <div class="dr-four-head">${icon("layout-template", 14)} 四维自检 <span>结构 / 间距 / 色彩 / 字体，点维度定位到对应分项</span></div>
+    <div class="dr-four-grid">${dims.map((d) => `<button class="dr-dim ${esc(d.status || "")}" type="button" data-dr-jump="${esc(d.itemId)}" title="${esc(d.summary || "")}">
+      <span>${esc(d.label)}</span><b>${Number(d.score) || 0}<small>/100</small></b><i style="width:${Math.max(0, Math.min(100, Number(d.score) || 0))}%"></i>
+    </button>`).join("")}</div>
+  </div>` : "";
   const list = Array.isArray(tracks.improvements) ? tracks.improvements : [];
+  const rounds = Array.isArray(iterations?.rounds) ? iterations.rounds.slice(-REVIEW_LOOKBACK_ROUNDS) : [];
+  const historyHtml = rounds.length ? `<div class="dr-history">
+    <div class="dr-history-head">${icon("history", 14)} 迭代对比 <span>同一面板反复自检，前后评分一目了然</span></div>
+    <div class="dr-history-list">${rounds.map((r, i) => {
+      const prev = rounds[i - 1];
+      const fmt = (n) => (n > 0 ? `+${n}` : String(n));
+      return `<div class="dr-round ${i === rounds.length - 1 ? "current" : ""}">
+        <span class="dr-round-no">第 ${Math.max(1, iterations.rounds.length - rounds.length + i + 1)} 轮</span>
+        <span title="${esc(r.checkedAt || "")}">${esc(r.label || "当前页")}</span>
+        <span>总分 <b>${Number(r.overall) || 0}</b>${prev ? `<small class="${r.overall - prev.overall > 0 ? "up" : r.overall - prev.overall < 0 ? "down" : ""}">${fmt(r.overall - prev.overall)}</small>` : ""}</span>
+        <span>结构 <b>${Number(r.structureScore) || 0}</b>${prev ? `<small class="${r.structureScore - prev.structureScore > 0 ? "up" : ""}">${fmt(r.structureScore - prev.structureScore)}</small>` : ""}</span>
+        <span>视觉 <b>${Number(r.visualScore) || 0}</b>${prev ? `<small class="${r.visualScore - prev.visualScore > 0 ? "up" : ""}">${fmt(r.visualScore - prev.visualScore)}</small>` : ""}</span>
+        <span class="dr-round-issues">${(r.improvements || []).length} 项待改</span>
+      </div>`;
+    }).join("")}</div>
+  </div>` : `<div class="dr-history-empty">首次自检已记录基线；修完再点「复检」即可对比前后评分。</div>`;
   return `<section class="dr-dual">
     <div class="dr-dual-head">${icon("split", 14)} 双轨自检评分 <span>结构还原与视觉规范分开看，逐条改进</span></div>
+    ${dimHtml}
     <div class="dr-track-row">
       ${card("structure", "结构还原", tracks.structureScore, tracks.structure)}
       ${card("visual", "视觉规范", tracks.visualScore, tracks.visual)}
     </div>
-    ${list.length ? `<div class="dr-improve"><b>改进清单（按严重度排序）</b>${list.slice(0, 12).map((f) => `<div class="dr-improve-item ${esc(f.severity || "")}"><span class="dr-sev">${esc(f.severity === "blocking" ? "阻断" : f.severity === "warn" ? "建议" : "提示")}</span><span>${esc(f.title || f.id)}</span><code>${esc(f.file || "")}${f.line ? `:${f.line}` : ""}</code></div>`).join("")}</div>` : ""}
+    ${historyHtml}
+    ${list.length ? `<div class="dr-improve"><b>改进清单（按严重度排序）</b>${list.slice(0, 12).map((f) => `<button class="dr-improve-item ${esc(f.severity || "")}" type="button" data-dr-jump-issue="${esc(f.id)}" title="${esc(f.suggestion || "")}"><span class="dr-sev">${esc(f.severity === "blocking" ? "阻断" : f.severity === "warn" ? "建议" : "提示")}</span><span>${esc(f.title || f.id)}</span><code>${esc(f.file || "")}${f.line ? `:${f.line}` : ""}</code></button>`).join("")}</div>` : ""}
+    <div class="dr-dual-actions">
+      <button class="btn-sm" type="button" data-dr-act="snapshot">${icon("file-text", 12)} 保存本机 DOM 快照</button>
+      <span class="dr-dual-note">快照只写 .forge/design-review/snapshots/，不上传、不删源文件；可用「复检」在同一面板迭代</span>
+    </div>
   </section>`;
 }
+
+const CARD_LABELS = { responsive: "响应式断点", spacing: "间距刻度", contrast: "对比度", layout: "排版", tokens: "Token", accessibility: "可访问性", template: "反模板化" };
+function cardLabelFor(id) { return CARD_LABELS[id] || id; }
 
 function collectDesignFindings(report) {
   const out = [
@@ -14218,7 +17075,7 @@ function collectDesignFindings(report) {
   return out;
 }
 
-function designReviewHtml(r, cmp, label, scope) {
+function designReviewHtml(r, cmp, label, scope, iterations = null, path = "") {
   if (!r) return `<div class="dr-error">审查没有返回结果，请重试。</div>`;
   const cats = Array.isArray(r.categories) ? r.categories : [];
   const allFindings = collectDesignFindings(r);
@@ -14226,9 +17083,9 @@ function designReviewHtml(r, cmp, label, scope) {
   const deltaHtml = cmp?.hasPrevious
     ? `<span class="dr-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}">${delta > 0 ? "+" : ""}${delta} 分<span class="dr-delta-label">较上次 ${Number(cmp.previousOverall || 0)} 分</span></span>`
     : `<span class="dr-delta-label">首次审查，保存为本次基线</span>`;
-  const tracks = designReviewStateFromReport();
+  const tracks = designReviewStateFromReport(r);
   return `
-    ${designTracksHtml(tracks)}
+    ${designTracksHtml(tracks, iterations, scope, label)}
     <div class="dr-summary ${r.ok ? "pass" : "blocked"}">
       <div class="dr-score"><b>${Number(r.overall || 0)}</b><span>/100</span></div>
       <div class="dr-grade">${esc(r.grade || "-")}</div>
@@ -14243,8 +17100,13 @@ function designReviewHtml(r, cmp, label, scope) {
       ${cmp.fixed?.length ? `<div><b class="dr-fixed">已修复 ${cmp.fixed.length} 项</b>：${esc(cmp.fixed.slice(0, 12).join("、"))}</div>` : ""}
       ${cmp.added?.length ? `<div><b class="dr-added">新增 ${cmp.added.length} 项</b>：${esc(cmp.added.slice(0, 12).join("、"))}</div>` : ""}
     </div>` : ""}
-    <div class="dr-section-title">分项评分</div>
-    <div class="dr-cards">${cats.map((c) => designReviewCardHtml(c)).join("")}</div>
+    ${r.blocked ? `<div class="dr-gate" id="drGate">
+      <div class="dr-gate-icon">${icon("triangle-alert", 18)}</div>
+      <div class="dr-gate-text"><b>存在 ${Number(r.blockingCount || 0)} 项阻断问题，暂不可交付</b><span>按下面的「定位 → 回填 → 修复 → 单项重检」逐项处理；阻断清除后门禁自动解除。</span></div>
+      <button class="btn btn-primary btn-sm" type="button" data-dr-act="gate-fix">${icon("wrench", 13)} 生成修复提示词</button>
+    </div>` : ""}
+    <div class="dr-section-title">分项评分 <span class="dr-section-sub">每项可单独重检，记录前后分数</span></div>
+    <div class="dr-cards">${cats.map((c) => designReviewCardHtml(c, path, scope)).join("")}</div>
     <div class="dr-section-title">反模板化检查 <span class="dr-section-sub">典型 AI 模板特征告警</span></div>
     <div class="dr-template ${r.template?.blocked ? "blocked" : ""}">
       <div class="dr-template-head"><b>模板化评分 ${Number(r.template?.score || 0)}/100</b><span>${r.template?.blocked ? "命中阻断特征，建议重做主视觉" : (r.template?.findings || []).length ? "有模板化倾向，建议人工确认" : "无明显模板化特征"}</span></div>
@@ -14269,14 +17131,19 @@ function designReviewHtml(r, cmp, label, scope) {
     <div class="dr-local-note">审查全程在本机完成，报告保存在项目 <code>.forge/design-review/</code>，不联网、不上传、不删除你的源文件。</div>`;
 }
 
-function designReviewCardHtml(c) {
+function designReviewCardHtml(c, path = "", scope = "") {
   const score = Number(c.score || 0);
   const cls = c.status === "pass" ? "pass" : c.status === "fail" || score < 70 ? "fail" : "warn";
   const pct = Math.max(0, Math.min(100, score));
-  return `<div class="dr-card ${cls}">
+  const recheck = designRecheckByKey.get(designRecheckKey(path, scope, c.id));
+  const d = recheck?.delta;
+  const deltaHtml = d ? `<span class="dr-card-delta ${d.delta > 0 ? "up" : d.delta < 0 ? "down" : ""}" title="重检前 ${Number(d.scoreBefore || 0)} 分">重检 ${Number(d.scoreBefore || 0)} → ${Number(d.scoreAfter || 0)}（${d.delta > 0 ? "+" : ""}${Number(d.delta || 0)}）${d.resolved ? " · 阻断已解除" : ""}</span>` : "";
+  return `<div class="dr-card ${cls}" data-dr-category="${esc(c.id)}">
     <div class="dr-card-head"><span>${esc(c.label || c.id)}</span><b>${score}<small>/100</small></b></div>
     <div class="dr-bar"><i style="width:${pct}%"></i></div>
     <div class="dr-card-sum">${esc(c.summary || "")}${c.blocking ? `<span class="dr-card-block">阻断</span>` : ""}</div>
+    ${deltaHtml}
+    <button class="dr-recheck-btn" type="button" data-dr-recheck="${esc(c.id)}" ${path ? "" : "disabled"}>${icon("refresh-cw", 11)} 单项重检</button>
   </div>`;
 }
 
@@ -14284,22 +17151,30 @@ function bindDesignReviewEvents(overlay, path, scope, close, rerun) {
   const st = designReviewState(path, scope);
   if (!st) return;
   const allFindings = collectDesignFindings(st.report);
+  const jumpTo = (key) => {
+    const target = overlay.querySelector(`[data-dr-index="${key}"]`) || overlay.querySelector(`[data-dr-jump-issue="${CSS.escape(key)}"]`);
+    if (!target) return;
+    target.classList.add("dr-flash");
+    target.scrollIntoView({ block: "nearest" });
+    setTimeout(() => target.classList.remove("dr-flash"), 1600);
+  };
   const fillFix = async (issues, message) => {
     try {
-      // 单条回填时只把这一条交给 Rust 生成提示词；全部回填才用完整报告。
-      const report = issues && issues.length < allFindings.length && issues.length === 1
-        ? {
-            ...st.report,
-            categories: (st.report?.categories || []).map((c) => ({
-              ...c,
-              findings: (c.findings || []).filter((f) => f.id === issues[0].id && f.category === issues[0].category),
-            })),
-            template: {
-              ...(st.report?.template || { score: 0, blocked: false }),
-              findings: (st.report?.template?.findings || []).filter((f) => f.id === issues[0].id && f.category === "template"),
-            },
-          }
-        : st.report;
+      // 只把本次选中的问题交给 Rust 生成提示词（单条回填 / 门禁只回填阻断项都走这里）；
+      // 全部回填才用完整报告，避免门禁快捷动作夹带提醒项。
+      const isAll = issues.length === allFindings.length;
+      const chosen = new Set(issues.map((f) => `${f.category}|${f.id}`));
+      const report = isAll ? st.report : {
+        ...st.report,
+        categories: (st.report?.categories || []).map((c) => ({
+          ...c,
+          findings: (c.findings || []).filter((f) => chosen.has(`${f.category}|${f.id}`)),
+        })),
+        template: {
+          ...(st.report?.template || { score: 0, blocked: false }),
+          findings: (st.report?.template?.findings || []).filter((f) => chosen.has(`template|${f.id}`)),
+        },
+      };
       const prompt = await invoke("design_review_fix_prompt", {
         report,
         pageLabel: st.label,
@@ -14312,8 +17187,48 @@ function bindDesignReviewEvents(overlay, path, scope, close, rerun) {
       toast(`生成修复提示词失败：${e}`, "error");
     }
   };
+  overlay.querySelectorAll("[data-dr-jump]").forEach((btn) => {
+    btn.onclick = () => {
+      const key = btn.dataset.drJump;
+      const idx = allFindings.findIndex((f) => f.category === key || f.id === key);
+      if (idx >= 0) jumpTo(String(idx));
+      else {
+        const card = [...overlay.querySelectorAll(".dr-card")].find((el) => el.textContent.includes(cardLabelFor(key)));
+        const target = card || overlay.querySelector(`.dr-track-pill[data-dr-jump="${CSS.escape(key)}"]`);
+        target?.scrollIntoView({ block: "nearest" });
+        target?.classList.add("dr-flash");
+        setTimeout(() => target?.classList.remove("dr-flash"), 1600);
+      }
+    };
+  });
+  overlay.querySelectorAll("[data-dr-jump-issue]").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = allFindings.findIndex((f) => f.id === btn.dataset.drJumpIssue);
+      if (idx >= 0) jumpTo(String(idx));
+    };
+  });
   overlay.querySelectorAll("[data-dr-act]").forEach((btn) => {
     btn.onclick = async () => {
+      if (btn.dataset.drAct === "gate-fix") {
+        // 门禁给出的快捷动作：只回填阻断级问题，避免提醒项淹没真正卡住交付的那几条。
+        const blockers = allFindings.filter((f) => f.severity === "blocking");
+        await fillFix(blockers.length ? blockers : allFindings, "已把阻断问题填入对话输入框，确认后发送");
+        return;
+      }
+      if (btn.dataset.drAct === "snapshot") {
+        try {
+          const saved = await invoke("capture_design_snapshot", {
+            project: path,
+            scope,
+            pageIndex: scope === "ui" ? uiState(path)?.activePage ?? 0 : null,
+            html: null,
+          });
+          toast(`已保存本机 DOM 快照：${saved}`, "success");
+        } catch (e) {
+          toast(`快照保存失败：${e}`, "error");
+        }
+        return;
+      }
       const idx = Number(btn.dataset.drIndex);
       const f = allFindings[idx];
       if (!f) return;
@@ -14330,8 +17245,51 @@ function bindDesignReviewEvents(overlay, path, scope, close, rerun) {
       }
     };
   });
+  // 单项重检：只重跑当前分类的本地规则，把重检前/后的分数与阻断状态留在面板上。
+  overlay.querySelectorAll("[data-dr-recheck]").forEach((btn) => {
+    btn.onclick = async () => {
+      const category = btn.dataset.drRecheck;
+      const original = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = "重检中…";
+      try {
+        const res = await invokeCommand("designReviewRecheckItem", {
+          project: path,
+          scope,
+          pageIndex: scope === "ui" ? uiState(path)?.activePage ?? 0 : null,
+          category,
+          report: st.report,
+        });
+        const delta = res?.delta || null;
+        designRecheckByKey.set(designRecheckKey(path, scope, category), res);
+        // 同步更新内存里的报告分数，后续「回填 / 复检」始终基于最新一次结果。
+        const before = st.report.categories.find((c) => c.id === category);
+        const after = res?.after;
+        if (before && after) {
+          before.score = Number(after.score) || before.score;
+          before.status = after.status || before.status;
+          before.blocking = !!after.blocking;
+          before.summary = after.summary || before.summary;
+          before.findings = Array.isArray(after.findings) ? after.findings : before.findings;
+        }
+        toast(delta?.resolved
+          ? `「${cardLabelFor(category)}」阻断已解除：${delta.scoreBefore} → ${delta.scoreAfter} 分`
+          : `「${cardLabelFor(category)}」重检完成：${delta?.scoreBefore ?? "?"} → ${delta?.scoreAfter ?? "?"} 分`, delta?.resolved ? "success" : "info");
+        overlay.querySelector("#drBody").innerHTML = designReviewHtml(st.report, st.comparison, st.label, scope, st.iterations, path);
+        bindDesignReviewEvents(overlay, path, scope, close, rerun);
+      } catch (e) {
+        toast(`单项重检失败：${e}`, "error");
+        btn.disabled = false;
+        btn.innerHTML = original;
+      }
+    };
+  });
   overlay.querySelector("#drFixAll")?.addEventListener("click", () => {
     void fillFix(allFindings, "已把全部审查问题填入对话输入框，确认后发送");
+  });
+  overlay.querySelector("#drRecheck")?.addEventListener("click", () => {
+    // 复检不会覆盖已有报告：Rust 侧 latest.json 是逐轮覆盖，但迭代评分 history 只增不删。
+    void rerun();
   });
 }
 
@@ -14373,11 +17331,13 @@ function renderChat(container) {
           <div class="chat-head-actions">
             <button class="btn-sm" id="chatBriefBtn" type="button" title="查看 / 编辑项目速览卡（技术栈、入口、命令、目录地图）">${icon("file-text", 14)} 速览卡</button>
             <button class="btn-sm" id="chatVerifyBtn" type="button" title="运行本地构建 / 测试 / lint 验收（离线）">${icon("shield-check", 14)} 验收</button>
+            <button class="btn-sm" id="chatVerifyCfgBtn" type="button" title="为当前项目配置验证命令、超时并查看最近验证趋势">${icon("settings", 14)} 验证配置</button>
             <button class="btn-sm" id="chatCompressBtn" type="button" title="生成摘要并压缩较早的历史">${icon("list-tree", 14)} 压缩上下文</button>
           </div>
         </div>
         <div class="ctx-brief-mini" id="ctxBriefMini" hidden></div>
         <div class="ctx-summary-box" id="ctxSummaryBox" hidden></div>
+        <div class="ctx-segments-box" id="ctxSegmentsBox" hidden></div>
         <div class="msg-wrap">
           <div class="messages" id="messages">${msgsHtml || emptyChatHtml(active)}</div>
           <button class="scroll-bottom" id="scrollBottom">${icon("arrow-down", 14)}<span>回到底部</span></button>
@@ -14409,6 +17369,8 @@ function renderChat(container) {
   renderAskIndex();
   renderChatVerifyCard(active.path);
   renderCtxSummaryBox(active.path);
+  renderContextSegments(active.path);
+  if (chatState(active.path).compressed && !chatState(active.path).segmentsLoaded) void loadContextSegments(active.path);
   renderContextBudgetDom(active.path);
   void refreshContextBudget(active.path);
   void refreshChatBriefMini(active.path);
@@ -14424,6 +17386,9 @@ function renderChat(container) {
       document.getElementById("chatVerifyCard")?.scrollIntoView({ block: "nearest" });
     }
     void runChatVerify(path);
+  });
+  document.getElementById("chatVerifyCfgBtn")?.addEventListener("click", () => {
+    if (S.active?.path) openProjectVerifyPage(S.active.path, "chat");
   });
   document.getElementById("chatCompressBtn")?.addEventListener("click", () => {
     if (S.active?.path) void compressContext(S.active.path);
@@ -14852,6 +17817,16 @@ async function sendMessage() {
         if (!document.getElementById(`bubble-${aid}`)) renderChatMessagesOnly();
         scrollMessages(true);
       }
+    } else if (event.type === "usage") {
+      // CLI 汇报的本轮真实 token 用量：累加后预算条更准，不被长文本估算低估。
+      const prev = session.usage || [0, 0, 0, 0];
+      session.usage = [
+        (prev[0] || 0) + Number(event.inputTokens || 0),
+        (prev[1] || 0) + Number(event.outputTokens || 0),
+        (prev[2] || 0) + Number(event.cacheReadInputTokens || 0),
+        (prev[3] || 0) + Number(event.cacheCreationInputTokens || 0),
+      ];
+      if (visible) scheduleContextBudget(projectPath, 120);
     } else if (event.type === "result") {
       msg.resultReceived = true;
       if (!msg.text && event.text) msg.text = event.text;
@@ -14904,6 +17879,13 @@ async function sendMessage() {
     // 对话历史按「发起时的项目」落盘，切项目也不会写串
     persistChatMessage(projectPath, assistantMsg);
     scheduleContextBudget(projectPath, 120);
+    // 自动压缩：达到阈值时先归档原对话、开启新会话段，不覆盖未确认的手动预览。
+    if (S.boot?.contextAutoCompress && !document.getElementById("ctxPreviewOverlay")) {
+      const est = session.estimate;
+      if (est?.overThreshold && (session.messages || []).length > COMPRESS_KEEP_RECENT) {
+        void compressContext(projectPath, { auto: true });
+      }
+    }
     // 每轮对话结束后自动跑一次本地验收（设置页可关闭；修复流程中会对比前后结果）
     autoVerifyAfterTurn(projectPath);
   }
@@ -15266,7 +18248,7 @@ function verifyState(path) {
   if (!verifyByPath.has(path)) verifyByPath.set(path, newVerifyState());
   return verifyByPath.get(path);
 }
-let C = newCodeTabState(); // 当前展示项目的代码状态指针（renderCode 重新绑定）
+let C = lazyState(newCodeTabState); // 当前展示项目的代码状态指针（renderCode 重新绑定）
 
 function codeFileState(st, rel) {
   if (!st.files[rel]) {
@@ -17658,6 +20640,26 @@ function collectTauriEvent(name, payload) {
 function initDiagnosticsCollector() {
   // 全局兜底：未捕获异常统一弹非阻塞提示 + 写本机 bug（含组件栈）+ 项目诊断。
   // 渲染函数内部的同步异常已由 withRenderBoundary 处理，这里只接漏网的异步 / 事件回调。
+  // window.onerror：显式注册，覆盖 Tauri WebView 里 addEventListener('error') 偶发被
+  // 其它脚本 stopImmediatePropagation 拦掉的情况；返回 true 阻止默认错误框，但仍照常
+  // 记本机诊断 / 弹非阻塞恢复入口（重复事件由 reportGlobalError 去重）。
+  window.onerror = (message, source, lineno, colno, error) => {
+    const text = String(message || error?.message || "脚本错误");
+    const ctx = [String(source || ""), lineno || 0, colno || 0].join(":");
+    noteAction(`window.onerror：${text.slice(0, 120)}`);
+    collectDiagnosticsError({
+      kind: "js-error",
+      message: text,
+      stack: String(error?.stack || ""),
+      context: `${ctx} | view:${ACTIVE_VIEW} | stage:${currentTaskStage()} | statePath:${LAST_STATE_PATH || "S"}`,
+    });
+    const crashRecord = reportGlobalError(error || new Error(text), "window-error", ctx);
+    const view = document.getElementById("viewContainer");
+    if (view && !view.querySelector(".render-fallback")) {
+      renderFailureUi("window-error", error || new Error(text), view, crashRecord);
+    }
+    return true;
+  };
   window.addEventListener("error", (e) => {
     const stack = e.error?.stack || "";
     const ctx = [e.filename || "", e.lineno || 0, e.colno || 0].join(":");
@@ -17668,11 +20670,11 @@ function initDiagnosticsCollector() {
       stack,
       context: `${ctx} | view:${ACTIVE_VIEW} | stage:${currentTaskStage()} | statePath:${LAST_STATE_PATH || "S"}`,
     });
-    reportGlobalError(e.error || new Error(e.message || "脚本错误"), "window-error", ctx);
+    const crashRecord = reportGlobalError(e.error || new Error(e.message || "脚本错误"), "window-error", ctx);
     // 全局 error 统一走恢复卡片：非空错误也只提示，空值类错误额外弹并列恢复卡片，不再白屏。
     const view = document.getElementById("viewContainer");
     if (view && !view.querySelector(".render-fallback") && !e.defaultPrevented) {
-      renderFailureUi("window-error", e.error || new Error(e.message || "脚本错误"), view);
+      renderFailureUi("window-error", e.error || new Error(e.message || "脚本错误"), view, crashRecord);
     }
   });
   window.addEventListener("unhandledrejection", (e) => {
@@ -17685,11 +20687,11 @@ function initDiagnosticsCollector() {
       stack: error.stack || "",
       context: `unhandledrejection | view:${ACTIVE_VIEW} | stage:${currentTaskStage()} | statePath:${LAST_STATE_PATH || "S"}`,
     });
-    reportGlobalError(error, "unhandled-rejection", "unhandledrejection");
+    const crashRecord = reportGlobalError(error, "unhandled-rejection", "unhandledrejection");
     // 未处理的 Promise 异常统一走恢复卡片，不再只在空值时兜底。
     const view = document.getElementById("viewContainer");
     if (view && !view.querySelector(".render-fallback") && !e.defaultPrevented) {
-      renderFailureUi("unhandled-rejection", error, view);
+      renderFailureUi("unhandled-rejection", error, view, crashRecord);
     }
   });
   invoke("diagnostics_system_info").then((info) => {
@@ -18602,9 +21604,11 @@ function openGenerator() {
       renderApp();
       // 新建完成就做一次本机就绪检查；结果挂在并列状态条，不挡原型骨架与对话。
       startReadinessCheck(meta.path, "create");
+      queueQualityChecklist(meta.path, "新建项目");
       // 目录里可能已有旧对话（重建同名项目时），按新项目会话读一次
       void loadChatHistory(meta.path);
-      // Hooks 配方改由项目页「Hooks 配方」页签显式进入，新建后不自动弹窗打扰。
+      // Hooks 配方：新建完成后给一条并列建议卡，不打断原型骨架与对话流程。
+      showHookSuggestion("new", meta);
       const pages = plan?.pages?.length || 0;
       const byClaude = plan?.source === "claude";
       if (brief) {
@@ -19223,10 +22227,12 @@ async function openImport() {
       renderApp();
       // 导入完成就做一次本机就绪检查：复用已有的预检 / 验收数据在详情侧栏展示。
       startReadinessCheck(meta.path, "import");
+      queueQualityChecklist(meta.path, "导入项目");
       // 导入的是已有目录：如果它以前有对话记录，切过去照常显示
       await loadChatHistory(meta.path);
       resumeChatTypewriter(meta.path);
-      // 同上：配方入口收进项目页，导入完成不自动弹窗。
+      // 同上：配方入口收进项目页，导入完成给并列建议卡、不自动弹窗。
+      showHookSuggestion("import", meta);
       const warns = Array.isArray(meta.importWarnings) ? meta.importWarnings : [];
       toast(`已导入「${meta.name}」${meta.importSnapshotId ? ` · 已建快照 ${esc(meta.importSnapshotId)}（可从快照管理一键回滚）` : ""}`, warns.length ? "info" : "success");
       notifyDone("项目导入完成", `已导入「${meta.name}」${warns.length ? ` · ${warns.length} 项结构提醒` : ""}`);
@@ -19247,6 +22253,27 @@ async function openImport() {
 }
 
 // ---------- 项目级 Claude Code Hooks 配方面板（会话启动 / 工具调用前后检查，仅写当前项目） ----------
+/**
+ * 新建 / 导入完成后的轻量建议卡：只提示「可生成项目级 hooks 配方」，绝不自动写盘。
+ * 入口作为并列侧栏追加到工作台，不覆盖原型 / 对话 / 失败提醒等原主视图。
+ */
+function showHookSuggestion(type, meta) {
+  if (!meta?.path) return;
+  document.getElementById("hookSuggestionCard")?.remove();
+  const card = document.createElement("div");
+  card.id = "hookSuggestionCard";
+  card.className = "hooks-suggestion";
+  card.innerHTML = `<div class="hs-icon">${icon("webhook", 18)}</div>
+    <div class="hs-body"><b>${type === "import" ? "导入完成" : "项目已生成"} · 要不要配一套项目 Hooks 配方？</b>
+    <span>可按当前目录生成本机 SessionStart / PreToolUse / PostToolUse 建议，写入前逐条列出命令供你确认，原配置自动备份。</span></div>
+    <button class="btn-sm" id="hsOpen" type="button">查看配方</button>
+    <button class="icon-btn" id="hsClose" type="button" title="暂不处理">${icon("x", 14)}</button>`;
+  document.body.appendChild(card);
+  card.querySelector("#hsClose").onclick = () => card.remove();
+  card.querySelector("#hsOpen").onclick = () => { card.remove(); openHookRecipes(meta.path, [type]); };
+  setTimeout(() => { if (card.isConnected) card.remove(); }, 15000);
+}
+
 const hooksByPath = new Map();
 function hooksState(path) {
   if (!hooksByPath.has(path)) {
@@ -19294,12 +22321,18 @@ function renderHooks(container) {
   const h = hooksState(path);
   const stages = [...new Set(h.recipes.map((r) => r.stage).filter(Boolean))];
   const pickedIds = [...h.selected].map((i) => h.recipes[i]?.id).filter(Boolean);
-  container.innerHTML = `<div class="hooks-page">
-    <div class="hooks-head">
-      <div><h2>${icon("webhook", 18)} 项目 Hooks 配方</h2>
-      <p>按项目类型（${esc(hookTypeLabel(S.active.kind))}）生成本机会话启动与工具调用前后检查配方。只写当前项目 <code>.claude/settings.json</code>，不上传、不安装技能、不改全局配置。</p></div>
-      <button class="btn-sm" id="hooksRefresh" type="button" ${h.loading ? "disabled" : ""}>${h.loading ? '<span class="spinner"></span> 生成中…' : `${icon("refresh-cw", 13)} 重新生成配方`}</button>
+  container.innerHTML = `<div class="vt-page hooks-page">
+    <div class="vt-page-head hooks-head">
+      <div class="vt-page-titles">
+        <div class="vt-page-title">${icon("webhook", 18)}<span>项目 Hooks 配方</span></div>
+        <div class="vt-sub toolbox-sub">按项目类型（${esc(hookTypeLabel(S.active.kind))}）生成本机会话启动 / 工具调用前后检查配方 · 只写当前项目 <code>.claude/settings.json</code>，不上传、不安装技能、不改全局配置</div>
+      </div>
+      <div class="hooks-head-actions">
+        <button class="btn-sm" id="hooksRefresh" type="button" ${h.loading ? "disabled" : ""}>${h.loading ? '<span class="spinner"></span> 生成中…' : `${icon("refresh-cw", 13)} 重新生成配方`}</button>
+        <button class="toolbox-back" id="hooksBack" type="button" title="返回项目对话">${icon("arrow-left", 14)}<span>返回项目</span></button>
+      </div>
     </div>
+    <div class="vt-page-body vt-stack" id="hooksBody">
     ${h.error ? `<div class="hooks-error">${icon("triangle-alert", 15)} ${esc(h.error)}　<button class="btn-sm" id="hooksRetry" type="button">重试</button></div>` : ""}
     ${h.message ? `<div class="hooks-ok">${icon("circle-check", 15)} ${esc(h.message)}${h.backup ? `　<button class="btn-sm" id="hooksUndo" type="button">从备份回滚</button>` : ""}</div>` : ""}
     <div class="hooks-grid">
@@ -19321,8 +22354,10 @@ function renderHooks(container) {
       <button class="btn-sm" id="hooksPreviewBtn" type="button" ${h.loading || !pickedIds.length ? "disabled" : ""}>${icon("eye", 13)} 预览差异</button>
       <button class="btn btn-primary btn-sm" id="hooksApplyBtn" type="button" ${h.loading || h.applying || !pickedIds.length ? "disabled" : ""}>${h.applying ? '<span class="spinner"></span> 写入中…' : `${icon("check", 13)} 写入当前项目配置`}</button>
     </div>
+    </div>
   </div>`;
 
+  container.querySelector("#hooksBack").onclick = () => { S.tab = "chat"; renderApp(); };
   container.querySelector("#hooksRefresh").onclick = () => void loadHookRecipes(path);
   container.querySelector("#hooksRetry")?.addEventListener("click", () => void loadHookRecipes(path));
   container.querySelector("#hooksUndo")?.addEventListener("click", async () => {
@@ -19866,6 +22901,7 @@ function mountArtifactManifestPage(host) {
           <div class="vt-sub toolbox-sub">Blender 渲染 · Sculta 工坊 · 短视频导出 · 哈希 / 尺寸 / 时长自检，全程本机</div>
         </div>
         <div class="am-head-actions">
+          <button class="btn-sm" type="button" data-am-act="openQa" title="打开四类工具统一的产物质检中心">${icon("clipboard-check", 13)} 产物质检中心</button>
           <button class="btn-sm" id="amClear" type="button" data-am-act="clear">${icon("refresh-cw", 13)} 清空结果</button>
         </div>
       </div>
@@ -19879,6 +22915,10 @@ function mountArtifactManifestPage(host) {
     if (act === "clear") {
       AM.manifest = null; AM.report = null; AM.error = "";
       renderArtifactManifestPage();
+      return;
+    }
+    if (act === "openQa") {
+      aqOpen("video", AM.dir, "artifact-manifest");
       return;
     }
     if (act === "pickDir") {
@@ -19931,6 +22971,493 @@ function mountArtifactManifestPage(host) {
     }
   });
   renderArtifactManifestPage();
+}
+
+// ---------- 产物质检中心（v2.33.104）：四类工具统一清单 / 结构化查看器 ----------
+const AQ = {
+  pageEl: null,
+  tool: "video",
+  dir: "",
+  chapters: "",
+  subtitles: "",
+  keyframes: "",
+  view: null,
+  section: "chapter",
+  selected: new Set(),
+  busy: false,
+  error: "",
+  seq: 0,
+  returnPage: "artifact-manifest",
+};
+
+const AQ_TOOLS = [
+  { key: "video", label: "短视频", hint: "章节 / 字幕 / 关键帧" },
+  { key: "up", label: "UP 主", hint: "解析结果结构化" },
+  { key: "blender", label: "Blender", hint: "渲染帧 / 命名" },
+  { key: "sculta", label: "Sculta", hint: "3D 模型 / 贴图" },
+];
+
+function aqAlive(host, seq) {
+  return host?.isConnected && S.toolPage === "artifact-qa" && host.dataset.aqSession === String(seq);
+}
+
+function aqOpen(tool, dir, from) {
+  AQ.tool = tool || "video";
+  AQ.dir = dir || "";
+  AQ.returnPage = from || "artifact-manifest";
+  AQ.view = null;
+  AQ.error = "";
+  AQ.selected = new Set();
+  S.toolsOpen = true;
+  S.toolPage = "artifact-qa";
+  renderApp();
+}
+
+/** 只把本机绝对路径或项目内相对路径带进质检中心；~/Downloads 这类展示用默认值不带过去。 */
+function aqUsableDir(dir) {
+  const v = String(dir || "").trim();
+  if (!v || v.startsWith("~") || v.includes("*")) return "";
+  return v;
+}
+
+/** 给工具页头部注入「质量检查」入口：并列打开质检中心，不覆盖原报告 / 历史。 */
+function bindQualityCheckButton(host, tool, dirGetter) {
+  if (!host) return;
+  const head = host.querySelector(".vt-page-head");
+  if (!head || head.querySelector("[data-aq-open]")) return;
+  const btn = document.createElement("button");
+  btn.className = "btn-sm aq-open-btn";
+  btn.type = "button";
+  btn.dataset.aqOpen = tool;
+  btn.title = "打开产物质检中心：章节 / 字幕 / 关键帧与文件清单（纯本机）";
+  btn.innerHTML = `${icon("clipboard-check", 13)} 质量检查`;
+  btn.addEventListener("click", () => aqOpen(tool, aqUsableDir(typeof dirGetter === "function" ? dirGetter() : ""), S.toolPage));
+  head.appendChild(btn);
+}
+
+function aqStatus(status) {
+  const cls = status === "pass" || status === "ok" ? "ok" : status === "warn" ? "warn" : status === "fail" || status === "bad" ? "bad" : "";
+  return `<span class="aq-badge ${cls}">${esc(status === "pass" ? "通过" : status === "fail" ? "未通过" : status === "warn" ? "提醒" : status || "待检")}</span>`;
+}
+
+function aqSelectTodos(todos) {
+  const valid = new Set(todos.map((t) => t.id));
+  for (const id of AQ.selected) if (!valid.has(id)) AQ.selected.delete(id);
+}
+
+function renderArtifactQaPage() {
+  const host = AQ.pageEl;
+  if (!host?.isConnected) return;
+  const body = host.querySelector("#aqBody");
+  if (!body) return;
+  const view = AQ.view;
+  const ov = view?.overview;
+  const todos = Array.isArray(view?.todos) ? view.todos : [];
+  aqSelectTodos(todos);
+  const sections = Array.isArray(view?.sections) ? view.sections : [];
+  const active = sections.find((s) => s.kind === AQ.section) || sections[0];
+  const checks = Array.isArray(view?.checks) ? view.checks : [];
+  const files = Array.isArray(view?.files) ? view.files : [];
+  const issues = Array.isArray(view?.issues) ? view.issues : [];
+
+  const left = `<section class="vt-history aq-view-section">
+    <div class="vt-history-head">
+      <div class="vt-history-title">${icon("list-checks", 15)}<span>质检结论</span><span class="vt-history-count">${checks.length} 项</span></div>
+      <div class="vt-history-actions"><span class="vt-chip ${ov?.passed ? "ok" : ""}">${esc(ov ? (ov.passed ? "质检通过" : "质检未通过") : "尚未质检")}</span></div>
+    </div>
+    ${ov ? `<div class="aq-summary ${ov.passed ? "ok" : "bad"}">${icon(ov.passed ? "shield-check" : "triangle-alert", 14)}<span>${esc(ov.headline || "本地质检完成")}</span></div>` : `<div class="vt-history-empty">选择工具与目录后点「开始质检」，结果会逐项列在这里；原报告与历史不会被覆盖。</div>`}
+    ${checks.length ? `<div class="aq-checks">${checks.map((c) => `<div class="aq-check">
+      <div class="aq-check-top"><b>${esc(c.label || c.key)}</b>${aqStatus(c.status)}</div>
+      <div class="aq-check-detail">${esc(c.detail || "")}</div>
+      ${c.hint ? `<div class="aq-check-hint">${icon("info", 12)} ${esc(c.hint)}</div>` : ""}
+    </div>`).join("")}</div>` : ""}
+  </section>
+  <section class="vt-history aq-structure-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("layout-template", 15)}<span>结构化查看器</span><span class="vt-history-count">${sections.length} 类</span></div></div>
+    ${sections.length ? `<div class="aq-tabs" role="tablist">${sections.map((s) => `<button class="aq-tab ${s.kind === active?.kind ? "active" : ""}" type="button" role="tab" aria-selected="${s.kind === active?.kind}" data-aq-act="section" data-kind="${esc(s.kind)}">${esc(s.label)} <span>${s.count}</span>${s.present ? "" : ` ${icon("triangle-alert", 11)}`}</button>`).join("")}</div>
+      ${active ? `<div class="aq-structure-list">${active.items.length ? active.items.map((it) => `<div class="aq-structure-item ${it.present ? "" : "missing"}">
+        <div class="aq-structure-top"><b>${esc(it.label || it.kind)}</b><span>${esc(it.time || "")}</span>${it.present ? "" : `<span class="aq-badge bad">缺失</span>`}</div>
+        <div class="aq-structure-text">${esc(it.text || "（无文本）")}</div>
+        ${it.path ? `<div class="aq-structure-path"><code>${esc(it.path)}</code></div>` : ""}
+      </div>`).join("") : `<div class="vt-history-empty">${esc(active.hint || "这一类没有可展示的内容")}</div>`}</div>` : ""}` : `<div class="vt-history-empty">质检后按章节 / 字幕 / 关键帧逐条展示；缺失项会标红并给出重新解析入口。</div>`}
+  </section>
+  <section class="vt-history aq-files-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("file-text", 15)}<span>产物与缺口</span><span class="vt-history-count">${files.length + issues.length} 条</span></div></div>
+    ${files.length ? `<div class="aq-table-wrap"><table class="am-table"><thead><tr><th>产物</th><th>状态</th><th>规格 / 说明</th></tr></thead><tbody>${files.map((f) => `<tr>
+      <td title="${esc(f.path || f.name || "")}">${esc(f.name || f.path || "未命名")}</td>
+      <td>${aqStatus(f.status)}</td>
+      <td>${esc(f.detail || amSpec(f) || "—")}</td>
+    </tr>`).join("")}</tbody></table></div>` : ""}
+    ${issues.length ? `<div class="aq-issues">${issues.slice(0, 20).map((it) => `<div class="aq-issue ${esc(it.level || "")}"><b>${esc(it.path || "产物异常")}</b><span>${esc(it.detail || "")}</span><em>${esc(it.hint || "")}</em></div>`).join("")}</div>` : ""}
+    ${!files.length && !issues.length ? `<div class="vt-history-empty">还没有文件清单。质检中心只读取本机 manifest，不改动你的产物。</div>` : ""}
+  </section>`;
+
+  const right = `<section class="vt-history aq-tool-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("folder-open", 15)}<span>质检范围</span></div><span class="vt-chip">纯本机</span></div>
+    <div class="aq-tool-grid">${AQ_TOOLS.map((t) => `<button class="aq-tool ${AQ.tool === t.key ? "active" : ""}" type="button" data-aq-act="tool" data-tool="${esc(t.key)}"><b>${esc(t.label)}</b><span>${esc(t.hint)}</span></button>`).join("")}</div>
+    <div class="am-form">
+      <label class="ag-field"><span>产物目录</span><input id="aqDir" type="text" value="${esc(AQ.dir)}" placeholder="项目内相对路径，或本机绝对路径" /></label>
+      <div class="am-row">
+        <button class="btn-sm" type="button" data-aq-act="pickDir" ${AQ.busy ? "disabled" : ""}>${icon("folder-open", 12)} 选择目录</button>
+        <button class="btn btn-primary btn-sm" type="button" data-aq-act="inspect" ${AQ.busy ? "disabled" : ""}>${AQ.busy ? '<span class="spinner"></span> 质检中…' : `${icon("shield-check", 12)} 开始质检`}</button>
+      </div>
+      <label class="ag-field"><span>章节 JSON（可选）</span><input id="aqChapters" type="text" value="${esc(AQ.chapters)}" placeholder="留空自动识别 chapters.json" /></label>
+      <label class="ag-field"><span>字幕 JSON / SRT（可选）</span><input id="aqSubtitles" type="text" value="${esc(AQ.subtitles)}" placeholder="留空自动识别 subtitles.json / transcript.json" /></label>
+      <label class="ag-field"><span>关键帧 JSON（可选）</span><input id="aqKeyframes" type="text" value="${esc(AQ.keyframes)}" placeholder="留空自动识别 keyframes.json" /></label>
+      <div class="am-note">${icon("info", 12)} 所有路径都被限制在产物目录内；清单、尺寸、时长与哈希均在本机计算，不上传、不删用户文件。</div>
+      ${AQ.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(AQ.error)}</span></div>` : ""}
+      ${ov ? `<div class="am-manifest-meta"><b>已质检</b><span>${esc(ov.toolLabel)} · ${ov.fileCount} 个产物 · 缺失 ${ov.missing} / 损坏 ${ov.corrupted} / 规格 ${ov.mismatch}</span><span class="am-path" title="${esc(ov.dir)}">${esc(ov.dir)}</span></div>` : ""}
+    </div>
+  </section>
+  <section class="vt-history aq-todo-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("list-checks", 15)}<span>待办清单</span><span class="vt-history-count">${todos.length} 条</span></div>
+      ${todos.length ? `<div class="vt-history-actions"><button class="btn-sm" type="button" data-aq-act="toggleAll">${AQ.selected.size === todos.length ? "取消全选" : "全选"}</button></div>` : ""}
+    </div>
+    ${todos.length ? `<div class="aq-todos">${todos.map((t) => `<label class="aq-todo ${AQ.selected.has(t.id) ? "selected" : ""}">
+      <input type="checkbox" data-aq-act="todo" data-id="${esc(t.id)}" ${AQ.selected.has(t.id) ? "checked" : ""} />
+      <span class="aq-todo-body"><b>${esc(t.step)}</b><em>${esc(t.detail)}</em><code>${esc(t.target || "")}</code></span>
+      ${aqStatus(t.severity === "error" ? "fail" : "warn")}
+    </label>`).join("")}</div>
+    <button class="btn btn-primary btn-sm aq-send" type="button" data-aq-act="send" ${AQ.selected.size ? "" : "disabled"}>${icon("message-square", 12)} 发给 Claude 针对性重跑</button>
+    <div class="aq-note">只预填到对话输入框，不自动发送；可继续编辑后再发。</div>` : `<div class="vt-history-empty">${view ? "当前没有质检缺口。" : "质检后会在这里生成可勾选的待办。"}</div>`}
+  </section>`;
+
+  body.innerHTML = `<div class="vt-split aq-split">
+    <div class="vt-split-left aq-report-col">${left}</div>
+    <div class="vt-split-right aq-tool-col">${right}</div>
+  </div>`;
+}
+
+function mountArtifactQaPage(host) {
+  if (!host) return;
+  AQ.pageEl = host;
+  const seq = ++AQ.seq;
+  host.dataset.aqSession = String(seq);
+  const backLabel = AQ.returnPage === "artifact-manifest" ? "返回产物清单" : "返回工具页";
+  host.innerHTML = `
+    <div class="vt-page aq-page" id="aqPage">
+      <div class="vt-page-head aq-head">
+        <button class="toolbox-back" id="aqBack" type="button" title="${esc(backLabel)}">${icon("arrow-left", 14)}<span>${esc(backLabel)}</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("clipboard-check", 21)}<span>产物质检中心</span></div>
+          <div class="vt-sub toolbox-sub">短视频 · UP 主 · Blender · Sculta · 结构化查看 / 缺口待办 / 对话重跑，全程本机</div>
+        </div>
+        <div class="aq-head-actions"><button class="btn-sm" type="button" data-aq-act="review">${icon("archive", 13)} 产物复核</button><button class="btn-sm" type="button" data-aq-act="clear">${icon("refresh-cw", 13)} 清空结果</button></div>
+      </div>
+      <div class="vt-page-body vt-stack" id="aqBody"></div>
+    </div>`;
+  host.querySelector("#aqBack")?.addEventListener("click", () => {
+    if (AQ.returnPage === "artifact-manifest") {
+      S.toolsOpen = true; S.toolPage = "artifact-manifest"; renderApp();
+    } else {
+      S.toolsOpen = true; S.toolPage = AQ.returnPage; renderApp();
+    }
+  });
+  host.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-aq-act]");
+    if (!btn || !aqAlive(host, seq) || AQ.busy) return;
+    const act = btn.dataset.aqAct;
+    if (act === "clear") {
+      AQ.view = null; AQ.error = ""; AQ.selected = new Set(); renderArtifactQaPage(); return;
+    }
+    if (act === "review") { arOpen("artifact-qa"); return; }
+    if (act === "section") { AQ.section = btn.dataset.kind || "chapter"; renderArtifactQaPage(); return; }
+    if (act === "tool") {
+      AQ.tool = btn.dataset.tool || "video"; AQ.view = null; AQ.error = ""; AQ.selected = new Set();
+      renderArtifactQaPage(); return;
+    }
+    if (act === "toggleAll") {
+      const todos = AQ.view?.todos || [];
+      const allSelected = todos.length > 0 && todos.every((t) => AQ.selected.has(t.id));
+      AQ.selected = allSelected ? new Set() : new Set(todos.map((t) => t.id));
+      renderArtifactQaPage(); return;
+    }
+    if (act === "send") {
+      const todos = (AQ.view?.todos || []).filter((t) => AQ.selected.has(t.id));
+      if (!todos.length) { toast("请先勾选要重跑的质检待办", "info"); return; }
+      try {
+        const prompt = await invoke("artifact_qa_prompt", { todos, tool: AQ.tool });
+        fillChatPrompt(String(prompt || ""), "已把质检待办填入对话输入框，确认后再发送");
+      } catch (e) {
+        toast(`整理待办失败：${String(e).split("\n")[0]}`, "error");
+      }
+      return;
+    }
+    // 读取输入框最新值；点击工具标签会切走，所以只在这里统一同步。
+    AQ.dir = host.querySelector("#aqDir")?.value || AQ.dir;
+    AQ.chapters = host.querySelector("#aqChapters")?.value || "";
+    AQ.subtitles = host.querySelector("#aqSubtitles")?.value || "";
+    AQ.keyframes = host.querySelector("#aqKeyframes")?.value || "";
+    if (act === "pickDir") {
+      try {
+        const selected = await open({ directory: true, multiple: false, title: "选择本机产物导出目录" });
+        if (!selected) return;
+        AQ.dir = Array.isArray(selected) ? (selected[0] || "") : selected;
+        AQ.error = ""; renderArtifactQaPage();
+      } catch (e) {
+        AQ.error = `选择目录失败：${String(e).split("\n")[0]}。请手动输入目录路径。`;
+        renderArtifactQaPage();
+      }
+      return;
+    }
+    if (act !== "inspect") return;
+    if (!AQ.dir.trim()) {
+      AQ.error = "还没有选择产物目录：请先点「选择目录」，或输入项目内的导出目录。";
+      renderArtifactQaPage(); return;
+    }
+    AQ.busy = true; AQ.error = ""; renderArtifactQaPage();
+    try {
+      AQ.view = await invoke("artifact_qa_inspect", {
+        project: S.active?.path || "",
+        input: {
+          tool: AQ.tool, dir: AQ.dir,
+          chaptersPath: AQ.chapters, subtitlesPath: AQ.subtitles, keyframesPath: AQ.keyframes,
+        },
+      });
+      AQ.selected = new Set((AQ.view?.todos || []).map((t) => t.id));
+      toast(AQ.view?.overview?.passed ? "产物质检通过" : "质检发现缺口：请看左侧待办清单", AQ.view?.overview?.passed ? "success" : "info");
+    } catch (e) {
+      AQ.error = String(e).split("\n")[0] || "本机产物质检失败，请检查目录后重试。";
+    } finally {
+      AQ.busy = false;
+      if (aqAlive(host, seq)) renderArtifactQaPage();
+    }
+  });
+  host.addEventListener("change", (ev) => {
+    const cb = ev.target.closest('[data-aq-act="todo"]');
+    if (!cb || !aqAlive(host, seq)) return;
+    if (cb.checked) AQ.selected.add(cb.dataset.id); else AQ.selected.delete(cb.dataset.id);
+    renderArtifactQaPage();
+  });
+  renderArtifactQaPage();
+}
+
+// ---------- 工具产物复核面板（v2.33.106）：登记清单 / 来源参数 / 质量摘要 / 一键重跑 ----------
+const AR = {
+  pageEl: null,
+  view: null,
+  detail: null,
+  detailId: "",
+  selectedId: "",
+  filter: { project: "", tool: "", status: "", since: "" },
+  issues: [],
+  busy: false,
+  error: "",
+  seq: 0,
+  returnPage: "artifact-qa",
+};
+
+const AR_TOOLS = [
+  { key: "", label: "全部工具" },
+  { key: "video", label: "短视频" },
+  { key: "blender", label: "Blender" },
+  { key: "sculta", label: "Sculta" },
+  { key: "up", label: "UP 主" },
+  { key: "radar", label: "嗅探" },
+];
+
+const AR_STATUSES = [
+  { key: "", label: "全部状态" },
+  { key: "通过", label: "通过" },
+  { key: "未通过", label: "未通过" },
+  { key: "待质检", label: "待质检" },
+];
+
+function arAlive(host, seq) {
+  return host?.isConnected && S.toolPage === "artifact-review" && host.dataset.arSession === String(seq);
+}
+
+function arOpen(from) {
+  AR.returnPage = from || "artifact-qa";
+  AR.error = "";
+  AR.detail = null;
+  AR.detailId = "";
+  S.toolsOpen = true;
+  S.toolPage = "artifact-review";
+  renderApp();
+}
+
+/** 工具导出完成后登记产物：失败只提示，不打断原导出结果 / 报告。 */
+async function registerArtifact(input) {
+  try {
+    const record = await invoke("artifact_register", {
+      input: {
+        project: S.active?.path || "",
+        dir: String(input.dir || ""),
+        tool: String(input.tool || "other"),
+        params: String(input.params || ""),
+        label: input.label ? String(input.label) : null,
+        recursive: input.recursive !== false,
+      },
+    });
+    // 自动登记不弹 toast：避免覆盖工具刚给出的导出成功提示；质检缺口在复核面板查看。
+    return record || null;
+  } catch (e) {
+    // 登记失败不影响已导出文件，也不要抢占工具的结果提示；详情在复核面板刷新时可见。
+    console.warn("artifact register failed:", e);
+    return null;
+  }
+}
+
+function arStatusBadge(status) {
+  const cls = status === "通过" ? "ok" : status === "未通过" ? "bad" : "warn";
+  return `<span class="ar-badge ${cls}">${esc(status || "待质检")}</span>`;
+}
+
+function arIssueList(issues, cls) {
+  const items = (issues || []).map((s) => String(s || "").trim()).filter(Boolean);
+  if (!items.length) return `<div class="vt-history-empty">暂无问题，可打开原工具页重新导出。</div>`;
+  return `<div class="${cls}">${items.map((s) => `<div class="ar-issue">${esc(s)}</div>`).join("")}</div>`;
+}
+
+function renderArtifactReviewPage() {
+  const host = AR.pageEl;
+  if (!host?.isConnected) return;
+  const body = host.querySelector("#arBody");
+  if (!body) return;
+  const records = AR.view?.records || [];
+  const summary = AR.view?.summary || { total: 0, passed: 0, failed: 0, pending: 0, headline: "尚无登记" };
+  const d = AR.detail;
+  const report = d?.report;
+  const qaIssues = (d?.qa?.issues || []).map((i) => i.detail || i.path).filter(Boolean);
+  const reportIssues = (report?.issues || []).map((i) => i.detail || i.path).filter(Boolean);
+  const allIssues = [...new Set([...qaIssues, ...reportIssues])].slice(0, 12);
+  const selected = records.find((r) => r.id === AR.selectedId) || null;
+
+  const left = `<section class="vt-history ar-list-section">
+    <div class="vt-history-head">
+      <div class="vt-history-title">${icon("history", 15)}<span>产物登记</span><span class="vt-history-count">${records.length} 条</span></div>
+      <div class="vt-history-actions"><span class="vt-chip ${summary.failed ? "warn" : ""}">${esc(summary.headline || "")}</span></div>
+    </div>
+    ${records.length ? `<div class="ar-list">${records.map((r) => `<div class="ar-record ${r.id === AR.selectedId ? "selected" : ""}" data-ar-id="${esc(r.id)}">
+      <div class="ar-record-top"><b>${esc(r.toolLabel || r.tool || "工具")}</b>${arStatusBadge(r.qualityStatus)}<span class="ar-record-time">${esc(r.updatedAt || "")}</span></div>
+      <div class="ar-record-source" title="${esc(r.sourcePath || "")}">${icon("folder-open", 12)} ${esc(r.sourcePath || "未记录目录")}</div>
+      <div class="ar-record-headline">${esc(r.qualityHeadline || "尚未质检")}</div>
+      <div class="ar-record-actions">
+        <button class="btn-sm" type="button" data-ar-act="detail" data-id="${esc(r.id)}">查看详情</button>
+        <button class="btn-sm" type="button" data-ar-act="rerun" data-id="${esc(r.id)}">回到工具重跑</button>
+      </div>
+    </div>`).join("")}</div>` : `<div class="vt-history-empty">还没有登记记录。在短视频 / Blender / Sculta / UP 主 / 嗅探工具导出后会自动登记，也可以点「刷新列表」查看已有记录。</div>`}
+  </section>
+  ${d ? `<section class="vt-history ar-detail-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("clipboard-check", 15)}<span>复核详情</span><span class="vt-history-count">${esc(d.record?.toolLabel || "")}</span></div></div>
+    <div class="ar-detail-meta"><span>来源：${esc(d.record?.sourcePath || "—")}</span><span>参数：${esc(d.record?.params || "（未记录）")}</span><span>登记：${esc(d.record?.createdAt || "")}</span><span>清单：${esc(d.manifestPath || "无本机清单")}</span><span>校验和：${esc(d.record?.manifestSha256 || "（清单未生成）")}</span></div>
+    <div class="ar-detail-actions">
+      <button class="btn-sm" type="button" data-ar-act="openSource" data-id="${esc(d.record?.id || "")}">${icon("folder-open", 12)} 安全打开来源目录</button>
+      <button class="btn-sm" type="button" data-ar-act="openManifest" data-id="${esc(d.record?.id || "")}">${icon("file-text", 12)} 打开本机清单</button>
+    </div>
+    ${d.report ? `<div class="am-summary ${d.report.ok ? "ok" : "bad"}">${icon(d.report.ok ? "shield-check" : "triangle-alert", 14)}<span>${esc(d.report.headline || "本地质检完成")}</span></div>` : `<div class="vt-history-empty">该目录暂无可读取的本机清单。</div>`}
+    ${d.qa ? `<div class="ar-qa-summary">${icon("list-checks", 13)} ${esc(d.qa.overview?.headline || "产物质检摘要")}</div>` : ""}
+    <div class="ar-issue-title">质检阻断项 / 缺口</div>
+    ${arIssueList(allIssues, "ar-issues")}
+  </section>` : ""}`;
+
+  const right = `<section class="vt-history ar-filter-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("filter", 15)}<span>筛选与刷新</span></div><span class="vt-chip">纯本机索引</span></div>
+    <div class="am-form">
+      <label class="ag-field"><span>项目</span><input id="arProject" type="text" value="${esc(AR.filter.project)}" placeholder="项目路径关键字；留空为全部" /></label>
+      <div class="am-row">
+        <label class="ag-field"><span>工具</span><select id="arTool">${AR_TOOLS.map((t) => `<option value="${esc(t.key)}" ${AR.filter.tool === t.key ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label>
+        <label class="ag-field"><span>状态</span><select id="arStatus">${AR_STATUSES.map((s) => `<option value="${esc(s.key)}" ${AR.filter.status === s.key ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label>
+      </div>
+      <label class="ag-field"><span>登记时间（不早于）</span><input id="arSince" type="text" value="${esc(AR.filter.since)}" placeholder="例如 2026-12-20 或 2026-12-20 00:00:00" /></label>
+      <div class="am-row">
+        <button class="btn btn-primary btn-sm" type="button" data-ar-act="refresh" ${AR.busy ? "disabled" : ""}>${AR.busy ? '<span class="spinner"></span> 读取中…' : `${icon("refresh-cw", 12)} 刷新列表`}</button>
+        <button class="btn-sm" type="button" data-ar-act="openQa">${icon("shield-check", 12)} 产物质检中心</button>
+      </div>
+      <div class="am-note">${icon("info", 12)} 登记索引只写本机应用配置目录；清单与质检只读产物目录，不上传、不删用户文件。来源与参数均按原文转义展示。</div>
+      ${AR.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(AR.error)}</span></div>` : ""}
+      ${selected ? `<div class="am-manifest-meta"><b>当前选中</b><span>${esc(selected.toolLabel || "")} · ${esc(selected.createdAt || "")}</span><span class="am-path">${esc(selected.sourcePath || "")}</span></div>` : ""}
+    </div>
+  </section>`;
+
+  body.innerHTML = `<div class="vt-split ar-split">
+    <div class="vt-split-left ar-report-col">${left}</div>
+    <div class="vt-split-right ar-tool-col">${right}</div>
+  </div>`;
+}
+
+function mountArtifactReviewPage(host) {
+  if (!host) return;
+  AR.pageEl = host;
+  const seq = ++AR.seq;
+  host.dataset.arSession = String(seq);
+  const backLabel = AR.returnPage === "artifact-qa" ? "返回产物质检" : "返回工具页";
+  host.innerHTML = `
+    <div class="vt-page ar-page" id="arPage">
+      <div class="vt-page-head ar-head">
+        <button class="toolbox-back" id="arBack" type="button" title="${esc(backLabel)}">${icon("arrow-left", 14)}<span>${esc(backLabel)}</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("archive", 21)}<span>产物复核</span></div>
+          <div class="vt-sub toolbox-sub">短视频 · Blender · Sculta · UP 主 · 嗅探 · 来源 / 参数 / 校验和 / 质检摘要，全程本机</div>
+        </div>
+        <div class="ar-head-actions"><button class="btn-sm" type="button" data-ar-act="openQa">${icon("clipboard-check", 13)} 质量检查</button></div>
+      </div>
+      <div class="vt-page-body vt-stack" id="arBody"></div>
+    </div>`;
+  host.querySelector("#arBack")?.addEventListener("click", () => {
+    S.toolsOpen = true; S.toolPage = AR.returnPage || "artifact-qa"; renderApp();
+  });
+  host.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-ar-act]");
+    if (!btn || !arAlive(host, seq)) return;
+    const act = btn.dataset.arAct;
+    if (act === "openQa") { aqOpen("video", "", "artifact-review"); return; }
+    if (AR.busy) return;
+    AR.filter.project = host.querySelector("#arProject")?.value || "";
+    AR.filter.tool = host.querySelector("#arTool")?.value || "";
+    AR.filter.status = host.querySelector("#arStatus")?.value || "";
+    AR.filter.since = host.querySelector("#arSince")?.value || "";
+    const id = btn.dataset.id || AR.selectedId;
+    if (act === "openSource" || act === "openManifest") {
+      const rec = (AR.view?.records || []).find((r) => r.id === id) || AR.detail?.record;
+      if (!rec) { toast("请先选择一条产物登记", "info"); return; }
+      const target = act === "openManifest"
+        ? (AR.detailId === id ? AR.detail?.manifestPath : "") || `${String(rec.sourcePath || "").replace(/\/+$/, "")}/manifest.json`
+        : rec.sourcePath;
+      const safe = String(target || "").trim();
+      if (!safe || safe.includes("..") || /^[A-Za-z]:/.test(safe) || safe.startsWith("file:")) {
+        toast("这个路径不适合直接打开；请在复核详情里复制路径后手动访问", "info");
+        return;
+      }
+      void openLocalArtifact(safe, { title: "产物清单安全打开" });
+      return;
+    }
+    if (act === "detail" || act === "rerun") {
+      if (!id) { toast("请先选择一条产物登记", "info"); return; }
+      AR.selectedId = id;
+    }
+    if (act === "refresh" || act === "detail" || act === "rerun") {
+      AR.busy = true; AR.error = ""; renderArtifactReviewPage();
+      try {
+        AR.view = await invoke("artifact_review_list", { filter: AR.filter });
+        const exists = (AR.view?.records || []).some((r) => r.id === AR.selectedId);
+        if (!exists) AR.selectedId = AR.view?.records?.[0]?.id || "";
+        if (act === "detail" || act === "rerun") {
+          const record = (AR.view?.records || []).find((r) => r.id === id);
+          AR.detail = await invoke("artifact_review_detail", { project: record?.project || S.active?.path || "", id });
+          AR.detailId = id;
+          const issues = [
+            ...(AR.detail?.report?.issues || []).map((i) => i.detail || i.path),
+            ...(AR.detail?.qa?.issues || []).map((i) => i.detail || i.path),
+          ];
+          AR.issues = [...new Set(issues.map((s) => String(s || "").trim()).filter(Boolean))].slice(0, 12);
+        }
+        if (act === "rerun") {
+          const ctx = await invoke("artifact_rerun_context", { id, issues: AR.issues });
+          fillChatPrompt(String(ctx?.prompt || ""), "已把重跑说明填入对话输入框，确认后再发送");
+          return;
+        }
+      } catch (e) {
+        AR.error = String(e).split("\n")[0] || "读取本机产物登记失败，请稍后重试。";
+      } finally {
+        AR.busy = false;
+        if (arAlive(host, seq)) renderArtifactReviewPage();
+      }
+      return;
+    }
+  });
+  renderArtifactReviewPage();
 }
 
 function toolboxPageHtml(active) {
@@ -20146,6 +23673,15 @@ function videoUiState() {
       bundleResult: null,
       bundleFormat: "srt",
       burnSubtitles: true,
+      // v2.33.97：粗剪分析标签页（静音 + 口癖 / 重复词切点）
+      roughCutReport: null,
+      roughCutBusy: false,
+      roughCutError: "",
+      roughCutSelected: [],
+      roughCutExportBusy: false,
+      roughCutExportResult: null,
+      roughCutFormat: "srt",
+      fillerTermsInput: "",
       // 可视化分段编辑器 / 导出模板
       segments: [],
       segmentPreview: null,
@@ -20190,8 +23726,10 @@ function videoUiState() {
       structuredExportResult: null,
       structureBusy: false,
       structureError: "",
+      structureErrorInfo: null,
       structureExportBusy: false,
       structureExportError: "",
+      structureExportErrorInfo: null,
       chapterEdits: [],
       quoteEdits: [],
       quoteLimit: "3",
@@ -20212,6 +23750,18 @@ function videoUiState() {
       packExportBusy: false,
       packExportError: "",
       packExportResult: null,
+      // v2.33.87：纯本地 whisper 转写字幕 / SRT + VTT 导出（不调用云端 API）
+      asrStatus: null,
+      asrPath: "",
+      asrModel: "",
+      asrLanguage: "zh",
+      asrTimeline: null,
+      asrBusy: false,
+      asrError: "",
+      asrExportBusy: false,
+      asrExportResult: null,
+      asrExportFormat: "srt",
+      asrOpen: false,
       // v2.33.64：转写导出前质检（问题清单 + 最终包预览 + 一键修复导出）
       qaBusy: false,
       qaError: "",
@@ -20282,6 +23832,9 @@ function mountVideoToolPage(host) {
     </div>`;
   const bodyEl = host.querySelector("#vtBody");
   host.querySelector("#vtBack").onclick = backToToolbox;
+  bindToolDiagnosticButton(host, "video");
+  bindQualityCheckButton(host, "video", dirNow);
+  bindQualityReportButton(host, "video");
 
   const exportDir = () => String(safeGet(st, EMPTY_STATE, "tool.state")?.exportDir || safeGet(st, EMPTY_STATE, "tool.state")?.defaultExportDir || "").trim();
   const apiConfigured = () => !!safeGet(st, EMPTY_STATE, "tool.state")?.apiConfigured;
@@ -20325,6 +23878,18 @@ function mountVideoToolPage(host) {
         </div>
         <div class="vt-hint">抖音 / B站走内置解析（免 Key，抖音通过移动端分享页解析无水印直链）；小红书 / 快手 / 视频号需要在线解析服务（Redfox 在线解析，本地方案）。API Key 只保存在本机 forge-config.json（0600），界面与日志都不回显。获取地址：<button class="vt-link" type="button" data-act="openRedfox">redfox.hk/settings/api-keys</button></div>
         <div class="vt-hint">本机 yt-dlp：${y.available ? `可用（${esc(y.path || "")}${y.version ? ` · v${esc(y.version)}` : ""}）` : "未安装。可选安装：pip install -U yt-dlp 或 brew install yt-dlp，用于 YouTube / TikTok 等平台。"} 内置解析：抖音、B站（免 Key）。导出目录固定为默认目录，不需要手动选择。</div>
+        <div class="vt-asr-set" id="vtAsrSet">
+          <div class="vt-asr-set-head">${icon("captions", 13)} 本地转写（Whisper）</div>
+          <div class="vt-asr-set-row">
+            <input class="vt-input-line" id="vtAsrPath" type="text" autocomplete="off" spellcheck="false" value="${esc(st.asrPath || "")}" placeholder="本机 whisper 可执行文件绝对路径（留空自动探测 PATH）" />
+            <input class="vt-input-line vt-asr-model" id="vtAsrModel" type="text" autocomplete="off" spellcheck="false" value="${esc(st.asrModel || "")}" placeholder="模型（small / medium，留空用默认）" />
+            <button class="btn-sm" type="button" data-act="asrSaveConfig">保存</button>
+            <button class="btn-sm" type="button" data-act="asrCheck">重新检查</button>
+          </div>
+          <div class="vt-hint vt-asr-state">${st.asrStatus?.available
+            ? `${icon("circle-check", 12)} 本机转写可用：${esc(st.asrStatus.executable || "")}（纯本地，不上传音频）`
+            : `${icon("triangle-alert", 12)} 未检测到本机 whisper：请安装后填写绝对路径，或加入 PATH。只在本机运行，不会调用在线转写 API。`}</div>
+        </div>
       </div>`;
   };
 
@@ -20950,6 +24515,7 @@ function mountVideoToolPage(host) {
         <button class="vt-chapter-tab ${st.chapterTab === "edit" ? "active" : ""}" type="button" data-act="chapterTab" data-tab="edit" role="tab" aria-selected="${st.chapterTab === "edit"}">字幕 / 剪辑</button>
         <button class="vt-chapter-tab ${st.chapterTab === "chapter" ? "active" : ""}" type="button" data-act="chapterTab" data-tab="chapter" role="tab" aria-selected="${st.chapterTab === "chapter"}">${icon("list-tree", 13)} 章节目录</button>
         <button class="vt-chapter-tab ${st.chapterTab === "export" ? "active" : ""}" type="button" data-act="chapterTab" data-tab="export" role="tab" aria-selected="${st.chapterTab === "export"}">${icon("download", 13)} 字幕导出</button>
+        <button class="vt-chapter-tab ${st.chapterTab === "rough" ? "active" : ""}" type="button" data-act="chapterTab" data-tab="rough" role="tab" aria-selected="${st.chapterTab === "rough"}">${icon("scissors", 13)} 粗剪分析</button>
         <button class="vt-chapter-tab ${st.packTab === "pack" ? "active" : ""}" type="button" data-act="packTab" data-tab="pack" role="tab" aria-selected="${st.packTab === "pack"}">${icon("package", 13)} 结构化导出</button>
       </div>
       ${st.chapterTab === "edit" ? `
@@ -21013,6 +24579,121 @@ function mountVideoToolPage(host) {
     </section>`;
   };
 
+  /** v2.33.87：本地转写字幕面板——一键转写 / 时间轴预览 / 文本校对 / SRT+VTT 导出。
+   *  与原「本地字幕与粗剪」并列（通过 vt-local-asr-toggle 切换），不覆盖原报告与编辑区。 */
+  const localAsrPanel = () => {
+    const path = st.subtitlePath || st.historyDetailPath || "";
+    if (!path) return "";
+    const cues = Array.isArray(st.asrTimeline?.cues) ? st.asrTimeline.cues : [];
+    return `<section class="vt-local-asr" id="vtLocalAsr">
+      <div class="vt-asr-head">
+        <b>${icon("captions", 15)} 本地转写字幕</b>
+        <span class="vt-hint-mini">本机 whisper · 音频不出本机 · SRT / VTT 随视频导出</span>
+        <button class="btn-sm" type="button" data-act="asrToggle">收起面板</button>
+      </div>
+      <div class="vt-asr-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-act="asrTranscribe" ${st.asrBusy ? "disabled" : ""}>${st.asrBusy ? '<span class="spinner"></span> 正在本地转写…' : `${icon("wand-sparkles", 13)} 一键本地转写`}</button>
+        <label class="vt-field">识别语言 <select id="vtAsrLang">
+          <option value="zh" ${st.asrLanguage === "zh" ? "selected" : ""}>中文（zh）</option>
+          <option value="en" ${st.asrLanguage === "en" ? "selected" : ""}>英文（en）</option>
+          <option value="auto" ${st.asrLanguage === "auto" ? "selected" : ""}>自动检测</option>
+        </select></label>
+        <span class="vt-hint-mini">${esc(st.asrStatus?.available ? `引擎：${st.asrStatus.executable}` : "未检测到本机 whisper，请先到「解析服务设置 → 本地转写」配置路径")}</span>
+      </div>
+      ${st.asrError ? `<div class="vt-banner error">${icon("triangle-alert", 13)} ${esc(st.asrError)}</div>` : ""}
+      ${st.asrTimeline ? `<div class="vt-asr-result">
+        <div class="vt-asr-meta">${icon("circle-check", 13)} 转写完成 · ${cues.length} 条字幕 · ${esc(st.asrTimeline.engine || "")} / ${esc(st.asrTimeline.model || "")} · 纯本机</div>
+        <div class="vt-asr-timeline" aria-label="字幕时间轴预览">
+          ${cues.length ? cues.map((c, i) => `<div class="vt-asr-cue" data-asr-cue="${i}">
+            <span class="vt-asr-cue-num">${i + 1}</span>
+            <span class="vt-asr-cue-time">
+              <input type="number" min="0" step="10" value="${Math.max(0, Number(c.startMs) || 0)}" data-asr-cue-start="${i}" aria-label="字幕 ${i + 1} 起始毫秒" title="起始时间（毫秒）" />
+              <span>→</span>
+              <input type="number" min="0" step="10" value="${Math.max(0, Number(c.endMs) || 0)}" data-asr-cue-end="${i}" aria-label="字幕 ${i + 1} 结束毫秒" title="结束时间（毫秒）" />
+            </span>
+            <input class="vt-asr-cue-text" data-asr-cue-text="${i}" type="text" maxlength="400" value="${esc(c.text || "")}" aria-label="字幕 ${i + 1} 文本" />
+          </div>`).join("") : `<div class="vt-hint-mini">转写结果为空，请检查音频或换模型重试。</div>`}
+        </div>
+        <div class="vt-asr-export">
+          <label class="vt-field">导出格式 <select id="vtAsrFmt"><option value="srt" ${st.asrExportFormat === "srt" ? "selected" : ""}>SRT 字幕</option><option value="vtt" ${st.asrExportFormat === "vtt" ? "selected" : ""}>VTT 字幕</option></select></label>
+          <button class="btn-sm btn-primary" type="button" data-act="asrExport" ${st.asrExportBusy || !cues.length ? "disabled" : ""}>${st.asrExportBusy ? '<span class="spinner"></span> 导出中' : `${icon("download", 12)} 导出字幕文件`}</button>
+          <button class="btn-sm" type="button" data-act="asrExportBoth" ${st.asrExportBusy || !cues.length ? "disabled" : ""}>${icon("files", 12)} 同时导出 SRT + VTT</button>
+          <span class="vt-hint-mini">写入视频同目录，同名自动加 -2，不覆盖原文件</span>
+        </div>
+        ${st.asrExportResult ? `<div class="vt-cut-result">${icon("circle-check", 14)} 已导出：
+          <div class="vt-beat-export-paths">${(st.asrExportResult.paths || []).map((p) => `<code>${esc(p)}</code>`).join("")}</div>
+          <button class="btn-sm" type="button" data-act="asrOpenDir">打开目录</button></div>` : ""}
+      </div>` : ""}
+    </section>`;
+  };
+
+  /** v2.33.97：粗剪分析标签页——静音段 + 口癖/重复词切点、可调阈值、SRT/CSV 清单与一键去静音。
+   *  与「字幕/剪辑」并列，不覆盖原报告；分析 / 导出都走任务中心进度与取消。 */
+  const roughCutPanelHtml = () => {
+    const path = st.subtitlePath || st.historyDetailPath || "";
+    const report = st.roughCutReport;
+    const cuts = Array.isArray(report?.cuts) ? report.cuts : [];
+    const selected = new Set(st.roughCutSelected.map((c) => `${c.startMs}-${c.endMs}`));
+    const duration = Number(report?.durationMs) || 0;
+    const fmt = (ms) => fmtSrtTimeGlobal(ms);
+    const timeline = () => {
+      if (!duration) return "";
+      const bands = cuts.map((c, i) => {
+        const on = selected.has(`${c.startMs}-${c.endMs}`);
+        const left = (Number(c.startMs) / duration * 100).toFixed(3);
+        const width = Math.max(0.4, (Number(c.endMs) - Number(c.startMs)) / duration * 100).toFixed(3);
+        const kind = /口癖|重复/.test(c.label || "") ? "filler" : "silence";
+        return `<span class="vt-rough-band ${kind} ${on ? "on" : ""}" style="left:${left}%;width:${width}%" title="${esc(`${fmt(c.startMs)} → ${fmt(c.endMs)} · ${c.label || ""}`)}"></span>`;
+      }).join("");
+      return `<div class="vt-rough-timeline" role="img" aria-label="粗剪切点时间轴"><div class="vt-rough-track">${bands}</div>
+        <div class="vt-rough-ticks"><span>00:00</span><span>${esc(fmt(Math.round(duration / 2)))}</span><span>${esc(fmt(duration))}</span></div></div>`;
+    };
+    return `<section class="vt-rough" id="vtRoughCut">
+      <div class="vt-rough-head">
+        <b>${icon("scissors", 15)} 粗剪分析</b>
+        <span class="vt-hint-mini">本地 ffmpeg 静音检测 + 字幕口癖/重复词扫描，全程不上传</span>
+        <button class="btn-sm" type="button" data-act="chapterTab" data-tab="edit">← 返回字幕 / 剪辑</button>
+      </div>
+      ${!path ? `<div class="vt-banner info">${icon("info", 13)} 请先在左侧历史里打开一条解析结果，再运行粗剪分析。</div>` : ""}
+      <div class="vt-rough-controls">
+        <label class="vt-field">静音阈值(dB) <input id="vtRoughDb" type="number" step="1" max="-5" min="-80" value="${esc(String(st.noiseDb))}" /></label>
+        <label class="vt-field">最短静音(ms) <input id="vtRoughMin" type="number" step="100" min="100" max="10000" value="${esc(String(st.minSilenceMs))}" /></label>
+        <label class="vt-field">前后留白(ms) <input id="vtRoughMargin" type="number" step="20" min="0" max="2000" value="${esc(String(st.marginMs))}" title="静音段两端各保留的毫秒数，避免吞掉字首字尾" /></label>
+        <label class="vt-field vt-rough-terms">口癖词（逗号分隔） <input id="vtRoughTerms" type="text" maxlength="300" placeholder="留空用默认词表：嗯,那个,就是,um" value="${esc(st.fillerTermsInput || "")}" /></label>
+        <button class="btn btn-primary btn-sm" type="button" data-act="roughAnalyze" ${st.roughCutBusy || !path ? "disabled" : ""}>${st.roughCutBusy ? '<span class="spinner"></span> 分析中' : `${icon("wand-sparkles", 12)} 分析静音与口癖`}</button>
+      </div>
+      ${st.roughCutError ? `<div class="vt-banner error">${icon("triangle-alert", 13)} ${esc(st.roughCutError)}</div>` : ""}
+      ${report ? `<div class="vt-rough-summary">${icon("circle-check", 14)} 共 <b>${cuts.length}</b> 个候选切点：静音 ${(report.silence?.silences || []).length} 段 · 口癖/重复 ${(report.fillers || []).length} 处 · 时长 ${esc(fmt(duration))} · 全程本机</div>
+        ${timeline()}
+        <div class="vt-rough-table-wrap"><table class="vt-rough-table">
+          <thead><tr><th>选用</th><th>类型</th><th>时间区间</th><th>长度</th><th>内容 / 原句</th></tr></thead>
+          <tbody>${cuts.length ? cuts.map((c, i) => {
+            const key = `${c.startMs}-${c.endMs}`;
+            const kind = /口癖|重复/.test(c.label || "") ? "口癖/重复" : "静音";
+            const filler = (report.fillers || []).find((f) => f.id === c.id);
+            return `<tr data-rough-cut="${i}" class="${selected.has(key) ? "on" : ""}">
+              <td><input type="checkbox" data-rough-select="${i}" ${selected.has(key) ? "checked" : ""} aria-label="选用切点 ${i + 1}" /></td>
+              <td><span class="vt-rough-kind ${kind === "静音" ? "silence" : "filler"}">${kind}</span></td>
+              <td><code>${esc(fmt(c.startMs))} → ${esc(fmt(c.endMs))}</code></td>
+              <td>${esc(fmt(c.durationMs || (Number(c.endMs) - Number(c.startMs))))}</td>
+              <td>${esc(filler ? `${filler.text} · ${filler.context || ""}` : (c.label || "静音段"))}</td>
+            </tr>`;
+          }).join("") : `<tr><td colspan="5" class="vt-rough-empty">没有检测到静音段或口癖，试着调低阈值 / 缩短最短静音。</td></tr>`}</tbody>
+        </table></div>
+        <div class="vt-rough-actions">
+          <label class="vt-field">清单格式 <select id="vtRoughFormat"><option value="srt" ${st.roughCutFormat !== "csv" ? "selected" : ""}>SRT 切点字幕</option><option value="csv" ${st.roughCutFormat === "csv" ? "selected" : ""}>CSV 切点表</option></select></label>
+          <button class="btn-sm" type="button" data-act="roughExportPoints" ${st.roughCutExportBusy ? "disabled" : ""}>${st.roughCutExportBusy ? '<span class="spinner"></span> 导出中' : `${icon("download", 12)} 导出切点清单`}</button>
+          <button class="btn-sm" type="button" data-act="roughCopyPoints">${icon("copy", 12)} 复制清单</button>
+          <button class="btn btn-primary btn-sm" type="button" data-act="roughExportVideo" ${st.cutBusy ? "disabled" : ""}>${st.cutBusy ? '<span class="spinner"></span> 生成中' : `${icon("scissors", 12)} 生成去除静音的粗剪视频`}</button>
+          <span class="vt-hint-mini">复用现有任务进度与取消能力；输出写在视频同目录，不覆盖源文件</span>
+        </div>
+        ${st.roughCutExportResult ? `<div class="vt-cut-result">${icon("circle-check", 14)} 已导出切点清单：
+          <div class="vt-beat-export-paths">${(st.roughCutExportResult || []).map((a) => `<span>${esc(a.kind || "")} <code>${esc(a.path || "")}</code></span>`).join("")}</div></div>` : ""}
+        ${st.cutResult ? `<div class="vt-cut-result">${icon("circle-check", 14)} 已导出粗剪视频：<code>${esc(st.cutResult.outputPath || "")}</code> · 保留 ${esc(fmt(st.cutResult.keptMs))}</div>` : ""}
+      ` : `<div class="vt-hint-mini">还没有分析结果：点「分析静音与口癖」开始检测。</div>`}
+    </section>`;
+  };
+
   const editPanel = () => {
     const path = st.subtitlePath || st.historyDetailPath || "";
     if (!path) return "";
@@ -21025,6 +24706,7 @@ function mountVideoToolPage(host) {
       <div class="vt-edit-head">
         <b>${icon("captions", 15)} 本地字幕与粗剪</b>
         <span class="vt-hint-mini">只调用本机 whisper / ffmpeg，不上传任何内容</span>
+        <button class="btn-sm" type="button" data-act="asrToggle">${st.asrOpen ? "收起本地转写" : `${icon("captions", 12)} 本地转写字幕`}</button>
       </div>
       <div class="vt-edit-file" title="${esc(path)}">${esc(path.split("/").pop() || path)}</div>
       <div class="vt-edit-controls">
@@ -21044,7 +24726,11 @@ function mountVideoToolPage(host) {
       ${st.cutError ? `<div class="vt-banner error">${icon("triangle-alert", 13)} ${esc(st.cutError)}</div>` : ""}
       ${st.subtitleTimeline ? `<div class="vt-edit-block"><div class="vt-edit-block-head">字幕时间轴 <span>${subs.length} 条 · ${esc(st.subtitleTimeline.srtPath || "")}</span></div>
         ${subs.length ? `<div class="vt-cue-list">${subs.map((c, i) => `<div class="vt-cue" data-cue="${i}">
-          <span class="vt-cue-time">${esc(fmtSrtTimeGlobal(c.startMs))} → ${esc(fmtSrtTimeGlobal(c.endMs))}</span>
+          <span class="vt-cue-time">
+            <input type="number" min="0" step="10" value="${Math.max(0, Number(c.startMs) || 0)}" data-cue-start="${i}" aria-label="字幕 ${i + 1} 起始毫秒" title="起始时间（毫秒）" />
+            <span>→</span>
+            <input type="number" min="0" step="10" value="${Math.max(0, Number(c.endMs) || 0)}" data-cue-end="${i}" aria-label="字幕 ${i + 1} 结束毫秒" title="结束时间（毫秒）" />
+          </span>
           <input class="vt-cue-text" data-cue="${i}" value="${esc(c.text || "")}" aria-label="字幕 ${i + 1}" />
         </div>`).join("")}</div>` : `<div class="vt-hint-mini">本机转写没有识别到语音，可手动添加字幕。</div>`}
         <div class="vt-edit-actions"><button class="btn-sm" type="button" data-act="addCue">+ 添加字幕</button><button class="btn-sm" type="button" data-act="saveSubtitles" ${st.subtitleBusy ? "disabled" : ""}>保存 SRT / VTT</button></div>
@@ -21142,7 +24828,8 @@ function mountVideoToolPage(host) {
             subtitles: Array.isArray(st.subtitleTimeline?.subtitles) ? st.subtitleTimeline.subtitles : [],
             defaultDir: safeGet(st, EMPTY_STATE, "tool.state")?.exportDir || safeGet(st, EMPTY_STATE, "tool.state")?.defaultExportDir || "",
           })}
-          ${st.chapterTab === "edit" && st.packTab !== "pack" ? editPanel() : ""}
+          ${st.chapterTab === "edit" && st.packTab !== "pack" ? `${st.asrOpen ? localAsrPanel() : ""}${editPanel()}` : ""}
+          ${st.chapterTab === "rough" && st.packTab !== "pack" ? roughCutPanelHtml() : ""}
       <section class="vt-dock" id="vtDock">
         <div class="vt-dock-head">
           <div class="vt-dock-title">${icon("link", 14)}<span>解析窗口</span></div>
@@ -21258,6 +24945,10 @@ function mountVideoToolPage(host) {
     // 切文件时清掉上一次的静音选择与粗剪结果，避免把 A 视频的裁剪误用到 B 视频。
     st.subtitleTimeline = null;
     st.silenceReport = null;
+    st.roughCutReport = null;
+    st.roughCutSelected = [];
+    st.roughCutExportResult = null;
+    st.roughCutError = "";
     st.cuts = [];
     st.cutUndo = [];
     st.cutPreview = null;
@@ -21371,6 +25062,10 @@ function mountVideoToolPage(host) {
     st.subtitlePath = "";
     st.subtitleTimeline = null;
     st.silenceReport = null;
+    st.roughCutReport = null;
+    st.roughCutSelected = [];
+    st.roughCutExportResult = null;
+    st.roughCutError = "";
     st.cuts = [];
     st.cutUndo = [];
     st.cutPreview = null;
@@ -21391,7 +25086,7 @@ function mountVideoToolPage(host) {
     let info = null;
     reportTaskProgress("video", "正在解析分享链接…", 10);
     try {
-      info = await invoke("video_parse", { input: text });
+      info = await invokeTool("video_parse", { input: text });
     } catch (e) {
       st.parsing = false;
       st.progress = null;
@@ -21444,13 +25139,19 @@ function mountVideoToolPage(host) {
     };
     let ok = false;
     try {
-      const res = await invoke("video_export", { info, channel });
+      const res = await invokeTool("video_export", { info, channel });
       ok = true;
       const files = res?.files || [];
       st.input = "";
       st.highlightPaths = files.map((f) => String(f?.path || "")).filter(Boolean);
       toast(`已自动导出 ${files.length} 个文件到本地`, "success");
       notifyDone("短视频导出完成", `已自动导出 ${files.length} 个文件到本地`);
+      void registerArtifact({
+        dir: res?.dir || files[0]?.path?.replace(/[\\/][^\\/]+$/, "") || "",
+        tool: "video",
+        params: `平台=${info.platformLabel || info.platform || "未知"}；引擎=${info.engineLabel || info.engine || "未知"}；文件=${files.length}`,
+        label: "短视频导出",
+      });
     } catch (e) {
       st.exportError = String(e);
       toast(`自动导出失败：${e}`, "error");
@@ -21563,7 +25264,7 @@ function mountVideoToolPage(host) {
     st.chapterBusy = true; st.chapterError = "";
     render();
     try {
-      const result = await invokeCommand("videoTranscriptChapters", args);
+      const result = await invokeTool("video_transcript_chapters", args);
       if (!alive() || editPath() !== path) return;
       st.chapterResult = result;
       st.chapterTab = "chapter";
@@ -21593,7 +25294,7 @@ function mountVideoToolPage(host) {
     st.chapterExportBusy = true; st.chapterExportError = ""; st.chapterExportResult = null;
     render();
     try {
-      const res = await invokeCommand("videoTranscriptExport", {
+      const res = await invokeTool("video_transcript_export", {
         ...args,
         dir,
         formats,
@@ -21636,7 +25337,7 @@ function mountVideoToolPage(host) {
     const project = String(S.active?.path || "");
     st.packBusy = true; st.packError = ""; render();
     try {
-      const result = await invokeCommand("videoTranscriptPackBuild", { project, input });
+      const result = await invokeTool("video_transcript_pack_build", { project, input });
       if (!alive()) return;
       st.packResult = result;
       st.packExportResult = null;
@@ -21664,7 +25365,7 @@ function mountVideoToolPage(host) {
     const project = String(S.active?.path || "");
     st.packExportBusy = true; st.packExportError = ""; st.packExportResult = null; render();
     try {
-      const res = await invokeCommand("videoTranscriptPackExport", { project, input, dir, formats });
+      const res = await invokeTool("video_transcript_pack_export", { project, input, dir, formats });
       if (!alive()) return;
       st.packExportResult = res;
       toast(`已导出 ${res.files?.length || 0} 个文件到本地`, "success");
@@ -21701,7 +25402,7 @@ function mountVideoToolPage(host) {
     st.qaFixResult = null; st.qaFixError = ""; st.qaPreviewIndex = 0; st.qaPreviewKind = "fixed";
     render();
     try {
-      const report = await invokeCommand("videoTranscriptQaCheck", { project, input });
+      const report = await invokeTool("video_transcript_qa_check", { project, input });
       if (!alive()) return;
       st.qaReport = report;
       if (!report?.fixedPreview) st.qaPreviewKind = "original";
@@ -21730,7 +25431,7 @@ function mountVideoToolPage(host) {
     const project = String(S.active?.path || "");
     st.qaFixBusy = true; st.qaFixError = ""; st.qaFixResult = null; render();
     try {
-      const res = await invokeCommand("videoTranscriptQaFixExport", { project, input, dir, formats });
+      const res = await invokeTool("video_transcript_qa_fix_export", { project, input, dir, formats });
       if (!alive()) return;
       st.qaFixResult = res;
       toast(`已修复并导出 ${res.files?.length || 0} 个文件，原始转写未改写`, "success");
@@ -21742,6 +25443,98 @@ function mountVideoToolPage(host) {
       st.qaFixBusy = false;
       if (alive()) repaint();
     }
+  };
+
+  /** 加载本机 whisper 状态（只回是否可用与路径，不回退任何敏感内容）。 */
+  const loadAsrStatus = async () => {
+    try {
+      const s = await invoke("video_whisper_status");
+      if (!alive()) return;
+      st.asrStatus = s;
+      if (!st.asrPath && s?.configuredPath) st.asrPath = s.configuredPath;
+      if (!st.asrModel && s?.model) st.asrModel = s.model;
+      repaint();
+    } catch (e) {
+      if (alive()) { st.asrError = String(e).split("\n")[0]; repaint(); }
+    }
+  };
+  const doAsrSaveConfig = async () => {
+    const p = host.querySelector("#vtAsrPath")?.value || "";
+    const m = host.querySelector("#vtAsrModel")?.value || "";
+    try {
+      await invoke("video_whisper_config", { executable: p, model: m });
+      st.asrPath = p.trim(); st.asrModel = m.trim();
+      await loadAsrStatus();
+      toast("本地转写设置已保存到本机", "success");
+    } catch (e) { toast(`保存本地转写设置失败：${String(e).split("\n")[0]}`, "error"); }
+  };
+  const doAsrTranscribe = async () => {
+    const path = editPath();
+    if (!path) { toast("请先从导出历史里选中一个视频，再本地转写", "info"); return; }
+    const seq = st.detailSeq || 0;
+    st.asrBusy = true; st.asrError = ""; st.asrTimeline = null; st.asrExportResult = null;
+    // 语言下拉可能在重渲染前被清空，先取快照
+    const lang = host.querySelector("#vtAsrLang")?.value || st.asrLanguage || "zh";
+    st.asrLanguage = lang;
+    if (alive()) render();
+    try {
+      const tl = await invoke("video_whisper_transcribe", {
+        path,
+        executable: st.asrPath || null,
+        model: st.asrModel || null,
+        language: lang === "auto" ? null : lang,
+      });
+      if (!alive() || seq !== st.detailSeq || editPath() !== path) return;
+      st.asrTimeline = tl;
+      // 同步给原字幕编辑区，章节化与粗剪都能复用同一份时间轴
+      st.subtitleTimeline = {
+        source: "local-whisper", durationMs: tl.durationMs, srtPath: "", jsonPath: "",
+        subtitles: (tl.cues || []).map((c, i) => ({ id: i + 1, startMs: c.startMs, endMs: c.endMs, text: c.text })),
+        localOnly: true, note: tl.note || "本机 whisper 转写",
+      };
+      st.subtitlePath = path;
+      toast(tl.note || "本地转写完成，可逐条校对", "success");
+    } catch (e) {
+      if (!alive() || seq !== st.detailSeq) return;
+      st.asrError = String(e).split("\n")[0];
+      toast("本地转写失败，请查看面板里的原因", "error");
+    } finally { st.asrBusy = false; if (alive()) repaint(); }
+  };
+  const asrCurrentCues = () => (st.asrTimeline?.cues || []).map((c) => ({
+    startMs: Number(c.startMs) || 0, endMs: Number(c.endMs) || 0, text: String(c.text || ""),
+  }));
+  /** 把逐条微调后的字幕交给 Rust 校验（倒流/越界修正），避免坏时间轴进入导出。 */
+  const normalizeCues = async (subtitles, durationMs) => {
+    if (!Array.isArray(subtitles) || !subtitles.length) return [];
+    try {
+      return await invoke("video_normalize_cues", { subtitles, durationMs: Math.max(0, Number(durationMs) || 0) });
+    } catch (e) {
+      toast(`字幕时间校正失败：${String(e).split("\n")[0]}`, "error");
+      return subtitles;
+    }
+  };
+  const doAsrExport = async (formats) => {
+    const path = editPath();
+    if (!path || !st.asrTimeline) return;
+    const fmt = formats || [host.querySelector("#vtAsrFmt")?.value || st.asrExportFormat || "srt"];
+    st.asrExportBusy = true; st.asrError = "";
+    if (alive()) render();
+    try {
+      const paths = [];
+      const cues = await normalizeCues(asrCurrentCues(), st.asrTimeline?.durationMs);
+      for (const f of fmt) {
+        const p = await invoke("video_subtitle_export", { path, cues, format: f });
+        paths.push(p);
+      }
+      if (st.asrTimeline && Array.isArray(cues)) {
+        st.asrTimeline.cues = cues.map((c) => ({ startMs: c.startMs, endMs: c.endMs, text: c.text }));
+      }
+      st.asrExportResult = { paths };
+      toast(`字幕已导出到本机 ${paths.length} 个文件（未覆盖原文件）`, "success");
+    } catch (e) {
+      st.asrError = String(e).split("\n")[0];
+      toast(`导出字幕失败：${String(e).split("\n")[0]}`, "error");
+    } finally { st.asrExportBusy = false; if (alive()) repaint(); }
   };
 
   const doSubtitleGenerate = async () => {
@@ -21766,9 +25559,11 @@ function mountVideoToolPage(host) {
     if (!path || !st.subtitleTimeline) return;
     st.subtitleBusy = true; st.subtitleError = "";
     try {
+      const subs = await normalizeCues(st.subtitleTimeline?.subtitles || [], st.subtitleTimeline?.durationMs);
+      if (!subs.length) { toast("字幕时间轴为空：至少保留一条字幕再保存", "info"); return; }
       st.subtitleTimeline = await invokeCommand("videoSubtitleSave", {
         path,
-        subtitles: st.subtitleTimeline.subtitles || [],
+        subtitles: subs,
       });
       toast("字幕已保存到本机 SRT / JSON（未上传）", "success");
     } catch (e) { st.subtitleError = String(e); toast(`保存字幕失败：${e}`, "error"); }
@@ -21851,10 +25646,11 @@ function mountVideoToolPage(host) {
   const doPreviewCuts = async () => {
     st.cutError = "";
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], st.silenceReport?.durationMs);
       st.cutPreview = await invokeCommand("videoTimelinePreview", {
         durationMs: Number(st.silenceReport?.durationMs) || 0,
         cuts: st.cuts,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
       });
     } catch (e) { st.cutError = String(e); toast(`预览时间轴失败：${e}`, "error"); }
     repaint();
@@ -21864,10 +25660,11 @@ function mountVideoToolPage(host) {
     if (!path) return;
     st.cutBusy = true; st.cutError = ""; render();
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], st.silenceReport?.durationMs);
       st.cutResult = await invokeCommand("videoCutExport", {
         path,
         cuts: st.cuts,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
         burnSubtitles: st.burnSubtitles,
       });
       toast("本地粗剪已导出（未上传）", "success");
@@ -21882,15 +25679,101 @@ function mountVideoToolPage(host) {
     if (fmtSel) st.bundleFormat = fmtSel.value;
     st.bundleBusy = true; st.cutError = ""; render();
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], st.silenceReport?.durationMs);
       st.bundleResult = await invokeCommand("videoExportCutBundle", {
         path,
         cuts: st.cuts,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
         subtitleFormat: st.bundleFormat,
       });
       toast("已在本机生成 concat 清单与平移字幕（原文件未改动）", "success");
     } catch (e) { st.cutError = String(e); toast(`导出清单失败：${e}`, "error"); }
     finally { st.bundleBusy = false; repaint(); }
+  };
+
+  // ---- v2.33.97：粗剪分析（静音 + 口癖 / 重复词） ----
+  const readRoughControls = () => {
+    const db = host.querySelector("#vtRoughDb");
+    const min = host.querySelector("#vtRoughMin");
+    const margin = host.querySelector("#vtRoughMargin");
+    const terms = host.querySelector("#vtRoughTerms");
+    const fmt = host.querySelector("#vtRoughFormat");
+    if (db) st.noiseDb = Number(db.value) || -35;
+    if (min) st.minSilenceMs = Math.max(100, Number(min.value) || 500);
+    if (margin) st.marginMs = Math.max(0, Math.min(2000, Number(margin.value) || 0));
+    if (terms) st.fillerTermsInput = terms.value.trim();
+    if (fmt) st.roughCutFormat = fmt.value;
+  };
+  const doRoughAnalyze = async () => {
+    const path = editPath();
+    if (!path) { toast("请先在左侧历史里打开一条解析结果，再运行粗剪分析", "info"); return; }
+    readRoughControls();
+    st.roughCutBusy = true; st.roughCutError = ""; render();
+    try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], 0);
+      const terms = st.fillerTermsInput ? st.fillerTermsInput.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [];
+      const report = await invokeCommand("videoRoughCutAnalysis", {
+        path,
+        noiseDb: Number(st.noiseDb),
+        minSilenceMs: Number(st.minSilenceMs),
+        marginMs: Number(st.marginMs),
+        subtitles,
+        fillerTerms: terms,
+      });
+      st.roughCutReport = report;
+      st.roughCutSelected = Array.isArray(report?.selectedCuts)
+        ? report.selectedCuts.map((c) => ({ startMs: Number(c.startMs), endMs: Number(c.endMs) })) : [];
+      st.roughCutExportResult = null;
+      // 同步给现有粗剪视频导出使用，保证「生成去除静音的粗剪视频」复用同一份切点。
+      st.cuts = [...st.roughCutSelected];
+      st.silenceReport = report?.silence || null;
+      st.cutResult = null;
+      toast(report?.note || "粗剪分析完成", "success");
+    } catch (e) { st.roughCutError = String(e); toast(`粗剪分析失败：${e}`, "error"); }
+    finally { st.roughCutBusy = false; repaint(); }
+  };
+  const doRoughExportPoints = async () => {
+    const path = editPath();
+    if (!path || !st.roughCutReport) { toast("请先运行粗剪分析", "info"); return; }
+    readRoughControls();
+    const cuts = st.roughCutSelected;
+    if (!cuts.length) { toast("请至少勾选一个切点再导出", "info"); return; }
+    const labels = cuts.map((c) => {
+      const found = (st.roughCutReport.cuts || []).find((x) => Number(x.startMs) === c.startMs && Number(x.endMs) === c.endMs);
+      return found?.label || "静音段";
+    });
+    st.roughCutExportBusy = true; st.roughCutError = ""; render();
+    try {
+      st.roughCutExportResult = await invokeCommand("videoExportCutPoints", {
+        path, cuts, labels, format: st.roughCutFormat,
+      });
+      toast("切点清单已导出到本机视频目录", "success");
+    } catch (e) { st.roughCutError = String(e); toast(`导出切点清单失败：${e}`, "error"); }
+    finally { st.roughCutExportBusy = false; repaint(); }
+  };
+  const doRoughExportVideo = async () => {
+    if (!st.roughCutReport) { toast("请先运行粗剪分析", "info"); return; }
+    if (!st.roughCutSelected.length) { toast("请至少勾选一个切点再生成粗剪视频", "info"); return; }
+    // 复用现有粗剪导出命令（ffmpeg + 本地字幕，任务中心进度与取消保持一致）。
+    st.cuts = [...st.roughCutSelected];
+    await doExportCuts();
+  };
+  const doRoughCopyPoints = async () => {
+    if (!st.roughCutReport || !st.roughCutSelected.length) { toast("请先分析并勾选切点", "info"); return; }
+    const lines = st.roughCutSelected.map((c, i) => {
+      const found = (st.roughCutReport.cuts || []).find((x) => Number(x.startMs) === c.startMs && Number(x.endMs) === c.endMs);
+      return `${i + 1}. ${fmtSrtTimeGlobal(c.startMs)} → ${fmtSrtTimeGlobal(c.endMs)}  ${found?.label || "静音段"}`;
+    });
+    await copyCodeText(lines.join("\n"), "粗剪切点清单");
+  };
+  const toggleRoughCut = (i, checked) => {
+    const c = st.roughCutReport?.cuts?.[i];
+    if (!c) return;
+    const key = `${c.startMs}-${c.endMs}`;
+    const exists = st.roughCutSelected.some((x) => `${x.startMs}-${x.endMs}` === key);
+    if (checked && !exists) st.roughCutSelected.push({ startMs: c.startMs, endMs: c.endMs });
+    if (!checked && exists) st.roughCutSelected = st.roughCutSelected.filter((x) => `${x.startMs}-${x.endMs}` !== key);
+    repaint();
   };
 
   // ---- 可视化分段 / 模板导出 ----
@@ -21899,10 +25782,11 @@ function mountVideoToolPage(host) {
   const refreshSegmentPreview = async () => {
     if (!st.segments.length) return;
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], durationNow());
       st.segmentPreview = await invokeCommand("videoSegmentPreview", {
         durationMs: durationNow(),
         segments: st.segments,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
       });
     } catch (e) { st.cutError = String(e); }
     st.exportPlan = null;
@@ -21960,12 +25844,13 @@ function mountVideoToolPage(host) {
     if (!path || !st.segments.length) return;
     st.planBusy = true; st.cutError = ""; st.exportPlan = null; render();
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], durationNow());
       st.exportPlan = await invokeCommand("videoExportPlan", {
         path,
         templateId: st.segmentTemplate,
         durationMs: durationNow(),
         segments: st.segments,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
       });
       toast("已生成本地 ffmpeg 命令与预估时长，确认后再导出", "info");
     } catch (e) { st.cutError = String(e); toast(`生成导出计划失败：${e}`, "error"); }
@@ -21977,12 +25862,13 @@ function mountVideoToolPage(host) {
     if (!path || !st.exportPlan) return;
     st.templateBusy = true; st.cutError = ""; render();
     try {
+      const subtitles = await normalizeCues(st.subtitleTimeline?.subtitles || [], durationNow());
       st.templateResult = await invokeCommand("videoTemplateExport", {
         path,
         templateId: st.segmentTemplate,
         durationMs: durationNow(),
         segments: st.segments,
-        subtitles: st.subtitleTimeline?.subtitles || [],
+        subtitles,
       });
       toast("模板导出完成（本地执行，SRT 已按新时间轴对齐）", "success");
       void loadHistory();
@@ -22144,6 +26030,34 @@ function mountVideoToolPage(host) {
       const i = Number(e.target.dataset.cue);
       if (st.subtitleTimeline?.subtitles?.[i]) st.subtitleTimeline.subtitles[i].text = e.target.value;
     }
+    if (e.target.dataset.cueStart !== undefined || e.target.dataset.cueEnd !== undefined) {
+      const isStart = e.target.dataset.cueStart !== undefined;
+      const i = Number(isStart ? e.target.dataset.cueStart : e.target.dataset.cueEnd);
+      const cue = st.subtitleTimeline?.subtitles?.[i];
+      if (cue) {
+        cue[isStart ? "startMs" : "endMs"] = Math.max(0, Math.round(Number(e.target.value) || 0));
+        st.cutPreview = null; st.cutResult = null; st.bundleResult = null;
+      }
+    }
+    if (e.target.dataset.asrCueText !== undefined) {
+      const i = Number(e.target.dataset.asrCueText);
+      if (st.asrTimeline?.cues?.[i]) st.asrTimeline.cues[i].text = e.target.value;
+    }
+    if (e.target.dataset.asrCueStart !== undefined || e.target.dataset.asrCueEnd !== undefined) {
+      const isStart = e.target.dataset.asrCueStart !== undefined;
+      const i = Number(isStart ? e.target.dataset.asrCueStart : e.target.dataset.asrCueEnd);
+      const cue = st.asrTimeline?.cues?.[i];
+      if (cue) {
+        cue[isStart ? "startMs" : "endMs"] = Math.max(0, Math.round(Number(e.target.value) || 0));
+        // 本地转写面板与「本地字幕与粗剪」共用一条时间轴，改时间后导出 / 预览必须跟着变。
+        if (st.subtitleTimeline?.subtitles?.[i]) {
+          st.subtitleTimeline.subtitles[i][isStart ? "startMs" : "endMs"] = cue[isStart ? "startMs" : "endMs"];
+        }
+        st.cutPreview = null; st.cutResult = null; st.bundleResult = null;
+      }
+    }
+    if (e.target.id === "vtAsrFmt") st.asrExportFormat = e.target.value;
+    if (e.target.id === "vtAsrLang") st.asrLanguage = e.target.value;
     if (e.target.id === "vtNoiseDb") st.noiseDb = Number(e.target.value);
     if (e.target.id === "vtMinSilence") st.minSilenceMs = Number(e.target.value);
     if (e.target.id === "vtMargin") st.marginMs = Math.min(2000, Math.max(0, Number(e.target.value) || 0));
@@ -22223,6 +26137,9 @@ function mountVideoToolPage(host) {
         undoBtn.disabled = !st.cutUndo.length;
         undoBtn.innerHTML = `${icon("rotate-ccw", 12)} 撤销上一步 (${st.cutUndo.length})`;
       }
+    }
+    if (e.target.dataset.roughSelect !== undefined) {
+      toggleRoughCut(Number(e.target.dataset.roughSelect), !!e.target.checked);
     }
   });
 
@@ -22318,16 +26235,20 @@ function mountVideoToolPage(host) {
     }
     if (act === "qaOpenDir") {
       const dir = st.qaFixResult?.dir || st.packDir;
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
       return;
     }
     if (act === "packOpenDir") {
       const dir = st.packExportResult?.dir || st.packDir;
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
       return;
     }
     if (act === "chapterGenerate") { doChapterGenerate(); return; }
     if (act === "chapterExport") { doChapterExport(); return; }
+    if (act === "roughAnalyze") { void doRoughAnalyze(); return; }
+    if (act === "roughExportPoints") { void doRoughExportPoints(); return; }
+    if (act === "roughCopyPoints") { void doRoughCopyPoints(); return; }
+    if (act === "roughExportVideo") { void doRoughExportVideo(); return; }
     if (act === "chapterPickDir") {
       open({ directory: true, multiple: false, title: "选择章节化导出目录" })
         .then((picked) => {
@@ -22340,10 +26261,21 @@ function mountVideoToolPage(host) {
     }
     if (act === "chapterOpenDir") {
       const dir = st.chapterExportResult?.dir || st.chapterDir;
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
       return;
     }
     if (act === "subtitleGen") doSubtitleGenerate();
+    else if (act === "asrToggle") { st.asrOpen = !st.asrOpen; render(); }
+    else if (act === "asrCheck") { void loadAsrStatus(); }
+    else if (act === "asrSaveConfig") { void doAsrSaveConfig(); }
+    else if (act === "asrTranscribe") { void doAsrTranscribe(); }
+    else if (act === "asrExport") { void doAsrExport(); }
+    else if (act === "asrExportBoth") { void doAsrExport(["srt", "vtt"]); }
+    else if (act === "asrOpenDir") {
+      const p = (st.asrExportResult?.paths || [])[0] || "";
+      const dir = p.replace(/[\\/][^\\/]+$/, "");
+      if (dir) openLocalPath(dir, "本机目录安全打开");
+    }
     else if (act === "importSubtitle") { void doImportSubtitle(); }
     else if (act === "saveSubtitles") doSubtitleSave();
     else if (act === "addCue") addCue();
@@ -22359,7 +26291,7 @@ function mountVideoToolPage(host) {
     else if (act === "openBundleDir") {
       const p = st.bundleResult?.artifacts?.[0]?.path || "";
       const dir = p.replace(/[\\/][^\\/]+$/, "");
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
     else if (act === "previewCuts") doPreviewCuts();
     else if (act === "exportCuts") doExportCuts();
@@ -22387,7 +26319,7 @@ function mountVideoToolPage(host) {
     else if (act === "openBeatDir") {
       const p = st.beatExport?.manifestPath || st.beatExport?.manifest_path || "";
       const dir = p.replace(/[\\/][^\\/]+$/, "");
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
     else if (act === "copyFfmpeg") {
       const cmd = st.exportPlan?.ffmpegCommand || "";
@@ -22396,12 +26328,12 @@ function mountVideoToolPage(host) {
     else if (act === "openTemplateDir") {
       const p = st.templateResult?.outputPath || "";
       const dir = p.replace(/[\\/][^\\/]+$/, "");
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
     else if (act === "openCutDir") {
       const p = st.cutResult?.outputPath || "";
       const dir = p.replace(/[\\/][^\\/]+$/, "");
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
     else if (act === "parse") doParse();
     else if (act === "clear") {
@@ -22425,10 +26357,10 @@ function mountVideoToolPage(host) {
         toast("默认导出目录还没有文件，导出第一个文件后会自动创建", "info");
         return;
       }
-      invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      openLocalPath(dir, "本机目录安全打开");
     } else if (act === "openHistoryFile") {
       const file = btn.dataset.path || "";
-      if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
+      if (file) void openLocalArtifact(file, { title: "本地产物安全打开" });
     } else if (act === "viewHistoryParse") {
       openHistoryDetail(btn.dataset.path || "", "view");
     } else if (act === "parseHistoryFile") {
@@ -22452,6 +26384,7 @@ function mountVideoToolPage(host) {
   else render();
   loadHistory();
   void loadTemplates();
+  void loadAsrStatus();
 }
 
 // ---------- 工具库：第二个工具 · Blender 建模 + Cycles 渲染 ----------
@@ -22573,6 +26506,9 @@ function mountBlenderToolPage(host) {
     </div>`;
   const bodyEl = host.querySelector("#btBody");
   host.querySelector("#btBack").onclick = backToToolbox;
+  bindToolDiagnosticButton(host, "blender");
+  bindQualityCheckButton(host, "blender", () => dirNow());
+  bindQualityReportButton(host, "blender");
   host.querySelector("#btQaBtn")?.addEventListener("click", () => {
     S.toolsOpen = true;
     S.toolPage = "character-qa";
@@ -23176,7 +27112,7 @@ function mountBlenderToolPage(host) {
     };
     let work = null;
     try {
-      work = await invoke("blender_generate", {
+      work = await invokeTool("blender_generate", {
         prompt,
         aspect: st.aspect,
         quality: st.quality,
@@ -23210,6 +27146,12 @@ function mountBlenderToolPage(host) {
       st.input = "";
       toast("3D 作品已渲染完成", "success");
       notifyDone("Blender 3D 渲染完成", `${work.title || "3D 作品"} 已渲染完成，可以查看预览了`);
+      void registerArtifact({
+        dir: work.dir || "",
+        tool: "blender",
+        params: `质量=${st.quality}；模式=${st.mode}；时长=${st.seconds}s；帧率=${st.fps}；设备=${st.device}；风格=${st.style}`,
+        label: "Blender 渲染",
+      });
       await loadHistory();
       openPreview(work);
     }
@@ -23292,13 +27234,13 @@ function mountBlenderToolPage(host) {
         toast("输出目录还没有作品，生成第一件作品后会自动创建", "info");
         return;
       }
-      invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      openLocalPath(dir, "本机目录安全打开");
     } else if (act === "openWork") {
       const file = btn.dataset.path || "";
-      if (file) invoke("open_path", { path: file }).catch((err) => toast(`打开文件失败：${err}`, "error"));
+      if (file) void openLocalArtifact(file, { title: "本地产物安全打开" });
     } else if (act === "openWorkDir") {
       const dir = btn.dataset.dir || "";
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     } else if (act === "copyScriptPath") {
       const file = btn.dataset.path || "";
       if (file) copyCodeText(file, "脚本路径");
@@ -23341,6 +27283,540 @@ function openCharacterQaForWork(source, workDir, name) {
   S.toolPage = "character-qa";
   renderApp();
   toast("已带入作品模型与输出目录，点「开始质量检查」即可", "success");
+}
+
+// ---------- 质量报告阻断项：四栏摘要 + 一键定位 + 逐项重新验收 ----------
+// 工具箱首页不放质检卡片；入口在角色 / 动作工具页「质量检查」与任务中心「质检 / 证据」。
+const BR = {
+  summary: null,
+  kind: "animation",
+  path: "",
+  selected: "",
+  busy: false,
+  error: "",
+  loading: false,
+  pageEl: null,
+  seq: 0,
+  returnPage: "tasks",
+};
+
+function blockerStatusBadge(sev) {
+  const s = String(sev || "");
+  if (s === "error") return `<span class="br-status error">必须修复</span>`;
+  if (s === "warn") return `<span class="br-status warn">建议修复</span>`;
+  return `<span class="br-status info">提醒</span>`;
+}
+
+function blockerEvidencePills(item) {
+  const evs = Array.isArray(item.evidence) ? item.evidence : [];
+  if (!evs.length) return `<span class="br-evidence-empty">报告未附单独证据，打开整份报告查看</span>`;
+  return evs.map((ev, idx) => {
+    const bits = [];
+    if (ev.bone) bits.push(`骨骼 ${ev.bone}`);
+    if (ev.frame) bits.push(`第 ${ev.frame} 帧`);
+    if (ev.channel) bits.push(`通道 ${ev.channel}`);
+    if (ev.detail) bits.push(ev.detail);
+    const label = bits.length ? bits.join(" · ") : (ev.label || `证据 ${idx + 1}`);
+    const path = String(ev.path || "");
+    return `<span class="br-evidence-pill" title="${esc(label)}">
+      <span class="br-evidence-label">${esc(label)}</span>
+      ${path ? `<button class="br-evidence-open" type="button" data-br-act="openEvidence" data-id="${esc(item.id)}" data-evidence="${esc(path)}" title="安全打开本机产物：${esc(path)}">${icon("external-link", 11)} 定位</button>` : ""}
+    </span>`;
+  }).join("");
+}
+
+function blockerListHtml(summary) {
+  const items = Array.isArray(summary?.blockers) ? summary.blockers : [];
+  if (!items.length) return `<div class="vt-history-empty">没有阻断项。可以继续执行后续步骤。</div>`;
+  return items.map((b) => {
+    const active = BR.selected === b.id;
+    return `<button class="br-item ${active ? "active" : ""} ${esc(b.severity)} ${b.handled ? "handled" : ""}" type="button" data-br-act="select" data-id="${esc(b.id)}">
+      <span class="br-item-top"><span class="br-item-code">${esc(b.code || "检查项")}</span>${blockerStatusBadge(b.severity)}${b.handled ? `<span class="br-status done">已处理</span>` : ""}</span>
+      <b>${esc(b.title || b.code || "阻断项")}</b>
+      <span class="br-item-actual">${esc(b.actual || "")}</span>
+      <span class="br-item-path">${esc(b.evidence?.[0]?.path || "")}</span>
+    </button>`;
+  }).join("");
+}
+
+function blockerDetailHtml(summary, item) {
+  if (!item) return `<div class="vt-history-empty">从左侧选一条阻断项，查看期望 / 实际 / 证据 / 修复建议。</div>`;
+  const path = String(item.evidence?.[0]?.path || summary?.reportPath || "");
+  return `<div class="br-detail">
+    <div class="br-detail-head"><span class="br-item-code">${esc(item.code || "检查项")}</span>${blockerStatusBadge(item.severity)}<b>${esc(item.title || "")}</b></div>
+    <div class="br-grid">
+      <section class="br-col"><h4>${icon("crosshair", 12)} 期望</h4><div class="br-cell">${esc(item.expected || "—")}</div></section>
+      <section class="br-col"><h4>${icon("triangle-alert", 12)} 实际</h4><div class="br-cell">${esc(item.actual || "—")}</div></section>
+      <section class="br-col"><h4>${icon("link", 12)} 证据（路径 / 帧号 / 骨骼）</h4><div class="br-cell br-evidence">${blockerEvidencePills(item)}</div></section>
+      <section class="br-col"><h4>${icon("lightbulb", 12)} 修复建议</h4><div class="br-cell">${esc(item.fix || "—")}</div></section>
+    </div>
+    <div class="br-actions">
+      ${path ? `<button class="btn-sm" type="button" data-br-act="openEvidence" data-id="${esc(item.id)}" data-evidence="${esc(path)}">${icon("file-text", 12)} 打开对应产物</button>` : ""}
+      <button class="btn-sm" type="button" data-br-act="copyEvidence" data-id="${esc(item.id)}">${icon("copy", 12)} 复制证据摘要</button>
+      <button class="btn-sm" type="button" data-br-act="toggleHandled" data-id="${esc(item.id)}" data-handled="${item.handled ? "false" : "true"}">${icon(item.handled ? "rotate-ccw" : "check", 12)} ${item.handled ? "标记为未处理" : "标记为已处理"}</button>
+      <button class="btn btn-primary btn-sm" type="button" data-br-act="recheck" data-id="${esc(item.id)}">${icon("refresh-cw", 12)} 重新验收</button>
+    </div>
+    <div class="br-note">${icon("info", 12)} 产物只从 Forge 生成的质量报告白名单打开；重新验收只复制提示词到剪贴板，不自动发送、不联网。</div>
+  </div>`;
+}
+
+function renderBlockerReviewPage() {
+  const host = BR.pageEl;
+  if (!host?.isConnected) return;
+  const body = host.querySelector("#brBody");
+  if (!body) return;
+  const summary = BR.summary;
+  const items = Array.isArray(summary?.blockers) ? summary.blockers : [];
+  const selected = items.find((b) => b.id === BR.selected) || items[0];
+  if (selected && BR.selected !== selected.id) BR.selected = selected.id;
+  const head = host.querySelector(".vt-page-head");
+  if (head) {
+    const badge = head.querySelector(".br-head-badge");
+    if (badge) {
+      badge.textContent = summary
+        ? `${summary.blockingCount} 项阻断 · ${summary.errorCount} 项必须修复 · ${summary.canContinue ? "可继续" : "不可继续"}`
+        : "尚未读取报告";
+      badge.className = `vt-chip br-head-badge ${summary?.canContinue ? "ok" : "bad"}`;
+    }
+  }
+  body.innerHTML = `<div class="vt-split br-split">
+    <div class="vt-split-left br-report-col" id="brReportCol">
+      <section class="vt-history br-summary-section">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("shield-check", 15)}<span>阻断项验收摘要</span><span class="vt-history-count">${summary ? `${summary.blockingCount} 项` : "未读取"}</span></div></div>
+        ${summary ? `<div class="br-conclusion ${summary.canContinue ? "ok" : "bad"}">${icon(summary.canContinue ? "circle-check" : "triangle-alert", 15)}<span>${esc(summary.conclusion)}</span></div>
+          <div class="br-summary-meta"><span>${esc(summary.title)}</span><span>${esc(summary.createdAt || "")}</span><span>已处理 ${Number(summary.handledCount) || 0} / ${items.length}</span></div>
+          <div class="br-source" title="${esc(summary.sourcePath || "")}">${esc(summary.sourcePath || "未记录源文件")}</div>` : `<div class="vt-history-empty">还没有读取本机质量报告。可在角色 / 动作工具页跑一次检查后点「阻断项摘要」，或从本机结果 JSON 文件读取。</div>`}
+        ${BR.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(BR.error)}</span></div>` : ""}
+      </section>
+      <section class="vt-history br-list-section">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("list-checks", 15)}<span>阻断项清单</span><span class="vt-history-count">${items.length} 条</span></div>
+          ${summary?.reportPath ? `<div class="vt-history-actions"><button class="btn-sm" type="button" data-br-act="openReport" data-evidence="${esc(summary.reportPath)}">${icon("external-link", 12)} 打开整份报告</button></div>` : ""}</div>
+        <div class="br-list" role="tablist">${blockerListHtml(summary)}</div>
+      </section>
+    </div>
+    <div class="vt-split-right br-tool-col" id="brToolCol">
+      <section class="vt-history br-detail-section">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("clipboard-check", 15)}<span>四栏定位与处理</span></div><span class="vt-chip">纯本机</span></div>
+        ${BR.loading ? `<div class="ap-loading"><span class="spinner"></span> 正在读取本机报告…</div>` : blockerDetailHtml(summary, selected)}
+      </section>
+      <section class="vt-history br-source-section">
+        <div class="vt-history-head"><div class="vt-history-title">${icon("folder-open", 15)}<span>读取本机结果 JSON</span></div></div>
+        <div class="br-source-form">
+          <label class="ag-field"><span>报告 / 结果路径（Forge 生成）</span><input id="brPath" type="text" value="${esc(BR.path)}" placeholder="/Users/.../quality-reports/报告.html 或 forge-角色质量-result.json" /></label>
+          <div class="br-source-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-br-act="loadPath" ${BR.busy ? "disabled" : ""}>${BR.busy ? `<span class="spinner"></span> 读取中…` : `${icon("file-text", 12)} 读取报告`}</button>
+            <button class="btn-sm" type="button" data-br-act="fromTool" ${BR.busy ? "disabled" : ""}>${icon("activity", 12)} 用当前工具结果</button>
+          </div>
+          <div class="br-note">只接受 Forge 生成的质量报告 / 结果 JSON（0600 本机保存处理状态），不读取任意文件、不删除用户产物。</div>
+        </div>
+      </section>
+    </div>
+  </div>`;
+}
+
+function mountBlockerReviewPage(host) {
+  if (!host) return;
+  BR.pageEl = host;
+  const seq = ++BR.seq;
+  host.dataset.brSession = String(seq);
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "blocker-review" && host.dataset.brSession === String(seq);
+  const backTo = () => {
+    S.toolsOpen = true;
+    S.toolPage = BR.returnPage === "tasks" ? "tasks" : BR.returnPage;
+    renderApp();
+  };
+  host.innerHTML = `
+    <div class="vt-page br-page" id="brPage">
+      <div class="vt-page-head br-head">
+        <button class="toolbox-back" id="brBack" type="button" title="返回质检 / 证据">${icon("arrow-left", 14)}<span>返回质检 / 证据</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("shield-check", 21)}<span>阻断项验收摘要与一键定位</span><span class="vt-chip br-head-badge bad">尚未读取报告</span></div>
+          <div class="vt-sub toolbox-sub">角色 / 动作质量报告统一为期望 · 实际 · 证据 · 修复建议；证据白名单定位，逐项处理后再验收</div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="brBody"></div>
+    </div>`;
+  host.querySelector("#brBack").onclick = backTo;
+  host.addEventListener("input", (ev) => {
+    if (ev.target?.id === "brPath") BR.path = ev.target.value;
+  });
+  host.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-br-act]");
+    if (!btn || !alive()) return;
+    const act = btn.dataset.brAct;
+    const id = btn.dataset.id || BR.selected;
+    if (act === "select") {
+      BR.selected = id;
+      renderBlockerReviewPage();
+      return;
+    }
+    if (act === "loadPath") {
+      const path = (BR.path || "").trim();
+      if (!path) { toast("请先填写本机报告 / 结果 JSON 路径，或用工具页当前结果", "info"); return; }
+      BR.busy = true; BR.error = ""; renderBlockerReviewPage();
+      try {
+        const s = await invoke("blocker_report_summary", { path });
+        if (!alive()) return;
+        BR.summary = s; BR.selected = String(s.blockers?.[0]?.id || "");
+      } catch (e) {
+        if (!alive()) return;
+        BR.error = String(e); BR.summary = null; BR.selected = "";
+      } finally {
+        BR.busy = false;
+        if (alive()) renderBlockerReviewPage();
+      }
+      return;
+    }
+    if (act === "fromTool") {
+      const result = currentQualityResult();
+      if (!result) { toast("当前没有工具页检查结果。请先跑一次角色 / 动作质量检查。", "info"); return; }
+      BR.busy = true; BR.error = ""; renderBlockerReviewPage();
+      try {
+        const s = await invoke("blocker_result_summary", { result });
+        if (!alive()) return;
+        BR.summary = s; BR.selected = String(s.blockers?.[0]?.id || "");
+      } catch (e) {
+        if (!alive()) return;
+        BR.error = String(e);
+      } finally {
+        BR.busy = false;
+        if (alive()) renderBlockerReviewPage();
+      }
+      return;
+    }
+    if (act === "openEvidence" || act === "openReport") {
+      const path = btn.dataset.evidence || "";
+      if (!path) { toast("这条证据没有可打开的本机产物路径", "info"); return; }
+      // 与普通报告 / 角色质量报告共用同一套本地恢复入口（短别名、结构化错误、恢复动作）。
+      void openLocalArtifact(path, { title: "角色质量报告安全打开", command: "blocker_open_evidence" });
+      return;
+    }
+    if (act === "copyEvidence") {
+      if (!BR.summary) { toast("请先读取报告，再复制证据摘要", "info"); return; }
+      try {
+        const text = await invoke("blocker_evidence_text", { summary: BR.summary, id });
+        await copyCodeText(text, "质量报告证据摘要");
+      } catch (e) { toast(`复制失败：${String(e).split("\n")[0]}`, "error"); }
+      return;
+    }
+    if (act === "toggleHandled") {
+      try {
+        const state = await invoke("blocker_mark_handled", { id, handled: btn.dataset.handled === "true" });
+        if (!alive() || !BR.summary) return;
+        const item = BR.summary.blockers.find((b) => b.id === id);
+        if (item) item.handled = btn.dataset.handled === "true";
+        BR.summary.handledCount = Number(state?.handledCount) || BR.summary.blockers.filter((b) => b.handled).length;
+        renderBlockerReviewPage();
+        toast("本项处理状态已保存到本机，可继续重新验收", "success");
+      } catch (e) { toast(`保存失败：${String(e).split("\n")[0]}`, "error"); }
+      return;
+    }
+    if (act === "recheck") {
+      if (!BR.summary) { toast("请先读取报告，再生成重新验收提示词", "info"); return; }
+      try {
+        const prompt = await invoke("blocker_recheck_prompt", { summary: BR.summary, id });
+        if (!alive()) return;
+        await copyCodeText(prompt, "重新验收提示词");
+        toast("重新验收提示词已复制，可到对话页粘贴发给 Claude", "success");
+      } catch (e) { toast(`生成提示词失败：${String(e).split("\n")[0]}`, "error"); }
+      return;
+    }
+  });
+  renderBlockerReviewPage();
+}
+
+/** 工具页当前结果：角色质量、动作质量、动捕体检三个页面共用的只读快照。 */
+function currentQualityResult() {
+  if (window.__forgeBlockerResult) return window.__forgeBlockerResult;
+  const result = (typeof CQ !== "undefined" && CQ?.result)
+    || (typeof AG !== "undefined" && (AG.result || AG.exportResult))
+    || (typeof MH !== "undefined" && (MH.result || MH.report));
+  return result ? JSON.parse(JSON.stringify(result)) : null;
+}
+
+function openBlockerReview(fromPage) {
+  BR.returnPage = fromPage || "tasks";
+  BR.error = "";
+  S.toolsOpen = true;
+  S.toolPage = "blocker-review";
+  renderApp();
+}
+
+// ---------- 工具库：本地验收清单中心 ----------
+// 把原型 / UI 复刻 / 角色质量 / 短视频质检 / 本地验收的结果汇成可勾选的四栏报告。
+// 入口只在任务中心「质检 / 证据」与工具页「质量检查」；工具箱首页不放质检卡片。
+const QR = {
+  project: "", report: null, selected: "", seq: 0, pageEl: null,
+  loading: false, error: "", returnPage: "tasks", sourceFilter: "all",
+};
+
+function qrVideoResult() {
+  // 短视频质检结果当前只在工具页内存里，传给后端聚合，不落盘、不联网。
+  const w = window;
+  const result = w.__forgeVideoQaResult || w.__forgeBlockerResult;
+  return result && typeof result === "object" ? JSON.parse(JSON.stringify(result)) : undefined;
+}
+
+function qrOpen(fromPage, project) {
+  QR.returnPage = fromPage || "tasks";
+  QR.project = project || S.active?.path || "";
+  QR.error = "";
+  QR.sourceFilter = "all";
+  S.toolsOpen = true;
+  S.toolPage = "quality-report";
+  renderApp();
+}
+
+function qrSeverityBadge(sev) {
+  if (sev === "error") return `<span class="qr-sev error">阻断</span>`;
+  if (sev === "warn") return `<span class="qr-sev warn">提醒</span>`;
+  if (sev === "pass") return `<span class="qr-sev pass">通过</span>`;
+  return `<span class="qr-sev info">提示</span>`;
+}
+
+function qrFilteredRows(report) {
+  const rows = Array.isArray(report?.rows) ? report.rows : [];
+  if (!QR.sourceFilter || QR.sourceFilter === "all") return rows;
+  return rows.filter((r) => r.source === QR.sourceFilter);
+}
+
+function qrSourceOptions(report) {
+  const counts = {};
+  for (const r of (Array.isArray(report?.rows) ? report.rows : [])) {
+    counts[r.source] = (counts[r.source] || 0) + 1;
+  }
+  const all = [
+    ["all", "全部", report?.total || 0],
+    ["prototype", "原型", counts.prototype || 0],
+    ["ui", "UI 复刻", counts.ui || 0],
+    ["character", "角色质量", counts.character || 0],
+    ["video", "短视频", counts.video || 0],
+    ["acceptance", "本地验收", counts.acceptance || 0],
+  ];
+  return all.map(([id, label, n]) => `<button type="button" class="qr-filter ${QR.sourceFilter === id ? "active" : ""}" data-qr-act="filter" data-id="${esc(id)}">${esc(label)} <span>${n}</span></button>`).join("");
+}
+
+function qrListHtml(report) {
+  if (!report) return `<div class="vt-history-empty">点「刷新清单」汇总本机质量报告。</div>`;
+  const rows = qrFilteredRows(report);
+  if (!rows.length) return `<div class="vt-history-empty">这个来源暂时没有检查项。运行对应质量检查后再刷新。</div>`;
+  return rows.map((r) => {
+    const active = QR.selected === r.id;
+    return `<div class="qr-item ${active ? "active" : ""} ${esc(r.severity)} ${r.handled ? "handled" : ""}" role="button" tabindex="0" data-qr-act="select" data-id="${esc(r.id)}">
+      <div class="qr-item-head">
+        <label class="qr-check" title="勾选表示已核对">
+          <input type="checkbox" data-qr-act="check" data-id="${esc(r.id)}" ${r.checked ? "checked" : ""}>
+          <span>${esc(r.sourceLabel || r.source || "质量检查")}</span>
+        </label>
+        ${qrSeverityBadge(r.severity)}
+        ${r.handled ? `<span class="qr-sev done">已处理</span>` : ""}
+      </div>
+      <b>${esc(r.title || r.code || "检查项")}</b>
+      <div class="qr-item-actual">${esc(r.actual || "—")}</div>
+      <div class="qr-item-loc">${esc(r.location || "")}</div>
+    </div>`;
+  }).join("");
+}
+
+function qrDetailHtml(report) {
+  const rows = qrFilteredRows(report);
+  const item = rows.find((r) => r.id === QR.selected) || rows[0];
+  if (!item) return `<div class="vt-history-empty">从左侧选一条检查项，查看期望 / 实际 / 证据 / 严重级别。</div>`;
+  return `<div class="qr-detail">
+    <div class="qr-detail-head">
+      <span class="qr-source-tag">${esc(item.sourceLabel || item.source)}</span>
+      ${qrSeverityBadge(item.severity)}
+      <b>${esc(item.title || item.code || "检查项")}</b>
+    </div>
+    <div class="qr-grid">
+      <section class="qr-col"><h4>${icon("check", 12)} 期望</h4><div class="qr-cell">${esc(item.expected || "—")}</div></section>
+      <section class="qr-col"><h4>${icon("triangle-alert", 12)} 实际</h4><div class="qr-cell">${esc(item.actual || "—")}</div></section>
+      <section class="qr-col"><h4>${icon("link", 12)} 证据</h4><div class="qr-cell qr-evidence">${esc(item.evidence || "报告未附单独证据，请在原报告中查看")}</div></section>
+      <section class="qr-col"><h4>${icon("shield", 12)} 严重级别</h4><div class="qr-cell">${qrSeverityBadge(item.severity)} ${esc(item.severity || "")}</div></section>
+    </div>
+    <div class="qr-meta">
+      <div><span>定位</span><b>${esc(item.location || "—")}</b></div>
+      <div><span>修复建议</span><b>${esc(item.fix || "—")}</b></div>
+    </div>
+    <div class="qr-actions">
+      ${item.evidence ? `<button class="btn-sm" type="button" data-qr-act="locate" data-id="${esc(item.id)}">${icon("external-link", 12)} 定位产物</button>` : ""}
+      <button class="btn-sm" type="button" data-qr-act="toggleHandled" data-id="${esc(item.id)}" data-handled="${item.handled ? "false" : "true"}">${icon(item.handled ? "rotate-ccw" : "check", 12)} ${item.handled ? "标记为未处理" : "标记为已处理"}</button>
+      <button class="btn btn-primary btn-sm" type="button" data-qr-act="rerun" data-id="${esc(item.id)}">${icon("refresh-cw", 12)} 重跑对应检查</button>
+    </div>
+    <div class="qr-note">${icon("info", 12)} 勾选与处理状态只写本机应用配置目录（0600）；产物只打开 Forge 自己生成的本机报告；重跑只复制提示词，不自动发送、不联网。</div>
+  </div>`;
+}
+
+function renderQualityReportPage() {
+  const host = QR.pageEl;
+  if (!host?.isConnected) return;
+  const body = host.querySelector("#qrBody");
+  if (!body) return;
+  const report = QR.report;
+  const badge = host.querySelector("#qrHeadBadge");
+  if (badge) {
+    badge.className = `vt-chip ${report?.can_accept ? "ok" : "bad"}`;
+    badge.textContent = report ? `${report.checked}/${report.total} 已勾选 · ${report.blocking} 阻断` : "尚未汇总";
+  }
+  body.innerHTML = `
+    <div class="qr-toolbar">
+      <div class="qr-filters">${qrSourceOptions(report)}</div>
+      <div class="qr-toolbar-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-qr-act="refresh" ${QR.loading ? "disabled" : ""}>${QR.loading ? "汇总中…" : `${icon("refresh-cw", 12)} 刷新清单`}</button>
+        <button class="btn-sm" type="button" data-qr-act="openAcceptance">${icon("clipboard-check", 12)} 打开收口清单</button>
+      </div>
+    </div>
+    ${QR.error ? `<div class="vt-banner error">${esc(QR.error)}</div>` : ""}
+    ${report ? `<div class="vt-banner ${report.can_accept ? "" : "error"}">${esc(report.conclusion)}</div>` : ""}
+    <div class="vt-split qr-split">
+      <section class="vt-split-left qr-list-col">
+        <div class="vt-history-head"><span class="vt-history-title">检查项清单</span><span class="vt-history-count">${qrFilteredRows(report).length} 条</span></div>
+        <div class="qr-list">${qrListHtml(report)}</div>
+      </section>
+      <section class="vt-split-right qr-detail-col">
+        ${qrDetailHtml(report)}
+      </section>
+    </div>`;
+}
+
+async function qrLoad() {
+  if (!QR.project) { QR.error = "请先选择项目再汇总本地验收清单。"; if (QR.pageEl) renderQualityReportPage(); return; }
+  QR.loading = true; QR.error = "";
+  if (QR.pageEl) renderQualityReportPage();
+  try {
+    const report = await invoke("quality_report_load", { project: QR.project, videoResult: qrVideoResult() });
+    if (QR.pageEl?.isConnected) {
+      QR.report = report;
+      QR.selected = String(qrFilteredRows(report)[0]?.id || "");
+    }
+  } catch (e) {
+    QR.error = String(e);
+  } finally {
+    QR.loading = false;
+    if (QR.pageEl?.isConnected) renderQualityReportPage();
+  }
+}
+
+async function qrMark(id, patch) {
+  try {
+    const report = await invoke("quality_report_mark", {
+      project: QR.project, id, ...patch, videoResult: qrVideoResult(),
+    });
+    if (QR.pageEl?.isConnected) QR.report = report;
+  } catch (e) {
+    QR.error = String(e);
+  } finally {
+    if (QR.pageEl?.isConnected) renderQualityReportPage();
+  }
+}
+
+function mountQualityReportPage(host) {
+  if (!host) return;
+  QR.pageEl = host;
+  if (!QR.project) QR.project = S.active?.path || "";
+  const seq = ++QR.seq;
+  host.dataset.qrSession = String(seq);
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "quality-report" && host.dataset.qrSession === String(seq);
+  const backTo = () => {
+    S.toolsOpen = true;
+    S.toolPage = QR.returnPage === "tasks" ? "tasks" : QR.returnPage;
+    if (QR.returnPage === "tasks") taskCenter.view = "qa";
+    renderApp();
+  };
+  host.innerHTML = `
+    <div class="vt-page qr-page" id="qrPage">
+      <div class="vt-page-head qr-head">
+        <button class="toolbox-back" id="qrBack" type="button" title="返回质检 / 证据">${icon("arrow-left", 14)}<span>返回质检 / 证据</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("clipboard-check", 21)}<span>本地验收清单中心</span><span class="vt-chip bad" id="qrHeadBadge">尚未汇总</span></div>
+          <div class="vt-sub toolbox-sub">原型 · UI 复刻 · 角色质量 · 短视频质检统一四栏报告；可勾选、定位证据、标记处理与重跑</div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="qrBody"></div>
+    </div>`;
+  host.querySelector("#qrBack").onclick = backTo;
+  host.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-qr-act]");
+    if (!btn || !alive()) return;
+    const act = btn.dataset.qrAct;
+    if (act === "check" || act === "select") return; // change / click 另处理
+    if (act === "filter") { QR.sourceFilter = btn.dataset.id || "all"; QR.selected = ""; renderQualityReportPage(); return; }
+    if (act === "refresh") { void qrLoad(); return; }
+    if (act === "openAcceptance") { openAcceptanceGate(QR.project); return; }
+    const id = btn.dataset.id || QR.selected;
+    if (!id) return;
+    if (act === "locate") {
+      const row = QR.report?.rows?.find((r) => r.id === id);
+      if (!row?.evidence) { toast("这条检查项没有证据路径", "info"); return; }
+      void openLocalArtifact(row.evidence, { title: "验收证据" });
+      return;
+    }
+    if (act === "toggleHandled") { void qrMark(id, { handled: btn.dataset.handled === "true" }); return; }
+    if (act === "rerun") {
+      if (!QR.report) { toast("请先汇总清单再重跑检查", "info"); return; }
+      try {
+        const prompt = await invoke("quality_report_rerun_prompt", { report: QR.report, id });
+        if (!alive()) return;
+        await copyCodeText(prompt, "重跑检查提示词");
+        toast("重跑提示词已复制，可到对话页粘贴发给 Claude", "success");
+      } catch (e) { toast(`生成提示词失败：${String(e).split("\n")[0]}`, "error"); }
+      return;
+    }
+  });
+  host.addEventListener("change", (ev) => {
+    const input = ev.target.closest("input[data-qr-act='check']");
+    if (!input || !alive()) return;
+    void qrMark(input.dataset.id, { checked: input.checked });
+  });
+  host.addEventListener("click", (ev) => {
+    const item = ev.target.closest("[data-qr-act='select']");
+    if (!item || !alive()) return;
+    QR.selected = item.dataset.id || "";
+    renderQualityReportPage();
+  });
+  renderQualityReportPage();
+  void qrLoad();
+}
+
+/** 工具页并列入口：只在工具页头部加按钮，不占工具箱首页卡片。 */
+/** 流程完成后并行展示可勾选验收清单入口（不切走原型 / UI 主视图，不覆盖原报告）。 */
+const qrPending = new Map();
+function queueQualityChecklist(path, trigger) {
+  if (!path) return;
+  qrPending.set(path, trigger || "质量检查");
+  renderQualityBanner();
+}
+
+function renderQualityBanner() {
+  const host = document.getElementById("qualityBanner");
+  if (!host) return;
+  const path = S.active?.path || "";
+  const trigger = qrPending.get(path);
+  if (!trigger) { host.innerHTML = ""; return; }
+  host.innerHTML = `<div class="qr-banner" role="status">
+    <span class="qr-banner-icon">${icon("clipboard-check", 15)}</span>
+    <div class="qr-banner-text"><b>${esc(trigger)}完成，本地验收清单已就绪</b><span>汇总原型 / UI / 角色 / 短视频质检结果，逐项勾选与定位证据</span></div>
+    <button class="btn btn-primary btn-sm" type="button" id="qrBannerOpen">查看清单</button>
+    <button class="btn-sm" type="button" id="qrBannerClose" title="关闭提示">${icon("x", 12)}</button>
+  </div>`;
+  const openBtn = host.querySelector("#qrBannerOpen");
+  if (openBtn) openBtn.onclick = () => { qrPending.delete(path); host.innerHTML = ""; qrOpen("tasks", path); };
+  const closeBtn = host.querySelector("#qrBannerClose");
+  if (closeBtn) closeBtn.onclick = () => { qrPending.delete(path); host.innerHTML = ""; };
+}
+
+function bindQualityReportButton(host, fromPage) {
+  if (!host) return;
+  const head = host.querySelector(".vt-page-head");
+  if (!head || head.querySelector("[data-qr-open]")) return;
+  const btn = document.createElement("button");
+  btn.className = "btn-sm qr-open-btn";
+  btn.type = "button";
+  btn.dataset.qrOpen = "1";
+  btn.title = "打开本地验收清单中心";
+  btn.innerHTML = `${icon("clipboard-check", 12)} 验收清单`;
+  btn.onclick = () => qrOpen(fromPage, S.active?.path || "");
+  head.appendChild(btn);
 }
 
 // ---------- 工具库：Blender 角色资产质量闸门 ----------
@@ -23432,6 +27908,7 @@ function mountCharacterQaPage(host) {
               <div class="ag-actions">
                 <button class="btn btn-primary" id="cqRunBtn" type="button" data-act="run" ${st.running || !st.source || !st.outDir ? "disabled" : ""}>${icon("shield-check", 14)} ${st.running ? "检查中…" : "开始质量检查"}</button>
                 ${result?.reportPath ? `<button class="btn-sm" type="button" data-act="openReport" data-path="${esc(result.reportPath)}">${icon("external-link", 12)} 打开 HTML 报告</button>` : ""}
+                <button class="btn-sm" type="button" data-act="blockerSummary" title="把阻断项转成期望 / 实际 / 证据 / 修复建议并一键定位">${icon("list-checks", 12)} 阻断项摘要</button>
               </div>
               ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
             </div>
@@ -23532,7 +28009,13 @@ function mountCharacterQaPage(host) {
     else if (act === "run") void run();
     else if (act === "openReport") {
       const path = btn.dataset.path || "";
-      if (path) invoke("open_path", { path }).catch((e) => toast(`打开失败：${e}`, "error"));
+      if (path) void openLocalArtifact(path, { title: "质量报告安全打开" });
+    } else if (act === "blockerSummary") {
+      if (!result) { toast("请先跑一次质量检查，再查看阻断项摘要", "info"); return; }
+      BR.path = result.reportPath || "";
+      BR.summary = null;
+      BR.selected = "";
+      openBlockerReview("character-qa");
     }
   });
   if (!safeGet(st, null, "tool.state")) void loadState();
@@ -23748,6 +28231,7 @@ function mountAnimationGatePage(host) {
                     <button class="btn btn-primary" id="agCheckBtn" type="button" data-act="check" ${busy || !st.bvh ? "disabled" : ""}>${icon("shield-check", 14)} ${st.checking ? "检查中…" : "一键质量检查"}</button>
                     <button class="btn" id="agExportBtn" type="button" data-act="export" ${busy || !st.bvh || !st.outDir ? "disabled" : ""}>${icon("download", 14)} ${st.exporting ? "导出中…" : "检查并导出"}</button>
                     <button class="btn-sm" type="button" data-act="copyRecipe">${icon("copy", 12)} 复制配方提示词</button>
+                    <button class="btn-sm" type="button" data-act="blockerSummary" title="把阻断项转成期望 / 实际 / 证据 / 修复建议并一键定位">${icon("list-checks", 12)} 阻断项摘要</button>
                   </div>
                   ${st.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.error)}</span></div>` : ""}
                 </div>
@@ -23920,10 +28404,10 @@ function mountAnimationGatePage(host) {
     else if (act === "export") await doExport();
     else if (act === "openExportDir") {
       const dir = btn.dataset.dir || "";
-      if (dir) invoke("open_path", { path: dir }).catch((e) => toast(`打开失败：${e}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     } else if (act === "openReport" || act === "openPreviewInBrowser") {
       const path = btn.dataset.path || st.reportPath || "";
-      if (path) invoke("open_path", { path }).catch((e) => toast(`打开失败：${e}`, "error"));
+      if (path) void openLocalArtifact(path, { title: "质量报告安全打开" });
     } else if (act === "previewReport") {
       await loadReportPreview(btn.dataset.path || "");
     } else if (act === "closeReportPreview") {
@@ -23939,6 +28423,12 @@ function mountAnimationGatePage(host) {
       } catch (e) {
         toast(`复制配方失败：${e}`, "error");
       }
+    } else if (act === "blockerSummary") {
+      if (!st.result) { toast("请先跑一次质量检查，再查看阻断项摘要", "info"); return; }
+      BR.path = st.result.reportPath || "";
+      BR.summary = null;
+      BR.selected = "";
+      openBlockerReview("animation");
     }
   });
 
@@ -24387,7 +28877,7 @@ function mountMocapHealthPage(host) {
     else if (act === "mhFollowUp") await followUp();
     else if (act === "mhOpenReport" || act === "mhOpenPreviewInBrowser") {
       const path = btn.dataset.path || "";
-      if (path) invoke("open_path", { path }).catch((e) => toast(`打开失败：${e}`, "error"));
+      if (path) void openLocalArtifact(path, { title: "质量报告安全打开" });
     } else if (act === "mhPreviewReport") await loadReportFrame(btn.dataset.path || "");
     else if (act === "mhCloseReportFrame") { st.reportFramePath = ""; render(); }
     else if (act === "mhClosePreview") {
@@ -24737,7 +29227,7 @@ function mountMotionGatePage(host) {
       } catch (e) { toast(`选择目录失败：${e}`, "error"); }
     } else if (act === "mgOpenReport") {
       const path = btn.dataset.path || "";
-      if (path) invoke("open_path", { path }).catch((e) => toast(`打开失败：${e}`, "error"));
+      if (path) void openLocalArtifact(path, { title: "质量报告安全打开" });
     } else if (act === "mgCopySummary") {
       try {
         const text = await invoke("motion_gate_summary", { result: st.report });
@@ -25095,10 +29585,12 @@ function creatorUiState() {
       silenceError: "",
       structureBusy: false,
       structureError: "",
+      structureErrorInfo: null,
       structuredResult: null,
       structuredExportResult: null,
       structureExportBusy: false,
       structureExportError: "",
+      structureExportErrorInfo: null,
       chapterEdits: [],
       quoteEdits: [],
       quoteLimit: "3",
@@ -25488,6 +29980,9 @@ function mountCreatorToolPage(host) {
         </div>
       </div>`;
     host.querySelector("#ctBackBtn").onclick = backToToolbox;
+    bindToolDiagnosticButton(host, "creator");
+    bindQualityCheckButton(host, "up", rootDir);
+    bindQualityReportButton(host, "creator");
     if (st.analyzing) requestAnimationFrame(() => {
       const logEl = host.querySelector("#ctProcessLog");
       if (logEl) logEl.scrollTop = logEl.scrollHeight;
@@ -25535,7 +30030,7 @@ function mountCreatorToolPage(host) {
     st.reportLabel = (st.history?.reports || []).find((r) => r.path === path)?.label || "";
     repaint();
     try {
-      const md = await invoke("creator_report", { path });
+      const md = await invokeTool("creator_report", { path });
       if (seq !== st.seq) return;
       st.report = { path, markdown: String(md || ""), label: st.reportLabel || "" };
     } catch (e) {
@@ -25569,7 +30064,7 @@ function mountCreatorToolPage(host) {
       reportTaskProgress("creator", String(e.message), null);
     };
     try {
-      const report = await invoke("creator_analyze", {
+      const report = await invokeTool("creator_analyze", {
         inputs: input.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
         channel,
       });
@@ -25581,6 +30076,14 @@ function mountCreatorToolPage(host) {
       addMsg("✓ 创作者画像已生成");
       toast("创作者画像已生成", "success");
       notifyDone("UP 主作品解析完成", `${report?.label || "创作者画像"} 已生成，可以查看报告了`);
+      if (report?.dir) {
+        void registerArtifact({
+          dir: report.dir,
+          tool: "up",
+          params: `作品数=${(report.works || []).length}；标签=${report.label || ""}`,
+          label: "UP 主作品解析",
+        });
+      }
       await loadHistory();
     } catch (e) {
       st.error = String(e);
@@ -25648,7 +30151,7 @@ function mountCreatorToolPage(host) {
     else if (act === "ctCopyPath") copyCodeText(btn.dataset.path || "", "报告路径");
     else if (act === "ctOpenDir") {
       const dir = btn.dataset.dir || rootDir();
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     }
   });
 
@@ -25783,6 +30286,9 @@ function mountScultaToolPage(host) {
     </div>`;
   const bodyEl = host.querySelector("#scBody");
   host.querySelector("#scBack").onclick = backToToolbox;
+  bindToolDiagnosticButton(host, "sculta");
+  bindQualityCheckButton(host, "sculta", dirNow);
+  bindQualityReportButton(host, "sculta");
   host.querySelector("#scQaBtn")?.addEventListener("click", () => {
     S.toolsOpen = true;
     S.toolPage = "character-qa";
@@ -26276,7 +30782,7 @@ function mountScultaToolPage(host) {
     };
     let created = null;
     try {
-      const work = await invoke("sculta_generate", {
+      const work = await invokeTool("sculta_generate", {
         prompt,
         animate: st.animate,
         render: st.render,
@@ -26291,6 +30797,14 @@ function mountScultaToolPage(host) {
       st.processState = "done";
       toast("Sculta 3D 作品已生成", "success");
       notifyDone("Sculta 3D 工坊生成完成", `${work?.title || prompt} 已生成，可以查看预览了`);
+      if (created?.dir) {
+        void registerArtifact({
+          dir: created.dir,
+          tool: "sculta",
+          params: `动画=${st.animate ? "开" : "关"}；渲染=${st.render ? "开" : "关"}；模式=${st.renderMode}；分辨率=${st.resolution}；风格=${st.style}`,
+          label: "Sculta 3D 工坊",
+        });
+      }
       await loadHistory();
     } catch (e) {
       addMsg(`✕ ${String(e)}`);
@@ -26331,10 +30845,10 @@ function mountScultaToolPage(host) {
       loadHistory();
     } else if (act === "scOpenDir") {
       const dir = dirNow();
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     } else if (act === "scOpenWork") {
       const p = btn.dataset.path || "";
-      if (p) invoke("open_path", { path: p }).catch((err) => toast(`打开失败：${err}`, "error"));
+      if (p) void openLocalArtifact(p, { title: "本地产物安全打开" });
     } else if (act === "scQaWork") {
       openCharacterQaForWork(btn.dataset.source || "", btn.dataset.dir || "", btn.dataset.name || "");
     } else if (act === "scPreviewWork") {
@@ -26619,6 +31133,7 @@ function mountRadarToolPage(host) {
     </div>`;
   const bodyEl = host.querySelector("#rdBody");
   host.querySelector("#rdBack").onclick = backToToolbox;
+  bindToolDiagnosticButton(host, "radar");
 
   const backBtn = `<button class="btn-sm" type="button" data-act="rdBackHistory">${icon("arrow-left", 12)} 返回历史</button>`;
 
@@ -27227,7 +31742,7 @@ function mountRadarToolPage(host) {
       else if (e.type === "error" && e.message) { addMsg(`⚠️ ${e.message}`); reportTaskProgress("radar", e.message, null); }
     };
     try {
-      const work = await invoke("radar_search", { query, channel });
+      const work = await invokeTool("radar_search", { query, channel });
       st.running = false;
       st.input = "";
       st.processState = "done";
@@ -27245,6 +31760,12 @@ function mountRadarToolPage(host) {
       }
       toast("技能工具嗅探完成", "success");
       notifyDone("技能 / 工具嗅探完成", `「${query}」的雷达报告已生成，可以查看结果了`);
+      void registerArtifact({
+        dir: work?.dir || "",
+        tool: "radar",
+        params: `关键词=${query}`,
+        label: "技能 / 工具嗅探",
+      });
       await loadHistory();
     } catch (e) {
       st.running = false;
@@ -27335,10 +31856,10 @@ function mountRadarToolPage(host) {
     else if (act === "rdRefreshHistory") loadHistory();
     else if (act === "rdOpenDir") {
       const dir = btn.dataset.dir || rootDir();
-      if (dir) invoke("open_path", { path: dir }).catch((err) => toast(`打开目录失败：${err}`, "error"));
+      if (dir) openLocalPath(dir, "本机目录安全打开");
     } else if (act === "rdOpenReport") {
       const p = btn.dataset.path || "";
-      if (p) invoke("open_path", { path: p }).catch((err) => toast(`打开报告失败：${err}`, "error"));
+      if (p) void openLocalArtifact(p, { title: "质量报告安全打开" });
     } else if (act === "rdCopyPath") {
       copyCodeText(btn.dataset.path || "", "报告路径");
     } else if (act === "rdOpenReportItem") {
@@ -27423,6 +31944,7 @@ const selfUpgradeUi = {
   timer: null,
   insightsTimer: null,
   updatesTimer: null,
+  flightTimer: null,
   lastPhase: "",
   lastPickNotified: "",
   lastPickOpened: "",
@@ -28343,7 +32865,7 @@ function showSelfUpgradeLogsModal() {
   refreshBtn.onclick = () => { loadLogs(true); };
   overlay.querySelector("#suLogsOpenDir").onclick = () => {
     if (!logsDir) return toast("还没有日志目录可打开", "error");
-    invoke("open_path", { path: logsDir }).catch((e) => toast(`打开日志目录失败：${e}`, "error"));
+    openLocalPath(logsDir, "日志目录安全打开");
   };
   loadLogs(true);
   timer = setInterval(() => { if (overlay.isConnected) loadLogs(false); }, 2500);
@@ -28466,10 +32988,23 @@ function initSelfUpgrade() {
       scheduleTaskCenterRender();
     }
   }).catch(() => {});
+  listen("forge://self-upgrade-flight", (e) => {
+    // 单飞状态机权威事件：更新顶部状态条、任务中心状态栏与设置页。
+    const p = safeState(e?.payload, null);
+    if (p && typeof p === "object") {
+      taskCenter.selfFlight = selfFlightView(p);
+      paintSelfUpgradeTopBar();
+      scheduleTaskCenterRender();
+    }
+  }).catch(() => {});
   selfUpgradeUi.timer = setInterval(refreshSelfUpgradeState, 1200);
   selfUpgradeUi.todoTimer = setInterval(refreshSelfUpgradeTodos, 1500);
   selfUpgradeUi.updatesTimer = setInterval(refreshSelfUpgradeUpdates, 3000);
   selfUpgradeUi.insightsTimer = setInterval(refreshLocalInsights, 5000);
+  selfUpgradeUi.flightTimer = setInterval(() => {
+    if (!document.hidden) void refreshSelfFlight();
+  }, 3000);
+  void refreshSelfFlight();
 }
 
 function openSettings() {
@@ -28529,7 +33064,12 @@ function openSettings() {
             <input type="number" id="setContextBudget" min="10000" max="1000000" step="10000" value="${esc(String((S.boot && S.boot.contextBudget) || 200000))}" />
             <span class="field-unit">tokens</span>
           </div>
-          <div class="field-hint">对话顶部按估算用量显示进度条，超过 70% 时提醒生成摘要并压缩历史</div>
+          <div class="field-hint">对话顶部按估算用量显示进度条与「充裕 / 偏高 / 即将超限」分档；达到预警阈值时提醒压缩，压缩前可预览保留 / 丢弃内容，原对话归档到本机历史会话段可回溯。</div>
+          <label class="su-check" style="margin-top:8px"><input type="checkbox" id="setContextAutoCompress" ${S.boot && S.boot.contextAutoCompress ? "checked" : ""} /> 达到阈值时自动压缩并开启新会话段（默认关闭）</label>
+          <div class="dir-row" style="margin-top:8px">
+            <input type="number" id="setContextWarnPercent" min="40" max="95" step="5" value="${esc(String((S.boot && S.boot.contextWarnPercent) || 70))}" />
+            <span class="field-unit">% 预警阈值</span>
+          </div>
         </div>
 
         <div class="field">
@@ -28555,16 +33095,19 @@ function openSettings() {
         </div>
 
         <div class="field">
-          <label>自升级锁状态</label>
-          <div class="su-lock-card" id="suLockCard">
+          <label>自升级任务状态</label>
+          <div class="su-lock-card" id="suLockCard" data-su-settings-state="idle">
             <div class="su-lock-line"><span class="su-lock-badge" id="suLockBadge">读取中…</span><span class="su-lock-detail" id="suLockDetail"></span></div>
-            <div class="su-lock-reason" id="suLockReason">仅显示本机应用数据目录里的锁状态，不上传任何信息。</div>
+            <div class="su-lock-meta" id="suLockMeta"></div>
+            <div class="su-lock-reason" id="suLockReason">仅显示本机应用数据目录里的任务状态，不上传任何信息。</div>
             <div class="su-lock-actions">
               <button class="btn-sm" id="suLockRefresh" type="button">${icon("rotate-ccw", 12)} 刷新状态</button>
-              <button class="btn-sm danger" id="suLockRelease" type="button" title="只清理残留锁文件，不结束任务、不删除用户文件">手动释放锁</button>
+              <button class="btn-sm danger" id="suLockCancel" type="button">${icon("square", 11)} 取消任务</button>
+              <button class="btn-sm primary" id="suLockRetry" type="button">${icon("play", 12)} 启动自升级</button>
+              <button class="btn-sm" id="suLockLogs" type="button">${icon("scroll-text", 12)} 本地日志</button>
             </div>
           </div>
-          <div class="field-hint">重启失败提示「自升级任务正在运行」时，先看这里的阶段与 PID；陈旧 / 崩溃残留的锁可手动释放，运行中任务需先取消。</div>
+          <div class="field-hint">展示排队 / 运行 / 取消 / 完成 / 失败 / 疑似卡死，以及 PID、启动时间与最后心跳；心跳超时可取消或重试，锁由任务收尾自动释放。</div>
         </div>
 
         <div class="field">
@@ -28680,6 +33223,7 @@ function openSettings() {
   });
   const close = () => {
     document.removeEventListener("keydown", onShortcutKey, true);
+    if (overlay.__suLockTimer) { clearInterval(overlay.__suLockTimer); overlay.__suLockTimer = null; }
     if (selfUpgradeUi.card === overlay) selfUpgradeUi.card = null;
     overlay.remove();
   };
@@ -28714,25 +33258,52 @@ function openSettings() {
   // 打开就刷一次状态：Claude CLI 是否就绪不该等用户点测试才知道
   refreshClaudeStatus();
   void refreshSettingsLock(overlay);
+  overlay.__suLockTimer = setInterval(() => {
+    if (!overlay.isConnected) { clearInterval(overlay.__suLockTimer); overlay.__suLockTimer = null; return; }
+    void refreshSettingsLock(overlay);
+  }, 2000);
   overlay.querySelector("#suLockRefresh").onclick = () => void refreshSettingsLock(overlay);
-  overlay.querySelector("#suLockRelease").onclick = async () => {
-    const btn = overlay.querySelector("#suLockRelease");
-    const ok = await confirmDialog({
-      title: "手动释放自升级锁？",
-      message: "只清理本机应用数据目录里残留的 upgrade.lock.json，不结束任何任务、不删除用户文件。确认当前没有自升级任务正在运行；若有，请先取消任务。",
-      okText: "确认释放",
-      danger: true,
-    });
-    if (!ok) return;
+  overlay.querySelector("#suLockCancel").onclick = async () => {
+    const btn = overlay.querySelector("#suLockCancel");
     btn.disabled = true;
     try {
-      const next = upgradeUnifiedView(await invokeCommand("cleanupUpgradeLock", { project: S.active?.path || "" }));
-      taskCenter.upgradeState = next;
-      toast(next.reason || "陈旧锁已清理，现在可以重新发起自升级", "success");
-    } catch (e) { toast(`释放失败：${e}`, "error"); }
-    await refreshSettingsLock(overlay);
-    btn.disabled = false;
+      const next = selfFlightView(await invokeCommand("cancelSelfUpgrade"));
+      taskCenter.selfFlight = next;
+      paintSelfUpgradeTopBar();
+      toast(next.state === "cancelled"
+        ? `自升级任务 ${next.taskId || ""} 已取消，本机锁已清理；可点「重试」重新发起`
+        : next.state === "cancelling"
+          ? "已请求取消，正在等待当前阶段收尾"
+          : next.reason || "当前没有需要取消的自升级任务", next.state === "cancelled" ? "success" : "info");
+      await refreshSettingsLock(overlay);
+      await refreshSelfFlight();
+    } catch (e) {
+      toast(`取消失败：${e}`, "error");
+      btn.disabled = false;
+    }
   };
+  overlay.querySelector("#suLockRetry").onclick = async () => {
+    const btn = overlay.querySelector("#suLockRetry");
+    btn.disabled = true;
+    try {
+      const f = taskCenter.selfFlight || selfFlightView();
+      const cmd = f.state === "idle" ? "startSelfUpgrade" : "retrySelfUpgrade";
+      const next = selfFlightView(await invokeCommand(cmd, { taskId: `su-${Date.now()}`, stage: "implementing" }));
+      taskCenter.selfFlight = next;
+      paintSelfUpgradeTopBar();
+      toast(next.code === "busy_queued"
+        ? next.reason
+        : next.state === "running"
+          ? "已启动自升级任务，可在顶部状态条查看 PID 与心跳"
+          : next.reason || "已处理自升级任务", "success");
+      await refreshSettingsLock(overlay);
+      await refreshSelfFlight();
+    } catch (e) {
+      toast(`启动 / 重试自升级任务失败：${e}`, "error");
+      btn.disabled = false;
+    }
+  };
+  overlay.querySelector("#suLockLogs").onclick = () => showSelfUpgradeLogsModal();
 
   document.getElementById("envTest").onclick = () =>
     runCredTest("claude", document.getElementById("setClaude").value.trim(),
@@ -28831,6 +33402,8 @@ function openSettings() {
         verifyAuto: !!document.getElementById("setVerifyAuto")?.checked,
         verifyTimeoutSecs: Math.max(10, Math.min(1800, Number(document.getElementById("setVerifyTimeout")?.value) || 180)),
         contextBudget: Math.max(10000, Math.min(1000000, Number(document.getElementById("setContextBudget")?.value) || 200000)),
+        contextWarnPercent: Math.max(40, Math.min(95, Number(document.getElementById("setContextWarnPercent")?.value) || 70)),
+        contextAutoCompress: !!document.getElementById("setContextAutoCompress")?.checked,
         designPreset: defaultDesignPresetId(),
       });
       S.boot = await invoke("bootstrap");

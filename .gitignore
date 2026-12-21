@@ -39,3 +39,7 @@ Thumbs.db
 # 升级签名私钥绝不进仓库
 **/forge-updater.key
 **/forge-updater.key.pub*
+
+# Python 缓存
+__pycache__/
+*.pyc

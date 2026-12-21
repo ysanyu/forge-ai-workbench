@@ -37,6 +37,15 @@ pub struct JsErrorRecord {
     /// 应用版本号
     #[serde(default)]
     pub app_version: String,
+    /// 错误分类（state-guard / async-late-reply / render-error 等），便于自升级雷达按类聚合
+    #[serde(default)]
+    pub category: String,
+    /// 触发视图（chat / proto / ui / tools/...），与分类、时间戳一起构成结构化日志三要素
+    #[serde(default)]
+    pub view: String,
+    /// 结构化时间戳（epoch 毫秒），time 仍保留人读格式兼容旧记录
+    #[serde(default)]
+    pub timestamp: Option<u64>,
     /// 系统信息：platform / arch / userAgent 等，已经过脱敏
     #[serde(default)]
     pub system: Value,
@@ -181,8 +190,13 @@ pub fn append_js_error(
     record.tool = redact(&record.tool).chars().take(80).collect();
     record.task_id = record.task_id.chars().take(120).collect();
     record.kind = record.kind.chars().take(60).collect();
+    record.category = redact(&record.category).chars().take(60).collect();
+    record.view = redact(&record.view).chars().take(80).collect();
     if record.time.is_empty() {
         record.time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    }
+    if record.timestamp.is_none() {
+        record.timestamp = Some(chrono::Utc::now().timestamp_millis() as u64);
     }
     if let Ok(text) = fs::read_to_string(&path) {
         let recent: Vec<JsErrorRecord> = text
@@ -557,6 +571,9 @@ mod tests {
             task_id: task.into(),
             tool: tool.into(),
             app_version: "2.33.6".into(),
+            category: "state-guard".into(),
+            view: "proto".into(),
+            timestamp: Some(1766000000000),
             system: serde_json::json!({"platform": "darwin"}),
         }
     }

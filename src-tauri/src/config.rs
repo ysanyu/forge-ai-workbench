@@ -74,6 +74,13 @@ pub struct Config {
     /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
     #[serde(default)]
     pub tool_export_dir: Option<String>,
+    /// 工具库 · 短视频本地转写：用户指定的 whisper 可执行文件绝对路径。
+    /// 只存本机 forge-config.json（0600），绝不回传原文到日志；留空时自动探测 PATH。
+    #[serde(default)]
+    pub tool_whisper_path: Option<String>,
+    /// 工具库 · 短视频本地转写：使用的模型名（留空用内置默认值）。
+    #[serde(default)]
+    pub tool_whisper_model: Option<String>,
     /// 全局录制快捷键（tauri accelerator，例如 CommandOrControl+Alt+R）。空 = 默认值。
     #[serde(default)]
     pub recording_shortcut: Option<String>,
@@ -95,6 +102,12 @@ pub struct Config {
     /// 对话上下文估算预算（tokens），默认 200000。
     #[serde(default)]
     pub context_budget: Option<u32>,
+    /// 上下文预算预警阈值（百分比），默认 70。
+    #[serde(default)]
+    pub context_warn_percent: Option<u32>,
+    /// 达到阈值时自动压缩历史（默认关闭，避免打断用户）。
+    #[serde(default)]
+    pub context_auto_compress: Option<bool>,
     /// 上次选择的设计规范预设 id。
     #[serde(default)]
     pub design_preset: Option<String>,

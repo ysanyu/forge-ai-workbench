@@ -568,9 +568,16 @@ pub fn init(app: AppHandle) {
             "sniffing" | "implementing" | "building" => {
                 st.phase = "error".into();
                 st.detail.clear();
-                st.error = "上次自升级任务在应用退出时被中断，已保留本地源码改动；可点「立即嗅探」重新开始，或手动检查仓库".into();
+                st.error = "上次自升级任务在应用退出时被中断，已保留本地源码改动；可点「重新推进」重试，或手动检查仓库".into();
                 st.message = "上次自升级任务已中断".into();
                 st.sniff_reason.clear();
+                // 继承修复：把中断的那条日志标记为 error 并写入诊断，
+                // 否则日志查看器不显示「重新推进」，retry_log 也会拒绝（只接受 error）。
+                let interrupted_log = st.log_id.clone();
+                if !interrupted_log.trim().is_empty() {
+                    let msg = "应用退出导致自升级迭代中断；本地源码改动与已产生的产物均保留，可点「重新推进」重试。";
+                    fail_log(&app, &interrupted_log, "implement", msg);
+                }
             }
             "updating" => {
                 let v = st.new_version.clone();
@@ -1207,7 +1214,13 @@ fn todo_to_upgrade_item(t: &TodoItem) -> UpgradeItem {
     UpgradeItem {
         id: t.id.clone(),
         title: t.title.clone(),
-        summary: t.summary.clone(),
+        summary: {
+            let mut s = t.summary.clone();
+            if !t.last_error.trim().is_empty() {
+                s.push_str(&format!("\n【上一轮失败，需要继承修复】{}", truncate(&t.last_error, 200)));
+            }
+            s
+        },
         features: t.features.clone(),
         changes: t.changes.clone(),
         source: t.source.clone(),
@@ -1231,7 +1244,128 @@ fn sanitize_todo_id(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// 把嗅探到的候选并入待办列表：按标题去重，id 冲突自动加后缀，全部记为待办（todo）。
+/// 把功能需求归并成稳定的功能簇，用于阻止自升级对同一件事反复建待办。
+fn item_cluster_key(title: &str, summary: &str) -> Option<&'static str> {
+    let text = format!("{} {}", title, summary).to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    // 顺序很重要：先匹配更具体的簇，避免「验收状态」之类串到状态守卫。
+    if has(&["e.state", "空状态", "空值", "空指针", "状态守卫", "状态防护", "状态护栏", "崩溃恢复", "崩溃防护", "恢复卡片", "错误边界", "错误恢复", "初始化崩溃", "tdz"]) {
+        return Some("state-guard");
+    }
+    if has(&["命令参数", "参数契约", "命令契约", "command-args", "invoke 参数", "tauri 命令", "schema 守卫"]) {
+        return Some("command-contract");
+    }
+    if has(&["检查点", "项目流程检查点"]) {
+        return Some("project-checkpoint");
+    }
+    if has(&["上下文预算", "上下文占用", "一键压缩"]) {
+        return Some("context-budget");
+    }
+    if has(&["自动验证", "验证闭环"]) {
+        return Some("verify-loop");
+    }
+    if has(&["节拍", "bpm", "按拍切段"]) {
+        return Some("beat-grid");
+    }
+    if has(&["whisper", "本地转写"]) {
+        return Some("local-whisper");
+    }
+    if has(&["静音", "粗剪", "口癖", "字幕时间轴"]) {
+        return Some("video-silence-cut");
+    }
+    if has(&["转写", "章节", "金句"]) && !has(&["tauri", "命令", "参数"]) {
+        return Some("transcript-chapters");
+    }
+    if has(&["导入"]) && has(&["预检", "快照", "冲突", "边界"]) {
+        return Some("import-preflight");
+    }
+    if has(&["动捕", "动作导入", "动作质量", "bvh", "角色质量"]) && has(&["闸门", "门禁", "体检", "质量", "导入"]) {
+        return Some("motion-gate");
+    }
+    if has(&["自升级"]) && has(&["锁", "状态机", "重启", "单飞", "心跳", "取消", "互斥", "生命周期", "任务状态"]) {
+        return Some("self-upgrade-lock");
+    }
+    if has(&["任务锁", "单飞锁", "升级锁", "陈旧锁"]) {
+        return Some("self-upgrade-lock");
+    }
+    if has(&["阻断项", "质量报告", "质量门禁", "质量闸门", "质量结论"]) {
+        return Some("quality-report");
+    }
+    if has(&["验收"]) && has(&["失败", "证据", "明细", "报告", "修复", "重试", "门禁", "收口", "阻断", "聚类"]) {
+        return Some("acceptance-report");
+    }
+    if has(&["产物"]) && has(&["清单", "质检", "一致性", "复核", "manifest"]) {
+        return Some("artifact-manifest");
+    }
+    if has(&["配方"]) && has(&["试跑", "评分卡", "评分"]) {
+        return Some("recipe-eval");
+    }
+    if has(&["hooks", "hook", "钩子", "配方"]) {
+        return Some("hooks-recipe");
+    }
+    if has(&["复刻", "设计稿"]) && has(&["审查", "自检", "评分", "反模板", "模板化", "质检"]) {
+        return Some("ui-audit");
+    }
+    if has(&["诊断包", "诊断信息", "错误上下文", "运行日志"]) {
+        return Some("diagnostics-bundle");
+    }
+    if has(&["就绪检查", "环境自检", "bootstrap"]) {
+        return Some("readiness");
+    }
+    if has(&["安全打开", "打开失败", "finder", "报告打开", "产物打开"]) {
+        return Some("safe-open");
+    }
+    if has(&["工具任务", "任务中心", "任务生命周期", "统一进度", "取消回执", "事件通道"]) {
+        return Some("task-center");
+    }
+    None
+}
+
+fn cluster_label(key: &str) -> &'static str {
+    match key {
+        "state-guard" => "前端空状态/恢复面板",
+        "command-contract" => "Tauri 命令参数契约",
+        "project-checkpoint" => "项目流程检查点",
+        "quality-report" => "质量报告/阻断项",
+        "context-budget" => "对话上下文预算",
+        "verify-loop" => "对话自动验证闭环",
+        "beat-grid" => "短视频节拍网格",
+        "local-whisper" => "本地转写字幕",
+        "video-silence-cut" => "短视频静音/字幕时间轴",
+        "transcript-chapters" => "转写章节/导出包",
+        "import-preflight" => "导入预检/快照",
+        "motion-gate" => "动捕质量闸门",
+        "self-upgrade-lock" => "自升级锁/状态机",
+        "acceptance-report" => "验收失败证据/报告",
+        "blocker-report" => "阻断项验收报告",
+        "artifact-manifest" => "产物质检/清单",
+        "recipe-eval" => "技能配方试跑评分",
+        "hooks-recipe" => "Hooks 配方",
+        "ui-audit" => "原型/UI 复刻审查",
+        "diagnostics-bundle" => "本地诊断包",
+        "readiness" => "项目就绪检查",
+        "safe-open" => "本地产物安全打开",
+        "task-center" => "工具任务中心",
+        _ => "其他",
+    }
+}
+
+fn existing_clusters_summary(todos: &[TodoItem]) -> String {
+    let mut keys: Vec<&str> = Vec::new();
+    for t in todos {
+        if let Some(k) = item_cluster_key(&t.title, &t.summary) {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
+    keys.iter()
+        .map(|k| format!("{}（{}）", cluster_label(k), k))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// 把嗅探到的候选并入待办列表：按标题 + 功能簇去重，id 冲突自动加后缀，全部记为待办（todo）。
 fn merge_todos_into(
     todos: &mut Vec<TodoItem>,
     items: &[UpgradeItem],
@@ -1249,6 +1383,21 @@ fn merge_todos_into(
             .any(|t| t.title.trim().eq_ignore_ascii_case(&title))
         {
             continue;
+        }
+        // 同一功能簇已经有过待办 / 已办 / 已发布能力时不再重复建项，避免自升级把一件事迭代十几遍。
+        if let Some(cluster) = item_cluster_key(&title, &item.summary) {
+            let exists = todos
+                .iter()
+                .any(|t| item_cluster_key(&t.title, &t.summary) == Some(cluster));
+            if exists {
+                continue;
+            }
+            let in_batch = added
+                .iter()
+                .any(|t| item_cluster_key(&t.title, &t.summary) == Some(cluster));
+            if in_batch {
+                continue;
+            }
         }
         let base_id = {
             let s = sanitize_todo_id(&item.id);
@@ -1428,6 +1577,74 @@ pub fn todos_state(app: &AppHandle) -> Value {
         "localOnly": true,
         "note": "更新待办只保存在本机应用数据目录，不进版本包、不上传 GitHub",
     })
+}
+
+/// 手动提一条迭代需求：不依赖自动嗅探，直接写入任务中心待办，由用户勾选后开始迭代。
+pub fn add_manual_todo(
+    app: &AppHandle,
+    title: &str,
+    summary: &str,
+    category: Option<&str>,
+) -> Result<Value, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("请填写迭代需求标题（例如：修复导入项目时缺少 package.json 的提示）".into());
+    }
+    if title.chars().count() > 120 {
+        return Err("标题太长了，请控制在 120 字以内，详细说明放到描述里".into());
+    }
+    let summary = summary.trim();
+    let mut todos = read_todos(app);
+    if todos
+        .iter()
+        .any(|t| t.title.trim().eq_ignore_ascii_case(title))
+    {
+        return Err(format!("已有同名待办「{}」，请直接勾选它或换一个标题", title));
+    }
+    let now = now_ms();
+    let base_id = format!("manual-{}", now);
+    let mut id = base_id.clone();
+    let mut k = 2;
+    while todos.iter().any(|t| t.id == id) {
+        id = format!("{}-{}", base_id, k);
+        k += 1;
+    }
+    let category = normalize_category(
+        category.unwrap_or("feature"),
+        title,
+        summary,
+        &[],
+        &[],
+    );
+    let todo = TodoItem {
+        id,
+        title: title.to_string(),
+        summary: summary.to_string(),
+        features: Vec::new(),
+        changes: Vec::new(),
+        source: "手动提需求".into(),
+        effort: "medium".into(),
+        category,
+        status: "todo".into(),
+        selected: false,
+        attempts: 0,
+        last_error: String::new(),
+        log_id: String::new(),
+        created_at: now,
+        updated_at: now,
+        completed_at: None,
+        new_version: String::new(),
+        result: String::new(),
+        build_status: "todo".into(),
+        release_status: "todo".into(),
+        ready_id: String::new(),
+        installed: false,
+    };
+    todos.push(todo);
+    save_todos(app, &todos)?;
+    let state = todos_state(app);
+    let _ = app.emit(TODOS_EVENT_NAME, &state);
+    Ok(state)
 }
 
 pub fn todo_toggle(app: &AppHandle, id: &str, selected: bool) -> Result<Value, String> {
@@ -1702,11 +1919,18 @@ pub fn todo_retry(app: &AppHandle, id: &str) -> Result<SelfUpgradeState, String>
     todo_start(app, &[id.to_string()])
 }
 
+/// 判断一条失败日志是否可「重新推进」。
+/// 应用退出中断后 init() 会把 running 日志改写成 error，这里统一按 status 判定，
+/// 避免日志查看器按钮与后端回执不一致（上一轮失败的根因）。
+pub fn retry_eligible_log_status(status: &str) -> bool {
+    status == "error"
+}
+
 /// 日志查看器里的「重新推进」：有失败待办则重试这些待办；否则视为嗅探失败，复用这条日志重新嗅探。
 pub fn retry_log(app: &AppHandle, log_id: &str) -> Result<SelfUpgradeState, String> {
     let root = logs_root(app)?;
     let (meta, _events) = read_log_at(&root, log_id)?;
-    if meta.status != "error" {
+    if !retry_eligible_log_status(&meta.status) {
         return Err("只有失败的日志可以重新推进".into());
     }
     let todos = read_todos(app);
@@ -1999,6 +2223,7 @@ fn log_event_description_inline(e: &crate::claude_runner::StreamEvent) -> Option
                 Some(("result".into(), format!("本轮最终回复：{}", text)))
             }
         }
+        StreamEvent::Usage { .. } => None,
         StreamEvent::Error { message } => Some(("error".into(), message.clone())),
     }
 }
@@ -2688,10 +2913,11 @@ fn run_sniff_phase(app: &AppHandle, _src: &Path, log_id: &str) {
 
     let cur_version = read_pkg_version(_src).unwrap_or_else(|| "未知".into());
     let (bugs_summary, wheels_summary) = insight_context_lines(app);
+    let existing_clusters = existing_clusters_summary(&read_todos(app));
     let prompt = format!(
         "{}\n\n---\n\n{}",
         crate::builtin_skills::policy_block(),
-        build_sniff_prompt(&cur_version, &bugs_summary, &wheels_summary)
+        build_sniff_prompt(&cur_version, &bugs_summary, &wheels_summary, &existing_clusters)
     );
     append_log_event(
         app,
@@ -2925,7 +3151,7 @@ fn run_implement_phase(app: &AppHandle) {
             saved
         }
     };
-    let prompt = build_implement_prompt(&old_version, &items);
+    let prompt = build_implement_prompt(&old_version, &items, &acceptance_inheritance_context(app));
     let mut reason_text = format!(
         "触发原因：用户在候选多选弹窗中确认自我迭代，勾选 {} 项；目标基线版本 v{}；只在本机源码仓库修改并构建，不 push、不上传 GitHub。\n本次要实现的改进：\n",
         items.len(),
@@ -3076,13 +3302,14 @@ fn run_implement_phase(app: &AppHandle) {
 
 // ---------- 提示词与候选解析 ----------
 
-fn build_sniff_prompt(version: &str, bugs_summary: &str, wheels_summary: &str) -> String {
+fn build_sniff_prompt(version: &str, bugs_summary: &str, wheels_summary: &str, existing_clusters: &str) -> String {
     format!(
         "你是 Forge 的自升级雷达。Forge 是一个本地桌面应用（Tauri 2 + Rust + 原生 JS + Vite，模型内核是本机 Claude Code CLI），\
 当前版本 v{version}。已有能力包括：项目新建 / 导入、对话开发、原型与 UI 设计稿复刻、TAPD 缺陷修复、\
 工具库的短视频解析导出、Blender 3D 渲染、Sculta 3D 工坊、UP 主作品解析、技能 / 工具嗅探。\n\n\
 本地 bug 收集（默认开启，仅本机）最近记录：\n{bugs_summary}\n\n\
 本机沉淀的优秀轮子 / 技能（默认开启，仅本机）：\n{wheels_summary}\n\n\
+已存在功能簇（同一簇禁止重复提出）：\n{existing_clusters}\n\n\
 请使用 find-skills 技能（按技能说明运行 `npx skills find <关键词>`；每条命令单独执行，不要用 ; && | 拼接其他命令，也不要加 echo），\
 搜索 1~3 个关键词，找出最近社区里适合融入 Forge 的新技术、agent skills 或工具做法；并结合上面本地 bug 与轮子沉淀，\
 自主思考如何修复高频问题、优化**项目流程**（新建 / 导入 / 对话 / 原型 / UI / 验收）和**工具流程**（短视频 / Blender / Sculta / UP 主 / 嗅探），\
@@ -3093,7 +3320,10 @@ fn build_sniff_prompt(version: &str, bugs_summary: &str, wheels_summary: &str) -
 3. 不依赖必须配置的第三方付费 API Key，不涉及云端账号体系，不涉及多人协作；\n\
 4. 自升级全程只在本地修改与构建，**不设计任何上传 GitHub / Gitee / 外网的步骤**；\n\
 5. 不要执行 `npx skills add` 安装任何技能，不要读写工作目录以外的文件；\n\
-6. 最终只输出一个 ```json 代码块（不要输出其它正文），结构严格如下：\n\
+6. 去重硬规则：先对照「已存在功能簇」与仓库 CHANGELOG；同一功能簇已有待办 / 已办 / 已发布能力时禁止再次提出；不得把同一需求换个标题重复提交；同一簇本轮最多输出 1 项；\n\
+7. 内部基建排除：纯内部基础设施（自升级锁/状态机/重启锁、任务事件通道、状态守卫/错误边界、验收门禁、产物 manifest、诊断包、任务生命周期）不得作为新功能候选；只有存在新的、可复现的用户可见故障时才能以 bugfix 提出，并必须写明复现步骤与用户可见影响；\n\
+8. 每项必须有明确的用户可见价值（用户能做什么、看到什么变化），否则不要输出；\n\
+9. 最终只输出一个 ```json 代码块（不要输出其它正文），结构严格如下：\n\
 ```json\n\
 {{\"items\":[{{\"id\":\"feat-slug\",\"title\":\"简短中文标题\",\"category\":\"feature | tool | bugfix | optimize\",\"summary\":\"一句话说明新增 / 修复 / 优化什么\",\"features\":[\"用户可见的新功能点 1\",\"新功能点 2\"],\"changes\":[\"预计改动位置：src/main.js 设置页新增开关\",\"src-tauri 新增命令\"],\"source\":\"依据的社区技能 / 工具 / 本地 bug 或轮子来源\",\"effort\":\"small 或 medium\"}}],\"wheels\":[{{\"name\":\"发现的优秀轮子 / 技能名\",\"purpose\":\"能做什么、适合用在哪\",\"source\":\"来源或安装命令\"}}]}}\n\
 ```\n\
@@ -3101,7 +3331,15 @@ fn build_sniff_prompt(version: &str, bugs_summary: &str, wheels_summary: &str) -
     )
 }
 
-fn build_implement_prompt(old_version: &str, items: &[UpgradeItem]) -> String {
+fn acceptance_inheritance_context(app: &AppHandle) -> String {
+    let Some(root) = app_data_root(app) else {
+        return String::new();
+    };
+    let state = crate::acceptance_gate::load(&root);
+    crate::acceptance_gate::inheritance_prompt(&state)
+}
+
+fn build_implement_prompt(old_version: &str, items: &[UpgradeItem], inheritance: &str) -> String {
     let mut list = String::new();
     for (i, it) in items.iter().enumerate() {
         list.push_str(&format!(
@@ -3120,9 +3358,14 @@ fn build_implement_prompt(old_version: &str, items: &[UpgradeItem]) -> String {
             list.push_str(&format!("   参考来源：{}\n", it.source));
         }
     }
+    let inherited = if inheritance.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n【上一轮本地验收遗留（必须优先处理，不要重复踩坑）】\n{}\n", inheritance.trim())
+    };
     format!(
         "你是 Forge 的本地自升级工程师。请直接在本地 Forge 源码仓库（当前工作目录）实现用户确认的以下新功能，\
-当前版本 v{old_version}：\n{list}\n\
+当前版本 v{old_version}：\n{list}{inherited}\n\
 必须遵守：\n\
 1. 先阅读仓库根目录 CLAUDE.md，遵守里面的硬性约定（版本号三处一致、长命令 async + spawn_blocking、\n\
    前端渲染转义、错误信息说人话、页面 iframe 保持 sandbox 且不要 allow-same-origin、绝不删除用户文件等）。\n\
@@ -3137,7 +3380,8 @@ fn build_implement_prompt(old_version: &str, items: &[UpgradeItem]) -> String {
 6. 实现后运行 `npm run build` 和 `cd src-tauri && cargo test --lib`，失败要修复到通过；不要执行 `npx tauri build`（外层会自动本地构建）。\n\
 7. UI 布局硬性规范：工具页统一使用 `vt-page-head + vt-page-body.vt-stack`；长报告 / 历史 / 主视图必须保持独立可见，新功能不得挤掉原有内容。内容超过一屏时优先做左右分屏（左侧历史 / 报告，右侧输入 / 工具 / 编辑区），两侧各自滚动；不得在一个窄卡片里无限堆叠。每个工具页必须保留原有主视图与返回入口，新增面板只能作为并列侧栏或可切换 tab，不能覆盖原报告。
 8. 工具箱定位硬性规范：工具库首页只放用户主动使用的功能性入口（当前固定为短视频解析导出、Blender 3D 渲染、Sculta 3D 工坊、UP 主作品解析、技能 / 工具嗅探）。闸门 / 质检 / 验收 / 证据 / 产物清单 / 任务进度属于补充质检与运维能力，禁止新增为工具箱卡片；必须收进对应工具页的「质量检查」入口，或任务中心的「质检 / 证据」子页。新增工具卡片必须使用与现有前 5 张一致的精细 SVG 插画，禁止用单行图标或占位图形糊弄。若发现自升级把闸门塞回工具箱，必须同时修正 UI 与本条提示词。
-9. 完成后用中文简要总结：实现了哪些新功能、新版本号、验证结果。"
+9. 迭代收尾前必须在任务中心「质检 / 证据 → 收口清单」逐项确认本地验收（构建 / 测试 / 类型检查 / 静态检查 / 界面冒烟）；任何失败项必须写明原因与修复动作，门禁会阻止带失败项结束迭代。最近一次失败与修复动作只保存在本机，下一轮自升级会自动继承。\n\
+10. 完成后用中文简要总结：实现了哪些新功能、新版本号、验证结果。"
     )
 }
 
@@ -3948,7 +4192,7 @@ mod tests {
 
     #[test]
     fn prompts_are_local_only_and_include_selected_items() {
-        let p = build_sniff_prompt("2.31.2", "- [ui-error] 超时", "- pdfjs：解析 PDF");
+        let p = build_sniff_prompt("2.31.2", "- [ui-error] 超时", "- pdfjs：解析 PDF", "自升级锁/状态机（self-upgrade-lock）");
         assert!(p.contains("find-skills"));
         assert!(p.contains("3~5"));
         assert!(p.contains("items"));
@@ -3957,9 +4201,13 @@ mod tests {
         assert!(p.contains("超时") && p.contains("pdfjs"));
         assert!(p.contains("项目流程") && p.contains("工具流程"));
         assert!(p.contains("本地 bug"));
+        assert!(p.contains("已存在功能簇") && p.contains("self-upgrade-lock"));
+        assert!(p.contains("去重硬规则"));
+        assert!(p.contains("内部基建排除"));
         let imp = build_implement_prompt(
             "2.31.2",
             &[sample_item("a", "新功能 A"), sample_item("b", "新功能 B")],
+            "上一轮本地验收未通过：单元测试。修复动作：修正合计。",
         );
         assert!(imp.contains("新功能 A") && imp.contains("新功能 B"));
         assert!(imp.contains("git push"));
@@ -3969,6 +4217,9 @@ mod tests {
         assert!(imp.contains("工具库首页只放用户主动使用的功能性入口"));
         assert!(imp.contains("禁止新增为工具箱卡片"));
         assert!(imp.contains("精细 SVG 插画"));
+        assert!(imp.contains("收口清单"));
+        assert!(imp.contains("上一轮本地验收遗留"));
+        assert!(imp.contains("修正合计"));
     }
 
     #[test]
@@ -4149,6 +4400,26 @@ mod tests {
     }
 
     #[test]
+    fn merge_todos_dedupes_same_feature_cluster() {
+        let mut todos: Vec<TodoItem> = Vec::new();
+        let mut first = sample_item("fix-state-1", "修复 e.state 空值崩溃");
+        first.summary = "空状态防护与恢复卡片".into();
+        let mut second = sample_item("fix-state-2", "前端状态守卫与错误边界");
+        second.summary = "空值崩溃恢复入口".into();
+        let mut other = sample_item("tool-video", "短视频静音检测与时间轴粗剪");
+        other.summary = "静音段检测与字幕时间轴".into();
+        let added = merge_todos_into(&mut todos, &[first, second, other], "log-1", 1000);
+        assert_eq!(added.len(), 2, "同一功能簇只应保留一项: {:?}", added.iter().map(|t| &t.title).collect::<Vec<_>>());
+        assert_eq!(added[0].id, "fix-state-1");
+        assert_eq!(added[1].id, "tool-video");
+        // 已有簇之后再次嗅探也不能再塞入同簇新项
+        let mut third = sample_item("fix-state-3", "空状态崩溃保护与恢复卡片");
+        third.summary = "safeState 恢复面板".into();
+        let added2 = merge_todos_into(&mut todos, &[third], "log-2", 2000);
+        assert!(added2.is_empty(), "已有同簇待办时不应再新增");
+    }
+
+    #[test]
     fn todo_queue_picks_selected_in_order_and_dedupes() {
         let mut todos = Vec::new();
         for (id, status) in [
@@ -4172,6 +4443,16 @@ mod tests {
             vec!["b", "a", "e"],
             "队列应保持勾选顺序、去重、跳过已办 / 进行中 / 不存在的 id"
         );
+    }
+
+    #[test]
+    fn interrupted_log_is_retry_eligible_only_when_marked_error() {
+        // 应用退出中断后 init() 必须把 meta.status 写成 error；
+        // 否则这里不放行、日志页也不显示「重新推进」按钮。
+        assert!(retry_eligible_log_status("error"));
+        for status in ["running", "waiting_confirm", "retried", "no_new", "done", ""] {
+            assert!(!retry_eligible_log_status(status), "status={}", status);
+        }
     }
 
     #[test]

@@ -1,9 +1,14 @@
 mod architect;
 mod artifact_manifest;
+mod artifact_qa;
+mod artifact_registry;
 mod acceptance_evidence;
+mod acceptance_gate;
 mod acceptance_report;
+mod acceptance_report_ex;
 mod animation_gate;
 mod blender_quality_gate;
+mod blocker_review;
 mod motion_gate;
 mod motion_import_gate;
 mod character_qa;
@@ -11,11 +16,13 @@ mod blender_tool;
 mod sculta_tool;
 mod radar_tool;
 mod self_upgrade;
+mod self_upgrade_state;
 mod status_bar;
 mod creator_tool;
 mod builtin_skills;
 mod recipes;
 mod recovery_actions;
+mod error_recovery;
 mod busy;
 mod canvas;
 mod code;
@@ -28,9 +35,13 @@ mod agent_gate;
 mod design_presets;
 mod design_review;
 mod diagnostics;
+mod failure_snapshot;
 mod verification;
 mod tasks;
 mod task_flight;
+mod tool_task_protocol;
+mod tool_task_error;
+mod tool_contract;
 mod ui_audit;
 mod devtools;
 mod doctor;
@@ -42,6 +53,7 @@ mod import;
 mod import_preflight;
 mod installer;
 mod logger;
+mod local_artifact;
 mod mcp_probe;
 mod memory_skill;
 mod menu;
@@ -49,6 +61,7 @@ mod path_ext;
 mod preview;
 mod project_readiness;
 mod prototype;
+mod quality_report;
 mod recording;
 mod restart_flow;
 mod spec;
@@ -62,6 +75,7 @@ mod upgrade_lock;
 mod upgrade_state;
 mod verify;
 mod video_tool;
+mod whisper_transcribe;
 mod beat_grid;
 mod transcript_chapters;
 mod transcript_export;
@@ -121,6 +135,10 @@ pub fn run() {
             }
             // 自升级 + 本地洞察（bug 收集 / 优秀轮子沉淀）：恢复状态并启动后台线程；全程仅本机
             self_upgrade::init(app.handle().clone());
+            // 自升级单飞锁：先回收上次异常退出遗留的锁，再启动后台续心跳
+            // （只在有活任务时写 lock.json），避免长任务被 TTL 误判卡死
+            let _ = self_upgrade_state::cleanup_stale_on_start(app.handle());
+            self_upgrade_state::spawn_heartbeat(app.handle().clone());
             // 工具任务注册表：加载持久化状态，回收上次异常退出遗留的 running 任务
             tasks::init(app.handle());
             Ok(())
@@ -236,6 +254,9 @@ pub fn run() {
             commands::clear_logs,
             commands::open_path,
             commands::open_external,
+            commands::open_local_artifact,
+            commands::reveal_artifact_parent,
+            commands::rescan_local_artifact,
             commands::update_settings,
             commands::detect_developer_tools,
             commands::credential_test,
@@ -274,6 +295,15 @@ pub fn run() {
             commands::run_blender_quality_gate,
             commands::animation_gate_recipe,
             commands::animation_gate_report_html,
+            commands::blocker_report_summary,
+            commands::blocker_result_summary,
+            commands::blocker_mark_handled,
+            commands::blocker_open_evidence,
+            commands::blocker_evidence_text,
+            commands::blocker_recheck_prompt,
+            commands::quality_report_load,
+            commands::quality_report_mark,
+            commands::quality_report_rerun_prompt,
             commands::mocap_health_state,
             commands::mocap_health_check,
             commands::mocap_cleanup_preview,
@@ -301,7 +331,16 @@ pub fn run() {
             commands::radar_history,
             commands::radar_report,
             commands::self_upgrade_state,
+            commands::start_self_upgrade,
+            commands::cancel_self_upgrade,
+            commands::retry_self_upgrade,
+            commands::get_self_upgrade_status,
             commands::get_upgrade_status,
+            commands::upgrade_machine_state,
+            commands::upgrade_machine_try_start,
+            commands::upgrade_machine_request_cancel,
+            commands::upgrade_machine_mark_done,
+            commands::upgrade_machine_mark_failed,
             commands::start_upgrade,
             commands::retry_upgrade,
             commands::cancel_upgrade,
@@ -358,6 +397,7 @@ pub fn run() {
             commands::self_upgrade_logs,
             commands::self_upgrade_log_read,
             commands::self_upgrade_todos,
+            commands::self_upgrade_todo_add,
             commands::self_upgrade_todo_toggle,
             commands::self_upgrade_todo_start,
             commands::self_upgrade_todo_retry,
@@ -372,7 +412,10 @@ pub fn run() {
             commands::list_ui_error_events,
             commands::validate_state_snapshot,
             commands::check_ui_state_epoch,
+            commands::check_view_mount,
             commands::resolve_recovery_actions,
+            commands::record_frontend_crash,
+            commands::list_frontend_crashes,
             commands::creator_tool_state,
             commands::creator_douyin_login,
             commands::creator_douyin_install,
@@ -380,10 +423,22 @@ pub fn run() {
             commands::creator_analyze,
             commands::creator_report,
             commands::run_verification,
+            commands::verify_config_get,
+            commands::verify_config_save,
+            commands::run_verify_command,
+            commands::run_project_verification,
+            commands::verify_trend,
+            commands::verify_skip_once,
+            commands::verify_failure_summary,
             commands::run_local_acceptance,
             commands::retry_acceptance_item,
             commands::acceptance_report,
             commands::acceptance_gate_from_report,
+            commands::acceptance_report_view,
+            commands::acceptance_report_history,
+            commands::acceptance_report_history_detail,
+            commands::acceptance_report_compare,
+            commands::acceptance_fix_prompt,
             commands::acceptance_failure_evidence,
             commands::acceptance_failure_details,
             commands::acceptance_failure_history,
@@ -391,8 +446,18 @@ pub fn run() {
             commands::acceptance_check_detail,
             commands::acceptance_last_report,
             commands::acceptance_gate,
+            commands::acceptance_checklist_load,
+            commands::acceptance_checklist_save,
+            commands::acceptance_checklist_update,
+            commands::acceptance_checklist_from_report,
+            commands::acceptance_checklist_finish,
+            commands::acceptance_inheritance_prompt,
             commands::ui_audit_fix_prompt,
             commands::estimate_context,
+            commands::preview_context_compression,
+            commands::compress_context,
+            commands::context_segments_list,
+            commands::context_segment_detail,
             commands::generate_context_summary,
             commands::context_summary_read,
             commands::context_summary_save,
@@ -410,10 +475,13 @@ pub fn run() {
             commands::task_events,
             commands::tool_job_events,
             commands::tool_job_cancel,
+            commands::tool_job_retry_payload,
             commands::tool_job_diagnostic,
             commands::tool_job_log,
+            commands::tool_diagnostic_report,
             commands::tool_job_open_dir,
             commands::tool_job_open_log_dir,
+            commands::tool_task_state,
             commands::export_diagnostics,
             commands::diagnostics_system_info,
             commands::diagnostics_record_error,
@@ -432,15 +500,30 @@ pub fn run() {
             commands::verify_ignore_remove,
             commands::verify_whitelist_set,
             commands::verify_pass_checklist,
+            commands::failure_repro_load,
+            commands::failure_repro_save,
+            commands::failure_repro_from_verification,
+            commands::failure_repro_screenshot,
+            commands::failure_repro_rerun_ids,
+            commands::failure_repro_export,
+            commands::failure_repro_clear,
             commands::run_design_review,
             commands::design_review_tracks,
+            commands::design_review_iterations,
+            commands::design_review_iteration_save,
+            commands::capture_design_snapshot,
             commands::inspect_design_review,
             commands::save_design_review,
             commands::load_design_review,
             commands::design_review_fix_prompt,
             commands::recheck_design_review_category,
+            commands::design_review_recheck_item,
             commands::video_subtitle_generate,
             commands::video_subtitle_save,
+            commands::video_whisper_status,
+            commands::video_whisper_config,
+            commands::video_whisper_transcribe,
+            commands::video_subtitle_export,
             commands::video_transcript_chapters,
             commands::video_transcript_export,
             commands::video_transcript_structure,
@@ -450,7 +533,10 @@ pub fn run() {
             commands::video_transcript_qa_check,
             commands::video_transcript_qa_fix_export,
             commands::video_detect_silence,
+            commands::video_rough_cut_analysis,
+            commands::video_export_cut_points,
             commands::video_import_subtitle,
+            commands::video_normalize_cues,
             commands::video_timeline_preview,
             commands::video_cut_export,
             commands::video_export_cut_bundle,
@@ -471,6 +557,12 @@ pub fn run() {
             commands::check_design_presets,
             commands::artifact_manifest,
             commands::verify_artifacts,
+            commands::artifact_qa_inspect,
+            commands::artifact_qa_prompt,
+            commands::artifact_register,
+            commands::artifact_review_list,
+            commands::artifact_review_detail,
+            commands::artifact_rerun_context,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -480,6 +572,8 @@ pub fn run() {
     app.run(|_app, event| {
         // 退出前收掉 UI 页启动的 dev server，别在后台留 vite
         if let tauri::RunEvent::Exit = event {
+            // 进程退出统一清锁：只清理当前进程持有的自升级任务锁，避免残留锁卡住下次启动
+            let _ = self_upgrade_state::cleanup_on_exit(_app);
             preview::stop_all();
             terminal::stop_all();
             recording::stop_all();

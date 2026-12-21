@@ -72,6 +72,9 @@ impl UiErrorEvent {
             task_id: String::new(),
             tool: "webview-state-guard".to_string(),
             app_version: String::new(),
+            category: format!("ui-error-event:{}", self.event),
+            view: self.view.clone(),
+            timestamp: if self.at > 0 { Some(self.at) } else { Some(chrono::Utc::now().timestamp_millis() as u64) },
             system: Value::Null,
         })?;
         Ok(true)
@@ -268,6 +271,61 @@ fn report(code: StateSnapshotCode, project_count: usize, has_active_project: boo
     }
 }
 
+/// 异步回包竞态守卫：视图卸载 / 换代后，晚到的回包必须跳过渲染。
+///
+/// 前端在异步请求发起时捕获 `token`（视图名 + 渲染世代），回包时把 token 与当前
+/// token 一起送进来做纯函数判定；`stale=true` 时只写本机结构化日志，不碰 DOM。
+/// 当前 token 为空表示视图已销毁，任何回包都算过期。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewMountReport {
+    pub view: String,
+    pub token: String,
+    pub current_token: String,
+    pub mounted: bool,
+    pub stale: bool,
+    pub reason: String,
+    pub hint: String,
+    pub local_only: bool,
+}
+
+/// 判断异步回包是否过期：视图已卸载、token 缺失或世代不一致都返回 stale。
+pub fn check_view_mount(
+    view: Option<&str>,
+    token: Option<&str>,
+    current_token: Option<&str>,
+) -> ViewMountReport {
+    let view = clip(view.unwrap_or("unknown"), 80, "unknown");
+    let token = clip(token.unwrap_or(""), 120, "");
+    let current = clip(current_token.unwrap_or(""), 120, "");
+    let mounted = !current.is_empty();
+    let stale = !mounted || token.is_empty() || token != current;
+    let reason = if !mounted {
+        "视图已销毁，晚到的异步回包已跳过，界面不会被旧数据覆盖。".to_string()
+    } else if token.is_empty() {
+        "异步回包没有携带视图世代，已跳过写入。".to_string()
+    } else if stale {
+        format!("视图已换代（回包 {} ≠ 当前 {}），旧回包已跳过。", token, current)
+    } else {
+        "视图仍然挂载且世代一致，可以安全渲染。".to_string()
+    };
+    let hint = if stale {
+        "不改动项目文件；新视图会用自己的回包重新渲染。".to_string()
+    } else {
+        "继续正常渲染。".to_string()
+    };
+    ViewMountReport {
+        view,
+        token,
+        current_token: current,
+        mounted,
+        stale,
+        reason,
+        hint,
+        local_only: true,
+    }
+}
+
 /// 归一化后的结构化诊断字段：所有输入都限长、脱敏，空值给可读默认值。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateGuardDiagnostic {
@@ -348,6 +406,9 @@ impl StateGuardDiagnostic {
             task_id: String::new(),
             tool: "webview-state-guard".to_string(),
             app_version: String::new(),
+            category: format!("state-guard:{}", self.kind),
+            view: self.view.clone(),
+            timestamp: Some(chrono::Utc::now().timestamp_millis() as u64),
             system: Value::Null,
         })?;
         Ok(true)
@@ -515,6 +576,43 @@ mod tests {
         // null 参数全部安全回落。
         let null = check_epoch(None, None, None);
         assert!(null.stale && null.path == "async.epoch");
+    }
+
+    #[test]
+    fn late_async_reply_after_unmount_is_skipped_and_logged() {
+        // 历史崩溃复现：异步回包晚于视图卸载，旧代码直接读 e.state 抛空指针。
+        let gone = check_view_mount(Some("proto"), Some("proto#7"), None);
+        assert!(gone.stale && !gone.mounted, "视图已卸载，回包必须跳过: {:?}", gone);
+        assert!(gone.reason.contains("已销毁") && gone.hint.contains("不改动项目文件"));
+        // 换代后旧回包同样跳过；当前回包正常渲染。
+        let changed = check_view_mount(Some("proto"), Some("proto#7"), Some("proto#8"));
+        assert!(changed.stale && changed.current_token == "proto#8");
+        assert!(changed.reason.contains("换代"));
+        let current = check_view_mount(Some("proto"), Some("proto#8"), Some("proto#8"));
+        assert!(!current.stale && current.mounted && current.reason.contains("安全"));
+        // 空 token / 空输入全部安全回落，不 panic。
+        let missing = check_view_mount(None, None, None);
+        assert!(missing.stale && missing.view == "unknown");
+        let no_token = check_view_mount(Some("chat"), None, Some("chat#1"));
+        assert!(no_token.stale && no_token.reason.contains("没有携带"));
+        // 结构化日志：分类 / 触发视图 / 时间戳独立落盘，用户文件保持原样。
+        let root = std::env::temp_dir().join(format!("forge-late-reply-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mine = root.join("用户源文件.txt");
+        std::fs::write(&mine, "原样保留").unwrap();
+        let event = UiErrorEvent::from_value(Some(&json!({
+            "id": "late-1", "at": 1766000000123u64, "view": "proto",
+            "statePath": "P.state", "taskStage": "running/原型生成",
+            "event": "async:late-reply-skipped", "message": "视图已销毁，晚到的异步回包已跳过",
+        })));
+        assert!(event.append_to(Some(&root)).unwrap());
+        let text = std::fs::read_to_string(root.join("diagnostics/errors.jsonl")).unwrap();
+        let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(row.get("category").and_then(|x| x.as_str()), Some("ui-error-event:async:late-reply-skipped"));
+        assert_eq!(row.get("view").and_then(|x| x.as_str()), Some("proto"));
+        assert_eq!(row.get("timestamp").and_then(|x| x.as_u64()), Some(1766000000123));
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "原样保留");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

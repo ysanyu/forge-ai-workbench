@@ -1859,6 +1859,403 @@ pub fn single_fix_context(
     })
 }
 
+// ============ 项目级验证命令配置 + 单命令执行 + 趋势（v2.33.95） ============
+
+/// 项目级验证命令：用户在项目设置里配置，例如 `npm run build` / `cargo check`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyCommandConfig {
+    /// 稳定 id（用户可改标签，但 id 用于历史与趋势对齐）
+    pub id: String,
+    /// 界面显示名称
+    pub label: String,
+    /// 待执行命令（支持空格 / 引号分词，不经过 shell，避免注入）
+    pub command: String,
+    /// build | test | lint | typecheck | custom
+    #[serde(default = "default_category")]
+    pub category: String,
+    /// 是否启用（禁用项不参与自动验证）
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 单条命令超时（秒），None 表示沿用项目级超时
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_category() -> String { "custom".to_string() }
+fn default_true() -> bool { true }
+
+/// 项目验证配置：只为当前项目生效，落在本机 `.forge/verify/config.json`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectVerifyConfig {
+    #[serde(default)]
+    pub commands: Vec<VerifyCommandConfig>,
+    /// 单条命令默认超时（秒）
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+    /// 是否每轮对话后自动验证（None = 沿用全局设置）
+    #[serde(default)]
+    pub auto: Option<bool>,
+    /// 最近 N 次趋势保留条数（默认 12）
+    #[serde(default = "default_trend_limit")]
+    pub trend_limit: usize,
+}
+
+fn default_timeout() -> u64 { DEFAULT_TIMEOUT_SECS }
+fn default_trend_limit() -> usize { 12 }
+
+impl Default for ProjectVerifyConfig {
+    fn default() -> Self {
+        Self { commands: Vec::new(), timeout_secs: DEFAULT_TIMEOUT_SECS, auto: None, trend_limit: 12 }
+    }
+}
+
+/// 单条命令执行结果：分段 stdout / stderr，便于折叠日志与结构化回灌。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyCommandResult {
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub command: String,
+    /// pass | fail | skip
+    pub status: String,
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+    /// 给界面看的简短摘要（失败原因 / 超时提示）
+    #[serde(default)]
+    pub hint: String,
+    /// 运行时间
+    #[serde(default)]
+    pub ran_at: String,
+}
+
+/// 趋势条目：只保存摘要与失败命令 id / 标签，不保存完整日志（日志另落 history）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyTrendEntry {
+    pub id: String,
+    pub ran_at: String,
+    pub channel: String,
+    pub ok: bool,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub failed_labels: Vec<String>,
+    /// 是否为「跳过单次校验」（用户主动跳过，不算失败也不算通过）
+    #[serde(default)]
+    pub skipped_once: bool,
+}
+
+fn verify_dir(dir: &Path) -> PathBuf {
+    dir.join(".forge").join("verify")
+}
+
+fn config_path(dir: &Path) -> PathBuf {
+    verify_dir(dir).join("config.json")
+}
+
+fn trend_path(dir: &Path) -> PathBuf {
+    verify_dir(dir).join("trend.json")
+}
+
+/// 读取项目验证配置；不存在或损坏时返回默认配置（自动模式沿用全局开关）。
+pub fn load_config(dir: &Path) -> ProjectVerifyConfig {
+    let text = match std::fs::read_to_string(config_path(dir)) {
+        Ok(t) => t,
+        Err(_) => return ProjectVerifyConfig::default(),
+    };
+    match serde_json::from_str::<ProjectVerifyConfig>(&text) {
+        Ok(mut c) => {
+            c.timeout_secs = c.timeout_secs.clamp(10, MAX_TIMEOUT_SECS);
+            c.trend_limit = c.trend_limit.clamp(3, 50);
+            for cmd in &mut c.commands {
+                if cmd.id.trim().is_empty() {
+                    cmd.id = stable_command_id(&cmd.command);
+                }
+                if cmd.label.trim().is_empty() {
+                    cmd.label = cmd.command.clone();
+                }
+                if let Some(t) = cmd.timeout_secs {
+                    cmd.timeout_secs = Some(t.clamp(10, MAX_TIMEOUT_SECS));
+                }
+            }
+            c
+        }
+        Err(_) => ProjectVerifyConfig::default(),
+    }
+}
+
+/// 保存项目验证配置（只写 `.forge/verify/config.json` 应用产物）。
+pub fn save_config(dir: &Path, cfg: &ProjectVerifyConfig) -> Result<ProjectVerifyConfig, String> {
+    let mut cfg = cfg.clone();
+    cfg.timeout_secs = cfg.timeout_secs.clamp(10, MAX_TIMEOUT_SECS);
+    cfg.trend_limit = cfg.trend_limit.clamp(3, 50);
+    cfg.commands = cfg.commands.iter().cloned().map(|mut c| {
+        c.command = c.command.trim().to_string();
+        c.label = c.label.trim().to_string();
+        if c.label.is_empty() { c.label = c.command.clone(); }
+        if c.id.trim().is_empty() { c.id = stable_command_id(&c.command); }
+        if c.category.trim().is_empty() { c.category = default_category(); }
+        if c.timeout_secs == Some(0) { c.timeout_secs = None; }
+        c
+    }).collect();
+    let out = verify_dir(dir);
+    std::fs::create_dir_all(&out)
+        .map_err(|e| format!("创建项目验证配置目录失败：{}。请检查项目目录是否可写。", e))?;
+    let text = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| format!("保存项目验证配置失败：{}。请重试。", e))?;
+    std::fs::write(config_path(dir), text)
+        .map_err(|e| format!("写入项目验证配置失败：{}。请检查 .forge/verify 目录权限。", e))?;
+    Ok(cfg)
+}
+
+/// 命令 id：用命令本身生成稳定短 id（同一条命令重配后仍能对齐趋势）。
+pub fn stable_command_id(command: &str) -> String {
+    let cleaned = command.trim().to_lowercase().replace(' ', "-");
+    let mut out: String = cleaned.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if out.is_empty() { out = "command".to_string(); }
+    format!("custom-{}", out.chars().take(48).collect::<String>().trim_matches('-'))
+}
+
+/// 简单命令分词：支持单引号 / 双引号（含空格的参数），不支持 shell 元语义。
+/// 命令不走 shell，避免 `;` / `&&` / 反引号注入。
+pub fn parse_command(command: &str) -> Result<(String, Vec<String>), String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut esc = false;
+    for ch in command.trim().chars() {
+        if esc {
+            cur.push(ch);
+            esc = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            esc = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q { quote = None; } else { cur.push(ch); }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() { parts.push(std::mem::take(&mut cur)); }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if esc { cur.push('\\'); }
+    if quote.is_some() {
+        return Err("命令里的引号没有闭合，请检查后重试。".to_string());
+    }
+    if !cur.is_empty() { parts.push(cur); }
+    let program = parts.first().cloned().unwrap_or_default();
+    if program.is_empty() {
+        return Err("验证命令为空，请填写要执行的命令（例如 npm run build）。".to_string());
+    }
+    Ok((program, parts[1..].to_vec()))
+}
+
+/// 执行一条项目验证命令：按项目目录运行、分段收集 stdout/stderr、超时终止整个进程。
+/// 不经过 shell，不删除任何用户文件，不上传任何内容。
+pub fn run_command(
+    dir: &Path,
+    command: &str,
+    timeout_secs: Option<u64>,
+    id: &str,
+    label: &str,
+    category: &str,
+) -> VerifyCommandResult {
+    let started = Instant::now();
+    let ran_at = now_iso();
+    let meta = |status: &str, code: Option<i32>, timed_out: bool, stdout: String, stderr: String, hint: String| VerifyCommandResult {
+        id: id.to_string(), label: label.to_string(), category: category.to_string(),
+        command: command.to_string(), status: status.to_string(), exit_code: code,
+        timed_out, duration_ms: started.elapsed().as_millis() as u64,
+        stdout, stderr, hint, ran_at: ran_at.clone(),
+    };
+    let (program, args) = match parse_command(command) {
+        Ok(v) => v,
+        Err(e) => return meta("skip", None, false, String::new(), String::new(), e),
+    };
+    let timeout = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(10, MAX_TIMEOUT_SECS));
+    let mut cmd = Command::new(&program);
+    cmd.args(&args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return meta(
+            "skip", None, false, String::new(), String::new(),
+            format!("没能启动 `{}`：{}。请确认命令已安装、PATH 正确，或在项目设置里改用完整路径。", program, e),
+        ),
+    };
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() { let _ = p.read_to_end(&mut buf); }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() { let _ = p.read_to_end(&mut buf); }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code(),
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(_) => {
+                let _ = child.kill();
+                break None;
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    let status = classify_exit(false, timed_out, exit_code);
+    let hint = if timed_out {
+        format!("命令超过 {} 秒仍未结束，已终止。可以调大项目验证超时，或把命令拆小。", timeout.as_secs())
+    } else if status == "fail" {
+        "命令以非 0 退出，点「修复失败项」把下面的输出发给 Claude 定位。".to_string()
+    } else {
+        String::new()
+    };
+    meta(
+        status, exit_code, timed_out,
+        truncate_output(&stdout, MAX_OUTPUT_CHARS),
+        truncate_output(&stderr, MAX_OUTPUT_CHARS),
+        hint,
+    )
+}
+
+/// 把单命令结果转成验收检查项，复用既有报告 / 快照 / 门禁链路。
+pub fn result_to_check(r: &VerifyCommandResult) -> VerifyCheck {
+    let combined = if r.stderr.trim().is_empty() {
+        r.stdout.clone()
+    } else if r.stdout.trim().is_empty() {
+        r.stderr.clone()
+    } else {
+        format!("{}\n{}", r.stdout.trim_end(), r.stderr.trim_start())
+    };
+    VerifyCheck {
+        id: r.id.clone(), label: r.label.clone(), category: r.category.clone(),
+        command: r.command.clone(), status: r.status.clone(), exit_code: r.exit_code,
+        timed_out: r.timed_out, duration_ms: r.duration_ms, output: combined,
+        hint: r.hint.clone(),
+    }
+}
+
+/// 用项目配置的命令生成一份验收报告（与自动探测计划合流）。
+pub fn run_configured(dir: &Path, cfg: &ProjectVerifyConfig, channel: &str) -> VerificationReport {
+    let started = Instant::now();
+    let (ptype, plabel) = detect_project_type(dir);
+    let mut checks: Vec<VerifyCheck> = Vec::new();
+    for cmd in cfg.commands.iter().filter(|c| c.enabled) {
+        let r = run_command(dir, &cmd.command, cmd.timeout_secs.or(Some(cfg.timeout_secs)), &cmd.id, &cmd.label, &cmd.category);
+        checks.push(result_to_check(&r));
+    }
+    if checks.is_empty() {
+        checks.push(VerifyCheck {
+            id: "no-verification-command".into(), label: "项目验证命令".into(),
+            category: "custom".into(), command: String::new(), status: "skip".into(),
+            exit_code: None, timed_out: false, duration_ms: 0, output: String::new(),
+            hint: "这个项目还没有配置验证命令。到项目设置里添加命令（如 npm run build）后即可自动验证。".into(),
+        });
+    }
+    let passed = checks.iter().filter(|c| c.status == "pass").count() as u32;
+    let failed = checks.iter().filter(|c| c.status == "fail").count() as u32;
+    let skipped = checks.iter().filter(|c| c.status == "skip").count() as u32;
+    let ok = failed == 0;
+    let summary = if failed == 0 {
+        format!("项目验证：{} 项通过，{} 项跳过", passed, skipped)
+    } else {
+        format!("项目验证：{} 项失败，{} 项通过，{} 项跳过", failed, passed, skipped)
+    };
+    let report = VerificationReport {
+        project: dir.to_string_lossy().to_string(), project_type: ptype,
+        project_type_label: format!("{} · 项目自定义命令", plabel),
+        checks, passed, failed, skipped, ok,
+        duration_ms: started.elapsed().as_millis() as u64,
+        ran_at: now_iso(), summary, timeout_secs: cfg.timeout_secs,
+    };
+    let _ = channel;
+    report
+}
+
+/// 追加一条趋势记录，只保留最近 `limit` 条（默认 12，最多 50）。
+pub fn append_trend(dir: &Path, entry: VerifyTrendEntry, limit: usize) -> Result<Vec<VerifyTrendEntry>, String> {
+    let mut items = load_trend(dir);
+    items.push(entry);
+    let limit = limit.clamp(3, 50);
+    if items.len() > limit {
+        items = items[items.len() - limit..].to_vec();
+    }
+    let out = verify_dir(dir);
+    std::fs::create_dir_all(&out)
+        .map_err(|e| format!("创建验证趋势目录失败：{}。请检查项目目录权限。", e))?;
+    std::fs::write(trend_path(dir), serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("保存验证趋势失败：{}。请重试。", e))?;
+    Ok(items)
+}
+
+/// 读取最近 N 次验证趋势（文件不存在返回空列表）。
+pub fn load_trend(dir: &Path) -> Vec<VerifyTrendEntry> {
+    std::fs::read_to_string(trend_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<VerifyTrendEntry>>(&t).ok())
+        .unwrap_or_default()
+}
+
+/// 从验收报告构造趋势条目。
+pub fn trend_from_report(report: &VerificationReport, channel: &str, skipped_once: bool) -> VerifyTrendEntry {
+    VerifyTrendEntry {
+        id: format!("{}-{}", report.ran_at.replace([' ', ':'], "-"), report.duration_ms),
+        ran_at: report.ran_at.clone(), channel: channel.to_string(),
+        ok: report.ok, passed: report.passed, failed: report.failed,
+        skipped: report.skipped, duration_ms: report.duration_ms,
+        failed_labels: report.checks.iter().filter(|c| c.status == "fail")
+            .map(|c| c.label.clone()).collect(),
+        skipped_once,
+    }
+}
+
+/// 单次跳过标记：只记在本机 `.forge/verify/skip-once.json`，消费一次即清除。
+pub fn mark_skip_once(dir: &Path, channel: &str) -> Result<(), String> {
+    let out = verify_dir(dir);
+    std::fs::create_dir_all(&out).map_err(|e| format!("写入跳过标记失败：{}", e))?;
+    std::fs::write(out.join("skip-once.json"), serde_json::json!({ "channel": channel, "at": now_iso() }).to_string())
+        .map_err(|e| format!("写入跳过标记失败：{}", e))
+}
+
+pub fn take_skip_once(dir: &Path) -> bool {
+    let p = verify_dir(dir).join("skip-once.json");
+    let exists = p.is_file();
+    if exists { let _ = std::fs::remove_file(p); }
+    exists
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2461,6 +2858,106 @@ mod tests {
         assert_eq!(list.newly_passed, vec!["C".to_string()]);
         assert!(list.skipped_checks[0].starts_with("D（"));
         assert!(list.headline.contains("修复 A、B") && list.headline.contains("本地忽略 1 条规则"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn project_verify_config_roundtrip_and_clamps() {
+        let d = tmp();
+        let cfg = ProjectVerifyConfig {
+            commands: vec![VerifyCommandConfig {
+                id: String::new(), label: "  ".into(),
+                command: "  npm run build  ".into(), category: String::new(),
+                enabled: true, timeout_secs: Some(0),
+            }],
+            timeout_secs: 5000, trend_limit: 99, auto: Some(true),
+        };
+        let saved = save_config(&d, &cfg).unwrap();
+        assert_eq!(saved.timeout_secs, MAX_TIMEOUT_SECS);
+        assert_eq!(saved.trend_limit, 50);
+        assert_eq!(saved.commands[0].command, "npm run build");
+        assert_eq!(saved.commands[0].label, "npm run build");
+        assert_eq!(saved.commands[0].id, stable_command_id("npm run build"));
+        assert_eq!(saved.commands[0].category, "custom");
+        assert_eq!(saved.commands[0].timeout_secs, None);
+        let loaded = load_config(&d);
+        assert_eq!(loaded.commands.len(), 1);
+        assert_eq!(loaded.auto, Some(true));
+        // 损坏配置回退到默认值，不 panic
+        std::fs::write(config_path(&d), "{bad json").unwrap();
+        assert!(load_config(&d).commands.is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn parses_quoted_commands_without_shell_metacharacters() {
+        let (p, a) = parse_command("npm run build").unwrap();
+        assert_eq!(p, "npm");
+        assert_eq!(a, vec!["run", "build"]);
+        let (p, a) = parse_command("  cargo test --lib  ").unwrap();
+        assert_eq!(p, "cargo");
+        assert_eq!(a, vec!["test", "--lib"]);
+        let (p, a) = parse_command("node -e \"console.log('a b')\"").unwrap();
+        assert_eq!(p, "node");
+        assert_eq!(a, vec!["-e", "console.log('a b')"]);
+        assert!(parse_command("echo \"unterminated").is_err());
+        assert!(parse_command("   ").is_err());
+        // 分号 / 反引号只是普通参数，不会交给 shell 执行
+        let (_, a) = parse_command("echo hi; rm -rf /").unwrap();
+        assert!(a.iter().any(|x| x == "hi;"));
+    }
+
+    #[test]
+    fn runs_configured_command_separating_stdout_and_stderr() {
+        let d = tmp();
+        let cfg = ProjectVerifyConfig {
+            commands: vec![VerifyCommandConfig {
+                id: "ok".into(), label: "本地成功命令".into(),
+                // 用 cargo 自身当稳定命令：cargo test 环境下一定在 PATH，且不依赖 shell。
+                command: "cargo --version".into(),
+                category: "custom".into(), enabled: true, timeout_secs: Some(30),
+            }],
+            timeout_secs: 30, auto: None, trend_limit: 12,
+        };
+        let report = run_configured(&d, &cfg, "chat");
+        assert!(report.ok, "{:?}", report.checks);
+        assert_eq!(report.passed, 1);
+        assert_eq!(report.checks[0].status, "pass");
+        assert!(report.checks[0].output.contains("cargo"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn failing_command_becomes_structured_check() {
+        let d = tmp();
+        let r = run_command(&d, "forge-verify-not-a-real-command-xyz", Some(20), "missing", "缺失命令", "build");
+        assert_eq!(r.status, "skip");
+        assert!(r.hint.contains("没能启动"));
+        let check = result_to_check(&r);
+        assert_eq!(check.id, "missing");
+        assert_eq!(check.status, "skip");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn trend_keeps_recent_entries_and_skip_once_is_consumed() {
+        let d = tmp();
+        for i in 0..5 {
+            let entry = VerifyTrendEntry {
+                id: format!("r{}", i), ran_at: format!("t{}", i), channel: "chat".into(),
+                ok: i % 2 == 0, passed: 1, failed: i % 2, skipped: 0, duration_ms: i as u64,
+                failed_labels: vec![], skipped_once: false,
+            };
+            append_trend(&d, entry, 3).unwrap();
+        }
+        let items = load_trend(&d);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id, "r2");
+        assert_eq!(items[2].id, "r4");
+        assert!(!take_skip_once(&d));
+        mark_skip_once(&d, "chat").unwrap();
+        assert!(take_skip_once(&d));
+        assert!(!take_skip_once(&d), "跳过标记只能消费一次");
         let _ = std::fs::remove_dir_all(d);
     }
 }

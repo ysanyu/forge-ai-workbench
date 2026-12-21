@@ -49,75 +49,82 @@ pub struct TaskError {
     pub suggestion: String,
     #[serde(default)]
     pub detail: String,
+    /// 失败时实际执行的命令（来自任务 retry 参数或工具显式传入），不含令牌。
+    #[serde(default)]
+    pub command: String,
+    /// 子进程退出码；主动取消 / 无进程时为 None。
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// 失败日志片段（stderr 尾部，已脱敏），供诊断条目直接展开。
+    #[serde(default)]
+    pub log_snippet: String,
     pub retryable: bool,
 }
 
+impl TaskError {
+    /// 从任务的重试参数里提取命令名，保证诊断条目能回答「跑的是什么」。
+    pub fn command_from_retry(retry: Option<&Value>) -> String {
+        retry
+            .and_then(|v| v.get("command"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect()
+    }
+
+    /// 从原始错误文本里提取退出码（exit code 1 / 退出码：1 / status=1）。
+    pub fn exit_code_from_raw(raw: &str) -> Option<i32> {
+        let low = raw.to_lowercase();
+        for marker in ["exit code", "退出码", "退出代码", "status="] {
+            let Some(pos) = low.find(marker) else { continue };
+            let rest = &raw[pos + marker.len()..];
+            let digits: String = rest
+                .trim_start_matches(|c: char| c == ':' || c == '=' || c.is_whitespace())
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            if let Ok(code) = digits.parse::<i32>() {
+                return Some(code);
+            }
+        }
+        None
+    }
+}
+
 /// 把底层报错文本映射成用户可读的错误码 + 建议。
+/// v2.33.98：统一走 `tool_task_error` 的 `E_*` 结构化错误码，
+/// 每个码都自带「哪里错了 + 用户下一步能做什么」的人话建议。
 pub fn classify_error(raw: &str) -> TaskError {
-    let text = raw.trim();
-    let low = text.to_lowercase();
+    let (forced, text) = crate::tool_task_error::strip_code(raw);
+    let text = text.trim();
     let first_line = text.lines().next().unwrap_or(text).trim();
-    let (code, title, suggestion) = if low.contains("停止") || low.contains("已取消") || low.contains("aborted") || low.contains("cancel") || low.contains("sigterm") {
-        (
-            "cancelled",
-            "任务已取消",
-            "任务被用户中止；需要的话可以直接点「重试」重新运行。",
-        )
-    } else if low.contains("超时") || low.contains("timed out") || low.contains("timeout") || low.contains("time out") {
-        (
-            "timeout",
-            "任务超时",
-            "模型或外部命令响应过慢：可以稍后重试、简化描述，或在设置里检查模型 / 网络是否正常。",
-        )
-    } else if low.contains("未检测到")
-        || low.contains("未安装")
-        || low.contains("没找到")
-        || low.contains("找不到")
-        || low.contains("not found")
-        || low.contains("command not found")
-        || low.contains("enoent")
-        || low.contains("需要本机")
-        || low.contains("需要 claude")
-        || low.contains("缺少")
-        || low.contains("please install")
-    {
-        (
-            "missing_dependency",
-            "缺少本地依赖",
-            "请先安装提示里缺失的工具或依赖（例如 Blender / ffmpeg / Node.js / Claude CLI），装好后重试。",
-        )
-    } else if low.contains("权限") || low.contains("permission") || low.contains("denied") || low.contains("eacces") {
-        (
-            "permission",
-            "权限不足",
-            "检查文件 / 目录权限或系统隐私授权（例如屏幕录制、自动化权限）后再重试。",
-        )
-    } else if low.contains("解析失败") || low.contains("parse") || low.contains("json") || low.contains("格式") || low.contains("invalid") || low.contains("无效") || low.contains("无法识别") {
-        (
-            "parse_failed",
-            "解析失败",
-            "返回内容或输入格式不符合预期：检查输入链接 / 文件是否有效，必要时换一个更明确的描述后重试。",
-        )
-    } else if low.contains("网络") || low.contains("连接") || low.contains("dns") || low.contains("http") || low.contains("403") || low.contains("401") || low.contains("502") || low.contains("network") || low.contains("request failed") {
-        (
-            "network",
-            "网络或接口异常",
-            "检查网络连接、代理或 API Key 是否有效，稍后重试。",
-        )
-    } else {
-        (
-            "unknown",
-            "任务失败",
-            "可复制下方诊断文本查看详情，或直接点「重试」再跑一次。",
-        )
-    };
+    let code = forced.unwrap_or_else(|| crate::tool_task_error::classify(text));
+    let (title, suggestion) = (code.title(), code.suggestion());
+    let exit_code = TaskError::exit_code_from_raw(text);
+    // 日志片段取最后 20 行，避免诊断条目塞满整份日志；原始文本已由调用方脱敏。
+    let log_snippet: String = text
+        .lines()
+        .rev()
+        .take(20)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(1200)
+        .collect();
     TaskError {
-        code: code.into(),
-        title: title.into(),
+        code: code.as_str().to_string(),
+        title: title.to_string(),
         message: first_line.chars().take(300).collect(),
-        suggestion: suggestion.into(),
+        suggestion: suggestion.to_string(),
         detail: text.chars().take(4000).collect(),
-        retryable: code != "permission",
+        command: String::new(),
+        exit_code,
+        log_snippet,
+        retryable: code != crate::tool_task_error::ToolErrorCode::Permission,
     }
 }
 
@@ -166,6 +173,15 @@ impl TaskRecord {
         }
         if let Some(e) = &self.error {
             out.push_str(&format!("错误码：{}\n错误：{}\n建议：{}\n", e.code, e.message, e.suggestion));
+            if !e.command.is_empty() {
+                out.push_str(&format!("命令：{}\n", e.command));
+            }
+            if let Some(code) = e.exit_code {
+                out.push_str(&format!("退出码：{}\n", code));
+            }
+            if !e.log_snippet.is_empty() {
+                out.push_str(&format!("日志片段：\n{}\n", e.log_snippet));
+            }
             if !e.detail.is_empty() {
                 out.push_str(&format!("详情：\n{}\n", e.detail));
             }
@@ -223,6 +239,9 @@ struct PersistedTasks {
     records: Vec<TaskRecord>,
     #[serde(default)]
     events: Vec<TaskEvent>,
+    /// 运行中的任务登记的进程树根节点；应用重启后据此回收遗留子进程。
+    #[serde(default)]
+    pids: HashMap<String, Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -270,13 +289,35 @@ impl TaskCenter {
             return;
         };
         let events = self.events.lock().map(|g| g.clone()).unwrap_or_default();
+        let pids = self.pids.lock().map(|g| g.clone()).unwrap_or_default();
         let data = PersistedTasks {
             records: list.to_vec(),
             events,
+            pids,
         };
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
+        if let Ok(text) = serde_json::to_string_pretty(&data) {
+            let _ = fs::write(&path, text);
+        }
+    }
+
+    /// 只更新落盘状态里的 PID 表（记录 / 事件快照由调用方持有，避免死锁）。
+    fn persist_pids(&self, list: &[TaskRecord], pids: &HashMap<String, Vec<u32>>) {
+        let Some(path) = state_file_slot()
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        else {
+            return;
+        };
+        let events = self.events.lock().map(|g| g.clone()).unwrap_or_default();
+        let data = PersistedTasks {
+            records: list.to_vec(),
+            events,
+            pids: pids.clone(),
+        };
         if let Ok(text) = serde_json::to_string_pretty(&data) {
             let _ = fs::write(&path, text);
         }
@@ -365,7 +406,11 @@ impl TaskCenter {
             return Some(rec.clone());
         }
         let err = classify_error(raw);
-        let cancelled = err.code == "cancelled";
+        let cancelled = err.code == crate::tool_task_error::ToolErrorCode::Cancelled.as_str();
+        let mut err = err;
+        if err.command.is_empty() {
+            err.command = TaskError::command_from_retry(rec.retry.as_ref());
+        }
         rec.status = if cancelled { "cancelled".into() } else { "failed".into() };
         rec.stage = if cancelled { "已取消".into() } else { "失败".into() };
         rec.finished_at = Some(now);
@@ -408,9 +453,41 @@ impl TaskCenter {
         if let Ok(mut c) = self.cancelled.lock() {
             c.insert(id.to_string());
         }
-        let pids = self.pids.lock().ok().and_then(|mut g| g.remove(id)).unwrap_or_default();
+        let pids = self.pids_for_cancel(id);
         self.push_event(TaskEvent::from_record(&snapshot, "cancelled"));
         Ok((snapshot, pids, true))
+    }
+
+    /// 取出待回收的 PID 但不从登记表删除：真正结束并验证后再调用 `reap_pids` 回收。
+    /// 这样取消回执能如实说明「结束了几个进程」，TERM 无效时还能重试 KILL。
+    fn pids_for_cancel(&self, id: &str) -> Vec<u32> {
+        self.pids
+            .lock()
+            .ok()
+            .and_then(|g| g.get(id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn reap_pids(&self, id: &str, pids: &[u32]) -> usize {
+        let Ok(mut g) = self.pids.lock() else { return 0 };
+        let Some(entry) = g.get_mut(id) else { return 0 };
+        let mut removed = 0;
+        for pid in pids {
+            let before = entry.len();
+            entry.retain(|p| p != pid);
+            if entry.len() < before {
+                removed += 1;
+            }
+        }
+        if entry.is_empty() {
+            g.remove(id);
+        }
+        let snapshot = g.clone();
+        drop(g);
+        if let Ok(list) = self.records.lock() {
+            self.persist_pids(&list, &snapshot);
+        }
+        removed
     }
 
     pub fn pid_count(&self, id: &str) -> usize {
@@ -425,6 +502,11 @@ impl TaskCenter {
             let entry = g.entry(id.to_string()).or_default();
             if !entry.contains(&pid) {
                 entry.push(pid);
+                let snapshot = g.clone();
+                drop(g);
+                if let Ok(list) = self.records.lock() {
+                    self.persist_pids(&list, &snapshot);
+                }
             }
         }
     }
@@ -432,7 +514,16 @@ impl TaskCenter {
     pub fn unregister_pid_inner(&self, id: &str, pid: u32) {
         if let Ok(mut g) = self.pids.lock() {
             if let Some(v) = g.get_mut(id) {
+                let before = v.len();
                 v.retain(|p| *p != pid);
+                if v.len() < before {
+                    if v.is_empty() { g.remove(id); }
+                    let snapshot = g.clone();
+                    drop(g);
+                    if let Ok(list) = self.records.lock() {
+                        self.persist_pids(&list, &snapshot);
+                    }
+                }
             }
         }
     }
@@ -487,7 +578,7 @@ impl TaskCenter {
     }
 
     /// 从磁盘恢复任务状态：把上次异常退出遗留的 `running` 全部标记为失败并记录回收事件。
-    fn recover_from_file(&self, path: &Path, now: u64) -> Vec<TaskRecord> {
+    fn recover_from_file(&self, app: &tauri::AppHandle, path: &Path, now: u64) -> Vec<TaskRecord> {
         let Ok(text) = fs::read_to_string(path) else {
             return Vec::new();
         };
@@ -501,6 +592,21 @@ impl TaskCenter {
         if let Ok(mut evs) = self.events.lock() {
             *evs = data.events;
         }
+        // 应用异常退出时登记的子进程可能仍活着：按 taskId 结束整棵进程树，
+        // 再清空登记表。只结束进程，不碰任何用户文件 / 已产生的部分产物。
+        let orphan_pids: Vec<u32> = recovered
+            .iter()
+            .flat_map(|r| data.pids.get(&r.id).cloned().unwrap_or_default())
+            .collect();
+        if !orphan_pids.is_empty() {
+            let reaped = kill_registered(&orphan_pids);
+            if let Some(logger) = app.try_state::<crate::logger::Logger>() {
+                logger.log("INFO", "tool-task", &format!("启动回收遗留工具子进程：登记 {} 个，确认结束 {} 个", orphan_pids.len(), reaped));
+            }
+        }
+        if let Ok(mut g) = self.pids.lock() {
+            g.clear();
+        }
         for rec in &recovered {
             self.push_event(TaskEvent::from_record(rec, "failed"));
         }
@@ -512,23 +618,35 @@ impl TaskCenter {
 }
 
 /// 把遗留的运行中任务标记为失败（应用重启后回收），返回被回收的记录。
+/// 保留中断前的阶段和进度，耗时只算到最后一次进度更新，不把应用关闭时间算进去。
 pub fn mark_stale_running(records: &mut Vec<TaskRecord>, now: u64) -> Vec<TaskRecord> {
     let mut out = Vec::new();
     for rec in records.iter_mut() {
         if rec.status != "running" {
             continue;
         }
+        let interrupted_stage = rec.stage.clone();
+        let interrupted_progress = rec.progress;
+        let run_until = if rec.updated_at > rec.started_at { rec.updated_at } else { rec.started_at };
         rec.status = "failed".into();
-        rec.stage = "已清理（应用重启）".into();
+        rec.stage = format!("中断于：{}", interrupted_stage.chars().take(140).collect::<String>());
         rec.finished_at = Some(now);
         rec.updated_at = now;
-        rec.duration_ms = now.saturating_sub(rec.started_at);
+        rec.duration_ms = run_until.saturating_sub(rec.started_at);
         rec.error = Some(TaskError {
-            code: "stale_after_restart".into(),
-            title: "应用重启后已回收".into(),
-            message: "上次运行被中断，遗留的进行中任务已自动标记为失败。".into(),
-            suggestion: "如果仍需要结果，可以在对应工具页重新发起任务。".into(),
-            detail: String::new(),
+            code: crate::tool_task_error::ToolErrorCode::StaleAfterRestart.as_str().into(),
+            title: "应用退出导致任务中断".into(),
+            message: "上次运行被中断，已保留产生的结果与阶段进度。".into(),
+            suggestion: "打开对应工具页点「一键重试」，或在任务中心复制诊断后重新发起。".into(),
+            detail: format!(
+                "中断阶段：{}\n中断时进度：{}\n命令：{}\n日志片段：应用退出前未捕获到退出码；可在本机 tool-jobs 目录查看历史记录。",
+                interrupted_stage,
+                interrupted_progress.map(|p| format!("{}%", p)).unwrap_or_else(|| "—".into()),
+                TaskError::command_from_retry(rec.retry.as_ref()),
+            ),
+            command: TaskError::command_from_retry(rec.retry.as_ref()),
+            exit_code: None,
+            log_snippet: format!("应用退出导致中断；最后阶段：{}", interrupted_stage),
             retryable: true,
         });
         rec.summary.clear();
@@ -567,7 +685,7 @@ pub fn init(app: &tauri::AppHandle) {
     if let Ok(mut slot) = state_file_slot().lock() {
         *slot = Some(path.clone());
     }
-    let recovered = global().recover_from_file(&path, now_ms());
+    let recovered = global().recover_from_file(app, &path, now_ms());
     for rec in &recovered {
         emit(app, rec, "failed");
     }
@@ -623,16 +741,19 @@ pub fn fail(app: &tauri::AppHandle, id: &str, raw: &str) -> Option<TaskRecord> {
 }
 
 pub fn cancel(app: &tauri::AppHandle, id: &str) -> Result<TaskRecord, String> {
+    cancel_with_reaped(app, id).map(|(rec, _)| rec)
+}
+
+/// 与 `cancel` 相同，但额外返回「确认结束的进程数」，供取消回执如实说明。
+pub fn cancel_with_reaped(app: &tauri::AppHandle, id: &str) -> Result<(TaskRecord, usize), String> {
     let (rec, pids, newly) = global().cancel_inner(id)?;
     if !newly {
-        // 幂等：重复取消直接返回当前快照，不重复杀进程、不重复发事件
-        return Ok(rec);
+        return Ok((rec, 0));
     }
-    for pid in &pids {
-        kill_tree(*pid);
-    }
+    let reaped = if pids.is_empty() { 0 } else { kill_registered(&pids) };
+    global().reap_pids(id, &pids);
     emit(app, &rec, "cancelled");
-    Ok(rec)
+    Ok((rec, reaped))
 }
 
 pub fn events(limit: Option<usize>) -> Vec<TaskEvent> {
@@ -681,7 +802,8 @@ pub fn remove_finished(id: &str) -> bool {
     global().remove_finished_inner(id)
 }
 
-fn kill_pid(pid: u32) -> bool {
+/// 结束单个进程（Unix 先 TERM，Windows taskkill /T /F）。
+fn kill_pid(pid: u32, force: bool) -> bool {
     if cfg!(windows) {
         std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -691,8 +813,31 @@ fn kill_pid(pid: u32) -> bool {
             .map(|s| s.success())
             .unwrap_or(false)
     } else {
+        let flag = if force { "-KILL" } else { "-TERM" };
         std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
+            .args([flag, &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// 进程是否仍存活（kill -0 / tasklist 查询，不发送真实信号）。
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 { return false; }
+    if cfg!(windows) {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -738,16 +883,42 @@ fn process_table() -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// 终止进程树：子进程先结束，再结束根进程；Windows 用 taskkill /T。
-pub fn kill_tree(pid: u32) {
+/// 终止进程树并验证回收结果：先 TERM，短暂等待后对仍存活的进程发 KILL。
+/// 返回「确认已结束的进程数」，供取消回执如实说明，不再谎报。
+pub fn kill_tree(pid: u32) -> usize {
     #[cfg(unix)]
-    {
+    let all_pids = {
         let table = process_table();
-        for child in collect_descendants(pid, &table) {
-            kill_pid(child);
+        let mut v = collect_descendants(pid, &table);
+        v.push(pid);
+        v
+    };
+    #[cfg(windows)]
+    let all_pids = vec![pid];
+
+    // 第一轮：子进程先结束，再结束根进程。
+    for p in all_pids.iter().rev() {
+        let _ = kill_pid(*p, false);
+    }
+    // 短暂等待退出（不用固定长 sleep，最多 300ms 轮询 6 次）。
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for _ in 0..6 {
+        if !all_pids.iter().any(|p| pid_alive(*p)) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // 第二轮：TERM 无效的进程升级 KILL，再验证一次。
+    for p in &all_pids {
+        if pid_alive(*p) {
+            let _ = kill_pid(*p, true);
         }
     }
-    let _ = kill_pid(pid);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    all_pids.iter().filter(|p| !pid_alive(**p)).count()
+}
+
+/// 终止一组进程树，返回确认结束的根进程数（按登记 pid 计，不重复计后代）。
+pub fn kill_registered(pids: &[u32]) -> usize {
+    pids.iter().filter(|pid| kill_tree(**pid) > 0).count()
 }
 
 #[cfg(test)]
@@ -757,13 +928,14 @@ mod tests {
     #[test]
     fn classifies_common_errors() {
         let cases = [
-            ("未检测到 Blender，请先安装", "missing_dependency"),
-            ("claude 等待超时（900 秒）", "timeout"),
-            ("Claude 没有返回嗅探报告内容，解析失败", "parse_failed"),
-            ("请求失败：网络连接被拒绝 (403)", "network"),
-            ("Permission denied (os error 13)", "permission"),
-            ("用户已停止当前任务", "cancelled"),
-            ("完全未知的奇怪异常", "unknown"),
+            ("未检测到 Blender，请先安装", "E_DEPENDENCY_MISSING"),
+            ("本机没有检测到 ffmpeg，请先安装", "E_FFMPEG_MISSING"),
+            ("claude 等待超时（900 秒）", "E_TIMEOUT"),
+            ("Claude 没有返回嗅探报告内容，解析失败", "E_PARSE"),
+            ("请求失败：网络连接被拒绝 (403)", "E_NETWORK"),
+            ("Permission denied (os error 13)", "E_PERMISSION"),
+            ("用户已停止当前任务", "E_CANCELLED"),
+            ("完全未知的奇怪异常", "E_UNKNOWN"),
         ];
         for (raw, want) in cases {
             let e = classify_error(raw);
@@ -771,8 +943,69 @@ mod tests {
             assert!(!e.title.is_empty());
             assert!(!e.suggestion.is_empty());
             assert!(!e.message.is_empty());
-            assert_eq!(e.retryable, want != "permission");
+            assert_eq!(e.retryable, want != "E_PERMISSION");
         }
+    }
+
+    #[test]
+    fn failure_diagnostic_has_command_exit_code_and_log_snippet() {
+        let raw = "Blender 渲染失败\nexit code 2\nstderr: frame 12 missing texture\napi_key=sk-secret123";
+        let mut err = classify_error(raw);
+        err.command = TaskError::command_from_retry(Some(&serde_json::json!({"command":"blender_generate"})));
+        assert_eq!(err.command, "blender_generate");
+        assert_eq!(err.exit_code, Some(2));
+        assert!(err.log_snippet.contains("frame 12 missing texture"));
+        assert!(err.log_snippet.contains("sk-secret123")); // 原文未脱敏，脱敏由 jobs::redacted_summary 统一处理
+
+        let rec = TaskRecord {
+            id: "t-diag".into(), seq: 1, kind: "blender".into(), label: "Blender 渲染".into(),
+            project: String::new(), status: "failed".into(), stage: "失败".into(), progress: None,
+            started_at: 100, updated_at: 200, finished_at: Some(200), duration_ms: 100,
+            error: Some(err), retry: None, summary: String::new(),
+        };
+        let text = rec.diagnostics_text();
+        for want in ["命令：blender_generate", "退出码：2", "日志片段：", "frame 12 missing texture"] {
+            assert!(text.contains(want), "诊断缺少「{}」: {}", want, text);
+        }
+    }
+
+    #[test]
+    fn restart_recovery_preserves_stage_progress_and_duration() {
+        let retry = serde_json::json!({"command":"video_export"});
+        let mut records = vec![TaskRecord {
+            id: "t-stale".into(), seq: 1, kind: "video".into(), label: "短视频导出".into(),
+            project: String::new(), status: "running".into(), stage: "正在导出第 3 段".into(),
+            progress: Some(62), started_at: 1_000, updated_at: 9_000, finished_at: None,
+            duration_ms: 0, error: None, retry: Some(retry), summary: String::new(),
+        }];
+        let recovered = mark_stale_running(&mut records, 99_000);
+        assert_eq!(recovered.len(), 1);
+        let rec = &records[0];
+        assert_eq!(rec.status, "failed");
+        assert!(rec.stage.contains("正在导出第 3 段"), "必须保留中断阶段: {}", rec.stage);
+        assert_eq!(rec.progress, Some(62), "必须保留中断时进度");
+        assert_eq!(rec.duration_ms, 8_000, "不能把应用关闭时间算进耗时");
+        let err = rec.error.as_ref().unwrap();
+        assert_eq!(err.code, "E_STALE_AFTER_RESTART");
+        assert_eq!(err.command, "video_export");
+        assert!(err.log_snippet.contains("正在导出第 3 段"));
+        assert!(err.message.contains("保留"), "回执必须说明产物保留");
+    }
+
+    #[test]
+    fn cancel_keeps_pids_registered_until_reaped() {
+        let c = TaskCenter::new();
+        let rec = c.begin_inner("blender", "Blender 渲染", "", None);
+        c.register_pid_inner(&rec.id, 777);
+        assert_eq!(c.pid_count(&rec.id), 1);
+        let (cancelled, pids, newly) = c.cancel_inner(&rec.id).unwrap();
+        assert!(newly);
+        assert_eq!(pids, vec![777]);
+        // 取消后进程仍登记，直到命令层验证回收完成才摘掉。
+        assert_eq!(c.pid_count(&rec.id), 1);
+        assert_eq!(c.reap_pids(&rec.id, &[777]), 1);
+        assert_eq!(c.pid_count(&rec.id), 0);
+        assert_eq!(cancelled.status, "cancelled");
     }
 
     #[test]
@@ -804,9 +1037,9 @@ mod tests {
         let failed = c.fail_inner(&rec.id, "未检测到 Sculta CLI，请先安装").unwrap();
         assert_eq!(failed.status, "failed");
         let err = failed.error.clone().unwrap();
-        assert_eq!(err.code, "missing_dependency");
+        assert_eq!(err.code, "E_DEPENDENCY_MISSING");
         assert!(err.retryable);
-        assert!(failed.diagnostics_text().contains("missing_dependency"));
+        assert!(failed.diagnostics_text().contains("E_DEPENDENCY_MISSING"));
 
         let rec2 = c.begin_inner("video", "短视频解析", "", None);
         c.register_pid_inner(&rec2.id, 424242);
@@ -814,7 +1047,7 @@ mod tests {
         assert!(newly);
         assert_eq!(cancelled.status, "cancelled");
         assert_eq!(pids, vec![424242]);
-        assert_eq!(cancelled.error.unwrap().code, "cancelled");
+        assert_eq!(cancelled.error.unwrap().code, "E_CANCELLED");
         // 幂等取消：再次取消返回当前快照，不重复返回 pid / 不重复发事件
         let (again, pids2, newly2) = c.cancel_inner(&rec2.id).unwrap();
         assert!(!newly2);
@@ -861,7 +1094,7 @@ mod tests {
         let recovered = mark_stale_running(&mut stale, 9_999);
         assert_eq!(recovered.len(), 1);
         assert_eq!(stale[0].status, "failed");
-        assert_eq!(stale[0].error.as_ref().unwrap().code, "stale_after_restart");
+        assert_eq!(stale[0].error.as_ref().unwrap().code, "E_STALE_AFTER_RESTART");
     }
 
     #[test]

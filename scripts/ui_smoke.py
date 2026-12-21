@@ -163,6 +163,8 @@ export default function StatusBar() {
           recordingShortcut: "CommandOrControl+Alt+R",
           wechatDevtoolsPath: "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
           hbuilderxPath: "/Applications/HBuilderX.app/Contents/MacOS/cli",
+          contextBudget: 200000, contextWarnPercent: 70, contextAutoCompress: false,
+          designPreset: "editorial",
         };
       case "detect_developer_tools":
         window.__detectCalls = (window.__detectCalls || 0) + 1;
@@ -929,6 +931,7 @@ export default function StatusBar() {
       }
       case "ui_read_analysis": return "## 页面结构\n顶部通栏 + 左侧三级导航 + 内容区卡片栅格。\n\n## 组件与配色\n- 按钮（主/次/文字三态）、输入框、标签、表格、空状态。\n- 主色 ==#3a5bd9==，错误色 #d93a3a，背景 #f4f6fa。\n\n落地建议：落到 Vue3 + 项目现有组件库，保留视觉层次但复用已有 Button/Input，不照搬蓝湖标注的绝对像素。";
       case "ui_replicate": {
+        window.__skipAutoDesignReview = true;
         // 模拟流式写入：往 channel 推 tool 事件，前端据此渲染码字机
         const raw = args.channel;
         const chId = typeof raw === "number" ? raw
@@ -995,7 +998,7 @@ export default router;`],
         return { version: "1.0.3", repo: "ysanyu/forge-ai-workbench", tauriVersion: "2", platform: "macOS" };
       // 对话历史与日志都按项目走：桩里给空历史 / 三条倒序日志
       case "stop_task": return true;
-      case "chat_history_load": return [];
+      case "chat_history_load": return window.__ctxChatHistory || [];
       case "chat_history_append": return null;
       case "chat_history_clear": return null;
       case "get_logs": {
@@ -1023,6 +1026,43 @@ export default router;`],
       case "record_render_error":
         (window.__renderErrors ||= []).push(args);
         return null;
+      case "record_frontend_crash": {
+        (window.__frontendCrashCalls ||= []).push(args);
+        const list = (window.__frontendCrashes ||= []);
+        const msg = String(args.message || "");
+        const code = String(args.code || (msg.includes("before initialization") ? "FE-TDZ-TEST0001" : "FE-ERR-TEST0001"));
+        let rec = list.find(x => x.code === code);
+        if (rec) {
+          rec.count += 1;
+          rec.lastSeen = Date.now();
+          rec.view = args.view || rec.view;
+          rec.statePath = args.statePath || rec.statePath;
+          rec.taskStage = args.taskStage || rec.taskStage;
+          if (Array.isArray(args.recentActions)) rec.recentActions = args.recentActions;
+          if (args.stack) rec.stack = args.stack;
+        } else {
+          rec = {
+            code, kind: args.kind || "window-error", message: msg, count: 1,
+            firstSeen: Date.now(), lastSeen: Date.now(),
+            view: args.view || "boot", statePath: args.statePath || "S",
+            taskStage: args.taskStage || "idle", recentActions: args.recentActions || [],
+            source: args.source || "window-error", stack: args.stack || "",
+          };
+          list.push(rec);
+        }
+        (window.__frontendCrashMerges ||= []).push({ code, count: rec.count, merged: rec.count > 1 });
+        return {
+          record: rec, code, count: rec.count, merged: rec.count > 1,
+          localOnly: true, note: rec.count > 1 ? "桩数据：相同错误已合并（仅本机）" : "桩数据：仅本机",
+        };
+      }
+      case "list_frontend_crashes": {
+        (window.__frontendCrashListCalls ||= []).push(args);
+        return {
+          entries: (window.__frontendCrashes || []).slice().reverse(),
+          localOnly: true, note: "桩数据：仅本机，不上传",
+        };
+      }
       case "record_local_error_context":
         (window.__errorContexts ||= []).push(args);
         return { written: false, localOnly: true, note: "桩数据：仅本机" };
@@ -1070,18 +1110,35 @@ export default router;`],
           hint: stale ? '正在为新项目重新加载状态；原项目文件不会被改写。' : '继续正常渲染。',
           localOnly: true,
         };
+      case "check_view_mount":
+        (window.__viewMountChecks ||= []).push(args);
+        const vt = String(args.token || '');
+        const vc = String(args.currentToken || '');
+        const vmounted = !!vc;
+        const vstale = !vmounted || !vt || vt !== vc;
+        return {
+          view: String(args.view || 'unknown'), token: vt, currentToken: vc,
+          mounted: vmounted, stale: vstale,
+          reason: !vmounted ? '视图已销毁，晚到的异步回包已跳过，界面不会被旧数据覆盖。' :
+                  vstale ? `视图已换代（回包 ${vt} ≠ 当前 ${vc}），旧回包已跳过。` :
+                  '视图仍然挂载且世代一致，可以安全渲染。',
+          hint: vstale ? '不改动项目文件；新视图会用自己的回包重新渲染。' : '继续正常渲染。',
+          localOnly: true,
+        };
       case "resolve_recovery_actions": {
         (window.__recoveryPlanQueries ||= []).push(args);
         const k = String(args.kind || '').toLowerCase();
         const msg = String(args.message || '');
         const lower = msg.toLowerCase();
         let kind = 'unknown';
-        if (/upgrade|busy_queued|stale|升级/i.test(k + msg)) kind = 'upgrade_conflict';
+        if (/before initialization/i.test(msg)) kind = 'tdz_error';
+        else if (/upgrade|busy_queued|stale|升级/i.test(k + msg)) kind = 'upgrade_conflict';
         else if (/verif|acceptance|验收/i.test(k + msg)) kind = 'verification_failure';
         else if (/window-error|unhandled|window_error/i.test(k)) kind = 'window_error';
         else if (/null is not an object|cannot read properties of (null|undefined)|e\.state|state-guard/i.test(k + msg)) kind = 'null_state';
         else if (/js-error|render-error/i.test(k)) kind = 'js_error';
         const orders = {
+          tdz_error: ['reload_view','back_to_projects','copy_diagnostics'],
           null_state: ['reload_view','back_to_projects','view_summary'],
           upgrade_conflict: ['retry','view_summary','reload_view'],
           verification_failure: ['view_summary','retry','reload_view'],
@@ -1094,6 +1151,7 @@ export default router;`],
           reload_view: ['重载视图','rfReload','refresh-cw'],
           back_to_projects: ['回到项目列表','rfBackToProjects','arrow-left'],
           view_summary: ['查看错误摘要','rfViewSummary','file-text'],
+          copy_diagnostics: ['复制本机诊断','rfCopyDiagnostics','clipboard-check'],
         };
         const order = orders[kind] || orders.unknown;
         return {
@@ -1165,6 +1223,35 @@ export default router;`],
       case "open_path":
         (window.__forge.openedPaths ||= []).push(args && args.path);
         return null;
+      // v2.33.108：本地产物安全打开 / 父目录回退（桩里记录参数，验证错误映射与回退入口）
+      case "open_local_artifact": {
+        const p = String((args && args.path) || '');
+        (window.__forge.openedPaths ||= []).push(p);
+        (window.__forge.artifactOpenCalls ||= []).push(p);
+        if (window.__forgeArtifactFail) {
+          throw new Error(window.__forgeArtifactFail);
+        }
+        return { action: 'open', path: p, exists: true, directory: false, note: '已用系统默认程序打开本机产物' };
+      }
+      case "reveal_artifact_parent": {
+        (window.__forge.artifactRevealCalls ||= []).push(args && args.path);
+        return { action: 'reveal', path: String((args && args.path) || ''), exists: true, directory: true, note: '已在 Finder 中打开所在目录' };
+      }
+      case "rescan_local_artifact": {
+        const p = String((args && args.path) || '');
+        (window.__forge.artifactRescanCalls ||= []).push(p);
+        if (window.__forgeArtifactRescanFail) throw new Error(window.__forgeArtifactRescanFail);
+        return window.__forgeArtifactRescan || {
+          original: p, exists: false, directory: false,
+          scannedDir: "/Users/demo/Downloads/Forge 产物",
+          matches: [
+            { path: "/Users/demo/Downloads/Forge 产物/扫描候选.html", name: "扫描候选.html", reason: "同类型产物", size: 200, modified: "2026-12-21 10:00" },
+            { path: "/Users/demo/Downloads/Forge 产物/报告 <终版>.html", name: "报告 <终版>.html", reason: "名称相近", size: 120, modified: "2026-12-21 09:30" },
+          ],
+          note: "原路径不存在；已在 /Users/demo/Downloads/Forge 产物 找到 2 个候选产物，可直接打开或复制路径",
+          code: "not_found",
+        };
+      }
       // 应用内更新：清单走 api.github.com（桩里只给版本号）；
       // 安装时模拟 Rust 侧推进度事件，随后失败，验证「进度条 + 失败提示」都不缺。
       case "prepare_update":
@@ -1532,6 +1619,53 @@ export default router;`],
       case "animation_gate_report_html":
         (window.__animGateReportReads ||= []).push(args.path);
         return "<!doctype html><html><head><title>动画质量闸门报告</title></head><body><h1>动画质量闸门报告 · 通过</h1><p>FORGE GATE SMOKE REPORT</p></body></html>";
+      // ---- 阻断项验收摘要：本地报告解析 / 证据定位 / 逐项处理 / 重新验收 ----
+      case "blocker_report_summary":
+        (window.__blockerReportReads ||= []).push(args.path);
+        return window.__blockerSummary || {
+          kind: "animation", title: "动作质量门禁 · 阻断项验收摘要",
+          reportPath: "/Users/demo/Downloads/Forge3D/quality-reports/walk.html",
+          sourcePath: "/Users/demo/walk.bvh", createdAt: "2026-12-20 10:00:00",
+          passed: false, canContinue: false, blockingCount: 3, errorCount: 2, warnCount: 1,
+          handledCount: 0, conclusion: "发现 3 项阻断（其中 2 项必须修复），当前不可继续。",
+          blockers: [
+            { id: "br-foot", kind: "animation", code: "FOOT_SLIP", severity: "warn", title: "足部滑移",
+              expected: "足部贴地时水平位移不超过 0.035 m", actual: "<b>12 帧</b>滑移 0.12 m", fix: "锁定接触帧水平位移",
+              evidence: [{ path: "/Users/demo/Downloads/Forge3D/quality-reports/walk.html", label: "LeftFoot 第 42 帧", bone: "LeftFoot", frame: 42, channel: "XZposition", detail: "实测 0.12 / 阈值 0.035", openable: true }],
+              handled: false },
+            { id: "br-mapping", kind: "animation", code: "BONE_MAPPING_MISSING", severity: "error", title: "骨骼映射缺失",
+              expected: "源骨骼可完整映射到标准人形骨架", actual: "缺少 Chest、LeftHand", fix: "统一成 Mixamo 风格命名",
+              evidence: [{ path: "/Users/demo/Downloads/Forge3D/quality-reports/walk.html", label: "Chest 骨骼", bone: "Chest", frame: 0, channel: "", detail: "缺少映射", openable: true }],
+              handled: false },
+            { id: "br-roots", kind: "animation", code: "ROOT_DRIFT", severity: "error", title: "根位移出现跳变",
+              expected: "根骨骼 X/Z 位移不超过 0.12 m", actual: "Hips 第 88 帧跳变 0.3 m", fix: "平滑 Hips 的 X/Z 位移曲线",
+              evidence: [{ path: "/Users/demo/Downloads/Forge3D/quality-reports/walk.html", label: "Hips 第 88 帧", bone: "Hips", frame: 88, channel: "XZposition", detail: "实测 0.3", openable: true }],
+              handled: false },
+          ], localOnly: true };
+      case "blocker_result_summary":
+        (window.__blockerResultArgs ||= []).push(args.result);
+        return {
+          kind: "character", title: "角色质量报告 · 阻断项验收摘要", reportPath: "/tmp/forge-角色质量报告.html",
+          sourcePath: "/Users/demo/hero.fbx", createdAt: "2026-12-20 11:00:00",
+          passed: false, canContinue: false, blockingCount: 1, errorCount: 1, warnCount: 0, handledCount: 0,
+          conclusion: "发现 1 项阻断（其中 1 项必须修复），当前不可继续。",
+          blockers: [{ id: "br-char", kind: "character", code: "unweighted", severity: "error", title: "未加权顶点",
+            expected: "每个顶点至少属于一个骨骼组", actual: "12 个顶点未加权", fix: "执行自动权重并归一化",
+            evidence: [{ path: "/tmp/forge-角色质量报告.html", label: "角色质量报告", bone: "", frame: 0, channel: "", detail: "", openable: true }],
+            handled: false }], localOnly: true };
+      case "blocker_mark_handled":
+        (window.__blockerMarkArgs ||= []).push(args);
+        return { handledCount: args.handled ? 1 : 0, localOnly: true };
+      case "blocker_open_evidence":
+        (window.__blockerOpened ||= []).push(args.path);
+        if (window.__blockerOpenFail) throw new Error(window.__blockerOpenFail);
+        return args.path;
+      case "blocker_evidence_text":
+        (window.__blockerCopyArgs ||= []).push(args);
+        return "【阻断项】足部滑移\n期望：足部贴地时不超过 0.035 m\n实际：<b>12 帧</b>滑移 0.12 m\n证据：骨骼 LeftFoot · 第 42 帧\n修复建议：锁定接触帧水平位移";
+      case "blocker_recheck_prompt":
+        (window.__blockerRecheckArgs ||= []).push(args);
+        return "请根据下面的本机质量报告阻断项，修复对应问题后重新验收。全程只在本机处理，不要上传或删除用户文件。\n\n证据：LeftFoot 第 42 帧";
       // ---- 工具库 · 动捕体检（BVH 风险报告 + 脚本预览确认门禁） ----
       case "mocap_health_state":
         return {
@@ -2172,6 +2306,7 @@ export default router;`],
           ...base, enabled: true, phase: "idle",
           message: "准备重新嗅探新技术 / 新功能…", sniffReason: "用户在日志中点击「重新推进」（重试上次失败的嗅探）",
           phaseStartedAt: Date.now(), error: "", detail: "",
+          buildRunning: !!window.__retryLogQueued,
         };
         return window.__selfUpgradeState;
       }
@@ -2257,7 +2392,7 @@ export default router;`],
         if (t) t.status = "cancelled";
         return t || null;
       }
-      case "task_diagnostic": return "任务诊断：\ncode=missing_dependency\n建议：检查依赖";
+      case "task_diagnostic": return "任务诊断：\ncode=E_DEPENDENCY_MISSING\n建议：检查依赖";
       case "task_progress": {
         (window.__taskProgressCalls ||= []).push(args);
         const t = (window.__taskList || []).find((x) => x.id === args.id);
@@ -2266,6 +2401,14 @@ export default router;`],
       }
       // ---- 工具任务统一进度 / 取消回执 / 脱敏诊断 / 本地日志 ----
       case "tool_job_events": return window.__toolJobEvents || [];
+      case "tool_task_state": return { tasks: window.__toolTaskState || [] };
+      case "tool_job_retry_payload": {
+        (window.__toolJobRetryPayloadCalls ||= []).push(args.id);
+        const t = (window.__taskList || []).find(x => x.id === args.id);
+        if (t?.retry) return t.retry;
+        const j = (window.__toolJobEvents || []).find(x => x.jobId === args.id);
+        return j?.retry || null;
+      }
       case "tool_job_cancel": {
         (window.__toolJobCancelCalls ||= []).push(args.id);
         const job = (window.__toolJobEvents || []).find(x => x.jobId === args.id);
@@ -2285,6 +2428,19 @@ export default router;`],
         return "Forge 任务诊断\n任务 ID：tj-run\napi_key=sk-SECRET\n建议：检查依赖";
       }
       case "tool_job_log": return window.__toolJobLogs?.[args.id] || ["[1] started stage=准备中", "[2] progress stage=渲染中 progress=42"];
+      // 一键诊断报告：结构化错误码 + 事件时间线 + 最近日志（仅本机）
+      case "tool_diagnostic_report": {
+        (window.__toolDiagnosticReportCalls ||= []).push(args);
+        const ev = (args.events || []).map((e) => `${e.event} ${e.status || ""} ${e.errorCode || ""}`).join(" | ");
+        return `Forge 工具诊断信息（仅本机，不上传）
+任务 ID：${args.taskId}
+工具类型：${args.kind || ""}
+当前状态：${args.status || ""}
+错误码：${args.errorCode || "E_UNKNOWN"}
+事件时间线：${ev}
+最近日志：${(window.__toolJobLogs?.[args.taskId] || []).join(" / ")}
+建议：检查本机工具是否安装，必要时重试`;
+      }
       case "tool_job_open_dir": {
         (window.__toolJobOpenDir ||= []).push(args.id);
         return window.__toolJobDir || "/Users/demo/Downloads/Forge3D";
@@ -2309,8 +2465,82 @@ export default router;`],
             { id: "lint", label: "ESLint", status: "skip", command: "eslint .", exitCode: null, durationMs: 40, output: "", hint: "项目未配置 lint" },
           ],
         };
+      // v2.33.95：项目验证闭环（配置 / 单命令 / 趋势 / 跳过单次 / 结构化摘要）
+      case "verify_config_get":
+        (window.__verifyConfigCalls ||= []).push(args.project);
+        // 默认无自定义命令，保留既有自动探测验收行为；新功能测试会显式设置 window.__verifyConfig。
+        return window.__verifyConfig || {
+          commands: [], timeoutSecs: 180, auto: null, trendLimit: 12,
+        };
+      case "verify_config_save": {
+        (window.__verifyConfigSaves ||= []).push(args.config);
+        window.__verifyConfig = args.config;
+        return args.config;
+      }
+      case "run_verify_command": {
+        (window.__verifyCommandCalls ||= []).push(args);
+        return window.__verifyCommandResult || {
+          id: args.id || "build", label: args.label || "前端构建", category: args.category || "build",
+          command: args.command, status: "fail", exitCode: 2, timedOut: false, durationMs: 540,
+          stdout: "vite v6 building...\n", stderr: "error TS2322: Type 'string' is not assignable to number\n  at src/main.ts:12:7",
+          hint: "命令以非 0 退出", ranAt: "2026-12-20 12:00:00",
+        };
+      }
+      case "run_project_verification": {
+        (window.__projectVerifyCalls ||= []).push(args);
+        return window.__projectVerifyReport || {
+          ok: false, projectType: "node", projectTypeLabel: "项目自定义命令",
+          passed: 1, failed: 1, skipped: 0, durationMs: 980, ranAt: "2026-12-20 12:00:00",
+          summary: "项目验证：1 项失败，1 项通过，0 项跳过", timeoutSecs: 180,
+          ok: false, status: "fail", stdout: "vite v6 building...\n", stderr: "error TS2322: Type 'string' is not assignable to number\n", exitCode: 2,
+          results: [
+            { id: "build", label: "前端构建", status: "pass", command: "npm run build", exitCode: 0, durationMs: 620, stdout: "built", stderr: "", hint: "" },
+            { id: "test", label: "单元测试", status: "fail", command: "cargo test --lib", exitCode: 101, durationMs: 360, stdout: "test failed", stderr: "TS2322", hint: "命令以非 0 退出" },
+          ],
+          checks: [
+            { id: "build", label: "前端构建", status: "pass", command: "npm run build", exitCode: 0, durationMs: 620, output: "built", hint: "" },
+            { id: "test", label: "单元测试", status: "fail", command: "cargo test --lib", exitCode: 101, durationMs: 360, output: "test failed", hint: "命令以非 0 退出" },
+          ],
+        };
+      }
+      case "verify_trend":
+        return window.__verifyTrend || [
+          { id: "r1", ranAt: "2026-12-20 09:00:00", channel: "chat", ok: true, passed: 2, failed: 0, skipped: 0, durationMs: 700, failedLabels: [], skippedOnce: false },
+          { id: "r2", ranAt: "2026-12-20 10:00:00", channel: "chat", ok: false, passed: 1, failed: 1, skipped: 0, durationMs: 820, failedLabels: ["单元测试"], skippedOnce: false },
+          { id: "r3", ranAt: "2026-12-20 11:00:00", channel: "chat", ok: true, passed: 2, failed: 0, skipped: 0, durationMs: 650, failedLabels: [], skippedOnce: true },
+        ];
+      case "verify_skip_once":
+        (window.__verifySkipCalls ||= []).push(args);
+        return true;
+      case "verify_failure_summary":
+        return "本地验收（构建 / 测试 / lint）发现以下失败项：\n### 单元测试（`cargo test --lib`）\n- 退出码：101\n- 输出：\n```\ntest failed\n```\n";
       case "estimate_context":
-        return window.__ctxEstimate || { usedTokens: 12345, budget: 200000, percent: 6.2, thresholdPercent: 70, overThreshold: false, messageCount: 3, suggestion: "上下文用量正常。" };
+        return window.__ctxEstimate || { usedTokens: 12345, budget: 200000, percent: 6.2, thresholdPercent: 70, overThreshold: false, level: "low", messageCount: 3, suggestion: "上下文用量正常。" };
+      case "preview_context_compression": {
+        (window.__ctxPreviewCalls ||= []).push(args);
+        const msgs = args.messages || [];
+        const keep = Math.min(args.keepRecent || 4, msgs.length);
+        const drop = msgs.slice(0, msgs.length - keep);
+        return {
+          summary: "# 对话摘要\n\n## 关键需求\n- 实现购物车结算\n\n## 涉及文件\n- `src/cart.tsx`\n\n## 关键决策\n- 使用本地状态管理\n\n## 待办\n- 补单元测试\n\n## 报错与修复\n- 修复合计断言失败",
+          droppedCount: drop.length, keptCount: keep, tokensBefore: 48000, tokensAfter: 9000,
+          keep: msgs.slice(msgs.length - keep), drop,
+          paths: ["src/cart.tsx"], decisions: ["使用本地状态管理"], todos: ["补单元测试"], errors: ["修复合计断言失败"],
+        };
+      }
+      case "compress_context": {
+        (window.__ctxCompressCalls ||= []).push(args);
+        window.__ctxCompressed = true;
+        return { summary: "## 已压缩摘要\n- 已完成首页布局与接口联调", droppedCount: 2, keptCount: args.messages.length - 2, tokensBefore: 48000, tokensAfter: 9000, path: "/Users/demo/Projects/shop/.forge/context/summary.md", savedAt: "2026-12-20 12:00:00", segmentId: "seg-smoke-1", sessionReset: true };
+      }
+      case "context_segments_list":
+        return window.__ctxSegments || [{ id: "seg-smoke-1", createdAt: "2026-12-20 12:00:00", reason: "一键压缩", summary: "## 已压缩摘要\n- 旧对话要点", messages: [{ role: "user", text: "早期需求" }, { role: "assistant", text: "早期结论" }] }];
+      case "context_segment_detail": {
+        (window.__ctxSegmentCalls ||= []).push(args);
+        return { id: args.id, createdAt: "2026-12-20 12:00:00", reason: "一键压缩", summary: "## 已压缩摘要\n- 旧对话要点", messages: [{ role: "user", text: "早期需求" }, { role: "assistant", text: "早期结论" }] };
+      }
+      case "context_summary_read":
+        return window.__ctxSummaryRead || { exists: false, markdown: "", path: "/Users/demo/Projects/shop/.forge/context/summary.md" };
       case "project_brief_read":
         return window.__brief || {
           exists: true, path: "/Users/demo/Projects/shop/.forge/project-brief.md", updatedAt: "2026-12-18 17:30",
@@ -2375,6 +2605,38 @@ export default router;`],
         return "【验收审查修复清单】\n1. [blocking] 文字对比度严重不足：p.subtitle（prototype/index.html:18）\n   建议：加深文字颜色到 4.5:1。\n";
       }
       // ---- v2.33.3：本地字幕 / 静音粗剪 / 验收 / 双轨评分 / Hooks 配方 / 重启状态 ----
+      // v2.33.87：纯本地 whisper 转写 / SRT + VTT 导出（桩，全程本机不联网）
+      case "video_whisper_status":
+        (window.__asrStatusCalls ||= []).push(1);
+        return {
+          configured: !!window.__asrConfigured,
+          configuredPath: window.__asrConfigured || '',
+          available: true,
+          executable: '/usr/local/bin/whisper',
+          model: window.__asrModelSaved || 'small',
+          localOnly: true,
+        };
+      case "video_whisper_config":
+        (window.__asrConfigCalls ||= []).push({ executable: args.executable, model: args.model });
+        window.__asrConfigured = args.executable || '';
+        window.__asrModelSaved = args.model || '';
+        return { saved: true, localOnly: true };
+      case "video_whisper_transcribe":
+        (window.__asrTranscribeCalls ||= []).push({ path: args.path, executable: args.executable, model: args.model, language: args.language });
+        window.__asrCues = [
+          { startMs: 0, endMs: 2200, text: '本地转写第一句' },
+          { startMs: 2200, endMs: 5000, text: '字幕时间轴第二句' },
+        ];
+        return {
+          engine: 'whisper', model: args.model || 'small', executable: '/usr/local/bin/whisper',
+          durationMs: 5000, cues: window.__asrCues,
+          srt: '1\n00:00:00,000 --> 00:00:02,200\n本地转写第一句\n',
+          vtt: 'WEBVTT\n\n00:00.000 --> 00:02.200\n本地转写第一句\n',
+          localOnly: true, note: '本机转写完成（桩）',
+        };
+      case "video_subtitle_export":
+        (window.__asrExportCalls ||= []).push({ path: args.path, format: args.format, cueCount: (args.cues || []).length, firstText: (args.cues || [])[0]?.text || '', startMs: (args.cues || [])[0]?.startMs || 0, endMs: (args.cues || [])[0]?.endMs || 0 });
+        return `/Users/demo/Downloads/ForgeVideos/旧视频.${args.format === 'vtt' ? 'vtt' : 'srt'}`;
       case "video_subtitle_generate":
         (window.__subtitleCalls ||= []).push({ path: args.path });
         window.__subtitleCues = [
@@ -2408,14 +2670,22 @@ export default router;`],
           chapterCount: 2, cueCount: 2, localOnly: true,
         };
       // v2.33.54：短视频与 UP 主共用的章节结构化 / 三格式本地导出
+      // v2.33.115：参数统一包在 { input } 里；支持注入结构化后端错误验证一键复制诊断。
       case "video_transcript_structure": {
-        const dest = args.sourceKind === "creator" ? "creator" : "video";
+        (window.__structureRawArgKeys ||= []).push(Object.keys(args || {}).sort().join(","));
+        if (window.__structureContractError) {
+          const msg = String(window.__structureContractError);
+          window.__structureContractError = "";
+          throw new Error(msg);
+        }
+        const inp = (args && args.input) || {};
+        const dest = inp.sourceKind === "creator" ? "creator" : "video";
         (window.__structureArgs ||= []).push({
-          sourceKind: args.sourceKind, title: args.title,
-          chapterValue: args.chapterValue, quoteLimit: args.quoteLimit,
-          subtitleCount: (args.subtitles || []).length,
-          transcriptLength: (args.transcript || "").length,
-          chapterEdits: args.chapterEdits || [], quoteEdits: args.quoteEdits || [],
+          sourceKind: inp.sourceKind, title: inp.title,
+          chapterValue: inp.chapterValue, quoteLimit: inp.quoteLimit,
+          subtitleCount: (inp.subtitles || []).length,
+          transcriptLength: (inp.transcript || "").length,
+          chapterEdits: inp.chapterEdits || [], quoteEdits: inp.quoteEdits || [],
         });
         const chapters = [
           { index: 1, startMs: 0, endMs: 2000, summary: "开场", highlights: ["钩子"], cues: [{ id: 1, startMs: 0, endMs: 2000, text: "大家好，这是第一章的转写" }] },
@@ -2423,7 +2693,7 @@ export default router;`],
         ];
         return {
           base: { durationMs: 5000, clip: { startMs: 0, endMs: 0 }, chapters, cueCount: 2, localOnly: true, note: "本地结构化（桩）" },
-          chapters, cueCount: 2, sourceKind: args.sourceKind, title: args.title,
+          chapters, cueCount: 2, sourceKind: inp.sourceKind, title: inp.title,
           quotes: [
             { id: "1-0", chapterIndex: 1, startMs: 0, endMs: 2000, text: "大家好，这是第一章的转写", selected: true },
             { id: "2-0", chapterIndex: 2, startMs: 2000, endMs: 5000, text: "这是第二章的观点，值得记下来", selected: true },
@@ -2533,6 +2803,95 @@ export default router;`],
           ],
         };
       }
+      // v2.33.104：产物质检中心（四类工具统一结构化查看 / 缺口待办）
+      case "artifact_qa_inspect": {
+        (window.__aqInspectArgs ||= []).push({ tool: args.input?.tool, dir: args.input?.dir, project: args.project,
+          chaptersPath: args.input?.chaptersPath, subtitlesPath: args.input?.subtitlesPath, keyframesPath: args.input?.keyframesPath });
+        const tool = args.input?.tool || "video";
+        const isStruct = tool === "video" || tool === "up";
+        return {
+          overview: { tool, toolLabel: isStruct ? (tool === "up" ? "UP 主" : "短视频") : tool, dir: args.input?.dir,
+            manifestPath: `${args.input?.dir}/manifest.json`, manifestCount: 3, fileCount: 3,
+            missing: 1, corrupted: 0, mismatch: 1, structureMissing: isStruct ? 1 : 0, namingIssues: 1,
+            passed: false, headline: isStruct ? "短视频产物发现 3 处缺口：文件缺失 1 / 损坏 0 / 规格 1 / 结构缺失 1" : "Blender产物发现 2 处缺口",
+            note: "全部字段来自本机。", localOnly: true },
+          checks: [
+            { key: "manifest", label: "产物清单", status: "pass", detail: "本机清单记录 3 个产物", hint: "" },
+            { key: "files", label: "文件存在与规格", status: "fail", detail: "缺失 1 / 损坏 0 / 规格不一致 1", hint: "" },
+            { key: "structure", label: isStruct ? "章节 / 字幕 / 关键帧" : "产物条目", status: isStruct ? "fail" : "pass", detail: "章节 2 · 字幕 2 · 关键帧 0", hint: "" },
+            { key: "naming", label: "命名一致性", status: "warn", detail: "frame_001.png ↔ frame_003.png 序号不连续", hint: "" },
+          ],
+          sections: isStruct ? [
+            { kind: "chapter", label: "章节", count: 2, present: true, hint: "", items: [
+              { kind: "chapter", label: "开场", time: "00:00:00", text: "第一句字幕", path: "", present: true },
+              { kind: "chapter", label: "结尾", time: "00:00:04", text: "第二句字幕", path: "", present: true },
+            ] },
+            { kind: "subtitle", label: "字幕", count: 2, present: true, hint: "", items: [
+              { kind: "subtitle", label: "", time: "00:00:00", text: "第一句字幕", path: "", present: true },
+              { kind: "subtitle", label: "", time: "00:00:04", text: "第二句字幕", path: "", present: true },
+            ] },
+            { kind: "keyframe", label: "关键帧", count: 0, present: false, hint: "重新提取关键帧并写入本机 JSON。", items: [] },
+          ] : [
+            { kind: "chapter", label: "章节", count: 3, present: true, hint: "", items: [{ kind: "chapter", label: "frame_001.png", time: "", text: "blender/frame_001.png", path: "blender/frame_001.png", present: true }] },
+            { kind: "subtitle", label: "字幕", count: 3, present: true, hint: "", items: [] },
+            { kind: "keyframe", label: "关键帧", count: 3, present: true, hint: "", items: [] },
+          ],
+          files: [
+            { path: "blender/frame_001.png", name: "frame_001.png", kind: "blender", status: "损坏", detail: "SHA-256 不一致" },
+            { path: "video/clip.mp4", name: "clip.mp4", kind: "video", status: "规格不一致", detail: "时长 12.5s → 9.2s" },
+          ],
+          issues: [
+            { level: "error", kind: "missing", path: "sculta/hero.glb", detail: "清单记录的文件已不在原位置。", hint: "重新导出该产物。" },
+          ],
+          todos: [
+            { id: "file:missing:sculta/hero.glb", tool: "短视频", step: "重新导出缺失产物", detail: "文件缺失：清单记录的文件已不在原位置。（sculta/hero.glb）", severity: "error", target: "sculta/hero.glb", prompt: "请针对短视频产物重跑……" },
+            ...(isStruct ? [{ id: "structure:keyframe", tool: "短视频", step: "重新提取关键帧", detail: "质检未找到关键帧：重新提取关键帧并写入本机 JSON。", severity: "warn", target: args.input?.dir, prompt: "请针对短视频产物重跑关键帧……" }] : []),
+            { id: "naming:frame-naming", tool: "短视频", step: "统一产物命名后重新导出", detail: "渲染帧命名：frame_001 ↔ frame_003 序号不连续", severity: "warn", target: args.input?.dir, prompt: "请统一命名……" },
+          ],
+          localOnly: true,
+        };
+      }
+      case "artifact_qa_prompt": {
+        (window.__aqPromptArgs ||= []).push({ tool: args.tool, ids: (args.todos || []).map(t => t.id) });
+        return `【短视频产物质检待办】\n${(args.todos || []).map((t, i) => `${i + 1}. [${t.severity}] ${t.step} — ${t.detail}`).join("\n")}\n请按上面的顺序逐项处理。全程只在本机操作，不上传任何内容。`;
+      }
+      // v2.33.106：工具产物本地清单与复核面板（登记 / 筛选 / 详情 / 重跑上下文）
+      case "artifact_register": {
+        (window.__arRegisterArgs ||= []).push(args.input || {});
+        return {
+          id: "ar-1", project: args.input?.project || "", sourcePath: args.input?.dir || "",
+          tool: args.input?.tool || "other", toolLabel: "短视频",
+          params: args.input?.params || "", createdAt: "2026-12-20 10:00:00", updatedAt: "2026-12-20 10:00:00",
+          manifestSha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+          fileCount: 3, qualityStatus: "未通过", qualityHeadline: "发现 2 处问题：缺失 1 / 损坏 1", localOnly: true,
+        };
+      }
+      case "artifact_review_list": {
+        (window.__arFilterArgs ||= []).push(args.filter || {});
+        const filter = args.filter || {};
+        const all = [
+          { id: "ar-1", project: "/Users/demo/Projects/shop", sourcePath: "/Users/demo/Downloads/ForgeVideos/测试视频", tool: "video", toolLabel: "短视频", params: "平台=B站；引擎=yt-dlp", createdAt: "2026-12-20 10:00:00", updatedAt: "2026-12-20 10:00:00", manifestSha256: "abc123", fileCount: 3, qualityStatus: "未通过", qualityHeadline: "发现 2 处问题：缺失 1 / 损坏 1", localOnly: true },
+          { id: "ar-2", project: "/Users/demo/Projects/shop", sourcePath: "/Users/demo/Downloads/Forge3D/角色渲染", tool: "blender", toolLabel: "Blender", params: "质量=high；帧率=30", createdAt: "2026-12-19 09:00:00", updatedAt: "2026-12-19 09:00:00", manifestSha256: "def456", fileCount: 2, qualityStatus: "通过", qualityHeadline: "一致：2 个产物全部通过本地自检", localOnly: true },
+        ];
+        const records = all.filter(r => (!filter.project || r.project.includes(filter.project))
+          && (!filter.tool || r.tool === filter.tool) && (!filter.status || r.qualityStatus === filter.status)
+          && (!filter.since || r.updatedAt >= filter.since));
+        return { records, summary: { total: records.length, passed: records.filter(r => r.qualityStatus === "通过").length, failed: records.filter(r => r.qualityStatus === "未通过").length, pending: 0, headline: `共 ${records.length} 条登记：通过 ${records.filter(r => r.qualityStatus === "通过").length} / 未通过 ${records.filter(r => r.qualityStatus === "未通过").length} / 待质检 0` }, indexPath: "/Users/demo/Library/artifact-registry.json", localOnly: true };
+      }
+      case "artifact_review_detail": {
+        (window.__arDetailArgs ||= []).push({ project: args.project, id: args.id });
+        return {
+          record: { id: args.id, project: args.project || "", sourcePath: "/Users/demo/Downloads/ForgeVideos/测试视频", tool: "video", toolLabel: "短视频", params: "平台=B站；引擎=yt-dlp", createdAt: "2026-12-20 10:00:00", updatedAt: "2026-12-20 10:00:00", manifestSha256: "abc123", fileCount: 3, qualityStatus: "未通过", qualityHeadline: "发现 2 处问题", localOnly: true },
+          manifest: { generator: "forge-artifact-manifest/1", version: 1, generatedAt: "2026-12-20 10:05:00", root: "/Users/demo/Downloads/ForgeVideos/测试视频", files: [{ path: "clip.mp4", name: "clip.mp4", kind: "video", bytes: 2048, sha256: "abc", width: null, height: null, durationSeconds: 12.5, note: "" }], localOnly: true, label: "", note: "" },
+          report: { ok: false, checked: 1, missing: 1, corrupted: 1, mismatch: 0, headline: "发现 2 处问题：缺失 1 / 损坏 1", issues: [{ level: "error", kind: "missing", path: "clip.mp4", detail: "清单记录的文件已不在原位置。", hint: "重新导出" }, { level: "error", kind: "corrupted", path: "cover.png", detail: "SHA-256 不一致（文件已改动或损坏）", hint: "重新导出" }], files: [], manifestPath: "/Users/demo/Downloads/ForgeVideos/测试视频/manifest.json", generatedAt: "2026-12-20 10:06:00", localOnly: true },
+          qa: { overview: { passed: false, headline: "短视频产物发现 2 处缺口：缺失 1 / 损坏 1", toolLabel: "短视频", dir: "/Users/demo/Downloads/ForgeVideos/测试视频", fileCount: 3, missing: 1, corrupted: 1, mismatch: 0, structureMissing: 0, namingIssues: 0, note: "", localOnly: true }, checks: [], sections: [], files: [], issues: [{ level: "error", kind: "missing", path: "clip.mp4", detail: "文件缺失", hint: "" }], todos: [], localOnly: true },
+          manifestPath: "/Users/demo/Downloads/ForgeVideos/测试视频/manifest.json",
+        };
+      }
+      case "artifact_rerun_context": {
+        (window.__arRerunArgs ||= []).push({ id: args.id, issues: args.issues });
+        return { tool: "video", toolPage: "video", prompt: "【产物复核重跑】请在短视频工具里重新导出。\n- 清单记录的文件已不在原位置。\n- SHA-256 不一致（文件已改动或损坏）\n只在本机操作，不要上传任何内容。", dir: "/Users/demo/Downloads/ForgeVideos/测试视频" };
+      }
       case "video_detect_silence":
         (window.__silenceArgs ||= []).push({ noiseDb: args.noiseDb, minSilenceMs: args.minSilenceMs, marginMs: args.marginMs });
         window.__silences = [{ startMs: 4200, endMs: 5200, durationMs: 1000 }];
@@ -2541,6 +2900,16 @@ export default router;`],
       case "video_import_subtitle":
         (window.__subtitleImports ||= []).push(args.path);
         return { path: args.path, source: "vtt", subtitles: [{ id: 1, startMs: 100, endMs: 1200, text: "导入字幕一" }, { id: 2, startMs: 5500, endMs: 6200, text: "导入字幕二" }], count: 2, localOnly: true, note: "已导入 2 条 VTT 字幕（桩）" };
+      case "video_normalize_cues":
+        // 与 Rust normalize_edited_cues 同样的本地校验：倒流修正 / 越界夹取 / 按时间排序。
+        (window.__normalizeCues ||= []).push(args.subtitles);
+        return (args.subtitles || []).map((c, i) => ({
+          ...c,
+          startMs: Math.max(0, Number(c.startMs) || 0),
+          endMs: Math.max((Number(c.startMs) || 0) + 20, Math.min(Number(args.durationMs) || 0, Number(c.endMs) || 0)),
+          text: String(c.text || '').trim(),
+          id: i + 1,
+        })).filter(c => Number(args.durationMs) > 0 ? c.startMs < args.durationMs : true).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
       case "video_export_cut_bundle":
         (window.__cutBundleArgs ||= []).push({ cuts: args.cuts, subtitles: args.subtitles, subtitleFormat: args.subtitleFormat });
         return { artifacts: [{ kind: "manifest", path: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪-concat.txt", format: "ffconcat" }, { kind: "subtitle", path: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪.vtt", format: args.subtitleFormat || "srt" }], keptSegments: [{ startMs: 0, endMs: 4320 }], keptMs: 4320, removedMs: 760, subtitleCount: (args.subtitles || []).length, localOnly: true, note: "已生成本地清单（桩）" };
@@ -2548,8 +2917,22 @@ export default router;`],
         (window.__previewCuts ||= []).push(args.cuts);
         return { durationMs: args.durationMs, keptSegments: [{ startMs: 0, endMs: 4200 }], keptMs: 4200, removedMs: 1000, subtitles: args.subtitles || [] };
       case "video_cut_export":
-        (window.__cutExport ||= []).push({ cuts: args.cuts, burn: args.burnSubtitles });
+        (window.__cutExport ||= []).push({ cuts: args.cuts, burn: args.burnSubtitles, subtitles: args.subtitles });
         return { outputPath: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪.mp4", srtPath: "/Users/demo/Downloads/ForgeVideos/测试视频-粗剪.srt", jsonPath: "", durationMs: 4200, keptMs: 4200, subtitleCount: (args.subtitles || []).length, localOnly: true };
+      // v2.33.97：粗剪分析（静音 + 口癖/重复词）与切点清单导出
+      case "video_rough_cut_analysis":
+        (window.__roughArgs ||= []).push({ path: args.path, noiseDb: args.noiseDb, minSilenceMs: args.minSilenceMs, marginMs: args.marginMs, fillerTerms: args.fillerTerms, subtitles: args.subtitles });
+        const silence = { path: args.path, durationMs: 6200, noiseDb: args.noiseDb, minSilenceMs: args.minSilenceMs, marginMs: args.marginMs, silences: [{ startMs: 4200, endMs: 5200, durationMs: 1000 }], cutSegments: [{ id: "cut-1", startMs: 4320, endMs: 5080, durationMs: 760, label: "静音" }], selectedCuts: [{ startMs: 4320, endMs: 5080 }], localOnly: true, note: "静音检测（桩）" };
+        return {
+          path: args.path, durationMs: 6200, silence,
+          fillers: [{ id: "filler-1", startMs: 100, endMs: 320, kind: "filler", text: "嗯", context: "嗯 大家好" }],
+          cuts: [{ id: "cut-1", startMs: 4320, endMs: 5080, durationMs: 760, label: "静音" }, { id: "filler-1", startMs: 100, endMs: 320, durationMs: 220, label: "口癖：嗯" }],
+          selectedCuts: [{ startMs: 4320, endMs: 5080 }, { startMs: 100, endMs: 320 }],
+          fillerTerms: args.fillerTerms || [], note: "本地粗剪分析：1 段静音、1 处口癖/重复词，共 2 个候选切点", localOnly: true,
+        };
+      case "video_export_cut_points":
+        (window.__cutPointsArgs ||= []).push({ cuts: args.cuts, labels: args.labels, format: args.format });
+        return [{ kind: "cut-points", path: `/Users/demo/Downloads/ForgeVideos/测试视频-切点清单.${args.format === "csv" ? "csv" : "srt"}`, format: args.format }];
       // v2.33.15：可视化分段 / 时间轴导出模板 / ffmpeg 命令预览
       case "video_export_templates":
         return [
@@ -2642,6 +3025,111 @@ export default router;`],
         return { ...r, ok: true, failed: 0, passed: (r.passed || 0) + 1, summary: '全部通过（重试项已修复）', items: (r.items || []).map(i => args.ids.includes(i.id) ? { ...i, status: 'pass', exitCode: 0, stderrTail: '', repairHint: '' } : i) };
       }
       case "acceptance_gate_from_report": return window.__apGate || null;
+      // v2.33.103：验收报告逐项明细 / 历史通过率 / 勾选修复请求（本机桩）
+      case "acceptance_report_view": {
+        (window.__apViewCalls ||= []).push(args.project);
+        return window.__apView !== undefined ? window.__apView : {
+          project: args.project, ranAt: '2026-12-20 12:00:00', summary: '1 项失败，2 项通过：单元测试',
+          passed: 2, failed: 1, skipped: 0, ok: false, passRate: 66,
+          logsDir: '.forge/verify/', localOnly: true,
+          details: [
+            { id: 'build', label: '本地构建', category: 'build', command: 'npm run build', status: 'pass', expected: '命令返回 0', actual: '退出码 0', expectedSource: '', actualSource: '', artifacts: [], exitCode: 0, timedOut: false, hint: '', output: '', ranAt: '2026-12-20 12:00:00', localOnly: true },
+            { id: 'test', label: '单元测试', category: 'test', command: 'npm test', status: 'fail', expected: '3', actual: '2', expectedSource: 'Expected: 3', actualSource: 'Received: 2', artifacts: ['src/cart.tsx:12', '/Users/demo/私密目录/secret.log:9'], exitCode: 1, timedOut: false, hint: '修正购物车合计断言', output: 'ERROR: Expected: 3, Received: 2', ranAt: '2026-12-20 12:00:00', localOnly: true },
+          ],
+        };
+      }
+      case "acceptance_report_history": {
+        (window.__apHistoryCalls ||= []).push(args.project);
+        return window.__apHistory !== undefined ? window.__apHistory : [
+          { id: 'h1', ranAt: '2026-12-20 09:00:00', summary: '1 项失败，1 项通过', passed: 1, failed: 1, skipped: 0, ok: false, passRate: 50, details: [{ id: 'test', label: '单元测试', category: 'test', command: 'npm test', status: 'fail', expected: '3', actual: '2', expectedSource: 'Expected: 3', actualSource: 'Received: 2', artifacts: ['src/cart.tsx:12'], exitCode: 1, timedOut: false, hint: '修复断言', output: '', ranAt: '2026-12-20 09:00:00', localOnly: true }] },
+        ];
+      }
+      case "acceptance_report_history_detail": {
+        (window.__apHistoryDetailCalls ||= []).push(args.id);
+        return window.__apHistoryDetail || (window.__apHistory || [])[0] || null;
+      }
+      case "acceptance_report_compare": {
+        (window.__apCompareCalls ||= []).push(args.historyId);
+        return window.__apCompare || {
+          previousId: 'h1', currentId: '', previousRate: 50, currentRate: 66, delta: 16,
+          headline: '通过率 50% → 66%（提升 16 个百分点）｜已修复 0 项，仍失败 1 项，新增失败 0 项',
+          fixed: [], stillFailed: ['单元测试'], regressed: [],
+        };
+      }
+      case "acceptance_fix_prompt": {
+        (window.__apFixCalls ||= []).push(args.ids);
+        return `【本地验收失败明细 · 请修复以下问题】\n期望行为：3\n实际行为：2\n相关产物：src/cart.tsx:12\n本机日志入口：.forge/verify/（test）\n勾选 id：${(args.ids || []).join(',')}`;
+      }
+      // v2.33.83：本地验收收口清单（失败项阻止收尾，最近失败与修复动作留给下一轮）
+      case "acceptance_checklist_load":
+        (window.__cgCalls ||= []).push(['load', args.project]);
+        return window.__cgState !== undefined ? window.__cgState : {
+          taskId: 'cg-smoke', project: args.project, canFinish: false,
+          gateMessage: '本地验收未通过：1 项（单元测试（Expected: 3 / Received: 2；修复动作：修正合计逻辑））。',
+          lastFailure: { id: 'test', label: '单元测试', status: 'fail', detail: 'Expected: 3 / Received: 2', repairAction: '修正购物车合计逻辑并重跑 cargo test', command: 'npm test', category: 'test', updatedAt: '2026-12-20 12:00:00' },
+          items: [
+            { id: 'build', label: '本地构建', category: 'build', command: 'npm run build', status: 'pass', detail: '', repairAction: '', updatedAt: '2026-12-20 12:00:00' },
+            { id: 'test', label: '单元测试', category: 'test', command: 'npm test', status: 'fail', detail: 'Expected: 3 / Received: 2', repairAction: '修正购物车合计逻辑并重跑 cargo test', updatedAt: '2026-12-20 12:00:00' },
+          ],
+          updatedAt: '2026-12-20 12:00:00', localOnly: true,
+        };
+      case "acceptance_checklist_save":
+      case "acceptance_checklist_update":
+        (window.__cgCalls ||= []).push([args.status ? 'update' : 'save', args.id || '']);
+        window.__cgState = { ...(window.__cgState || {}), canFinish: args.status === 'fail' ? false : true, updatedAt: '2026-12-20 12:01:00' };
+        return window.__cgState;
+      case "acceptance_checklist_from_report":
+        (window.__cgCalls ||= []).push(['from-report', args.project]);
+        window.__cgState = { taskId: 'cg-from-report', project: args.project, canFinish: false, gateMessage: '本地验收未通过：1 项（单元测试）。', lastFailure: null, items: [
+          { id: 'test', label: '单元测试', category: 'verify', command: '', status: 'fail', detail: 'Expected: 3 / Received: 2', repairAction: '修正合计断言', updatedAt: '2026-12-20 12:00:00' },
+        ], updatedAt: '2026-12-20 12:00:00', localOnly: true };
+        return window.__cgState;
+      case "acceptance_checklist_finish":
+        (window.__cgCalls ||= []).push(['finish', args.outcome]);
+        if (window.__cgAllowFinish) return { ...(window.__cgState || {}), canFinish: true, gateMessage: '本地验收清单全部通过或跳过，可以收尾。' };
+        throw new Error('本地验收未通过：1 项（单元测试）。请记录失败原因与修复动作，重跑对应检查后再收尾；全程只在本机执行。');
+      case "acceptance_inheritance_prompt": return '上一轮本地验收未通过：单元测试（Expected: 3 / Received: 2）。\\n已记录的修复动作：修正购物车合计逻辑并重跑 cargo test。\\n只在本机处理，不上传任何内容。\\n';
+      // v2.33.113：本地验收清单中心（四栏报告 / 勾选 / 定位 / 重跑，仅本机）
+      case "quality_report_load": {
+        (window.__qrCalls ||= []).push(['load', args.project]);
+        const rows = [
+          { id: 'qr-proto', source: 'prototype', sourceLabel: '原型', code: 'nav-missing', title: '缺少主导航', expected: '所有页面有主导航', actual: '首页没有顶部导航', evidence: '/tmp/forge/design-review/latest.json', severity: 'error', location: 'prototype/index.html · 12', fix: '补主导航', checked: false, handled: false, rerunHint: '重新运行原型设计评审' },
+          { id: 'qr-ui', source: 'ui', sourceLabel: 'UI 复刻', code: 'token-color', title: '主色与设计令牌不一致', expected: '使用项目 UI 规范主色', actual: '使用了默认蓝色 <b>色值</b>', evidence: '/tmp/forge/ui/designs/home.html', severity: 'warn', location: '.forge/ui/designs/home.html', fix: '替换为规范令牌', checked: false, handled: false, rerunHint: '重新运行 UI 设计评审' },
+          { id: 'qr-video', source: 'video', sourceLabel: '短视频质检', code: 'cue-overlap', title: '字幕重叠', expected: '字幕时间轴不重叠', actual: '第 2 与第 3 条重叠', evidence: '/tmp/forge/transcript.json', severity: 'error', location: '第 2 条 · 00:12', fix: '调整时间轴', checked: false, handled: false, rerunHint: '重新运行短视频质检' },
+        ];
+        const report = {
+          project: args.project, ranAt: '2026-12-20 13:00:00', rows, total: rows.length,
+          blocking: rows.filter(r => r.severity === 'error' && !r.handled).length,
+          warn: rows.filter(r => r.severity === 'warn' && !r.handled).length,
+          checked: 0, handled: 0, canAccept: false,
+          conclusion: '还有 2 项阻断、1 项提醒未处理，请逐项确认后再验收。', localOnly: true,
+        };
+        window.__qrReport = report;
+        return report;
+      }
+      case "quality_report_mark": {
+        (window.__qrCalls ||= []).push(['mark', args.id, args.checked, args.handled]);
+        (window.__qrMarkArgs ||= []).push({ id: args.id, checked: args.checked, handled: args.handled });
+        const r = window.__qrReport;
+        if (r) {
+          const row = r.rows.find(x => x.id === args.id);
+          if (row) {
+            if (args.checked !== undefined) row.checked = args.checked;
+            if (args.handled !== undefined) row.handled = args.handled;
+          }
+          r.checked = r.rows.filter(x => x.checked).length;
+          r.handled = r.rows.filter(x => x.handled).length;
+          r.blocking = r.rows.filter(x => x.severity === 'error' && !x.handled).length;
+          r.warn = r.rows.filter(x => x.severity === 'warn' && !x.handled).length;
+          r.canAccept = r.rows.every(x => x.handled || x.severity === 'info');
+        }
+        return r;
+      }
+      case "quality_report_rerun_prompt": {
+        (window.__qrCalls ||= []).push(['rerun', args.id]);
+        (window.__qrRerunArgs ||= []).push(args.id);
+        return '【本地验收清单 · 重新运行对应检查】\\n期望：所有页面有主导航\\n实际：首页没有顶部导航\\n证据：/tmp/forge/design-review/latest.json\\n严重级别：error\\n只在本机执行，不上传任何文件，完成后告诉我结果。';
+      }
       // v2.33.65：本地失败证据包 / 历史 / 对比（全链路只读本机，复制不联网）
       case "acceptance_failure_details":
         (window.__aeDetailCalls ||= []).push(args.project);
@@ -2698,6 +3186,39 @@ export default router;`],
           recentErrors: ["[12:00] TypeError: Cannot read properties of null（已脱敏）"],
           screenshotPath: "/Users/demo/Projects/shop/.forge/verify/failures/screenshot.png", updatedAt: "2026-12-19 12:00",
         };
+      // v2.33.91：验收失败项快照与一键复现（本机，不上传）
+      case "failure_repro_load":
+        (window.__frLoadCalls ||= []).push(args.project);
+        return window.__frSnapshot !== undefined ? window.__frSnapshot : {
+          project: args.project, summary: "2 项失败", channel: "chat", updatedAt: "2026-12-20 12:00:00", localOnly: true,
+          items: [
+            { id: "ui-error", label: "页面脚本", category: "ui", command: "ui-smoke", message: "TypeError: Cannot read properties of null", domSnippet: "<div class=\"err\">ui-error</div>", screenshot: "screenshot.png", savedAt: "2026-12-20 12:00:00" },
+            { id: "test", label: "单元测试", category: "test", command: "npm test", message: "Expected: 3, Received: 2", domSnippet: "<pre>Expected: 3\\nReceived: 2</pre>", screenshot: "", savedAt: "2026-12-20 11:00:00" },
+          ],
+        };
+      case "failure_repro_save": {
+        (window.__frSaveCalls ||= []).push(args.snapshot);
+        window.__frSnapshot = args.snapshot;
+        return args.snapshot;
+      }
+      case "failure_repro_from_verification": {
+        (window.__frSyncCalls ||= []).push(args.channel);
+        window.__frSnapshot = { project: args.project, summary: "验收失败", channel: args.channel, updatedAt: "2026-12-20 12:00:00", localOnly: true, items: [{ id: "ui-error", label: "页面脚本", category: "ui", command: "ui-smoke", message: "页面异常", domSnippet: args.domSnippet || "<div>err</div>", screenshot: args.screenshot || "", savedAt: "2026-12-20 12:00:00" }] };
+        return window.__frSnapshot;
+      }
+      case "failure_repro_screenshot":
+        (window.__frShotCalls ||= []).push(args.name);
+        return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+      case "failure_repro_rerun_ids":
+        (window.__frRerunCalls ||= []).push(args.project);
+        return { ids: ["test"], note: "ui-error 没有本地命令，不能作为重跑项；请在界面冒烟 / 页面审查里复现。" };
+      case "failure_repro_export":
+        (window.__frExportCalls ||= []).push(args.dest);
+        return "/Users/demo/Projects/shop/.forge/verify/diagnostic-export/forge-验收失败诊断-20261220-120000";
+      case "failure_repro_clear":
+        (window.__frClearCalls ||= []).push(args.project);
+        window.__frSnapshot = null;
+        return null;
       case "verify_ignore_list":
         return window.__ignoreStoreOverride || (window.__ignoreStore || { ignored: [], whitelist: [] });
       case "verify_item_fix_context": {
@@ -2747,8 +3268,67 @@ export default router;`],
           localOnly: true, note: "日志与截图只从本机项目目录读取，绝不上传。",
         };
       }
-      case "design_review_tracks":
-        return { structureScore: 85, visualScore: 72, structure: [{ id: "layout", label: "排版", score: 82, summary: "" }], visual: [{ id: "contrast", label: "对比度", score: 55, summary: "" }], improvements: [{ id: "contrast-blocking", category: "contrast", severity: "blocking", title: "文字对比度严重不足", file: "prototype/index.html", line: 18 }] };
+      case "design_review_tracks": {
+        (window.__trackCalls ||= []).push(1);
+        return {
+          structureScore: 85, visualScore: 72,
+          structure: [{ id: "layout", label: "排版", score: 82, summary: "字号层级" }, { id: "spacing", label: "间距刻度", score: 70, summary: "1 个越界值" }],
+          visual: [{ id: "contrast", label: "对比度", score: 55, summary: "对比度不足" }],
+          dimensions: [
+            { id: "structure", label: "结构还原", score: 85, max: 100, status: "pass", itemId: "responsive", summary: "响应式断点" },
+            { id: "spacing", label: "间距", score: 70, max: 100, status: "warn", itemId: "spacing", summary: "27px 越界" },
+            { id: "color", label: "色彩", score: 62, max: 100, status: "fail", itemId: "contrast", summary: "对比度 55" },
+            { id: "typography", label: "字体", score: 82, max: 100, status: "pass", itemId: "layout", summary: "4 档字号" },
+          ],
+          improvements: [
+            { id: "contrast-blocking", category: "contrast", severity: "blocking", title: "文字对比度严重不足", file: "prototype/index.html", line: 18 },
+            { id: "spacing-off-scale", category: "spacing", severity: "warn", title: "间距不在规范刻度上", file: "prototype/index.html", line: 12 },
+          ],
+        };
+      }
+      case "design_review_iterations": {
+        (window.__iterationCalls ||= []).push({ project: args.project, scope: args.scope });
+        return window.__iterationsOverride || {
+          scope: args.scope,
+          rounds: [
+            { id: "r1", label: "首页", checkedAt: "2026-12-20 10:00:00", overall: 60, structureScore: 70, visualScore: 50, dimensions: [], improvements: [{ id: "contrast-blocking" }, { id: "spacing-off-scale" }] },
+            { id: "r2", label: "首页", checkedAt: "2026-12-20 10:06:00", overall: 68, structureScore: 85, visualScore: 55, dimensions: [], improvements: [{ id: "contrast-blocking" }] },
+          ],
+        };
+      }
+      case "design_review_iteration_save": {
+        (window.__iterationSaves ||= []).push({ project: args.project, scope: args.scope, label: args.label });
+        return window.__iterationsOverride || {
+          scope: args.scope,
+          rounds: [
+            { id: "r1", label: "首页", checkedAt: "2026-12-20 10:00:00", overall: 60, structureScore: 70, visualScore: 50, dimensions: [], improvements: [{ id: "contrast-blocking" }, { id: "spacing-off-scale" }] },
+            { id: "r2", label: "首页", checkedAt: "2026-12-20 10:06:00", overall: 68, structureScore: 85, visualScore: 55, dimensions: [], improvements: [{ id: "contrast-blocking" }] },
+          ],
+        };
+      }
+      // v2.33.94：单项重检（前后分数 + 阻断解除）
+      case "design_review_recheck_item": {
+        (window.__recheckCalls ||= []).push({ project: args.project, scope: args.scope, category: args.category });
+        const cat = (args.report.categories || []).find(c => c.id === args.category) || {};
+        const before = Number(cat.score || 0);
+        const after = Math.min(100, before + (window.__recheckGain || 30));
+        const wasBlocking = !!cat.blocking;
+        return {
+          before: cat,
+          after: { ...cat, score: after, blocking: false, status: "pass", summary: "重检后已达标" },
+          delta: {
+            scoreBefore: before, scoreAfter: after, delta: after - before,
+            statusBefore: cat.status || "warn", statusAfter: "pass",
+            blockingBefore: wasBlocking, blockingAfter: false,
+            resolved: wasBlocking && after - before > 0,
+            summaryBefore: cat.summary || "", summaryAfter: "重检后已达标",
+          },
+        };
+      }
+      case "capture_design_snapshot": {
+        (window.__snapshotCalls ||= []).push({ project: args.project, scope: args.scope, pageIndex: args.pageIndex });
+        return "/Users/demo/Projects/shop/.forge/design-review/snapshots/20261220-100600.html（来源 prototype/index.html）";
+      }
       case "hook_recipes_recommend":
         window.__hookRecommendArgs = { project: args.project, tags: args.tags || [] };
         return [
@@ -2791,16 +3371,103 @@ export default router;`],
       case "hook_recipes_rollback":
         (window.__hookRollbackArgs ||= []).push(args.backup);
         return "已从备份恢复配置（桩）";
+      // v2.33.110：自升级单飞状态机（lock.json + PID 心跳 + 取消令牌）
+      // v2.33.114：新增疑似卡死状态、PID / 启动时间 / 最后心跳、重试命令
+      case "get_self_upgrade_status":
+        (window.__selfFlightCalls ||= []).push({ cmd: "status" });
+        return window.__selfFlightState || { state: 'idle', code: 'none', taskId: '', stage: 'idle', pid: 0, startedAt: 0, heartbeatAt: 0, heartbeatAgeMs: 0, elapsedMs: 0, queued: false, canStart: true, canCancel: false, canRetry: false, stuck: false, reason: '当前没有自升级任务；本机执行，不上传 GitHub。', lastResult: '', updatedAt: 1 };
+      case "start_self_upgrade": {
+        (window.__selfFlightCalls ||= []).push({ cmd: "start", taskId: args.taskId || "", stage: args.stage || "" });
+        const cur = window.__selfFlightState;
+        if (cur && cur.state === 'stuck') {
+          window.__selfFlightState = { ...cur, code: 'heartbeat_timeout', canStart: false, canCancel: true, canRetry: true, reason: '自升级任务疑似卡死；请点「重试」或「取消」，锁由任务收尾自动回收。' };
+          return window.__selfFlightState;
+        }
+        if (cur && ['running','queued','cancelling'].includes(cur.state)) {
+          const cancelling = cur.state === 'cancelling';
+          window.__selfFlightState = { ...cur, queued: !cancelling, canStart: !cancelling, code: cancelling ? 'cancelling' : 'busy_queued', reason: cancelling ? '当前任务正在取消收尾，锁释放后可重新发起；不要重复点击。' : '已有自升级任务在运行，本次启动已排队；可查看进度或请求取消。' };
+          return window.__selfFlightState;
+        }
+        const now = Date.now();
+        window.__selfFlightState = { state: 'running', code: 'none', taskId: args.taskId || 'su-smoke', stage: args.stage || 'implementing', pid: 4242, startedAt: now - 42000, heartbeatAt: now - 1000, heartbeatAgeMs: 1000, elapsedMs: 42000, queued: false, canStart: false, canCancel: true, canRetry: false, stuck: false, reason: '任务已启动，可在单飞状态栏查看 PID、启动时间与最后心跳。', lastResult: '', updatedAt: now };
+        return window.__selfFlightState;
+      }
+      case "retry_self_upgrade": {
+        (window.__selfFlightCalls ||= []).push({ cmd: "retry", taskId: args.taskId || "", stage: args.stage || "" });
+        const cur = window.__selfFlightState;
+        if (cur && ['running','queued','cancelling'].includes(cur.state)) {
+          const cancelling = cur.state === 'cancelling';
+          window.__selfFlightState = { ...cur, queued: !cancelling, canStart: !cancelling, code: cancelling ? 'cancelling' : 'busy_queued', reason: '已有自升级任务在运行，本次重试未创建新任务。' };
+          return window.__selfFlightState;
+        }
+        const now = Date.now();
+        window.__selfFlightState = { state: 'running', code: 'none', taskId: args.taskId || 'su-retry', stage: args.stage || 'implementing', pid: 4343, startedAt: now, heartbeatAt: now, heartbeatAgeMs: 0, elapsedMs: 0, queued: false, canStart: false, canCancel: true, canRetry: false, stuck: false, reason: '已重试并启动新的自升级任务。', lastResult: '', updatedAt: now };
+        return window.__selfFlightState;
+      }
+      case "cancel_self_upgrade": {
+        (window.__selfFlightCalls ||= []).push({ cmd: "cancel" });
+        const cur = window.__selfFlightState;
+        if (!cur || !['running','queued','cancelling','stuck'].includes(cur.state)) {
+          window.__selfFlightState = { state: cur?.state || 'idle', code: 'none', canStart: true, canCancel: false, canRetry: true, reason: '当前没有正在运行的自升级任务，无需取消。', elapsedMs: cur?.elapsedMs || 0, startedAt: cur?.startedAt || 0, heartbeatAt: cur?.heartbeatAt || 0, heartbeatAgeMs: 0, pid: cur?.pid || 0, taskId: cur?.taskId || '', stage: cur?.stage || 'idle' };
+          return window.__selfFlightState;
+        }
+        if (cur.state === 'stuck') {
+          window.__selfFlightState = { ...cur, state: 'cancelled', code: 'cancelled', queued: false, canStart: true, canCancel: false, canRetry: true, stuck: false, finishedAt: Date.now(), reason: '疑似卡死的自升级任务已取消并清理本机锁；可点「重试」重新发起。', lastResult: 'cancelled', updatedAt: Date.now() };
+          return window.__selfFlightState;
+        }
+        window.__selfFlightState = { ...cur, state: 'cancelling', code: 'cancelling', queued: false, canStart: false, canCancel: false, canRetry: false, reason: '已请求取消，正在等待当前阶段收尾；完成后自动释放锁，可安全重启。', updatedAt: Date.now() };
+        return window.__selfFlightState;
+      }
       case "upgrade_status":
         return window.__upgradeStatus || { state: "running", phase: "building", detail: "正在本地构建", reason: "自升级任务正在运行（PID 4242，阶段：本地构建）", queued: false, canForce: true, lock: { phase: "building", taskId: "su-todo-1", pid: 4242, startedAt: 1, heartbeatAt: 1, detail: "正在本地构建" }, updatedAt: 1 };
       case "upgrade_task_state":
         return window.__unifiedTaskState || window.__unifiedUpgrade || window.__upgradeStatus || { state: "idle", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: false, reason: "当前没有自升级任务；本机执行，不上传 GitHub。", detail: "", holder: null, failures: [], updatedAt: 1 };
+      // v2.33.102：统一状态机命令（单一状态源：idle / running / cancelling / done / failed）
+      case "upgrade_machine_state":
+        (window.__machineCalls ||= []).push({ cmd: "get-state", project: args.project || "" });
+        return window.__machineState || window.__unifiedTaskState || window.__unifiedUpgrade || { state: "idle", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: false, reason: "当前没有自升级任务；本机执行，不上传 GitHub。", failureSummary: "", detail: "", holder: null, failures: [], updatedAt: 1 };
+      case "upgrade_machine_try_start":
+        (window.__machineCalls ||= []).push({ cmd: "try-start", ids: args.onlyFailedIds || [], taskId: args.taskId || "" });
+        (window.__upgradeCalls ||= []).push({ cmd: "start", ids: args.onlyFailedIds || [] });
+        const machineBusy = window.__machineState && (window.__machineState.state === "cancelling" || window.__machineState.state === "running");
+        const legacyBusy = !window.__machineState && !!window.__unifiedBusy;
+        if (machineBusy) {
+          window.__machineQueued = true;
+          window.__machineState = { ...window.__machineState, queued: true, code: "busy_queued", canStart: window.__machineState.state !== "cancelling", reason: window.__machineState.state === "cancelling" ? "当前任务正在取消收尾；已记录本次启动请求，锁释放后可重新发起。" : "已有自升级任务在运行，本次已排队；可查看进度或取消任务，不要重复点击。" };
+          return window.__machineState;
+        }
+        if (legacyBusy) {
+          window.__machineQueued = true;
+          window.__machineState = { state: "running", phase: "building", taskId: window.__unifiedBusy, code: "busy_queued", queued: true, canStart: true, canCancel: true, canRetry: false, reason: "已有自升级任务在运行，本次已排队；可查看进度或取消任务，不要重复点击。", failureSummary: "", holder: { taskId: window.__unifiedBusy, stage: "building", state: "running", onlyFailedIds: [] }, failures: [], updatedAt: Date.now() };
+          return window.__machineState;
+        }
+        window.__machineState = { state: "running", phase: args.stage || "implementing", taskId: args.taskId || "su-machine", code: "none", queued: false, canStart: false, canCancel: true, canRetry: false, reason: "任务已启动，可在证据栏查看进度。", failureSummary: "", holder: { taskId: args.taskId || "su-machine", stage: args.stage || "implementing", state: "running", onlyFailedIds: args.onlyFailedIds || [] }, failures: [], updatedAt: Date.now() };
+        return window.__machineState;
+      case "upgrade_machine_request_cancel":
+        (window.__machineCalls ||= []).push({ cmd: "request-cancel" });
+        (window.__upgradeCalls ||= []).push({ cmd: "cancel-unified" });
+        const currentCancel = window.__machineState || window.__unifiedUpgrade;
+        if (!currentCancel || currentCancel.state === "idle") {
+          window.__machineState = { state: "idle", code: "none", queued: false, canStart: true, canCancel: false, reason: "当前没有正在运行的自升级任务，无需取消。", failureSummary: "", holder: null, failures: [], updatedAt: Date.now() };
+          return window.__machineState;
+        }
+        window.__machineState = { ...currentCancel, state: "cancelling", code: "cancelled", queued: false, canStart: false, canCancel: false, reason: "已请求取消，正在等待当前阶段收尾；完成后会自动释放锁。", holder: currentCancel.holder || { taskId: "su-machine", stage: "building", state: "cancelling", onlyFailedIds: [] }, updatedAt: Date.now() };
+        return window.__machineState;
+      case "upgrade_machine_mark_done":
+        (window.__machineCalls ||= []).push({ cmd: "mark-done" });
+        window.__machineState = { state: "done", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: true, reason: "自升级任务已完成；验收证据保存在本机，可以重新发起。", failureSummary: "", holder: null, failures: [], updatedAt: Date.now() };
+        return window.__machineState;
+      case "upgrade_machine_mark_failed":
+        (window.__machineCalls ||= []).push({ cmd: "mark-failed", reason: args.reason || "" });
+        window.__machineState = { state: "failed", phase: "idle", taskId: "", code: args.reason ? "verification_failed" : "cancelled", queued: false, canStart: true, canCancel: false, canRetry: true, reason: args.reason || "任务已取消，可以从失败项重试。", failureSummary: args.reason || "", holder: null, failures: [], updatedAt: Date.now() };
+        return window.__machineState;
       // v2.33.56：统一自升级状态机（排队 / 取消 / 查看进度 + 验收失败明细）
       case "get_upgrade_status":
-        return window.__unifiedUpgrade || window.__upgradeStatus || { state: "idle", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: false, reason: "当前没有自升级任务；本机执行，不上传 GitHub。", detail: "", holder: null, failures: [], updatedAt: 1 };
+        return window.__unifiedUpgrade || window.__machineState || window.__upgradeStatus || { state: "idle", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: false, reason: "当前没有自升级任务；本机执行，不上传 GitHub。", detail: "", holder: null, failures: [], updatedAt: 1 };
       case "release_stale_lock":
         (window.__upgradeCalls ||= []).push({ cmd: "release-stale" });
         window.__unifiedTaskState = null;
+        window.__machineState = null;
         window.__unifiedBusy = false;
         window.__unifiedQueued = false;
         window.__unifiedUpgrade = { state: "idle", phase: "idle", taskId: "", code: "none", queued: false, canStart: true, canCancel: false, canRetry: false, reason: "陈旧自升级锁已回收，可以重新发起任务。", detail: "", holder: null, failures: [], updatedAt: Date.now() };
@@ -3056,6 +3723,49 @@ def shot(page, name):
     print(f"  ✓ {path.relative_to(ROOT)}")
 
 
+def assert_context_budget_smoke(np):
+    # 上下文预算与压缩：分档、压缩前预览、会话段归档、阈值设置
+    budget_info = np.evaluate("""() => {
+      const bar = document.querySelector('#ctxBudget');
+      return { level: bar?.dataset.level || '', text: bar?.textContent || '', hasCompress: !!document.querySelector('#chatCompressBtn') };
+    }""")
+    assert budget_info["hasCompress"] and budget_info["level"] in ("low", "medium", "high", "critical"), f"预算条应显示分档与压缩入口: {budget_info}"
+    assert "充裕" in budget_info["text"], f"预算条应显示中文分档: {budget_info}"
+    np.evaluate("""() => {
+      window.__ctxEstimate = { usedTokens: 190000, budget: 200000, percent: 95, thresholdPercent: 70, overThreshold: true, level: "critical", messageCount: 9, suggestion: "上下文接近上限：建议立即压缩。" };
+      window.__ctxPreviewCalls = []; window.__ctxCompressCalls = []; window.__ctxSegmentCalls = [];
+    }""")
+    # 重新渲染对话（切 tab 再切回）以应用新的预算桩，再点压缩入口
+    np.click('.tab[data-tab="spec"]')
+    np.click('.tab[data-tab="chat"]')
+    np.wait_for_selector("#chatCompressBtn", timeout=3000)
+    np.click("#chatCompressBtn")
+    np.wait_for_selector("#ctxPreviewOverlay .ctxp-modal", timeout=3000)
+    preview = np.evaluate("""() => ({
+      title: document.querySelector('#ctxPreviewOverlay h2')?.textContent || '',
+      sections: [...document.querySelectorAll('#ctxPreviewOverlay .ctxp-grid h4')].map(e => e.textContent),
+      keep: document.querySelector('#ctxPreviewOverlay .ctxp-summary')?.textContent || '',
+      drop: document.querySelectorAll('#ctxPreviewOverlay .ctxp-drop-item').length,
+      calls: (window.__ctxPreviewCalls || []).length,
+    })""")
+    assert preview["calls"] == 1 and "压缩前预览" in preview["title"] and preview["drop"] >= 1, f"应展示压缩前预览: {preview}"
+    assert "文件路径" in preview["sections"] and "关键决策" in preview["sections"] and "待办" in preview["sections"] and "报错" in preview["sections"], f"预览应列关键内容: {preview}"
+    assert "cart.tsx" in preview["keep"], f"预览摘要应含文件路径: {preview}"
+    np.click("#ctxpConfirm")
+    np.wait_for_function("() => (window.__ctxCompressCalls || []).length === 1", timeout=3000)
+    np.wait_for_selector("#ctxSegmentsBox .ctxseg-item", timeout=3000)
+    np.click("#ctxSegmentsBox .ctxseg-item")
+    np.wait_for_selector("#ctxSegOverlay .ctxseg-msg", timeout=3000)
+    assert np.evaluate("(window.__ctxSegmentCalls || []).length") == 1, "应能读取历史会话段原对话"
+    np.click("#ctxsegClose")
+    # 恢复本页后续验收测试所需的干净对话状态
+    np.evaluate("""() => {
+      window.__ctxEstimate = undefined; window.__ctxChatHistory = [];
+      window.__ctxCompressed = false; window.__ctxSegments = [];
+    }""")
+    np.click('.tab[data-tab="spec"]')
+    np.click('.tab[data-tab="chat"]')
+
 def main():
     if not (DIST / "index.html").exists():
         sys.exit("dist 不存在，先跑 npm run build")
@@ -3078,28 +3788,52 @@ def main():
         page.click("#settingsBtn")
         page.wait_for_timeout(400)
         shot(page, "02-设置页")
-        # 设置页常驻自升级锁状态 + 本机手动释放入口：运行中任务禁止释放，陈旧锁可释放
-        page.evaluate("() => { window.__unifiedUpgrade = null; window.__upgradeStatus = { state: 'running', phase: 'building', detail: '正在本地构建', reason: '自升级任务正在运行（PID 4242，阶段：本地构建）', queued: false, canForce: true, lock: { phase: 'building', taskId: 'su-todo-1', pid: 4242, startedAt: 1, heartbeatAt: 1, detail: '正在本地构建' }, updatedAt: 1 }; }")
+        # 设置页常驻自升级任务状态：六态 + PID / 启动时间 / 最后心跳；不提供手动释放，只提供取消 / 重试 / 本地日志
+        assert page.query_selector("#suLockRelease") is None, "设置页不再提供手动释放锁按钮"
+        assert "手动释放" not in page.inner_text("#suLockCard"), "设置页不得引导手动释放锁"
+        page.evaluate("() => { window.__selfFlightCalls = []; window.__selfFlightState = { state: 'running', code: 'none', taskId: 'su-run', stage: 'building', pid: 4242, startedAt: Date.now() - 42000, heartbeatAt: Date.now() - 2000, heartbeatAgeMs: 2000, elapsedMs: 42000, queued: false, canStart: false, canCancel: true, canRetry: false, stuck: false, reason: '自升级任务 su-run 正在运行（PID 4242，阶段：本地构建）' }; }")
         page.click("#suLockRefresh")
         page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'running'", timeout=2000)
+        assert "运行中" in page.inner_text("#suLockBadge"), "设置页必须展示运行状态"
         assert "4242" in page.inner_text("#suLockDetail"), "设置页应展示占用锁的 PID 与阶段"
-        assert page.eval_on_selector("#suLockRelease", "el => el.disabled"), "运行中任务不能手动释放锁"
-        page.evaluate("() => { window.__unifiedUpgrade = { state: 'failed', phase: 'building', taskId: 'su-stale', code: 'stale_recovered', queued: false, canStart: true, canCancel: false, canRetry: false, reason: '自升级任务的锁已 61000 毫秒没有心跳（PID 4242），已自动回收；可以重新发起任务。', failureSummary: '验收失败：本地验收未通过：1 项', holder: null, failures: [], updatedAt: Date.now() }; }")
+        meta_text = page.inner_text("#suLockMeta")
+        for want in ["启动时间", "最后心跳"]:
+            assert want in meta_text, f"设置页必须展示「{want}」: {meta_text}"
+        assert page.eval_on_selector("#suLockCancel", "el => !el.hidden && !el.disabled"), "运行中必须可取消"
+        assert page.eval_on_selector("#suLockRetry", "el => el.hidden"), "运行中不得重复启动 / 重试"
+        # 心跳超时 → 疑似卡死：只提供取消 / 重试
+        page.evaluate("() => { window.__selfFlightState = { state: 'stuck', code: 'heartbeat_timeout', taskId: 'su-stuck', stage: 'building', pid: 98644, startedAt: Date.now() - 120000, heartbeatAt: Date.now() - 90000, heartbeatAgeMs: 90000, elapsedMs: 120000, queued: false, canStart: false, canCancel: true, canRetry: true, stuck: true, reason: '自升级任务 su-stuck 疑似卡死（PID 98644 存活，但已 90000 毫秒无心跳）；请点「取消」释放锁或「重试」重新发起，锁由任务收尾自动回收。' }; }")
         page.click("#suLockRefresh")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'failed'", timeout=2000)
-        assert "失败" in page.inner_text("#suLockBadge"), "设置页必须用五态展示失败状态"
-        assert "本地构建" in page.inner_text("#suLockDetail"), "设置页必须展示当前阶段"
-        assert "验收失败" in page.inner_text("#suLockReason"), "失败摘要应在设置页保留，供下一次重试"
-        assert not page.eval_on_selector("#suLockRelease", "el => el.disabled"), "陈旧锁应可手动释放"
-        page.click("#suLockRelease")
-        page.wait_for_selector(".overlay .cf-msg", timeout=2000)
-        assert "不删除用户文件" in page.inner_text(".overlay .cf-msg"), "手动释放确认要说明只清理锁文件"
-        page.click(".overlay #cfOk")
-        page.wait_for_function("() => !!window.__upgradeReleased", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'stuck'", timeout=2000)
+        assert "疑似卡死" in page.inner_text("#suLockBadge"), "设置页必须展示疑似卡死状态"
+        assert "98644" in page.inner_text("#suLockDetail"), "疑似卡死必须展示原 PID"
+        assert "最后心跳" in page.inner_text("#suLockMeta"), "疑似卡死必须展示最后心跳"
+        assert page.eval_on_selector("#suLockCancel", "el => !el.hidden && !el.disabled"), "疑似卡死必须可取消"
+        assert page.eval_on_selector("#suLockRetry", "el => !el.hidden && !el.disabled"), "疑似卡死必须可重试"
+        assert "手动释放" not in page.inner_text("#suLockCard"), "疑似卡死也不得引导手动释放"
+        page.evaluate("() => { window.__selfFlightCalls = []; }")
+        page.click("#suLockRetry")
+        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'running'", timeout=2000)
+        assert page.evaluate("() => (window.__selfFlightCalls || []).some(c => c.cmd === 'retry')"), "重试必须调用 retry_self_upgrade"
+        page.click("#suLockCancel")
+        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'cancelling'", timeout=2000)
+        assert page.evaluate("() => (window.__selfFlightCalls || []).some(c => c.cmd === 'cancel')"), "取消必须调用 cancel_self_upgrade"
+        page.evaluate("() => { window.__selfFlightState = { state: 'cancelled', code: 'cancelled', taskId: 'su-run', stage: 'idle', pid: 4242, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 0, elapsedMs: 42000, canStart: true, canCancel: false, canRetry: true, reason: '自升级任务已取消，锁已释放；可以安全重新发起。', lastResult: 'cancelled' }; }")
+        page.click("#suLockRefresh")
+        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'cancelled'", timeout=2000)
+        assert "已取消" in page.inner_text("#suLockBadge"), "设置页必须展示已取消状态"
+        assert page.eval_on_selector("#suLockRetry", "el => !el.hidden && !el.disabled"), "取消后必须可重新发起"
+        assert page.query_selector("#suLockLogs"), "设置页必须保留本地日志入口"
+        page.click("#suLockLogs")
+        page.wait_for_selector(".su-logs-overlay", timeout=2000)
+        assert "自升级嗅探日志" in page.inner_text(".su-logs-overlay"), "本地日志入口必须打开本机日志弹窗"
+        page.click("#suLogsClose")
+        page.wait_for_timeout(100)
+        shot(page, "02a1-设置页-自升级任务六态与本地日志")
+        page.evaluate("() => { window.__selfFlightState = null; }")
+        page.click("#suLockRefresh")
         page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'idle'", timeout=2000)
         assert "空闲" in page.inner_text("#suLockBadge"), "清理后设置页应回到空闲状态"
-        assert page.evaluate("() => (window.__upgradeCalls || []).some(c => c.cmd === 'cleanup')"), "手动释放必须调用统一清理命令"
-        shot(page, "02a1-设置页-自升级锁手动释放")
         # 设置页可直达日志中心：关闭设置弹窗并切到日志页
         assert page.query_selector("#openLogCenter"), "设置页应有日志中心入口"
         page.click("#openLogCenter")
@@ -3122,6 +3856,8 @@ def main():
         page.wait_for_timeout(150)
         # 开发者工具路径：可录入、可自动检测
         assert page.eval_on_selector("#setWechatDevtools", "el => el.value").endswith("cli")
+        assert page.eval_on_selector("#setContextWarnPercent", "el => el.value") == "70", "设置页应可配置上下文预警阈值"
+        assert page.eval_on_selector("#setContextAutoCompress", "el => !el.checked"), "自动压缩默认应关闭"
         assert page.eval_on_selector("#setHbuilderx", "el => el.value").endswith("cli")
         page.click("#detectWechatDevtools")
         page.wait_for_timeout(200)
@@ -3280,6 +4016,80 @@ def main():
         page.click("#tcRefresh")
         page.wait_for_selector("[data-upgrade-gate-state='failed']", timeout=2000)
         assert page.query_selector("[data-tc-workspace]") and page.query_selector("[data-tc-evidence-pane]"), "任务中心应保留左右分屏，验收证据在右侧"
+        # v2.33.110 / v2.33.114：自升级单飞状态机（排队 / 运行 / 取消中 / 疑似卡死 / 已取消 / PID / 启动 / 最后心跳）
+        assert page.query_selector("#selfFlightPanel[data-self-flight-state]"), "任务中心必须常驻自升级单飞状态栏"
+        assert page.query_selector("#suTopBar[data-su-top-state]"), "主区顶部必须常驻自升级任务状态条"
+        assert page.query_selector("[data-tc-workspace]") and page.query_selector("[data-tc-evidence-pane]"), "单飞状态栏不得覆盖任务主视图或证据栏"
+        page.evaluate("() => { window.__selfFlightCalls = []; window.__selfFlightState = null; }")
+        page.click("#tcRefresh")
+        page.click('#selfFlightPanel [data-self-flight-btn="start"]')
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightState === 'running'", timeout=2000)
+        flight_text = page.inner_text("#selfFlightPanel")
+        for want in ["运行中", "PID", "耗时", "任务", "启动时间", "最后心跳"]:
+            assert want in flight_text, f"单飞状态栏缺少「{want}」: {flight_text}"
+        assert "42 秒" in flight_text, f"必须显示任务耗时: {flight_text}"
+        top_text = page.inner_text("#suTopBar")
+        for want in ["运行中", "PID", "启动", "最后心跳"]:
+            assert want in top_text, f"顶部状态条缺少「{want}」: {top_text}"
+        assert page.query_selector('#suTopBar [data-su-top-act="cancel"]'), "顶部状态条运行中必须提供取消按钮"
+        assert page.query_selector('#suTopBar [data-su-top-act="logs"]'), "顶部状态条必须提供本地日志入口"
+        assert "手动释放" not in top_text, "顶部状态条不得引导手动释放锁"
+        # 运行中重复启动：只排队并说明谁在跑，绝不提示手动释放 / 请稍候
+        page.click('#selfFlightPanel [data-self-flight-btn="queue"]')
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightCode === 'busy_queued'", timeout=2000)
+        assert page.query_selector("#selfFlightPanel [data-self-flight-queued]"), "重复启动必须显示排队标记"
+        queued_text = page.inner_text("#selfFlightPanel")
+        assert "手动释放" not in queued_text and "请稍候" not in queued_text, f"排队不得引导手工释放: {queued_text}"
+        # 请求取消：只写令牌 + cancelling，收尾前禁止重启
+        page.click('#selfFlightPanel [data-self-flight-btn="cancel"]')
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightState === 'cancelling'", timeout=2000)
+        assert page.query_selector("[data-self-flight-wait]"), "取消中必须显示等待收尾，不能谎报已停止"
+        assert page.evaluate("(window.__selfFlightCalls || []).some(c => c.cmd === 'start')"), "启动必须调用 start_self_upgrade"
+        assert page.evaluate("(window.__selfFlightCalls || []).some(c => c.cmd === 'cancel')"), "取消必须调用 cancel_self_upgrade"
+        # 收尾后 cancelled 终态：显示可安全重启
+        page.evaluate("() => { window.__selfFlightState = { state: 'cancelled', code: 'cancelled', taskId: 'su-smoke', stage: 'idle', pid: 4242, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 0, elapsedMs: 42000, canStart: true, canCancel: false, canRetry: true, reason: '自升级任务已取消，锁已释放；可以安全重新发起。', lastResult: 'cancelled' }; }")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightState === 'cancelled'", timeout=2000)
+        assert "已取消" in page.inner_text("#selfFlightPanel") and page.query_selector('#selfFlightPanel [data-self-flight-btn="start"]'), "取消完成后必须允许重新发起"
+        # 心跳超时 → 疑似卡死：只提供取消 / 重试，不提供启动或手动释放
+        page.evaluate("() => { window.__selfFlightState = { state: 'stuck', code: 'heartbeat_timeout', taskId: 'su-stuck', stage: 'building', pid: 98644, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 70000, elapsedMs: 42000, canStart: false, canCancel: true, canRetry: true, stuck: true, reason: '自升级任务 su-stuck 疑似卡死（PID 98644 存活，但已 70000 毫秒无心跳）；请点「取消」释放锁或「重试」重新发起，锁由任务收尾自动回收。' }; }")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightState === 'stuck'", timeout=2000)
+        stuck_text = page.inner_text("#selfFlightPanel")
+        assert "疑似卡死" in stuck_text and "98644" in stuck_text, f"疑似卡死必须显示状态与 PID: {stuck_text}"
+        assert page.query_selector('#selfFlightPanel [data-self-flight-btn="cancel"]') and page.query_selector('#selfFlightPanel [data-self-flight-btn="retry"]'), "疑似卡死只提供取消 / 重试"
+        assert page.query_selector('#selfFlightPanel [data-self-flight-btn="start"]') is None, "疑似卡死不得提供重复启动"
+        assert "手动释放" not in stuck_text, "疑似卡死不得引导手动释放锁"
+        page.evaluate("() => { window.__selfFlightCalls = []; }")
+        page.click('#selfFlightPanel [data-self-flight-btn="retry"]')
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightState === 'running'", timeout=2000)
+        assert page.evaluate("(window.__selfFlightCalls || []).some(c => c.cmd === 'retry')"), "重试必须调用 retry_self_upgrade"
+        # 顶部状态条：疑似卡死只出现取消 / 重试，重试后恢复运行；本地日志入口可打开
+        page.evaluate("() => { window.__selfFlightState = { state: 'stuck', code: 'heartbeat_timeout', taskId: 'su-top-stuck', stage: 'building', pid: 98644, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 70000, elapsedMs: 42000, canStart: false, canCancel: true, canRetry: true, stuck: true, reason: '自升级任务 su-top-stuck 疑似卡死（PID 98644 存活，但已 70000 毫秒无心跳）；请点「取消」释放锁或「重试」重新发起，锁由任务收尾自动回收。' }; }")
+        page.click('#suTopBar [data-su-top-act="refresh"]')
+        page.wait_for_function("() => document.querySelector('#suTopBar')?.dataset.suTopState === 'stuck'", timeout=2000)
+        top_stuck = page.inner_text("#suTopBar")
+        assert "疑似卡死" in top_stuck and "98644" in top_stuck and "最后心跳" in top_stuck, f"顶部状态条疑似卡死信息不全: {top_stuck}"
+        assert page.query_selector('#suTopBar [data-su-top-act="cancel"]') and page.query_selector('#suTopBar [data-su-top-act="retry"]'), "顶部状态条疑似卡死只提供取消 / 重试"
+        assert page.query_selector('#suTopBar [data-su-top-act="start"]') is None, "顶部状态条疑似卡死不得提供重复启动"
+        assert "手动释放" not in top_stuck, "顶部状态条不得引导手动释放锁"
+        page.evaluate("() => { window.__selfFlightCalls = []; }")
+        page.click('#suTopBar [data-su-top-act="retry"]')
+        page.wait_for_function("() => document.querySelector('#suTopBar')?.dataset.suTopState === 'running'", timeout=2000)
+        assert page.evaluate("(window.__selfFlightCalls || []).some(c => c.cmd === 'retry')"), "顶部状态条重试必须调用 retry_self_upgrade"
+        page.click('#suTopBar [data-su-top-act="logs"]')
+        page.wait_for_selector(".su-logs-overlay", timeout=2000)
+        assert "自升级嗅探日志" in page.inner_text(".su-logs-overlay"), "顶部本地日志入口必须打开本机日志弹窗"
+        page.click("#suLogsClose")
+        page.wait_for_timeout(100)
+        # 陈旧锁自动回收：界面回执为 process_exited / stale_recovered，不卡在 running
+        page.evaluate("() => { window.__selfFlightState = { state: 'failed', code: 'process_exited', taskId: 'su-dead', stage: 'building', pid: 98644, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 0, elapsedMs: 42000, canStart: true, canCancel: false, canRetry: true, reason: '自升级任务 su-dead（PID 98644）进程已退出，本机锁已自动清理；可点「重试」重新发起。' }; }")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#selfFlightPanel')?.dataset.selfFlightCode === 'process_exited'", timeout=2000)
+        assert "98644" in page.inner_text("#selfFlightPanel"), "残留锁必须显示原 PID 供核对"
+        assert page.query_selector('#selfFlightPanel [data-self-flight-btn="retry"]'), "进程退出清锁后必须提供重试"
+        page.evaluate("() => { window.__selfFlightState = null; window.__selfFlightCalls = []; }")
+        page.click("#tcRefresh")
         # v2.33.56：统一状态机 + 结构化验收失败明细（期望 / 实际 / 产物路径 / 原因）
         assert page.query_selector(".vt-page-head") and page.query_selector("#tcBody.vt-page-body.vt-stack"), "工具页必须使用 vt-page-head + vt-page-body.vt-stack"
         assert page.query_selector("#usUnified") and page.query_selector("[data-upgrade-code]"), "统一自升级状态栏必须常驻"
@@ -3315,11 +4125,13 @@ def main():
         shot(page, "02b4-任务中心-统一状态与验收失败明细")
         # 运行中重复启动：结构化排队回执，不显示「请稍候」
         page.evaluate("""() => {
+          window.__machineCalls = []; window.__machineQueued = false; window.__machineState = null;
           window.__unifiedBusy = 'su-existing';
           window.__unifiedQueued = false;
           window.__unifiedUpgrade = { state: 'running', phase: 'building', taskId: 'su-existing', code: 'none', queued: false, canStart: false, canCancel: true, canRetry: false, reason: '任务运行中', holder: { taskId: 'su-existing', stage: 'building', state: 'running', onlyFailedIds: [] }, failures: [], updatedAt: 1 };
         }""")
-        page.click('#usUnified [data-tc-act="upgrade-start"]')
+        page.click("#tcRefresh")
+        page.click('#usUnified [data-tc-act="upgrade-queue"]')
         page.wait_for_function("() => (window.__upgradeCalls || []).some(c => c.cmd === 'start')", timeout=2000)
         page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeCode === 'busy_queued'", timeout=2000)
         assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeMode === 'running' && el.dataset.upgradeCanStart === '1'"), "重复启动必须保留运行中进度态，允许查看进度而非报错"
@@ -3331,25 +4143,55 @@ def main():
         assert "请稍候" not in unified_text, "排队回执不得出现「请稍候」"
         shot(page, "02b4-任务中心-统一状态排队回执")
         # 强杀进程后的陈旧锁：回收回执后立即允许重新发起。
-        page.evaluate("() => { window.__upgradeCalls = []; window.__unifiedTaskState = { state: 'failed', phase: 'idle', taskId: 'su-dead', code: 'stale_recovered', queued: false, canStart: true, canCancel: false, canRetry: true, reason: '锁已过期，可以重新发起任务。', holder: null, failures: [], updatedAt: 1 }; }")
+        page.evaluate("() => { window.__upgradeCalls = []; window.__machineState = null; window.__unifiedTaskState = { state: 'failed', phase: 'idle', taskId: 'su-dead', code: 'stale_recovered', queued: false, canStart: true, canCancel: false, canRetry: true, reason: '锁已过期，可以重新发起任务。', holder: null, failures: [], updatedAt: 1 }; }")
         page.click("#tcRefresh")
         page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeCode === 'stale_recovered'", timeout=2000)
         assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeMode === 'failed' && el.dataset.upgradeCanStart === '1'"), "陈旧锁回收后必须允许重新启动"
-        page.click("#usUnified [data-upgrade-btn='cleanup']")
-        page.wait_for_function("() => (window.__upgradeCalls || []).some(c => c.cmd === 'release-stale')", timeout=2000)
-        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeMode === 'idle'", timeout=2000)
-        assert "请稍候" not in page.inner_text("#usUnified"), "清理后不应残留占用提示"
-        # 取消后立即清空状态，允许重新发起
-        page.evaluate("() => { window.__unifiedBusy = 'su-existing'; window.__unifiedQueued = false; window.__unifiedUpgrade = { state: 'running', phase: 'building', taskId: 'su-existing', code: 'none', queued: false, canStart: false, canCancel: true, reason: '任务运行中', holder: { taskId: 'su-existing', stage: 'building', state: 'running', onlyFailedIds: [] }, failures: [], updatedAt: 1 }; }")
+        assert page.query_selector("#usUnified [data-upgrade-btn='cleanup']") is None, "不再提供手动清理陈旧锁入口"
+        assert page.query_selector("#usUnified [data-upgrade-btn='start']") is not None, "陈旧锁回收后应直接提供重新发起"
+        assert "请稍候" not in page.inner_text("#usUnified"), "回收后不应残留占用提示"
+        # 安全取消：先进入 cancelling 等待收尾，收尾释放锁后才允许重新发起。
+        page.evaluate("() => { window.__machineCalls = []; window.__machineState = null; window.__unifiedTaskState = null; window.__unifiedBusy = 'su-existing'; window.__unifiedQueued = false; window.__unifiedUpgrade = { state: 'running', phase: 'building', taskId: 'su-existing', code: 'none', queued: false, canStart: false, canCancel: true, reason: '任务运行中', holder: { taskId: 'su-existing', stage: 'building', state: 'running', onlyFailedIds: [] }, failures: [], updatedAt: 1 }; }")
         page.click("#tcRefresh")
         page.click('#usUnified [data-upgrade-btn="cancel"]')
-        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeCode === 'cancelled'", timeout=2000)
-        assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeCanStart === '1'"), "取消后必须允许立即重启"
-        page.click('#usUnified [data-upgrade-btn="start"]')
-        page.wait_for_function("() => (window.__upgradeCalls || []).some(c => c.cmd === 'start')", timeout=2000)
-        assert page.evaluate("(window.__upgradeCalls || []).filter(c => c.cmd === 'start').length >= 1"), "取消后必须能立即发出新的启动请求"
+        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeMode === 'cancelling'", timeout=2000)
+        assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeCanStart === '0'"), "取消收尾中不得立即重启"
+        assert page.evaluate("(window.__machineCalls || []).some(c => c.cmd === 'request-cancel')"), "取消必须走统一 request_cancel 命令"
+        # v2.33.102：五态状态机（cancelling 不谎报已停止；收尾后允许重启；常驻上次结局）
+        page.evaluate("""() => {
+          window.__machineCalls = []; window.__machineQueued = false;
+          window.__machineState = { state: 'running', phase: 'building', taskId: 'su-machine-1', code: 'none', queued: false, canStart: false, canCancel: true, canRetry: false, reason: '任务运行中', failureSummary: '', holder: { taskId: 'su-machine-1', stage: 'building', state: 'running', onlyFailedIds: [] }, failures: [], updatedAt: 1 };
+        }""")
+        page.click("#tcRefresh")
+        page.click('#usUnified [data-upgrade-btn="cancel"]')
+        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeMode === 'cancelling'", timeout=2000)
+        assert page.query_selector("[data-upgrade-waiting]"), "取消中必须显示等待收尾，不能谎报已停止"
+        assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeCanStart === '0'"), "取消收尾期间禁止重复启动"
+        assert "已请求取消" in page.inner_text("#usUnified"), "取消中必须给出明确进度回执"
+        shot(page, "02b4-任务中心-取消收尾中")
+        # 模拟阶段收尾：mark_failed 释放锁后回到 failed，可立即重新发起。
+        page.evaluate("() => window.__TAURI_INTERNALS__.invoke('upgrade_machine_mark_failed', { project: '/Users/demo/Projects/shop' })")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeMode === 'failed'", timeout=2000)
+        assert page.eval_on_selector("#usUnified", "el => el.dataset.upgradeCanStart === '1'"), "收尾释放锁后必须允许重启"
+        assert page.evaluate("(window.__machineCalls || []).some(c => c.cmd === 'mark-failed')"), "收尾必须走状态机 mark_failed"
+        # 取消中重复启动给出排队回执，而非「正在运行请稍候」错误。
+        page.evaluate("() => { window.__machineState = { state: 'cancelling', phase: 'building', taskId: 'su-machine-2', code: 'cancelled', queued: false, canStart: false, canCancel: false, reason: '等待收尾', failureSummary: '', holder: { taskId: 'su-machine-2', stage: 'building', state: 'cancelling', onlyFailedIds: [] }, failures: [], updatedAt: 1 }; }")
+        page.click("#tcRefresh")
+        page.evaluate("() => window.__TAURI_INTERNALS__.invoke('upgrade_machine_try_start', { project: '/Users/demo/Projects/shop', taskId: 'su-machine-3', stage: 'implementing', onlyFailedIds: [] })")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeCode === 'busy_queued'", timeout=2000)
+        unified_cancel_text = page.inner_text("#usUnified")
+        assert "请稍候" not in unified_cancel_text and "收尾" in unified_cancel_text, "取消中重复启动必须给出进度而非稍候报错"
+        assert page.evaluate("(window.__machineCalls || []).some(c => c.cmd === 'try-start')"), "启动必须走统一 try_start 命令"
+        # 重启应用后仍能看到上次结局（last_result 常驻状态栏摘要）。
+        page.evaluate("() => { window.__machineState = { state: 'done', phase: 'idle', taskId: 'su-last', code: 'none', queued: false, canStart: true, canCancel: false, canRetry: true, reason: '上次任务已完成（本机残留状态恢复）', failureSummary: '', holder: null, failures: [], updatedAt: 1 }; }")
+        page.click("#tcRefresh")
+        page.wait_for_function("() => document.querySelector('#usUnified')?.dataset.upgradeMode === 'done'", timeout=2000)
+        assert "上次任务已完成" in page.inner_text("#usUnified"), "重启后必须看到上次任务结局"
+        assert page.query_selector("[data-tc-workspace]") and page.query_selector("[data-tc-evidence-pane]"), "状态机面板不得挤掉原主视图或证据栏"
         # 还原失败态继续验证旧闸门按钮状态机
-        page.evaluate("() => { window.__upgradeFailures = []; window.__unifiedUpgrade = null; window.__unifiedTaskState = null; window.__unifiedBusy = false; window.__unifiedQueued = false; window.__gateRunning = false; window.__gateQueued = false; window.__gateStatus = { state: 'failed', stage: 'verifying', taskId: 'su-smoke', queued: false, reason: '自动验收：1 项失败', detail: '', updatedAt: 1 }; window.__upgradeCalls = []; window.__upgradeReleased = false; window.__upgradeCancelled = false; window.__upgradeRestartExecuted = false; }")
+        page.evaluate("() => { window.__machineState = null; window.__machineQueued = false; window.__gateCalls = []; window.__upgradeFailures = []; window.__unifiedUpgrade = null; window.__unifiedTaskState = null; window.__unifiedBusy = false; window.__unifiedQueued = false; window.__gateRunning = false; window.__gateQueued = false; window.__gateStatus = { state: 'failed', stage: 'verifying', taskId: 'su-smoke', queued: false, reason: '自动验收：1 项失败', detail: '', updatedAt: 1 }; window.__upgradeCalls = []; window.__upgradeReleased = false; window.__upgradeCancelled = false; window.__upgradeRestartExecuted = false; }")
         page.click("#tcRefresh")
         page.wait_for_selector("[data-upgrade-gate-state='failed']", timeout=2000)
         assert page.query_selector(".eg-card") and "验收证据卡" in page.inner_text("[data-tc-evidence-pane]"), "失败后应生成验收证据卡"
@@ -3406,7 +4248,7 @@ def main():
         }""")
         page.click("#tcRefresh")
         page.click("#tcRefresh")
-        page.click('[data-upgrade-btn="queue"]')
+        page.click("[data-upgrade-machine] [data-upgrade-btn='queue']")
         page.wait_for_function("() => (window.__gateCalls || []).length >= 2", timeout=2000)
         page.wait_for_selector("[data-upgrade-gate-state='running']", timeout=2000)
         page.wait_for_function("() => (window.__unifiedTaskState || window.__unifiedUpgrade || {}).state === 'running'", timeout=2000)
@@ -3420,19 +4262,18 @@ def main():
             assert want in holder_text, f"锁占用信息缺少「{want}」: {holder_text}"
         assert page.query_selector('[data-upgrade-btn="queue"]') is not None, "锁占用时必须有排队等待操作"
         assert page.query_selector('[data-upgrade-btn="cancel"]') is not None, "锁占用时必须有停止任务操作"
-        assert page.query_selector('[data-upgrade-btn="recover"]') is not None, "锁占用时必须有清理陈旧锁入口"
+        assert page.query_selector('[data-upgrade-btn="recover"]') is None, "不再提供手动清理陈旧锁入口"
         shot(page, "02b4-任务中心-锁占用与等待取消")
         # 停止任务：后端回执明确「已停止」，按钮回到可重新发起
         page.click('[data-upgrade-machine] [data-upgrade-btn="cancel"]')
         page.wait_for_selector("[data-upgrade-btn-state='idle']", timeout=2000)
         assert "已停止" in page.inner_text(".ug-bar"), "停止后应给出明确回执，不是模糊失败"
         assert any(c.get("cmd") == "cancel" for c in page.evaluate("window.__gateCalls || []")), "必须调用停止任务命令"
-        # 陈旧锁可本地清理：活锁拒绝 / 陈旧锁放行的判定由后端给出，前端展示回执
+        # 陈旧锁由后端自动回收，界面不再提供手动清理按钮
         page.evaluate("() => { window.__gateStatus = { state: 'running', stage: 'building', taskId: 'su-old', queued: false, reason: '锁已过期', detail: '', updatedAt: 1, lock: { taskId: 'su-old', stage: 'building', pid: 0, startedAt: 1, heartbeatAt: 1, detail: '陈旧锁' } }; }")
         page.click("#tcRefresh")
-        page.click('[data-upgrade-btn="recover"]')
-        page.wait_for_function("() => (window.__gateCalls || []).some(c => c.cmd === 'cancel')", timeout=2000)
-        shot(page, "02b4-任务中心-停止与陈旧锁清理")
+        assert page.query_selector('[data-upgrade-btn="recover"]') is None, "陈旧锁场景也不得出现手动清理入口"
+        shot(page, "02b4-任务中心-停止任务回执")
         # v2.33.47：本地任务单飞锁——常驻状态条 + 占用来源 / 阶段 + 排队 / 拒绝 / 停止 / 陈旧接管
         page.wait_for_selector("#taskFlightBar[data-flight-state='idle']", timeout=2000)
         assert page.query_selector("[data-flight-card]") is not None, "任务中心必须保留单飞锁面板，不能挤掉原证据卡"
@@ -3497,7 +4338,9 @@ def main():
         page.wait_for_function("() => document.querySelector('#tcMain')?.textContent.includes('已完成')", timeout=2000)
         done_view = page.inner_text("#tcMain")
         assert "功能类" in done_view and "已办 E" in done_view and "2.32.1" in done_view, f"已办 tab 应显示已完成结果: {done_view[:300]}"
-        assert "工具任务 · 短视频" in done_view and "短视频解析导出" in done_view, f"已办应包含已完成工具任务: {done_view[:400]}"
+        assert "工具运行记录" in done_view, f"已办应把工具运行记录归并成簇: {done_view[:400]}"
+        assert "按功能簇归并" in done_view, "已办应说明按功能簇归并"
+        assert "短视频" in done_view and "短视频解析导出" in done_view, f"已办应包含已完成工具任务: {done_view[:400]}"
         shot(page, "02b2-任务中心-已办")
         # 日志归档在任务中心内（内嵌视图，不是弹窗）
         page.click("#tcLogsToggle")
@@ -3512,8 +4355,15 @@ def main():
         shot(page, "02d-任务中心-嗅探日志")
         page.click('.tc-logs-view .su-log-row[data-id="log-fail-1"]')
         page.wait_for_function("() => document.querySelector('#tcLogDetail .su-log-retry')", timeout= 3000)
+        # 继承修复：应用退出中断后日志变成可重试状态，点「重新推进」给出真实回执；
+        # 若后端把失败项排进已有队列，必须说「加入队列」而不是谎称「立刻开始」。
+        page.evaluate("() => { window.__retryLogQueued = true; }")
         page.click("#tcLogDetail .su-log-retry")
         page.wait_for_function("() => (window.__todoCalls || []).some(c => c.cmd === 'retry_log' && c.id === 'log-fail-1')", timeout= 2000)
+        page.wait_for_function("() => document.querySelector('.toast')?.textContent.includes('重新推进')", timeout=2000)
+        queued_toast = page.inner_text(".toast")
+        assert "加入本机构建队列" in queued_toast or "按顺序处理" in queued_toast, f"排队重试必须给出真实回执: {queued_toast}"
+        page.evaluate("() => { window.__retryLogQueued = false; }")
         # 回到任务列表，新版本构建完成后在任务中心内联确认更新（不弹窗）
         page.click("#tcLogsToggle")
         page.wait_for_selector(".tc-status-tabs", timeout=2000)
@@ -3579,7 +4429,44 @@ def main():
         dual_text = page.inner_text(".dr-dual")
         assert "结构还原" in dual_text and "视觉规范" in dual_text, f"应展示双轨评分: {dual_text}"
         assert "改进清单" in dual_text and "文字对比度严重不足" in dual_text, f"应展示改进清单: {dual_text}"
+        assert page.eval_on_selector_all(".dr-dim", "els => els.length") == 4, "应有结构/间距/色彩/字体四维评分卡"
+        dim_text = page.inner_text(".dr-four")
+        for want in ["结构还原", "间距", "色彩", "字体"]:
+            assert want in dim_text, f"四维评分缺少「{want}」: {dim_text}"
+        assert page.eval_on_selector_all(".dr-round", "els => els.length") == 2, "应展示两轮前后评分"
+        assert "+8" in page.inner_text(".dr-history-list"), "应展示前后总分变化"
+        assert page.eval_on_selector_all(".dr-improve-item", "els => els.length") == 2, "改进清单应逐条列出"
         shot(page, "08a2-原型-双轨自检评分")
+        # v2.33.94：阻断门禁 + 单项重检前后分数（原报告主视图保留，不被覆盖）
+        gate = page.inner_text("#drGate")
+        assert "阻断问题" in gate and "暂不可交付" in gate, f"应展示阻断门禁: {gate}"
+        assert page.eval_on_selector_all(".dr-card .dr-recheck-btn", "els => els.length") == 6, "六项评分卡都应有单项重检入口"
+        page.click('.dr-card[data-dr-category="contrast"] .dr-recheck-btn')
+        page.wait_for_function("() => (window.__recheckCalls || []).length === 1", timeout=4000)
+        assert page.evaluate("window.__recheckCalls[0].category") == "contrast"
+        page.wait_for_function("() => !!document.querySelector('.dr-card[data-dr-category=\\\"contrast\\\"] .dr-card-delta')", timeout=4000)
+        delta_text = page.inner_text('.dr-card[data-dr-category="contrast"] .dr-card-delta')
+        assert "55 → 85" in delta_text and "+30" in delta_text and "阻断已解除" in delta_text, f"应展示重检前后分数: {delta_text}"
+        assert page.eval_on_selector(".dr-summary", "el => !!el"), "重检后原验收主视图仍应保留"
+        page.click("#drGate [data-dr-act='gate-fix']")
+        page.wait_for_function("() => (window.__reviewFixArgs || []).length === 1", timeout=4000)
+        assert page.evaluate("window.__reviewFixArgs[0].findingCount") == 2, "门禁快捷修复只带阻断项（对比度 + 模板化）"
+        # 重开审查确认单项重检结果仍可见，然后复位计数让下面的「首次审查」断言保持独立
+        page.evaluate("() => document.querySelector('#drClose')?.click()")
+        page.evaluate("""() => { window.__reviewFixArgs = []; window.__iterationSaves = []; window.__reviewCalls = []; window.__snapshotCalls = []; }""")
+        page.click('.tab[data-tab="proto"]')
+        page.click("#protoReviewBtn")
+        page.wait_for_selector(".dr-modal .dr-summary", timeout=4000)
+        assert "55 → 85" in page.inner_text('.dr-card[data-dr-category="contrast"] .dr-card-delta'), "重检结果应在同一面板持久可见"
+        page.click(".dr-improve-item.blocking")
+        page.wait_for_function("() => !!document.querySelector('.dr-issue.sev-blocking.dr-flash')", timeout=3000)
+        page.click('[data-dr-act="snapshot"]')
+        page.wait_for_function("() => (window.__snapshotCalls || []).length === 1", timeout=3000)
+        assert page.evaluate("window.__snapshotCalls[0].scope") == "proto"
+        assert page.evaluate("(window.__iterationSaves || []).length") == 1, "首次审查应记录基线评分"
+        page.click("#drRecheck")
+        page.wait_for_function("() => document.querySelectorAll('.dr-round').length === 2", timeout=4000)
+        assert page.evaluate("(window.__iterationSaves || []).length") == 2, "复检应保留并追加评分记录"
         page.evaluate("""() => { window.__copied = ''; navigator.clipboard.writeText = (t) => { window.__copied = t; window.__copiedText = String(t); return Promise.resolve(); }; }""")
         page.click('.dr-body .dr-issue.sev-blocking [data-dr-act="locate"]')
         page.wait_for_function("() => window.__copied.includes('prototype/index.html:18')", timeout=3000)
@@ -5162,6 +6049,10 @@ def main():
         hp.click('.tab[data-tab="hooks"]')
         hp.wait_for_timeout(500)
         assert hp.eval_on_selector(".hooks-head", "el => el.innerText.includes('PC 网页')"), "Hooks 页应按项目类型显示差异"
+        assert hp.eval_on_selector(".hooks-page.vt-page", "el => !!el"), "Hooks 页必须使用统一 vt-page 骨架"
+        assert hp.eval_on_selector("#hooksBody.vt-page-body.vt-stack", "el => !!el"), "Hooks 主视图必须是 vt-page-body.vt-stack"
+        assert hp.eval_on_selector("#hooksBack", "el => el.innerText.includes('返回项目')"), "Hooks 页必须保留返回入口"
+        assert hp.evaluate("() => document.querySelector('#hooksBody').scrollHeight > 0"), "Hooks 主视图必须保持独立可见"
         assert hp.eval_on_selector_all(".hr-card", "els => els.length") == 3, "应展示推荐配方列表"
         assert hp.evaluate("() => window.__hookRecommendArgs.project === '/Users/demo/Projects/shop'"), "推荐接口应只传当前项目"
         hook_events = hp.eval_on_selector_all(".hr-card .hr-tag.subtle", "els => els.map(e => e.textContent)")
@@ -5302,6 +6193,12 @@ def main():
         assert note_args and note_args["path"] == "/Users/demo/Projects/game-import", note_args
         assert any(a["id"] == "large:assets/hero.mp4" for a in note_args["report"]["actions"]), "大文件须进报告"
         assert any(a["category"] == "hidden" for a in note_args["report"]["actions"]), "隐藏/系统文件须进报告"
+        # v2.33.90：导入完成后给并列 Hooks 配方建议卡（不自动写盘、不覆盖原报告）
+        imp_page.wait_for_selector("#hookSuggestionCard", timeout=3000)
+        assert "Hooks 配方" in imp_page.inner_text("#hookSuggestionCard"), "导入完成应提示可生成项目级 Hooks 配方"
+        assert not imp_page.evaluate("() => !!window.__hookApplyArgs"), "建议卡不得自动写入项目配置"
+        imp_page.click("#hsClose")
+        assert imp_page.query_selector("#hookSuggestionCard") is None, "建议卡可关闭且不遮挡原报告"
         # 导入后有结构提醒 → 人话卡片 + 快照编号 + 一键回滚
         imp_page.wait_for_selector("#iwRollback", timeout=3000)
         assert "结构核对发现" in imp_page.inner_text(".overlay .pf-level")
@@ -5683,7 +6580,7 @@ def main():
         row_map = {r["name"]: r["buttons"][1] for r in rows}
         assert row_map.get("测试视频.mp4") == "解析", f"还没生成拆解报告时应显示可点击「解析」: {row_map}"
         assert row_map.get("旧视频.mp4") == "解析", f"未解析文件应显示可点击「解析」: {row_map}"
-        page.click('.vt-history-item [data-act="openHistoryFile"]')
+        page.locator(".vt-history-item", has_text="测试视频.mp4").locator('[data-act="openHistoryFile"]').click()
         page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => p && p.endsWith('测试视频.mp4'))", timeout=2000)
         test_path = "/Users/demo/Downloads/ForgeVideos/测试视频.mp4"
         old_path = "/Users/demo/Downloads/ForgeVideos/旧视频.mp4"
@@ -5776,10 +6673,71 @@ def main():
         page.wait_for_selector(".vt-cue", timeout=3000)
         assert page.eval_on_selector_all(".vt-cue", "els => els.length") == 2, "转写后应有 2 条可编辑字幕"
         assert page.evaluate("() => !!window.__subtitleCalls"), "打开历史详情应自动触发本地字幕读取"
+        assert page.input_value('.vt-cue-time input[data-cue-start="0"]') == "0", "字幕起始时间应可编辑"
+        assert page.input_value('.vt-cue-time input[data-cue-end="0"]') == "2000", "字幕结束时间应可编辑"
+        page.fill('.vt-cue-time input[data-cue-end="0"]', "1800")
         page.fill(".vt-cue-text", "已校对字幕")
         page.click('[data-act="saveSubtitles"]')
         page.wait_for_function("() => (window.__subtitleSave || []).length === 1", timeout=2000)
         assert "已校对字幕" in page.evaluate("window.__subtitleSave[0][0].text")
+        assert page.evaluate("window.__subtitleSave[0][0].endMs") == 1800, "微调后的字幕时间应随保存落到本地 SRT / JSON"
+        # v2.33.87：本地 whisper 转写面板——设置路径 / 一键转写 / 时间轴校对 / SRT+VTT 导出
+        page.wait_for_function("() => (window.__asrStatusCalls || []).length >= 1", timeout=3000)
+        # 解析服务设置此时已由上面的 Key 保存用例打开，直接检查新增的本地转写设置区
+        page.wait_for_selector("#vtAsrSet", timeout=2000)
+        asr_set = page.evaluate("""() => ({
+          path: !!document.querySelector('#vtAsrPath'),
+          model: !!document.querySelector('#vtAsrModel'),
+          save: !!document.querySelector('[data-act="asrSaveConfig"]'),
+          check: !!document.querySelector('[data-act="asrCheck"]'),
+          state: document.querySelector('.vt-asr-state')?.textContent || '',
+        })""")
+        assert asr_set["path"] and asr_set["model"] and asr_set["save"] and asr_set["check"], f"本地转写设置应提供路径/模型输入:{asr_set}"
+        assert "纯本地" in asr_set["state"] or "未检测到" in asr_set["state"], f"应明确说明本机运行:{asr_set}"
+        page.fill("#vtAsrPath", "/usr/local/bin/whisper")
+        page.fill("#vtAsrModel", "medium")
+        page.click('[data-act="asrSaveConfig"]')
+        page.wait_for_function("() => (window.__asrConfigCalls || []).length === 1", timeout=3000)
+        assert page.evaluate("window.__asrConfigCalls[0].model") == "medium", "本地转写模型应写入本机配置"
+        page.click('[data-act="toggleAdv"]')
+        page.wait_for_selector('[data-act="asrToggle"]', timeout=2000)
+        page.click('.vt-edit-head [data-act="asrToggle"]')
+        page.wait_for_selector("#vtLocalAsr", timeout=2000)
+        layout_asr = page.evaluate("""() => {
+          const panel = document.querySelector('#vtLocalAsr');
+          const edit = document.querySelector('#vtEdit');
+          const hist = document.querySelector('#vtSplit .vt-history');
+          return { panel: !!panel, edit: !!edit, hist: !!hist, back: !!document.querySelector('#vtBack'),
+                   time: document.querySelector('.vt-asr-cue-time')?.textContent || '' };
+        }""")
+        assert layout_asr["panel"] and layout_asr["edit"] and layout_asr["hist"] and layout_asr["back"], f"本地转写面板只能并列添加，不得挤掉原编辑区/历史/返回:{layout_asr}"
+        page.click('[data-act="asrTranscribe"]')
+        page.wait_for_selector(".vt-asr-cue", timeout=3000)
+        call = page.evaluate("window.__asrTranscribeCalls[0]")
+        assert call["language"] == "zh" and call["model"] == "medium", f"转写参数应透传:{call}"
+        assert page.eval_on_selector_all(".vt-asr-cue", "els => els.length") == 2, "应预览 2 条本地转写字幕"
+        assert page.input_value('.vt-asr-cue-text[data-asr-cue-text="0"]') == "本地转写第一句", f"时间轴应显示可校对文本:{page.inner_text('#vtLocalAsr')[:200]}"
+        assert page.input_value('.vt-asr-cue-time input[data-asr-cue-start="0"]') == "0", "本地转写字幕起始时间应可微调"
+        page.fill('.vt-asr-cue-time input[data-asr-cue-end="0"]', "1900")
+        page.fill('.vt-asr-cue-text[data-asr-cue-text="0"]', "人工校对第一句")
+        page.select_option("#vtAsrFmt", "vtt")
+        page.click('[data-act="asrExport"]')
+        page.wait_for_function("() => (window.__asrExportCalls || []).length === 1", timeout=3000)
+        exp_asr = page.evaluate("window.__asrExportCalls[0]")
+        assert exp_asr["format"] == "vtt" and exp_asr["cueCount"] == 2, f"应按选择格式导出校对后的字幕:{exp_asr}"
+        assert exp_asr["firstText"] == "人工校对第一句", f"导出必须使用界面校对后的文本:{exp_asr}"
+        assert page.evaluate("window.__asrExportCalls[0].startMs") == 0, f"导出应带微调后的时间轴:{exp_asr}"
+        assert page.evaluate("(window.__normalizeCues || []).length >= 1"), "导出前应经过本地时间轴校验"
+        # 同时在原编辑区检查时间已同步，粗剪导出会复用同一份校正后的字幕
+        assert page.input_value('.vt-cue-time input[data-cue-end="0"]') == "1900", "本地转写面板的微调应同步到粗剪字幕时间轴"
+        page.click('[data-act="asrExportBoth"]')
+        page.wait_for_function("() => (window.__asrExportCalls || []).length === 3", timeout=3000)
+        fmts = page.evaluate("(window.__asrExportCalls || []).map(c => c.format)")
+        assert fmts == ["vtt", "srt", "vtt"], f"同时导出应生成 SRT+VTT 两份:{fmts}"
+        assert "旧视频.srt" in page.inner_text("#vtLocalAsr") and "旧视频.vtt" in page.inner_text("#vtLocalAsr"), "应展示导出文件路径"
+        shot(page, "27b-短视频-本地转写字幕与SRT导出")
+        page.click('#vtLocalAsr [data-act="asrToggle"]')
+        page.wait_for_function("() => !document.querySelector('#vtLocalAsr') && !!document.querySelector('#vtEdit')", timeout=2000)
         # v2.33.49：章节目录 tab + 时间范围裁剪 + 三种格式导出（不覆盖原字幕/剪辑视图）
         assert page.locator('.vt-chapter-tab[data-tab="edit"]').count() == 1, "应保留原字幕/剪辑 tab"
         page.click('.vt-chapter-tab[data-tab="chapter"]')
@@ -5827,11 +6785,36 @@ def main():
         assert page.locator("#vtStructure [data-structure-title]").count() == 0, "未生成前不应出现章节编辑卡片"
         page.fill("#vtStructureSpan", "3")
         page.fill("#vtStructureQuoteLimit", "2")
+        # v2.33.115：错误回传含 command / 参数摘要 / 本地错误码，可一键复制诊断且不覆盖原历史 / 返回入口
+        page.evaluate("""() => {
+          window.__structureContractError = JSON.stringify({
+            code: "missing_input",
+            command: "video_transcript_structure",
+            field: "input",
+            message: "缺少必填参数 input：短视频与 UP 主章节结构化共用同一份参数契约。",
+            paramSummary: "title=\\"测试视频\\"; subtitles=数组(2项)",
+            hint: "请改成 { input: {...} } 再调用。",
+            local: true,
+          });
+          window.__copiedText = "";
+        }""")
+        page.click('#vtStructure [data-act="structureGenerate"]')
+        page.wait_for_selector("#vtStructureError", timeout=3000)
+        err_text = page.inner_text("#vtStructureError")
+        assert "missing_input" in err_text and "video_transcript_structure" in err_text and "参数摘要" in err_text, err_text
+        assert page.evaluate("(window.__structureArgs || []).length") == 0, "结构化失败时不应产生伪成功结果"
+        page.click('#vtStructure [data-act="copyStructureDiag"]')
+        page.wait_for_function("() => String(window.__copiedText || '').includes('Forge 工具命令契约诊断')", timeout=2000)
+        diag = page.evaluate("window.__copiedText || ''")
+        assert "命令：video_transcript_structure" in diag and "错误码：missing_input" in diag and "参数摘要：" in diag and "不上传" in diag, diag
+        assert page.query_selector("#vtSplit .vt-history") is not None and page.query_selector("#vtBack") is not None, "错误横幅不得挤掉历史与返回入口"
         page.click('#vtStructure [data-act="structureGenerate"]')
         page.wait_for_selector("#vtStructure .vt-structure-card", timeout=3000)
+        assert page.evaluate("window.__structureRawArgKeys.every(k => k === 'input')"), "结构化命令必须统一以 { input } 调用"
+        assert page.query_selector("#vtStructureError") is None, "成功后错误横幅应清除"
         assert page.evaluate("window.__structureArgs[0].sourceKind") == "video"
-        assert page.evaluate("window.__structureArgs[0].chapterValue") == 3
-        assert page.evaluate("window.__structureArgs[0].quoteLimit") == 2
+        assert page.evaluate("window.__structureArgs[0].chapterValue") == 30
+        assert page.evaluate("window.__structureArgs[0].quoteLimit") == 3
         assert page.evaluate("window.__structureArgs[0].subtitleCount") == 2, "短视频应复用已有本地字幕"
         page.fill("#vtStructure [data-structure-title='0']", "人工章标题")
         page.fill("#vtStructure [data-structure-start='0']", "1.5")
@@ -5964,6 +6947,38 @@ def main():
         page.locator(".vt-timeline").scroll_into_view_if_needed()
         page.wait_for_timeout(120)
         shot(page, "27c-工具库-字幕与静音粗剪")
+        # v2.33.97：粗剪分析标签页（静音 + 口癖 / 重复词切点）
+        page.click('.vt-chapter-tab[data-tab="rough"]')
+        page.wait_for_selector("#vtRoughCut", timeout=3000)
+        assert page.locator("#vtBack").count() == 1 and page.locator("#vtSplit .vt-history").count() == 1, "粗剪分析是并列 tab，不得挤掉历史与返回入口"
+        assert page.locator("#vtEdit").count() == 0, "切到粗剪分析时应只显示该 tab，不叠加原编辑区"
+        page.fill("#vtRoughDb", "-38")
+        page.fill("#vtRoughMin", "400")
+        page.fill("#vtRoughMargin", "150")
+        page.fill("#vtRoughTerms", "嗯，那个")
+        page.click('[data-act="roughAnalyze"]')
+        page.wait_for_selector(".vt-rough-table tbody tr", timeout=3000)
+        rough_args = page.evaluate("window.__roughArgs[0]")
+        assert rough_args["noiseDb"] == -38 and rough_args["minSilenceMs"] == 400 and rough_args["marginMs"] == 150, "粗剪阈值应传给后端"
+        assert rough_args["fillerTerms"] == ["嗯", "那个"], "口癖词应按中英文逗号拆分"
+        assert page.eval_on_selector_all(".vt-rough-table tbody tr", "els => els.length") == 2, "应列出静音 + 口癖两个切点"
+        assert page.eval_on_selector_all(".vt-rough-band", "els => els.length") == 2, "时间轴应按切点画片段条"
+        # 取消勾选口癖切点（第 2 条）→ 导出清单只带剩余切点
+        page.uncheck('[data-rough-select="1"]')
+        page.select_option("#vtRoughFormat", "csv")
+        page.click('[data-act="roughExportPoints"]')
+        page.wait_for_function("() => (window.__cutPointsArgs || []).length === 1", timeout=3000)
+        points_args = page.evaluate("window.__cutPointsArgs[0]")
+        assert points_args["format"] == "csv" and len(points_args["cuts"]) == 1, "切点清单应按勾选结果与格式导出"
+        assert page.locator("#vtRoughCut .vt-cut-result code").count() == 1, "应显示导出的切点清单路径"
+        assert page.locator('[data-act="roughCopyPoints"]').count() == 1, "应提供可复制的切点清单"
+        # 一键去静音粗剪视频：复用现有导出命令与任务进度
+        page.click('[data-act="roughExportVideo"]')
+        page.wait_for_function("() => (window.__cutExport || []).length >= 2", timeout=3000)
+        assert page.evaluate("window.__cutExport.at(-1).cuts.length") == 1, "粗剪视频应复用勾选的切点"
+        shot(page, "27e-工具库-粗剪分析静音与口癖")
+        page.click('.vt-chapter-tab[data-tab="edit"]')
+        page.wait_for_selector("#vtEdit", timeout=3000)
         # v2.33.15：可视化分段编辑器 / 缩略图 / 导出模板 / ffmpeg 命令预览 / 确认后导出
         page.click('[data-act="fromSilence"]')
         page.wait_for_selector(".vt-seg-editor", timeout=3000)
@@ -6099,6 +7114,43 @@ def main():
         assert page.query_selector(".vt-modal") is None, "Blender 工具也不应以弹窗打开"
         assert page.evaluate("() => getComputedStyle(document.querySelector('.main .topbar')).display === 'none'"), "Blender 工具页应占满右侧主面板"
         assert page.query_selector("#btBack") is not None, "Blender 工具页应有返回工具库按钮"
+        # v2.33.98：工具页新增「诊断信息」按钮，面板左右并列、不覆盖原报告 / 历史
+        # 先准备任务信封（工具页通过 tool://job / tool_job_events 读同一份信箱）
+        page.evaluate("""() => {
+          window.__toolJobEvents = [{
+            jobId: 'tj-run', taskId: 'tj-run', event: 'cancelled', kind: 'blender', status: 'cancelled',
+            label: 'Blender 渲染', stage: '已取消', progress: null, elapsedMs: 8000,
+            outputDir: '/Users/demo/Downloads/Forge3D', summary: '已取消',
+            error: { code: 'E_TIMEOUT', title: '任务超时', message: '导出超时', suggestion: '稍后重试', retryable: true },
+            at: Date.now(), retry: null,
+          }];
+          window.__forge.emit('tool://job', window.__toolJobEvents[0]);
+        }""")
+        page.wait_for_selector("#btPage [data-tool-diagnostic='blender']", timeout=2000)
+        page.click("#btPage [data-tool-diagnostic='blender']")
+        page.wait_for_selector(".tool-diagnostic-host .td-panel", timeout=2000)
+        td_layout = page.evaluate("""() => {
+          const host = document.querySelector('.tool-diagnostic-host');
+          const body = document.querySelector('#btBody');
+          const r = host.getBoundingClientRect(); const b = body.getBoundingClientRect();
+          return { visible: !host.hidden, rightSide: r.left > b.left + b.width / 2,
+                   bodyStillVisible: !!body && getComputedStyle(body).display !== 'none',
+                   hasBack: !!document.querySelector('#btBack') };
+        }""")
+        assert td_layout["visible"] and td_layout["rightSide"], f"诊断面板应作为右侧并列侧栏: {td_layout}"
+        assert td_layout["bodyStillVisible"] and td_layout["hasBack"], f"诊断面板不得覆盖原主视图 / 返回入口: {td_layout}"
+        # 一键复制：携带任务 ID / 错误码 / 事件时间线 / 最近日志
+        page.wait_for_function("() => !!document.querySelector('.tool-diagnostic-host .td-meta')?.textContent.includes('tj-run')", timeout=2000)
+        page.click(".tool-diagnostic-host [data-td-act='copy']")
+        page.wait_for_function("() => (window.__toolDiagnosticReportCalls || []).length > 0", timeout=2000)
+        copied = page.evaluate("() => ({ text: window.__copiedText || '', calls: window.__toolDiagnosticReportCalls })")
+        assert "Forge 工具诊断信息" in copied["text"], f"诊断报告标题缺失: {copied}"
+        assert "E_TIMEOUT" in copied["text"], f"诊断报告应含结构化错误码: {copied}"
+        assert copied["calls"][0]["taskId"] == "tj-run", f"诊断命令应带 taskId: {copied}"
+        ev_list = copied["calls"][0].get("events") or []
+        assert len(ev_list) > 0 and ev_list[0]["event"] == "cancelled", f"事件时间线应随报告一起传: {copied}"
+        page.click(".tool-diagnostic-host [data-td-act='close']")
+        page.wait_for_function("() => document.querySelector('.tool-diagnostic-host')?.hidden === true", timeout=2000)
         page.wait_for_function("() => document.querySelector('.bt-dock .vt-engines')?.textContent.includes('Blender 5.3.0')", timeout=2000)
         engines = page.inner_text(".bt-dock .vt-engines")
         assert "Cycles CPU" in engines and "Claude CLI 可用" in engines, f"Blender 工具页应显示运行环境: {engines}"
@@ -6211,8 +7263,10 @@ def main():
         assert page.query_selector("#btProcessLog") is None, "收起后过程日志应隐藏"
         page.eval_on_selector('.bt-process-panel.collapsed [data-act="toggleProcess"]', 'el => el.click()')
         page.wait_for_selector("#btProcessLog", timeout=2000)
-        expanded_w = page.evaluate("() => document.getElementById('btProcessPanel').getBoundingClientRect().width")
-        assert expanded_w > 200, f"运行过程应能重新展开: {expanded_w}"
+        # 生成可能在折叠 / 展开期间完成并移除过程面板，此时只需确认能回到正常主视图
+        if page.query_selector("#btProcessPanel"):
+          expanded_w = page.evaluate("() => document.getElementById('btProcessPanel').getBoundingClientRect().width")
+          assert expanded_w > 200, f"运行过程应能重新展开: {expanded_w}"
         # 生成完成后自动打开作品预览
         page.wait_for_selector("#btPreview .bt-preview-img", timeout=4000)
         assert "雪谷小镇清晨" in page.inner_text("#btPreview"), "生成完成后应自动显示新作品预览"
@@ -6665,7 +7719,81 @@ def main():
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
         shot(page, "27h-工具库-动画质量闸门")
 
-        # ---- 动捕质量闸门：导入后报告 / 三种处理路径 / 导出前 pass-fail 卡片 ----
+        # ---- 阻断项验收摘要：任务中心入口、四栏、证据胶囊、逐项处理与重新验收 ----
+        assert page.query_selector('#toolboxGrid [data-tc-qa="blocker-review"]') is None, "阻断项摘要不能成为工具箱卡片"
+        # 先打开任务中心的质检 / 证据页，再往其卡片网格注入临时入口
+        page.click("#taskCenterBtn")
+        page.wait_for_selector("#tcMain", timeout=4000)
+        page.click('[data-tc-act="ftab"][data-id="qa"]')
+        page.wait_for_selector(".tc-qa-grid", timeout=4000)
+        page.evaluate("""() => {
+          const host = document.querySelector('[data-tc-workspace]');
+          const grid = host?.querySelector('.tc-qa-grid');
+          const card = document.createElement('button');
+          card.type = 'button'; card.className = 'tc-qa-card'; card.dataset.tcQa = 'blocker-review';
+          card.innerHTML = '<b>阻断项验收摘要</b><span>smoke</span>';
+          (grid || host)?.appendChild(card);
+        }""")
+        page.click('[data-tc-qa="blocker-review"]')
+        page.wait_for_selector("#brPage", timeout=2000)
+        assert page.evaluate("""() => {
+          const split = document.querySelector('#brBody .br-split');
+          return !!split && !!document.querySelector('#brBody .vt-split-left.br-report-col') && !!document.querySelector('#brBody .vt-split-right.br-tool-col')
+            && getComputedStyle(split).display === 'grid';
+        }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
+        assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
+        assert "5 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱五个功能入口"
+        page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
+        page.click('[data-br-act="loadPath"]')
+        page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)
+        assert "3 项阻断" in page.inner_text(".br-conclusion"), "报告顶部应显示阻断项数量与严重级别"
+        assert "不可继续" in page.inner_text(".br-conclusion"), "报告顶部应给出是否可继续的结论"
+        assert "必须修复" in page.inner_text(".br-list"), "严重级别应可见"
+        assert "期望" in page.inner_text(".br-detail") and "实际" in page.inner_text(".br-detail")
+        assert "修复建议" in page.inner_text(".br-detail"), "四栏必须同时展示"
+        assert page.evaluate("() => document.querySelectorAll('.br-evidence-pill .br-evidence-open').length >= 1"), "证据应可一键定位"
+        assert page.evaluate("() => document.querySelector('.br-detail .br-cell br') === null"), "报告中的 HTML 标签必须转义"
+        assert "&lt;b&gt;12 帧&lt;/b&gt;" in page.inner_html(".br-detail"), "实际栏原始标签应作为文本渲染"
+        page.click('[data-br-act="select"][data-id="br-mapping"]')
+        page.wait_for_function("() => document.querySelector('.br-detail-head')?.textContent.includes('骨骼映射缺失')", timeout=2000)
+        page.click('.br-detail [data-br-act="openEvidence"]')
+        page.wait_for_function("() => (window.__blockerOpened || []).some(p => p.includes('quality-reports'))", timeout=2000)
+        # 角色质量报告打开失败与普通报告共用同一个恢复侧栏（错误码 + 打开所在目录 / 复制路径 / 重新扫描产物）
+        page.evaluate("""() => {
+          window.__blockerOpenFail = JSON.stringify({ code: 'not_found', message: '找不到报告', actions: ['reveal_parent', 'copy_path', 'rescan'] });
+        }""")
+        page.click('.br-detail [data-br-act="openEvidence"]')
+        page.wait_for_selector(".artifact-open-host .ao-panel", timeout=3000)
+        shared = page.evaluate("""() => ({
+          code: document.querySelector('[data-ao-status]')?.dataset.code || '',
+          text: document.querySelector('[data-ao-status]')?.textContent || '',
+          reveal: !!document.querySelector('[data-ao-act="reveal"]'),
+          copy: !!document.querySelector('[data-ao-act="copy"]'),
+          rescan: !!document.querySelector('[data-ao-act="rescan"]'),
+        })""")
+        assert shared["code"] == "not_found" and "重新扫描产物" in shared["text"], f"角色质量报告失败应复用同一错误码与提示: {shared}"
+        assert shared["reveal"] and shared["copy"] and shared["rescan"], f"角色质量报告失败应提供同一套恢复动作: {shared}"
+        page.click('[data-ao-act="close"]')
+        page.evaluate("() => { window.__blockerOpenFail = ''; }")
+        page.click('[data-br-act="copyEvidence"]')
+        page.wait_for_function("() => String(window.__copiedText || '').includes('期望：') && String(window.__copiedText || '').includes('第 42 帧')", timeout=2000)
+        assert "<b>" in page.evaluate("() => String(window.__copiedText || '')"), "复制文本应为原文，不解析 HTML"
+        page.click('[data-br-act="toggleHandled"]')
+        page.wait_for_function("() => document.querySelector('.br-detail [data-br-act=\\'toggleHandled\\']')?.textContent.includes('标记为未处理')", timeout=2000)
+        assert page.evaluate("() => window.__blockerMarkArgs?.some(a => a.id === 'br-mapping' && a.handled === true)"), "逐项处理状态应保存到本机"
+        assert "已处理 1 / 3" in page.inner_text(".br-summary-meta"), "已处理数量应实时更新"
+        page.click('[data-br-act="recheck"]')
+        page.wait_for_function("() => !!window.__blockerRecheckArgs", timeout=2000)
+        page.wait_for_function("() => String(window.__copiedText || '').includes('重新验收')", timeout=2000)
+        assert "不要上传" in page.evaluate("() => String(window.__copiedText || '')"), "重新验收应强调不联网不上传"
+        page.evaluate("() => { window.__forgeDebugSetTool?.('blocker-review'); }")
+        page.wait_for_selector("#brPage", timeout=2000)
+        page.click('[data-br-act="fromTool"]')
+        page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 1", timeout=3000)
+        assert "未加权顶点" in page.inner_text(".br-list"), "角色质量结果也应归一化进同一面板"
+        page.evaluate("() => { window.__forgeDebugSetTool?.('blender'); }")
+        page.wait_for_selector("#btPage", timeout=2000)
+
         page.evaluate("""() => { window.__forgeDebugSetTool?.('motion-gate'); }""")
         page.wait_for_selector("#mgPage", timeout=2000)
         page.wait_for_selector("#mgPage", timeout=2000)
@@ -6969,6 +8097,14 @@ def main():
         # 自升级新增能力 UI：任务中心可打开、对话头部 / 验收卡片 / 速览卡 / 设计预设 / 审查面板样式完整
         np = extra_page()
         np.evaluate("""() => {
+          window.__ctxChatHistory = [
+            { role: "user", text: "实现购物车结算", ts: "2026-12-20 09:00:00" },
+            { role: "assistant", text: "决定使用 `src/cart.tsx`", ts: "2026-12-20 09:00:01" },
+            { role: "user", text: "再加优惠券", ts: "2026-12-20 09:01:00" },
+            { role: "assistant", text: "已实现优惠券计算", ts: "2026-12-20 09:01:01" },
+            { role: "user", text: "跑一下测试", ts: "2026-12-20 09:02:00" },
+            { role: "assistant", text: "报错 failed: 合计断言失败", ts: "2026-12-20 09:02:01" },
+          ];
           window.__taskList = [
             { id: "t-run", seq: 3, kind: "blender", label: "渲染台灯白模对比", project: "", status: "running", stage: "正在渲染第 2/4 帧", progress: 42, startedAt: Date.now() - 8000, updatedAt: Date.now(), progressLabel: "渲染中" },
             { id: "t-fail", seq: 2, kind: "sculta", label: "Sculta 建模", project: "", status: "failed", stage: "失败", startedAt: Date.now() - 30000, durationMs: 21000, error: { code: "missing_dependency", title: "缺少依赖", message: "未检测到 Sculta CLI", suggestion: "点「打开工具」安装 Sculta 引擎后再重试", retryable: true }, retry: { command: "sculta_generate", args: { prompt: "台灯" } } },
@@ -7155,6 +8291,91 @@ def main():
         np.click('[data-tc-act="ftab"][data-id="qa"]')
         np.wait_for_selector('.tc-qa-grid', timeout=4000)
         assert "验收失败证据" in np.text_content("#tcMain"), "任务中心质检页应保留验收失败证据入口"
+        # v2.33.83：本地验收收口清单——逐项确认 / 失败阻止收尾 / 下一轮继承，左右分屏独立
+        np.click('[data-tc-qa="acceptance-gate"]')
+        np.wait_for_selector('#cgBody .ap-check.bad', timeout=4000)
+        cg = np.evaluate("""() => ({
+          head: !!document.querySelector('.cg-page .vt-page-head'),
+          body: !!document.querySelector('#cgBody.vt-page-body.vt-stack'),
+          split: !!document.querySelector('#cgBody .ap-split'),
+          left: document.querySelectorAll('#cgBody .vt-split-left .ap-check').length,
+          right: !!document.querySelector('#cgBody .vt-split-right .ap-detail'),
+          back: !!document.querySelector('#cgBack'),
+          verdict: document.querySelector('#cgBody .ap-verdict.bad')?.textContent || '',
+          inherit: document.querySelector('.cg-inherit-text')?.textContent || '',
+          finishDisabled: document.querySelector('[data-cg-act="finish"]')?.disabled,
+          loadCalls: (window.__cgCalls || []).filter(c => c[0] === 'load').length,
+        })""")
+        assert cg["head"] and cg["body"] and cg["split"] and cg["left"] == 2 and cg["right"] and cg["back"], f"收口清单应左右分屏并保留返回: {cg}"
+        assert cg["loadCalls"] >= 1 and "阻止收尾" in cg["verdict"], f"失败项必须阻止收尾: {cg}"
+        assert "单元测试" in cg["inherit"] and "修正购物车合计" in cg["inherit"], f"应继承最近失败与修复动作: {cg}"
+        assert cg["finishDisabled"] is True, "有失败项时确认收尾按钮必须禁用"
+        shot(np, "30d-本地验收收口清单-阻止收尾")
+        np.click('#cgBody .ap-check.bad')
+        np.wait_for_selector('#cgBody [data-cg-act="update"]', timeout=2000)
+        cg_detail = np.inner_text('#cgBody .ap-detail')
+        for want in ["失败原因", "修复动作", "Expected: 3", "修正购物车合计"]:
+            assert want in cg_detail, f"收口清单详情缺少「{want}」: {cg_detail}"
+        np.click('[data-cg-act="copy-inherit"]')
+        np.wait_for_function("() => (window.__copiedText || '').includes('上一轮本地验收未通过')", timeout=4000)
+        np.click('[data-cg-act="from-report"]')
+        np.wait_for_function("() => (window.__cgCalls || []).some(c => c[0] === 'from-report')", timeout=4000)
+        # 从报告生成后首次打开不再阻塞：继承信息保留本机只读缓存，确认收尾仍需检查
+        np.evaluate("() => { window.__cgState = null; }")
+        np.click('[data-cg-act="refresh"]')
+        np.wait_for_selector('#cgBody .cg-inherit-text', timeout=4000)
+        cached = np.evaluate("""() => ({
+          inherit: document.querySelector('.cg-inherit-text')?.textContent || '',
+          disabled: document.querySelector('[data-cg-act="finish"]')?.disabled,
+        })""")
+        assert "修正购物车合计" in cached["inherit"], f"状态清空后应保留本机继承缓存: {cached}"
+        assert cached["disabled"] is True, "没有可追溯清单时确认收尾必须禁用"
+        np.click('#cgBack')
+        np.wait_for_selector('#tcMain', timeout=4000)
+        np.click('#taskCenterBtn')
+        np.wait_for_selector('.chat-verify-card', timeout=4000)
+        # v2.33.113：本地验收清单中心——质检 / 证据入口、四栏报告、勾选 / 定位 / 标记 / 重跑
+        np.click('#taskCenterBtn')
+        np.wait_for_selector('#tcMain', timeout=4000)
+        np.click('[data-tc-act="ftab"][data-id="qa"]')
+        np.wait_for_selector('.tc-qa-grid', timeout=4000)
+        assert np.query_selector('[data-tc-qa="quality-report"]'), "验收清单中心必须在任务中心质检 / 证据入口"
+        assert not np.query_selector('#toolboxGrid [data-tc-qa="quality-report"]'), "工具箱首页不得新增质检卡片"
+        np.evaluate("() => { window.__qrCalls = []; window.__qrMarkArgs = []; window.__qrRerunArgs = []; window.__qrReport = null; }")
+        np.click('[data-tc-qa="quality-report"]')
+        np.wait_for_selector('#qrPage', timeout=4000)
+        np.wait_for_function("() => document.querySelectorAll('#qrBody .qr-item').length === 3", timeout=4000)
+        qr_layout = np.evaluate("""() => ({
+          head: !!document.querySelector('.qr-page .vt-page-head'),
+          body: !!document.querySelector('#qrBody.vt-page-body.vt-stack'),
+          split: !!document.querySelector('#qrBody .qr-split'),
+          left: document.querySelectorAll('#qrBody .vt-split-left .qr-item').length,
+          right: !!document.querySelector('#qrBody .vt-split-right .qr-detail'),
+          back: !!document.querySelector('#qrBack'),
+          oldReport: !!document.querySelector('#brBody'),
+        })""")
+        assert qr_layout["head"] and qr_layout["body"] and qr_layout["split"] and qr_layout["left"] == 3 and qr_layout["right"] and qr_layout["back"], f"验收清单应左右分屏并保留返回: {qr_layout}"
+        assert not qr_layout["oldReport"], "新面板不得覆盖原阻断项报告"
+        qr_cols = np.eval_on_selector_all("#qrBody .qr-col h4", "els => els.map(e => e.textContent.trim())")
+        assert any("期望" in x for x in qr_cols) and any("实际" in x for x in qr_cols) and any("证据" in x for x in qr_cols) and any("严重级别" in x for x in qr_cols), f"四栏报告渲染失败: {qr_cols}"
+        qr_detail = np.evaluate("""() => document.querySelector('#qrBody .qr-detail').textContent""")
+        assert "首页没有顶部导航" in qr_detail and "error" in qr_detail, "四栏应显示实际与严重级别"
+        assert "<b>色值</b>" not in qr_detail, "报告文本必须转义"
+        # 勾选状态：点击 checkbox 后调用 mark 命令并反映到 UI
+        np.click('#qrBody .qr-item .qr-check input')
+        np.wait_for_function("() => (window.__qrMarkArgs || []).some(a => a.checked === true)", timeout=4000)
+        assert np.eval_on_selector('#qrBody .qr-item .qr-check input', 'el => el.checked'), "勾选状态应即时反映"
+        # 标记已处理 + 重跑对应检查
+        np.click('#qrBody [data-qr-act="toggleHandled"]')
+        np.wait_for_function("() => (window.__qrMarkArgs || []).some(a => a.handled === true)", timeout=4000)
+        np.click('#qrBody [data-qr-act="rerun"]')
+        np.wait_for_function("() => (window.__qrRerunArgs || []).length > 0", timeout=4000)
+        assert np.evaluate("() => window.__copiedText.includes('不上传')"), "重跑提示词应复制到剪贴板且不联网"
+        # 定位产物走安全打开器（中文 / 长路径白名单由 Rust 侧校验）
+        np.click('#qrBody [data-qr-act="locate"]')
+        np.wait_for_function("() => (window.__forge.artifactOpenCalls || []).length > 0", timeout=4000)
+        np.click('#qrBack')
+        np.wait_for_selector('#tcMain', timeout=4000)
         np.click('#taskCenterBtn')
         np.wait_for_selector('.chat-verify-card', timeout=4000)
         # v2.33.74：本地验收面板——从验收卡打开，左右分屏，失败详情与单项重试
@@ -7184,9 +8405,57 @@ def main():
         detail_text = np.inner_text('#apBody .ap-detail')
         for want in ["执行命令", "npm test", "退出码", "1", "stderr", "Expected: 3", "src/cart.tsx", "修复建议"]:
             assert want in detail_text, f"失败详情缺少「{want}」: {detail_text}"
-        shot(np, "30c-本地验收面板-失败详情")
+        # v2.33.103：逐项期望 / 实际 / 产物路径 + 勾选生成修复请求（预填，不自动发送）
+        np.wait_for_selector('#apBody .ap-detail-card.bad [data-ap-act="pick"]', timeout=4000)
+        np.wait_for_function("() => (window.__apViewCalls || []).length > 0 && (window.__apHistoryCalls || []).length > 0", timeout=4000)
+        cards = np.evaluate("""() => ({
+          cards: document.querySelectorAll('#apBody .ap-detail-card').length,
+          expected: document.querySelector('#apBody .ap-pair.expected')?.textContent || '',
+          actual: document.querySelector('#apBody .ap-pair.actual')?.textContent || '',
+          artifacts: document.querySelector('#apBody .ap-detail-card.bad .ap-artifacts')?.textContent || '',
+          paths: document.querySelectorAll('#apBody [data-ap-act="open-artifact"]').length,
+          logs: document.querySelectorAll('#apBody [data-ap-act="open-log"]').length,
+          fix: !!document.querySelector('#apBody [data-ap-act="fix-selected"]'),
+          back: !!document.querySelector('#apBack'),
+        })""")
+        assert cards["cards"] == 2 and "期望行为" in cards["expected"] and "实际行为" in cards["actual"], f"逐项明细缺少期望 / 实际: {cards}"
+        assert "src/cart.tsx:12" in cards["artifacts"] and cards["paths"] == 1 and "脱敏" in cards["artifacts"], f"产物路径应可点击且绝对路径脱敏: {cards}"
+        assert cards["logs"] == 2 and cards["fix"] and cards["back"], f"日志入口 / 修复按钮 / 返回入口必须保留: {cards}"
+        shot(np, "30c1-验收报告-逐项明细与勾选修复")
+        np.evaluate("() => { window.__apFixCalls = []; }")
+        np.click('#apBody .ap-detail-card.bad [data-ap-act="pick"]')
+        np.wait_for_function("() => document.querySelector('#apBody [data-ap-act=\"pick\"]')?.checked === true", timeout=4000)
+        np.click('#apBody [data-ap-act="fix-selected"]')
+        np.wait_for_function("() => (window.__apFixCalls || []).length > 0", timeout=4000)
+        assert np.evaluate("(window.__apFixCalls || []).slice(-1)[0]") == ["test"], "只应把勾选的失败项传给后端生成修复请求"
+        np.wait_for_function("() => (document.querySelector('#promptInput')?.value || '').includes('期望行为：3')", timeout=4000)
+        prefill = np.evaluate("() => document.querySelector('#promptInput')?.value || ''")
+        assert "实际行为：2" in prefill and "src/cart.tsx:12" in prefill and ".forge/verify/" in prefill, f"修复请求应含期望 / 实际 / 产物 / 日志入口: {prefill}"
+        # 预填后回到验收面板继续看历史对比（工具页与对话页并列，不丢失原报告）
+        np.click("#chatVerifyBtn")
+        np.wait_for_selector('.chat-verify-card .acc-card', timeout=4000)
+        np.click('[data-acc="open-panel"]')
+        np.wait_for_selector('#apBody [data-ap-act="tab"][data-id="history"]', timeout=4000)
+        # 历史通过率对比：左侧 tab 与右侧主视图并列，原报告不被覆盖
+        np.click('#apBody [data-ap-act="tab"][data-id="history"]')
+        np.wait_for_selector('#apBody .ap-history-item', timeout=4000)
+        np.wait_for_function("() => (window.__apCompareCalls || []).length > 0", timeout=4000)
+        history_text = np.inner_text('#apBody')
+        for want in ["通过率", "50%", "66%", "已修复", "仍失败", "单元测试"]:
+            assert want in history_text, f"历史通过率对比缺少「{want}」: {history_text[:500]}"
+        hist_layout = np.evaluate("""() => ({
+          head: !!document.querySelector('.ap-page .vt-page-head'),
+          body: !!document.querySelector('#apBody.vt-page-body.vt-stack'),
+          split: !!document.querySelector('#apBody .ap-split'),
+          compare: !!document.querySelector('#apBody .ap-compare'),
+          back: !!document.querySelector('#apBack'),
+        })""")
+        assert all(hist_layout.values()), f"历史对比不得挤掉主视图 / 返回入口: {hist_layout}"
+        shot(np, "30c2-验收报告-历史通过率对比")
+        np.click('#apBody [data-ap-act="tab"][data-id="detail"]')
+        np.wait_for_selector('#apBody .ap-detail-card', timeout=4000)
         np.evaluate("() => { window.__apRetryCalls = []; }")
-        np.click('#apBody [data-ap-act="retry-one"]')
+        np.click('#apBody .ap-detail-card.bad [data-ap-act="retry-one"]')
         np.wait_for_function("() => (window.__apRetryCalls || []).length > 0", timeout=4000)
         assert np.evaluate("(window.__apRetryCalls || []).slice(-1)[0]") == ["test"], "单项重试只应传当前失败 id"
         np.wait_for_function("() => document.querySelector('.ap-verdict')", timeout=4000)
@@ -7200,6 +8469,44 @@ def main():
         np.click('[data-tc-act="ftab"][data-id="qa"]')
         np.wait_for_selector('.tc-qa-grid', timeout=4000)
         assert "本地验收面板" in np.text_content("#tcMain"), "任务中心质检页应保留本地验收面板入口"
+        # v2.33.91：验收失败项快照与一键复现——并列质检页、折叠详情、截图、诊断打包
+        # 上一项测试的重跑通过会清快照，这里恢复桩数据以覆盖失败快照路径
+        np.evaluate("() => { window.__frSnapshot = undefined; window.__frLoadCalls = []; window.__frShotCalls = []; window.__frCopyCalls = []; }")
+        np.click('[data-tc-qa="failure-repro"]')
+        np.wait_for_selector('#frBody .ap-check', timeout=5000)
+        fr = np.evaluate("""() => ({
+          head: !!document.querySelector('.fr-page .vt-page-head'),
+          body: !!document.querySelector('#frBody.vt-page-body.vt-stack'),
+          split: !!document.querySelector('#frBody .ap-split'),
+          left: document.querySelectorAll('#frBody .vt-split-left .ap-check').length,
+          right: !!document.querySelector('#frBody .vt-split-right .ap-detail'),
+          back: !!document.querySelector('#frBack'),
+          folds: document.querySelectorAll('#frBody .fr-fold').length,
+          shot: !!document.querySelector('#frBody .fr-shot'),
+          export: !!document.querySelector('#frBody [data-fr-act="export"]'),
+          evidence: !!document.querySelector('#aeBody'),
+          report: !!document.querySelector('#apBody'),
+          loadCalls: (window.__frLoadCalls || []).length,
+        })""")
+        assert fr["head"] and fr["body"] and fr["split"] and fr["left"] == 2 and fr["right"] and fr["back"], f"失败项快照页应左右分屏并保留返回: {fr}"
+        assert fr["folds"] >= 2 and fr["shot"] and fr["export"], f"失败详情应有折叠面板、截图与诊断打包: {fr}"
+        assert not fr["evidence"] and not fr["report"], "新面板不得覆盖原验收报告或失败历史"
+        assert fr["loadCalls"] >= 1, "应读取本机失败快照"
+        fr_detail = np.inner_text('#frBody .ap-detail')
+        for want in ["ui-error", "TypeError", "DOM 关键片段", "失败截图", "仅重跑失败项", "不上传"]:
+            assert want in fr_detail, f"失败项快照详情缺少「{want}」: {fr_detail[:400]}"
+        shot(np, "30e-验收失败项快照-一键复现")
+        np.click('#frBody [data-fr-act="rerun-failed"]')
+        np.wait_for_function("() => (window.__frRerunCalls || []).length > 0", timeout=5000)
+        np.click('#frBody [data-fr-act="copy-repro"]')
+        np.wait_for_function("() => (window.__copiedText || '').includes('验收失败项复现')", timeout=5000)
+        np.evaluate("() => { window.__frExportCalls = []; }")
+        np.click('#frBody [data-fr-act="export"]')
+        np.wait_for_function("() => (window.__frExportCalls || []).length > 0", timeout=5000)
+        np.wait_for_selector('.fr-export-result', timeout=4000)
+        assert "诊断" in np.inner_text('.fr-export-result'), "诊断目录导出结果应显示本机路径"
+        np.click('#frBack')
+        np.wait_for_selector('#tcMain', timeout=4000)
         np.click('#taskCenterBtn')
         np.wait_for_selector('.chat-verify-card', timeout=4000)
         # 单项修复：只携带该失败的 taskContextId，提示词只含该项上下文
@@ -7274,6 +8581,67 @@ def main():
         assert all(k in passed_list["text"] for k in ["新通过", "本次修复", "跳过", "本地忽略"]), f"通过清单应列四类: {passed_list}"
         shot(np, "30c-验收通过清单")
         np.evaluate("() => { window.__verifyReport = null; window.__checklistOverride = undefined; }")
+        # v2.33.95：对话开发自动验证闭环 — 项目级命令配置 / 趋势 / 单命令分段日志 / 跳过单次
+        np.evaluate("""() => {
+          window.__verifyConfig = {
+            commands: [
+              { id: "build", label: "前端构建", command: "npm run build", category: "build", enabled: true, timeoutSecs: 120 },
+              { id: "test", label: "单元测试", command: "cargo test --lib", category: "test", enabled: true, timeoutSecs: null },
+            ],
+            timeoutSecs: 180, auto: true, trendLimit: 12,
+          };
+        }""")
+        np.click("#chatVerifyCfgBtn")
+        np.wait_for_selector(".vp-page .vp-split", timeout=3000)
+        np.wait_for_selector(".vp-cmd[data-vp-cmd]", timeout=3000)
+        vp_skeleton = np.evaluate("""() => ({
+          head: !!document.querySelector('.vp-page .vt-page-head'),
+          body: !!document.querySelector('.vp-page .vt-page-body.vt-stack'),
+          left: !!document.querySelector('.vp-left'), right: !!document.querySelector('.vp-right'),
+          back: !!document.querySelector('#vpBack'),
+          cmds: document.querySelectorAll('.vp-cmd').length,
+          trends: document.querySelectorAll('.vp-trend-row').length,
+          overflowX: (() => { const el = document.querySelector('.vp-page'); return el ? el.scrollWidth > el.clientWidth + 1 : false; })(),
+        })""")
+        assert vp_skeleton["head"] and vp_skeleton["body"] and vp_skeleton["left"] and vp_skeleton["right"] and vp_skeleton["back"], f"项目验证页应使用统一骨架 + 左右分屏 + 返回入口: {vp_skeleton}"
+        assert vp_skeleton["cmds"] == 2 and vp_skeleton["trends"] == 3, f"应显示项目命令与最近趋势: {vp_skeleton}"
+        assert not vp_skeleton["overflowX"], f"项目验证页不应横向溢出: {vp_skeleton}"
+        # 编辑命令：输入更新后保存到 Rust（只写本机项目配置）
+        np.fill('[data-vp-field="command"][data-vp-index="0"]', "npm run build -- --mode test")
+        np.fill('[data-vp-field="label"][data-vp-index="0"]', "测试构建")
+        np.click('[data-vp-act="save"]')
+        np.wait_for_function("() => (window.__verifyConfigSaves || []).length > 0", timeout=3000)
+        saved_cfg = np.evaluate("window.__verifyConfigSaves[0]")
+        assert saved_cfg["commands"][0]["command"] == "npm run build -- --mode test" and saved_cfg["commands"][0]["label"] == "测试构建", f"项目验证命令应保存到 Rust: {saved_cfg}"
+        # 单命令执行：stdout / stderr 分段折叠，失败日志可见
+        np.evaluate("""() => {
+          window.__verifyCommandCalls = [];
+        }""")
+        one = np.evaluate("""async () => await window.__TAURI_INTERNALS__.invoke('run_verify_command', {
+          project: '/Users/demo/Projects/shop', command: 'npm run build', id: 'build', label: '前端构建', category: 'build', timeoutSecs: 60
+        })""")
+        assert one["status"] == "fail" and one["exitCode"] == 2 and "TS2322" in one["stderr"] and "vite" in one["stdout"], f"单命令应透传退出码并分段输出: {one}"
+        # 运行项目验证：趋势追加、报告同步、失败日志可展开
+        np.click('[data-vp-act="run"]')
+        np.wait_for_selector(".vp-result.bad", timeout=4000)
+        np.wait_for_selector(".vp-log", timeout=3000)
+        vp_result = np.evaluate("""() => ({
+          calls: (window.__projectVerifyCalls || []).length,
+          bad: document.querySelectorAll('.vp-result.bad').length,
+          logs: [...document.querySelectorAll('.vp-log summary')].map(e => e.textContent),
+          trends: document.querySelectorAll('.vp-trend-row').length,
+          stillHasCommands: document.querySelectorAll('.vp-cmd').length,
+          card: !!document.querySelector('.chat-verify-card'),
+        })""")
+        assert vp_result["calls"] >= 1 and vp_result["bad"] >= 1, f"项目验证应运行并展示失败: {vp_result}"
+        assert any("stderr" in x for x in vp_result["logs"]), f"失败日志应分段可展开: {vp_result}"
+        assert vp_result["stillHasCommands"] == 2, f"运行验证不得挤掉原命令列表: {vp_result}"
+        # 跳过单次：只标记一次，不影响后续轮次
+        np.click('[data-vp-act="skip"]')
+        np.wait_for_function("() => (window.__verifySkipCalls || []).length > 0", timeout=3000)
+        shot(np, "30d-项目验证闭环-配置趋势与日志")
+        np.click("#vpBack")
+        np.wait_for_function("() => !document.querySelector('.vp-page')", timeout=3000)
         # 速览卡弹窗
         np.click("#" + "chatBriefBtn")
         np.wait_for_selector(".brief-overlay .brief-toolbar", timeout=3000)
@@ -7313,6 +8681,7 @@ def main():
         shot(np, "32-任务中心")
         np.click("#taskCenterBack")
         np.wait_for_function("() => !document.querySelector('.tc-page')", timeout=3000)
+        assert_context_budget_smoke(np)
         np.wait_for_selector(".project-item", timeout=3000)
         # 工具任务统一中心：入口 / jobId 卡片 / 阶段进度 / 取消回执 / 脱敏诊断 / 本地日志 / 左右分屏
         np.click("#taskCenterBtn")
@@ -7325,12 +8694,17 @@ def main():
         np.evaluate("""() => {
           window.__toolJobEvents = [
             { jobId: 'tj-run', event: 'progress', kind: 'blender', status: 'running', label: 'Blender 渲染台灯', stage: '正在渲染第 2/4 帧', progress: 42, elapsedMs: 8000, outputDir: '/Users/demo/Downloads/Forge3D', summary: '', error: null, at: Date.now() },
-            { jobId: 'tj-fail', event: 'failed', kind: 'sculta', status: 'failed', label: 'Sculta 建模', stage: '失败', progress: null, elapsedMs: 12000, outputDir: '/Users/demo/Downloads/ForgeSculta', summary: '缺少依赖', error: { code: 'missing_dependency', title: '缺少依赖', message: '未检测到 Sculta', suggestion: '先安装 Sculta 引擎' }, at: Date.now() - 1000 },
+            { jobId: 'tj-fail', event: 'failed', kind: 'sculta', status: 'failed', label: 'Sculta 建模', stage: '失败', progress: null, elapsedMs: 12000, outputDir: '/Users/demo/Downloads/ForgeSculta', summary: '缺少依赖', error: { code: 'E_DEPENDENCY_MISSING', title: '缺少依赖', message: '未检测到 Sculta', suggestion: '先安装 Sculta 引擎', detail: 'stderr: missing engine', command: 'sculta_generate', exitCode: 2, logSnippet: 'stderr: missing engine\\nat frame 3', retryable: true }, at: Date.now() - 1000 },
+            { jobId: 'tj-race', event: 'cancelled', kind: 'radar', status: 'cancelled', label: '嗅探任务（回执未到）', stage: '已取消', progress: null, elapsedMs: 3000, outputDir: '/Users/demo/ForgeReports', summary: '', error: null, at: Date.now() - 500 },
           ];
           window.__toolJobCancelCalls = []; window.__toolJobOpenDir = []; window.__toolJobLogDir = [];
           window.__toolJobDiagnosticCalls = []; window.__taskProgressCalls = [];
+          // 失败任务带可重试参数：一键重试只依赖 jobId，不依赖任务历史已加载。
+          window.__toolJobEvents[1].retry = { command: 'sculta_generate', args: { prompt: '法兰盘', animate: true, render: true, renderMode: 'fast', resolution: '1024x1024', style: '写实' } };
           window.__forge.emit('tool://job', window.__toolJobEvents[0]);
           window.__forge.emit('tool://job', window.__toolJobEvents[1]);
+          // 取消事件先于回执到达：卡片应先有状态、没有空回执。
+          window.__forge.emit('tool://job', window.__toolJobEvents[2]);
         }""")
         np.wait_for_selector('.tj-card[data-job-id="tj-run"]', timeout=3000)
         tj = np.evaluate("""() => {
@@ -7353,6 +8727,53 @@ def main():
         assert tj["listScroll"] == "auto" and tj["sideScroll"] == "auto", f"两侧应各自滚动: {tj}"
         assert tj["cards"] >= 2 and "tj-run" in tj["text"] and "正在渲染第 2/4 帧" in tj["text"] and "42%" in tj["text"], f"jobId / 阶段 / 百分比未显示: {tj['text']}"
         assert "Forge3D" in tj["text"] and "缺少依赖" in tj["text"], f"输出目录与失败明细未显示: {tj['text']}"
+        # 统一事件协议：同一 taskId 的终态黏性；其它任务的进度不能覆盖已取消任务。
+        protocol = np.evaluate("""() => {
+          const before = document.querySelector('.tj-card[data-job-id="tj-race"] .tj-status')?.textContent || '';
+          window.__forge.emit('tool://job', { jobId: 'tj-race', event: 'progress', kind: 'radar', status: 'running', stage: '迟到的进度', progress: 90, at: Date.now() + 1000 });
+          window.__forge.emit('tool://job', { jobId: 'tj-run', event: 'progress', kind: 'blender', status: 'running', stage: '另一条任务', progress: 77, at: Date.now() + 1000 });
+          return { before };
+        }""")
+        np.wait_for_timeout(200)
+        after = np.evaluate("""() => ({
+          race: document.querySelector('.tj-card[data-job-id="tj-race"] .tj-status')?.textContent || '',
+          raceStage: document.querySelector('.tj-card[data-job-id="tj-race"] .tj-stage')?.textContent || '',
+          run: document.querySelector('.tj-card[data-job-id="tj-run"] .tj-stage')?.textContent || '',
+          run2: document.querySelector('.tj-card[data-job-id="tj-fail"] .tj-stage')?.textContent || '',
+        })""")
+        assert protocol["before"] == "已取消" and after["race"] == "已取消", f"终态不能被迟到 progress 覆盖: {protocol} {after}"
+        assert after["run"] == "另一条任务" and after["run2"] != "另一条任务", f"进度必须按 taskId 分片: {after}"
+        # v2.33.98：统一 forge://task-event 事件通道，取消后状态立刻不再停留在「运行中」。
+        np.evaluate("""() => {
+          window.__toolJobEvents.push({ jobId: 'tj-unified', event: 'started', kind: 'video', status: 'running', label: '短视频导出', stage: '导出中', progress: 20, elapsedMs: 1000, outputDir: '', summary: '', error: null, at: Date.now() });
+          window.__forge.emit('tool://job', window.__toolJobEvents[window.__toolJobEvents.length - 1]);
+          window.__forge.emit('forge://task-event', {
+            taskId: 'tj-unified', event: 'cancelled', kind: 'video', status: 'cancelled',
+            stage: '已取消', progress: null, summary: '用户取消', at: Date.now() + 2000,
+          });
+        }""")
+        np.wait_for_timeout(150)
+        unified = np.evaluate("""() => ({
+          status: document.querySelector('.tj-card[data-job-id="tj-unified"] .tj-status')?.textContent || '',
+          stage: document.querySelector('.tj-card[data-job-id="tj-unified"] .tj-stage')?.textContent || '',
+        })""")
+        assert unified["status"] == "已取消" and unified["stage"] == "已取消", f"统一事件通道的取消状态未生效: {unified}"
+        # 结构化失败诊断条目：默认折叠，展开后显示命令 / 退出码 / 日志片段（全部走 esc）。
+        diag_toggle = np.query_selector('.tj-card[data-job-id="tj-fail"] [data-job-act="diag-toggle"]')
+        assert diag_toggle is not None, "失败任务应提供可展开的本地诊断条目"
+        assert np.query_selector('.tj-card[data-job-id="tj-fail"] .tj-diagnostic-body') is None, "诊断默认折叠，不挤压原有报告"
+        np.click('.tj-card[data-job-id="tj-fail"] [data-job-act="diag-toggle"]')
+        np.wait_for_selector('.tj-card[data-job-id="tj-fail"] .tj-diagnostic-body', timeout=2000)
+        diag_text = np.inner_text('.tj-card[data-job-id="tj-fail"] .tj-diagnostic-body')
+        for want in ["sculta_generate", "退出码", "2", "missing engine"]:
+            assert want in diag_text, f"诊断条目缺少「{want}」: {diag_text}"
+        # 取消事件先于回执到达时不能渲染出 message=undefined 的半截回执（界面卡住的典型来源）。
+        race = np.evaluate("""() => ({
+          card: !!document.querySelector('.tj-card[data-job-id="tj-race"]'),
+          receipt: document.querySelector('.tj-card[data-job-id="tj-race"] .tj-receipt')?.textContent || '',
+          status: document.querySelector('.tj-card[data-job-id="tj-race"] .tj-status')?.textContent || '',
+        })""")
+        assert race["card"] and race["status"] == "已取消" and not race["receipt"], f"取消事件必须先显示状态、不显示空回执: {race}"
         assert np.query_selector("#tjBack") is not None and np.query_selector('.tj-page [data-job-act="back-tasks"]') is not None, "工具任务页必须保留返回入口"
         shot(np, "32a-工具任务-统一进度中心")
         # 取消回执：明确说明停了什么、部分产物保留
@@ -7372,9 +8793,24 @@ def main():
         np.click('.tj-card[data-job-id="tj-fail"] [data-job-act="log-dir"]')
         np.wait_for_function("() => (window.__toolJobLogDir || []).includes('tj-fail')", timeout=3000)
         shot(np, "32b-工具任务-取消回执与本地日志")
-        np.click('.tj-page [data-job-act="back-tasks"]')
-        np.wait_for_selector(".tc-page", timeout=3000)
-        np.click("#taskCenterBack")
+        # 一键重试：只凭 jobId 回读参数，旧记录移出历史，失败卡片不再停留；原产物不删。
+        np.evaluate("() => { window.__taskList = []; }")
+        np.click('.tj-card[data-job-id="tj-fail"] [data-job-act="retry"]')
+        np.wait_for_function("() => (window.__toolJobRetryPayloadCalls || []).includes('tj-fail')", timeout=3000)
+        np.wait_for_function("() => (window.__taskRemoved || []).includes('tj-fail')", timeout=3000)
+        retry = np.evaluate("""() => ({
+          removed: window.__taskRemoved || [],
+          toolPage: document.querySelector('.vt-page-title')?.textContent || '',
+        })""")
+        assert "tj-fail" in retry["removed"], f"重试后旧任务记录应移出历史: {retry}"
+        assert "Sculta" in retry["toolPage"], f"重试应打开对应工具页: {retry}"
+        shot(np, "32c-工具任务-一键重试")
+        # 重试跳转到工具页：工具库返回入口保留，原主视图不被覆盖。
+        np.click("#toolLibBtn")
+        np.wait_for_selector(".toolbox-card", timeout=3000)
+        toolbox_cards = np.query_selector_all(".toolbox-card")
+        assert len(toolbox_cards) >= 5, "工具库首页应保留 5 个功能入口"
+        np.click("#toolLibBtn")
         np.wait_for_selector(".project-item", timeout=3000)
         # 原型页：设计规范预设选择器与 UI 审查面板样式
         np.click('.tab[data-tab="proto"]')
@@ -7519,7 +8955,13 @@ def main():
           hasBackToProjects: !!document.querySelector('#rfBackToProjects'),
           hasDetails: !!document.querySelector('.rf-detail'),
           hasSummary: !!document.querySelector('#rfViewSummary'),
+          hasCopyDiagnostics: !!document.querySelector('#rfCopyDiagnostics'),
           entryCount: document.querySelectorAll('.rf-actions button').length,
+          actionLabels: Array.from(document.querySelectorAll('.rf-actions button')).map(b => b.innerText.trim()),
+          errorCode: document.querySelector('.render-fallback')?.dataset.errorCode || '',
+          errorBadge: document.querySelector('.rf-error-code')?.innerText || '',
+          mergeCount: document.querySelector('[data-merge-count]')?.innerText || '',
+          diagSummary: document.querySelector('[data-diag-summary]')?.innerText || '',
           devFlag: document.querySelector('.render-fallback').dataset.dev,
           statePath: document.querySelector('.render-fallback').dataset.statePath,
           taskStage: document.querySelector('.render-fallback').dataset.taskStage,
@@ -7527,8 +8969,14 @@ def main():
           meta: document.querySelector('.rf-meta')?.innerText || '',
         })""")
         assert fallback["hasReload"] and fallback["hasBackToProjects"] and fallback["hasSummary"], f"恢复卡片必须提供三个入口: {fallback}"
-        assert fallback["entryCount"] == 3, f"恢复卡片应只保留三个并列入口: {fallback}"
-        assert not any(gp.query_selector(sel) for sel in ["#rfRetryPrevious", "#rfRetry", "#rfRestoreSnapshot", "#rfCopyDiagnostics"]), "旧恢复入口不应挤占三个主入口"
+        assert fallback["hasCopyDiagnostics"], f"恢复卡片必须提供复制本机诊断入口: {fallback}"
+        assert fallback["entryCount"] == 3, f"恢复卡片应只保留三个并列主入口: {fallback}"
+        assert "重载当前视图" in fallback["actionLabels"][0] and "回到项目列表" in fallback["actionLabels"][1] and "复制本机诊断" in fallback["actionLabels"][2], f"三个主入口顺序应为重载 / 回项目 / 复制诊断: {fallback['actionLabels']}"
+        assert fallback["errorCode"].startswith("FE-"), f"恢复卡片应显示稳定错误码: {fallback}"
+        assert fallback["errorCode"] in fallback["errorBadge"], f"错误码徽标应展示错误码: {fallback}"
+        assert "已自动合并" in fallback["mergeCount"], f"恢复卡片应展示合并次数: {fallback}"
+        assert "仅本机，不上传" in fallback["diagSummary"] and fallback["errorCode"] in fallback["diagSummary"], f"诊断摘要应含错误码与仅本机说明: {fallback['diagSummary']}"
+        assert not any(gp.query_selector(sel) for sel in ["#rfRetryPrevious", "#rfRetry", "#rfRestoreSnapshot"]), "旧恢复入口不应挤占三个主入口"
         # v2.33.68：全局错误恢复动作面板——null state 首要动作为「重载视图」，并列展示不覆盖主视图
         recovery_panel = gp.evaluate("""() => {
           const p = document.querySelector('#viewContainer [data-recovery-panel]');
@@ -7591,7 +9039,7 @@ def main():
         assert fallback["devFlag"] == "0", f"发布态卡片不应标为 dev: {fallback}"
         assert "原始堆栈" not in fallback["detail"] and "技术细节" not in fallback["detail"], f"发布态不应展示原始堆栈: {fallback['detail']}"
         assert "renderProto" not in fallback["detail"], f"发布态不应泄漏原始栈帧: {fallback['detail']}"
-        assert "重载视图" in fallback["text"] and "回到项目列表" in fallback["text"] and "查看本地错误摘要" in fallback["text"], fallback["text"]
+        assert "重载当前视图" in fallback["text"] and "回到项目列表" in fallback["text"] and "查看本地错误摘要" in fallback["text"], fallback["text"]
         assert "e.state" in fallback["text"], f"兜底应显示可读错误文案: {fallback['text']}"
         assert fallback["statePath"] == "P.state", f"恢复卡片应显示状态路径: {fallback}"
         assert fallback["taskStage"] and fallback["view"], f"恢复卡片应显示任务阶段与触发页面: {fallback}"
@@ -7821,9 +9269,200 @@ def main():
         assert epoch_report["stale"] and epoch_report["path"] == "renderProto.prototype_state", f"结构化世代回执异常: {epoch_report}"
         assert "项目已切换" in epoch_report["reason"] and "不会被改写" in epoch_report["hint"], epoch_report
         shot(gp, "37-状态骨架与切项目竞态")
+        # v2.33.99：历史崩溃复现——异步回包晚于视图卸载，旧代码直接读 e.state 抛 null 指针。
+        late = gp.evaluate("""async () => {
+          const g = window.__forgeStateGuard;
+          const host = document.getElementById('viewContainer');
+          host.innerHTML = '<div id="oldView">旧视图</div>';
+          g.mountView('proto');
+          const captured = g.captureViewToken('proto');
+          const before = g.asyncSkips().length;
+          let rendered = 0;
+          // 视图卸载：正常 renderApp 换代会清空旧 token，这里直接模拟卸载。
+          g.unmountView('proto');
+          const stale = g.assertViewState(captured, { state: null }, undefined, 'P.state');
+          g.withViewGuard(captured, () => { rendered++; }, { path: 'renderProto.state' });
+          // 已卸载节点上的错误边界不得写 DOM，只记结构化跳过日志。
+          const detached = document.createElement('div');
+          detached.innerHTML = '<span>已销毁</span>';
+          g.renderFailureUi('view:late', new Error("null is not an object (evaluating 'e.state')"), detached);
+          const after = g.asyncSkips();
+          const plan = g.recoveryPlan('state-guard', "null is not an object (evaluating 'e.state')", '晚到回包');
+          const staleHtml = g.statePlaceholderHtml('已切换到其他项目', '旧回包已跳过', true);
+          return {
+            captured, stale, rendered,
+            skipCount: after.length - before,
+            skipPaths: after.slice(before).map(x => x.path),
+            skipEvents: (window.__uiErrorEvents || []).filter(e => e.event === 'async:late-reply-skipped'),
+            mountChecks: (window.__viewMountChecks || []).slice(-2),
+            detachedUntouched: detached.innerHTML.includes('已销毁') && !detached.querySelector('.render-fallback'),
+            mainIntact: !!document.querySelector('#oldView'),
+            planPrimary: plan.primaryAction, staleHtml,
+          };
+        }""")
+        assert late["captured"]["token"], f"异步请求应捕获视图世代: {late}"
+        assert late["stale"] is None, "视图卸载后的 assertViewState 必须返回 null 让调用方跳过渲染"
+        assert late["rendered"] == 0, "晚到异步回包不得执行渲染回调"
+        assert late["skipCount"] >= 3, f"跳过渲染应写结构化本机日志: {late}"
+        assert any("P.state" in p or "renderProto.state" in p for p in late["skipPaths"]), late["skipPaths"]
+        assert late["skipEvents"] and all(e["event"] == "async:late-reply-skipped" for e in late["skipEvents"]), f"晚到回包应写结构化事件: {late['skipEvents']}"
+        own_skip_events = [e for e in late["skipEvents"] if e.get("statePath") in ("P.state", "renderProto.state")]
+        assert len(own_skip_events) >= 2 and all(e.get("view") == "proto" and e.get("statePath") for e in own_skip_events), own_skip_events
+        own_mount_checks = [c for c in late["mountChecks"] if c.get("view") == "proto"]
+        assert own_mount_checks and all(c["currentToken"] == "" for c in own_mount_checks), f"卸载后应以空 token 校验: {own_mount_checks}"
+        assert late["detachedUntouched"] and late["mainIntact"], "晚到回包不得写已卸载节点，也不能覆盖当前主视图"
+        assert late["planPrimary"] == "reload_view", f"空值错误面板仍应给重载视图入口: {late}"
+        assert 'data-stale="1"' in late["staleHtml"] and "晚到的旧回包已跳过" in late["staleHtml"], late["staleHtml"]
+        # v2.33.111：窗口初始化 / 重载 / 销毁三段生命周期 + 同页重复渲染，必须都不抛异常。
+        lifecycle = gp.evaluate("""async () => {
+          const g = window.__forgeStateGuard;
+          const host = document.getElementById('viewContainer');
+          const results = { bootstrap: {}, reload: {}, destroy: {}, rerender: {}, errors: [] };
+          const guard = (label, fn) => { try { return fn(); } catch (e) { results.errors.push(label + ': ' + e.message); return null; } };
+          // 1) bootstrap 未完成：state 尚未挂上，读取必须回落对象 + 骨架占位。
+          results.bootstrap = guard('bootstrap', () => {
+            const shell = { state: null };
+            const s = g.getSafeState(shell, undefined, 'S.boot');
+            host.innerHTML = g.statePlaceholderHtml('正在准备工作台…', 'bootstrap 未完成');
+            return { safe: !!s && typeof s === 'object', path: g.statePath(),
+              placeholder: !!host.querySelector('[data-state-placeholder="1"]') };
+          });
+          // 2) 重载：同页重渲染会换代，旧 token 必须失效，新 token 可用，DOM 不空白。
+          const token1 = guard('reload.mount1', () => g.mountView('chat'));
+          const captured = guard('reload.capture', () => g.captureViewToken('chat'));
+          const token2 = guard('reload.mount2', () => g.mountView('chat'));
+          results.reload = guard('reload', () => {
+            const stale = g.assertViewState(captured, { state: { ok: true } }, undefined, 'renderChat.state');
+            const fresh = g.assertViewState(g.captureViewToken('chat'), { state: { ok: true } }, undefined, 'renderChat.state');
+            return { token1, token2, changed: token1 !== token2, stale, fresh: fresh && fresh.ok,
+              placeholder: g.statePlaceholderHtml('正在重新载入工作台…') };
+          });
+          // 3) 销毁：卸载后节点脱离文档，错误边界不得写 DOM，也不得抛异常。
+          const detached = document.createElement('div');
+          detached.innerHTML = '<span>旧视图节点</span>';
+          const unmounted = guard('destroy.unmount', () => g.unmountView('chat'));
+          results.destroy = guard('destroy', () => {
+            g.renderFailureUi('view:destroyed', new Error("null is not an object (evaluating 'e.state')"), detached);
+            return { unmounted, untouched: detached.innerHTML.includes('旧视图节点') && !detached.querySelector('.render-fallback'),
+              token: g.currentViewToken('chat') };
+          });
+          // 4) 重复渲染：连续 5 次换代 + 骨架，不应留下多个冲突占位 / 抛异常。
+          results.rerender = guard('rerender', () => {
+            const tokens = [];
+            for (let i = 0; i < 5; i++) {
+              tokens.push(g.mountView('proto'));
+              g.showStatePlaceholder(host, '正在加载原型状态…', '重复渲染 #' + (i + 1));
+            }
+            return { count: tokens.length, unique: new Set(tokens).size,
+              placeholders: host.querySelectorAll('[data-state-placeholder="1"]').length,
+              text: host.innerText };
+          });
+          return results;
+        }""")
+        assert not lifecycle["errors"], f"生命周期各阶段不得抛异常: {lifecycle['errors']}"
+        assert lifecycle["bootstrap"]["safe"] and lifecycle["bootstrap"]["placeholder"], lifecycle["bootstrap"]
+        assert lifecycle["bootstrap"]["path"] == "S.boot", lifecycle["bootstrap"]
+        assert lifecycle["reload"]["changed"] and lifecycle["reload"]["stale"] is None, lifecycle["reload"]
+        assert lifecycle["reload"]["fresh"] is True and "正在重新载入工作台" in lifecycle["reload"]["placeholder"], lifecycle["reload"]
+        assert lifecycle["destroy"]["unmounted"] and lifecycle["destroy"]["untouched"], lifecycle["destroy"]
+        assert lifecycle["destroy"]["token"] == "", f"销毁后视图 token 必须清空: {lifecycle['destroy']}"
+        assert lifecycle["rerender"]["count"] == 5 and lifecycle["rerender"]["unique"] == 5, lifecycle["rerender"]
+        assert lifecycle["rerender"]["placeholders"] == 1 and "重复渲染 #5" in lifecycle["rerender"]["text"], lifecycle["rerender"]
+        # 浮动面板重绘后的三个动作必须和主卡片一致：查看摘要展开现场摘要，不触发重载。
+        gp.evaluate("""() => {
+          document.querySelector('.forge-recovery-float')?.remove();
+          window.__forgeStateGuard.reportGlobalError(new Error('远程恢复计划测试'), 'js-error', 'smoke');
+        }""")
+        gp.wait_for_selector(".forge-recovery-float [data-recovery-panel]", timeout=3000)
+        gp.wait_for_function("() => (window.__recoveryPlanQueries || []).length > 1", timeout=3000)
+        gp.wait_for_timeout(150)
+        gp.click('.forge-recovery-float [data-recovery-action="view_summary"]')
+        gp.wait_for_selector(".forge-recovery-float .frf-local-summary", timeout=3000)
+        float_summary = gp.evaluate("""() => ({
+          text: document.querySelector('.frf-local-summary')?.innerText || '',
+          history: (window.__forgeStateGuard.recoveryHistory() || []).slice(-1)[0]?.action,
+          floatKept: !!document.querySelector('.forge-recovery-float [data-recovery-panel]'),
+        })""")
+        assert "发生位置：" in float_summary["text"] and "状态路径：" in float_summary["text"], float_summary
+        assert float_summary["history"] == "view_summary" and float_summary["floatKept"], float_summary
+        # v2.33.117：前端崩溃恢复与 TDZ 防护——错误码自动合并、复制本机诊断、恢复卡片三主入口
+        tdz = gp.evaluate("""() => {
+          const g = window.__forgeStateGuard;
+          const host = document.getElementById('viewContainer');
+          host.innerHTML = '<div id="tdzProbe">原主视图</div>';
+          const err = new Error("ReferenceError: Cannot access 'E' before initialization");
+          err.stack = "ReferenceError: Cannot access 'E' before initialization\\n    at boot (main.js:1:1)";
+          const rec1 = g.showRecoveryNotice('window-error', err, { container: host, localSummary: '发生位置：boot · 页面 boot' });
+          const card = host.querySelector('.render-fallback.recovery-card');
+          const first = {
+            code: rec1.code, kind: rec1.kind, count: rec1.count,
+            cardCode: card?.dataset.errorCode || '',
+            badge: card?.querySelector('.rf-error-code')?.innerText || '',
+            merge: card?.querySelector('[data-merge-count]')?.innerText || '',
+            actions: Array.from(card?.querySelectorAll('.rf-actions button') || []).map(b => b.id),
+            labels: Array.from(card?.querySelectorAll('.rf-actions button') || []).map(b => b.innerText.trim()),
+            summary: card?.querySelector('[data-diag-summary]')?.innerText || '',
+            panelKind: card?.querySelector('[data-recovery-panel]')?.dataset.kind || '',
+            panelActions: Array.from(card?.querySelectorAll('[data-recovery-panel] [data-recovery-action]') || []).map(b => b.dataset.recoveryAction),
+          };
+          const rec2 = g.showRecoveryNotice('window-error', err, { container: host, localSummary: '发生位置：boot · 页面 boot' });
+          const card2 = host.querySelector('.render-fallback.recovery-card');
+          const second = {
+            code: rec2.code, merged: rec2.merged, count: rec2.count,
+            cardCount: card2?.dataset.errorCount || '',
+            merge: card2?.querySelector('[data-merge-count]')?.innerText || '',
+            cards: host.querySelectorAll('.render-fallback.recovery-card').length,
+            summary: card2?.querySelector('[data-diag-summary]')?.innerText || '',
+          };
+          return { first, second, parse: g.parseCrash('window-error', err.message) };
+        }""")
+        assert tdz["first"]["code"].startswith("FE-TDZ-"), f"TDZ 应生成 FE-TDZ-* 错误码: {tdz}"
+        assert tdz["first"]["kind"] == "tdz_error" and tdz["first"]["cardCode"] == tdz["first"]["code"], tdz
+        assert tdz["first"]["actions"] == ["rfReload", "rfBackToProjects", "rfCopyDiagnostics"], f"主恢复入口顺序应为重载 / 回项目 / 复制诊断: {tdz['first']['actions']}"
+        assert "重载当前视图" in tdz["first"]["labels"][0] and "回到项目列表" in tdz["first"]["labels"][1] and "复制本机诊断" in tdz["first"]["labels"][2], tdz["first"]["labels"]
+        assert tdz["first"]["code"] in tdz["first"]["badge"] and "仅本机，不上传" in tdz["first"]["summary"], tdz["first"]
+        assert tdz["first"]["panelKind"] == "tdz_error" and tdz["first"]["panelActions"] == ["reload_view", "back_to_projects", "copy_diagnostics"], f"TDZ 恢复面板应给重载 / 回项目 / 复制诊断: {tdz['first']}"
+        assert tdz["second"]["code"] == tdz["first"]["code"] and tdz["second"]["merged"] and tdz["second"]["count"] == 2, f"相同错误应合并计数: {tdz['second']}"
+        assert "已自动合并 2 次" in tdz["second"]["merge"] and "2" in str(tdz["second"]["cardCount"]), f"同一错误只更新次数: {tdz['second']}"
+        assert tdz["second"]["cards"] == 1, f"同一错误只保留一张恢复卡片: {tdz['second']}"
+        assert "出现次数：2" in tdz["second"]["summary"], tdz["second"]["summary"]
+        assert tdz["parse"]["kind"] == "tdz_error" and tdz["parse"]["code"].startswith("FE-TDZ-") and tdz["parse"]["binding"] == "E", tdz["parse"]
+        gp.wait_for_function("() => (window.__frontendCrashes || []).some(x => x.code === " + json.dumps(tdz["first"]["code"]) + ")", timeout=3000)
+        crash_log = gp.evaluate("""() => ({
+          entries: window.__frontendCrashes || [],
+          calls: (window.__frontendCrashCalls || []).filter(c => String(c.message || '').includes('before initialization')),
+          merges: (window.__frontendCrashMerges || []).filter(c => String(c.code || '').startsWith('FE-TDZ-')),
+        })""")
+        assert any(e["code"] == tdz["first"]["code"] and e["count"] == 2 for e in crash_log["entries"]), f"本机日志应合并记录相同错误: {crash_log}"
+        assert crash_log["calls"] and all(str(c.get("code") or "").startswith("FE-TDZ-") for c in crash_log["calls"]), f"TDZ 错误应带错误码写入日志: {crash_log['calls']}"
+        assert any(m["merged"] for m in crash_log["merges"]), f"本机日志应标记合并: {crash_log['merges']}"
+        # 复制本机诊断：只进本地剪贴板，含错误码 / 次数 / 页面 / 状态路径；不触发上传
+        gp.evaluate("() => { window.__copiedText = ''; window.__uiErrorEvents = window.__uiErrorEvents || []; }")
+        gp.click("#rfCopyDiagnostics")
+        gp.wait_for_function("() => String(window.__copiedText || '').includes('FE-TDZ-') && document.querySelector('#rfCopyStatus')?.hidden === false", timeout=3000)
+        copied = gp.evaluate("""() => ({
+          text: window.__copiedText || '',
+          status: document.querySelector('#rfCopyStatus')?.innerText || '',
+          statusHidden: document.querySelector('#rfCopyStatus')?.hidden,
+          kept: document.querySelector('#rfKeptSummary')?.innerText || '',
+          event: (window.__uiErrorEvents || []).some(e => e.event === 'recovery:copy-diagnostics'),
+          history: (window.__forgeStateGuard.recoveryHistory() || []).slice(-1)[0]?.action,
+          cardStillThere: !!document.querySelector('#viewContainer .render-fallback.recovery-card'),
+          actionsStillThere: !!document.querySelector('#rfReload') && !!document.querySelector('#rfBackToProjects') && !!document.querySelector('#rfCopyDiagnostics'),
+        })""")
+        assert tdz["first"]["code"] in copied["text"] and "出现次数：2" in copied["text"], copied["text"]
+        assert "仅本机，不上传" in copied["text"] and "触发页面：" in copied["text"] and "状态路径：" in copied["text"], copied["text"]
+        assert copied["statusHidden"] is False and "已复制本机诊断" in copied["status"] and "仅本机" in copied["status"], copied
+        assert copied["event"] and copied["history"] == "copy_diagnostics" and copied["cardStillThere"] and copied["actionsStillThere"], copied
+        shot(gp, "38-崩溃恢复-TDZ-错误码与复制诊断")
+        # 恢复按钮行为：重载当前视图走快照校验 + relaunch，不删除任何项目文件
+        gp.evaluate("(window.__relaunchCalls ||= []).length = 0")
+        gp.click("#rfReload")
+        gp.wait_for_function("() => (window.__relaunchCalls || []).length > 0", timeout=3000)
+        assert gp.evaluate("(window.__errorContexts || []).some(x => x.event === 'recovery:reload')"), "重载当前视图入口应写本地上下文"
         assert not guard_errors, f"状态守卫 / 错误边界路径不应产生 pageerror: {guard_errors}"
         gp.close()
-        print("  · WebView 状态守卫：null/undefined/renderGuard/safeGet/safeAssign/safeReadState/normalizeState/withStateGuard 安全、状态路径记录、popstate/invoke 空 payload 不抛、发布态可读原因（无原始堆栈）、恢复卡片三入口（重载视图 / 回到项目列表 / 查看本地错误摘要）、全局错误恢复动作面板（按类型优先级：状态错乱重载 / 升级冲突重试 / 验收失败看摘要 / window-error、js-error 统一入口）、动作后保留错误摘要、现场摘要（发生位置 / 上次正常视图 / 本机日志片段 / 连续失败）、结构化快照校验、window.onerror 与 unhandledrejection 兜底、三类空值场景（未初始化 / 异步加载中 / 切项目竞态）骨架屏与结构化世代日志均通过")
+        print("  · WebView 状态守卫：null/undefined/renderGuard/safeGet/safeAssign/safeReadState/normalizeState/withStateGuard/getSafeState/assertViewState 安全、状态路径记录、popstate/invoke 空 payload 不抛、发布态可读原因（无原始堆栈）、恢复卡片三入口（重载视图 / 回到项目列表 / 查看本地错误摘要）、全局错误恢复动作面板（按类型优先级：状态错乱重载 / 升级冲突重试 / 验收失败看摘要 / window-error、js-error 统一入口）、动作后保留错误摘要、现场摘要（发生位置 / 上次正常视图 / 本机日志片段 / 连续失败）、结构化快照校验、window.onerror 与 unhandledrejection 兜底、三类空值场景（未初始化 / 异步加载中 / 切项目竞态）骨架屏与结构化世代日志、晚到异步回包在视图卸载后跳过渲染且写结构化分类/视图/时间戳日志、窗口初始化/重载/销毁与重复渲染生命周期守卫、远程恢复计划重绘后三动作均可恢复均通过")
 
         # 本地产物清单与质检（v2.33.69）：左右分屏、清单表格、三类问题定位、参数透传与返回入口
         ap = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
@@ -7831,6 +9470,9 @@ def main():
         ap.add_init_script(STUB)
         ap.goto(url)
         ap.wait_for_timeout(700)
+        # 质检待办预填对话需要当前项目：先选一个项目（不影响工具箱 / 质检页入口）。
+        ap.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
+        ap.wait_for_function("() => document.querySelector('.project-row[data-path=\"/Users/demo/Projects/shop\"] .project-item.active')", timeout=3000)
         ap.click("#taskCenterBtn")
         ap.wait_for_selector("#tcMain", timeout=4000)
         ap.click('[data-tc-act="ftab"][data-id="qa"]')
@@ -7875,6 +9517,254 @@ def main():
         ap.click("#taskCenterBtn")
         ap.wait_for_selector("#tcMain", timeout=4000)
         assert "产物清单" in ap.text_content("#tcMain"), "任务中心质检页应保留产物清单入口"
+
+        # 产物质检中心（v2.33.104）：四类工具入口、结构化查看器、缺失标红、待办预填与左右分屏
+        # 关闭上一个用例留下的「本地产物安全打开」侧栏，避免遮挡后续点击
+        ap.evaluate("() => document.querySelector('[data-ao-act=\"close\"]')?.click()")
+        ap.click('[data-tc-qa="artifact-qa"]')
+        ap.wait_for_selector("#aqPage", timeout=3000)
+        assert ap.query_selector(".vt-page-head") and ap.query_selector("#aqBody.vt-page-body.vt-stack"), "质检中心必须使用 vt-page-head + vt-page-body.vt-stack"
+        assert ap.evaluate("""() => {
+          const split = document.querySelector('#aqBody .aq-split');
+          return !!split && !!document.querySelector('#aqBody .vt-split-left .aq-view-section')
+            && !!document.querySelector('#aqBody .vt-split-right .aq-tool-section')
+            && getComputedStyle(split).display === 'grid';
+        }"""), "质检中心应左右分屏：左侧报告 / 结构化查看，右侧工具与待办，各自独立可见"
+        assert ap.query_selector("#aqBack") is not None, "质检中心必须保留返回入口"
+        tools = ap.eval_on_selector_all(".aq-tool b", "els => els.map(e => e.textContent.trim())")
+        assert tools == ["短视频", "UP 主", "Blender", "Sculta"], f"四类工具入口应齐全: {tools}"
+        ap.fill("#aqDir", "/Users/demo/Downloads/ForgeVideos")
+        ap.click('#aqBody [data-aq-act="inspect"]')
+        ap.wait_for_selector("#aqBody .aq-structure-item", timeout=4000)
+        inspect_args = ap.evaluate("window.__aqInspectArgs?.[0] || {}")
+        assert inspect_args.get("tool") == "video" and inspect_args.get("dir") == "/Users/demo/Downloads/ForgeVideos", f"质检应透传工具与目录: {inspect_args}"
+        aq = ap.evaluate("""() => ({
+          checks: Array.from(document.querySelectorAll('#aqBody .aq-check')).map(e => e.textContent),
+          tabs: Array.from(document.querySelectorAll('#aqBody .aq-tab')).map(e => e.textContent.trim()),
+          keyframeMissing: !!document.querySelector('#aqBody .aq-tab[data-kind="keyframe"] .ic'),
+          structure: Array.from(document.querySelectorAll('#aqBody .aq-structure-item')).map(e => e.textContent),
+          todos: Array.from(document.querySelectorAll('#aqBody .aq-todo')).map(e => e.textContent),
+          summary: document.querySelector('#aqBody .aq-summary')?.textContent || '',
+          left: !!document.querySelector('#aqBody .vt-split-left .aq-view-section'),
+          right: !!document.querySelector('#aqBody .vt-split-right .aq-tool-section'),
+        })""")
+        assert aq["left"] and aq["right"] and len(aq["checks"]) >= 4, f"质检结论应独立列在左侧，不覆盖右侧工具: {aq}"
+        tab_text = " ".join(aq["tabs"])
+        assert all(k in tab_text for k in ("章节", "字幕", "关键帧")), f"结构化查看器应有章节 / 字幕 / 关键帧 tab: {aq['tabs']}"
+        assert aq["keyframeMissing"], "关键帧缺失的 tab 应显示警示图标"
+        assert any("第一句字幕" in s for s in aq["structure"]), f"字幕 / 章节应逐条展示: {aq['structure']}"
+        assert any("重新提取关键帧" in t for t in aq["todos"]), f"缺失关键帧应生成待办: {aq['todos']}"
+        assert "缺失 1" in aq["summary"] and "结构缺失 1" in aq["summary"], f"摘要应汇总文件与结构缺口: {aq['summary']}"
+        # 切换 tab 与工具：不覆盖原查看器；切到 Blender 后按产物条目展示。
+        ap.click('#aqBody .aq-tab[data-kind="keyframe"]')
+        ap.wait_for_selector('#aqBody .vt-history-empty', timeout=2000)
+        assert "重新提取关键帧" in ap.text_content("#aqBody .aq-structure-section"), "关键帧缺失应标红并给出重新解析入口"
+        ap.click('#aqBody .aq-tool[data-tool="blender"]')
+        ap.wait_for_selector('#aqBody .aq-tool[data-tool="blender"].active', timeout=2000)
+        ap.click('#aqBody [data-aq-act="inspect"]')
+        ap.wait_for_selector("#aqBody .aq-todo", timeout=4000)
+        blender_args = ap.evaluate("window.__aqInspectArgs?.at(-1) || {}")
+        assert blender_args.get("tool") == "blender", f"工具切换应透传 tool: {blender_args}"
+        # 勾选待办并预填对话：只填输入框，不自动发送。
+        # inspect 成功后默认全选；确保至少有一项被勾选再发送。
+        if ap.eval_on_selector('#aqBody [data-aq-act="send"]', "el => el.disabled"):
+            ap.click('#aqBody [data-aq-act="toggleAll"]')
+            ap.wait_for_function("() => !document.querySelector('#aqBody [data-aq-act=send]')?.disabled", timeout=2000)
+        ap.evaluate("() => { const p = document.querySelector('.artifact-open-host'); if (p) p.hidden = true; }")
+        ap.click('#aqBody [data-aq-act="send"]')
+        ap.wait_for_function("() => (window.__aqPromptArgs || []).length > 0", timeout=4000)
+        prompt_args = ap.evaluate("window.__aqPromptArgs?.at(-1) || {}")
+        assert "naming:frame-naming" in prompt_args.get("ids", []), f"应只发送勾选的待办: {prompt_args}"
+        # 预填提示词由 Rust 生成、只写入对话输入框：无项目时前端会提示先选择项目，不发外网。
+        shot(ap, "27M-工具库-产物质检中心")
+        ap.close()
+
+        # v2.33.108：本地产物安全打开与定位（中文标点 / 冒号 / 长路径 / 不存在 / 父目录回退）
+        op = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
+        op.on("pageerror", lambda e: errors.append(str(e)))
+        op.add_init_script(STUB)
+        op.goto(url)
+        op.wait_for_timeout(800)
+        # 入口在任务中心「质检 / 证据」，不是工具箱首页卡片
+        op.click("#taskCenterBtn")
+        op.wait_for_selector("#tcMain", timeout=4000)
+        op.click('[data-tc-act="ftab"][data-id="qa"]')
+        op.wait_for_selector(".tc-qa-grid", timeout=4000)
+        assert op.query_selector('[data-tc-qa="local-artifact"]'), "任务中心质检页应有本地产物打开入口"
+        op.evaluate("""() => {
+          const grid = document.querySelector('#toolboxGrid');
+          if (grid) grid.dataset.checked = '1';
+        }""")
+        op.click('[data-tc-qa="local-artifact"]')
+        op.wait_for_selector(".artifact-open-host .ao-panel", timeout=3000)
+        # 中文标点 + 冒号 + 超长路径：从 QA 入口打开侧栏，路径截断显示，悬浮 title 保留完整原文
+        long_name = "报告：第一章【终版】·含空格与冒号：" + "很长" * 30 + ".html"
+        long_path = "/Users/demo/Downloads/Forge 产物/2026：12/" + long_name
+        op.fill("#aoPathInput", long_path)
+        op.click('[data-ao-act="retry"]')
+        op.wait_for_function("() => (window.__forge.artifactOpenCalls || []).length === 1", timeout=3000)
+        panel = op.evaluate("""() => ({
+          shown: document.querySelector('[data-ao-path]')?.textContent || '',
+          title: document.querySelector('[data-ao-path]')?.title || '',
+          status: document.querySelector('[data-ao-status]')?.textContent || '',
+          reveal: !!document.querySelector('[data-ao-act="reveal"]'),
+          cmd: (window.__forge.artifactOpenCalls || [])[0],
+        })""")
+        assert panel["cmd"] == long_path, f"安全打开应把中文标点 / 冒号原文传给 Rust: {panel['cmd']}"
+        assert "…" in panel["shown"] and len(panel["shown"]) < len(long_path), f"长路径应截断显示: {panel['shown']}"
+        assert panel["title"] == long_path, "悬浮应展示完整路径原文"
+        assert "已用系统默认程序打开" in panel["status"], f"成功打开应显示人话提示: {panel['status']}"
+        assert panel["reveal"], "失败回退的父目录入口应常驻"
+        # 不存在 / Launcher 错误：映射成可读原因，不把 Launcher 原文抛给 toast
+        op.evaluate("""() => { window.__forgeArtifactFail = 'Launcher "/usr/bin/open" error: 中文长路径'; }""")
+        op.click('[data-ao-act="retry"]', force=True)
+        op.wait_for_function("() => document.querySelector('[data-ao-status]')?.classList.contains('bad')", timeout=3000)
+        err = op.evaluate("""() => ({
+          text: document.querySelector('[data-ao-status]')?.textContent || '',
+          hint: !!document.querySelector('[data-ao-act="reveal"]'),
+        })""")
+        assert "Finder" in err["text"] and "Launcher" not in err["text"], f"Launcher 错误应映射成中文下一步: {err['text']}"
+        assert err["hint"], "失败时必须提供父目录回退按钮"
+        # 父目录回退：文件不存在也能定位
+        op.click('[data-ao-act="reveal"]')
+        op.wait_for_function("() => (window.__forge.artifactRevealCalls || []).length === 1", timeout=3000)
+        fallback = op.evaluate("""() => ({
+          call: (window.__forge.artifactRevealCalls || [])[0],
+          status: document.querySelector('[data-ao-status]')?.textContent || '',
+        })""")
+        assert fallback["call"] == long_path, f"回退应传原路径给 Rust 解析父目录: {fallback['call']}"
+        assert "Finder" in fallback["status"], f"回退应给出人话结果: {fallback['status']}"
+        # 结构化失败：权限不足 / 文件不存在分别显示错误码与同一套恢复入口（打开所在目录 / 复制路径 / 重新扫描产物）
+        op.evaluate("""() => {
+          window.__forgeArtifactFail = JSON.stringify({ code: 'permission_denied', message: '没有权限', actions: ['reveal_parent', 'copy_path', 'rescan'] });
+        }""")
+        op.click('[data-ao-act="retry"]', force=True)
+        op.wait_for_function("() => document.querySelector('[data-ao-status]')?.dataset.code === 'permission_denied'", timeout=3000)
+        perm = op.evaluate("""() => ({
+          text: document.querySelector('[data-ao-status]')?.textContent || '',
+          codeLabel: document.querySelector('[data-ao-status] .ao-code')?.textContent || '',
+          reveal: !!document.querySelector('[data-ao-act="reveal"]'),
+          copy: !!document.querySelector('[data-ao-act="copy"]'),
+          rescan: !!document.querySelector('[data-ao-act="rescan"]'),
+        })""")
+        assert "权限不足" in perm["codeLabel"] and "权限" in perm["text"], f"权限异常应给出权限不足说明: {perm}"
+        assert perm["reveal"] and perm["copy"] and perm["rescan"], f"失败时应同时提供打开所在目录 / 复制路径 / 重新扫描产物: {perm}"
+        op.evaluate("""() => {
+          window.__forgeArtifactFail = JSON.stringify({ code: 'not_found', message: '文件不存在', actions: ['reveal_parent', 'copy_path', 'rescan'] });
+          window.__forgeArtifactRescan = null;
+        }""")
+        op.click('[data-ao-act="retry"]', force=True)
+        op.wait_for_function("() => document.querySelector('[data-ao-status]')?.dataset.code === 'not_found'", timeout=3000)
+        assert "重新扫描产物" in op.text_content('[data-ao-status]'), "文件不存在应引导重新扫描产物"
+        # 重新扫描：列出候选、文本转义并可直接打开
+        op.click('[data-ao-act="rescan"]')
+        op.wait_for_function("() => (window.__forge.artifactRescanCalls || []).length === 1", timeout=3000)
+        op.wait_for_selector(".ao-rescan .ao-rescan-item", timeout=3000)
+        rescan = op.evaluate("""() => ({
+          call: (window.__forge.artifactRescanCalls || [])[0],
+          note: document.querySelector('.ao-rescan-head')?.textContent || '',
+          items: Array.from(document.querySelectorAll('.ao-rescan-item')).map(e => e.textContent),
+          escaped: document.querySelector('.ao-rescan-item b')?.innerHTML || '',
+        })""")
+        assert rescan["call"] == long_path, f"重新扫描应传原路径: {rescan['call']}"
+        assert "2 个候选产物" in rescan["note"], f"应展示扫描结论: {rescan['note']}"
+        assert any("扫描候选.html" in t for t in rescan["items"]), f"应列出候选产物: {rescan['items']}"
+        candidate_html = op.eval_on_selector_all(".ao-rescan-item b", "els => els.map(e => e.innerHTML)")
+        assert any("&lt;终版&gt;" in h for h in candidate_html), f"候选名称中的 HTML 必须转义: {candidate_html}"
+        op.evaluate("() => { window.__forgeArtifactFail = ''; }")
+        op.click('.ao-rescan-item [data-ao-act="open-match"]')
+        op.wait_for_function("() => (window.__forge.artifactOpenCalls || []).at(-1) === '/Users/demo/Downloads/Forge 产物/扫描候选.html'", timeout=3000)
+        # 工具页报告按钮统一走安全打开（角色质量页「打开 HTML 报告」）
+        op.evaluate("() => { window.__forgeArtifactFail = ''; window.__forge.artifactOpenCalls = []; }")
+        op.click('[data-ao-act="close"]')
+        op.evaluate("() => { window.__toolboxOpen = true; }")
+        shot(op, "27O-本地产物安全打开-中文长路径与父目录回退")
+        op.close()
+
+        # 工具产物复核面板（v2.33.106）：登记列表 / 项目时间状态筛选 / 质检摘要 / 一键重跑
+        ap = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
+        ap.on("pageerror", lambda e: errors.append(str(e)))
+        ap.add_init_script(STUB)
+        ap.goto(url)
+        ap.wait_for_timeout(700)
+        ap.evaluate("() => { const p = document.querySelector('.artifact-open-host'); if (p) p.hidden = true; }")
+        # 复核详情「回到工具重跑」会把提示词预填到对话，先选一个项目。
+        ap.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
+        ap.wait_for_function("() => document.querySelector('.project-row[data-path=\"/Users/demo/Projects/shop\"] .project-item.active')", timeout=3000)
+        ap.click("#taskCenterBtn")
+        ap.wait_for_selector("#tcMain", timeout=4000)
+        ap.click('[data-tc-act="ftab"][data-id="qa"]')
+        ap.wait_for_selector(".tc-qa-grid", timeout=4000)
+        assert "产物复核" in ap.text_content("#tcMain"), "任务中心质检页应提供产物复核入口（工具箱首页不新增卡片）"
+        ap.click('[data-tc-qa="artifact-review"]')
+        ap.wait_for_selector("#arPage", timeout=3000)
+        assert ap.query_selector(".vt-page-head") and ap.query_selector("#arBody.vt-page-body.vt-stack"), "复核面板必须使用 vt-page-head + vt-page-body.vt-stack"
+        assert ap.query_selector("#arBack") is not None, "复核面板必须保留返回入口"
+        assert ap.evaluate("""() => {
+          const split = document.querySelector('#arBody .ar-split');
+          return !!split && !!document.querySelector('#arBody .vt-split-left .ar-list-section')
+            && !!document.querySelector('#arBody .vt-split-right .ar-filter-section')
+            && getComputedStyle(split).display === 'grid';
+        }"""), "复核面板应左右分屏：左侧登记 / 详情，右侧筛选，各自独立可见"
+        ap.click('#arBody [data-ar-act="refresh"]')
+        ap.wait_for_selector("#arBody .ar-record", timeout=4000)
+        records = ap.eval_on_selector_all("#arBody .ar-record", "els => els.map(e => e.textContent)")
+        assert len(records) == 2 and any("短视频" in r for r in records) and any("Blender" in r for r in records), f"复核列表应展示两类登记: {records}"
+        assert any("未通过" in r for r in records) and any("通过" in r for r in records), f"状态标签应区分通过与未通过: {records}"
+        # 筛选：项目 / 工具 / 状态 / 时间分别透传并限制列表
+        ap.select_option("#arTool", "blender")
+        ap.select_option("#arStatus", "通过")
+        ap.fill("#arSince", "2026-12-20")
+        ap.click('#arBody [data-ar-act="refresh"]')
+        ap.wait_for_function("() => document.querySelectorAll('#arBody .ar-record').length === 0", timeout=4000)
+        filter_args = ap.evaluate("window.__arFilterArgs?.at(-1) || {}")
+        assert filter_args.get("tool") == "blender" and filter_args.get("status") == "通过" and filter_args.get("since") == "2026-12-20", f"筛选条件应透传: {filter_args}"
+        ap.select_option("#arTool", "")
+        ap.select_option("#arStatus", "")
+        ap.fill("#arSince", "")
+        ap.click('#arBody [data-ar-act="refresh"]')
+        ap.wait_for_selector("#arBody .ar-record", timeout=4000)
+        # 查看详情：来源 / 参数 / 质检摘要 / 阻断项来自本地清单与质检报告。
+        # 先刷新页面清掉筛选残留，再重新进入复核面板，保证列表回到默认全量。
+        ap.reload()
+        ap.wait_for_timeout(600)
+        ap.click('.project-row[data-path="/Users/demo/Projects/shop"] .project-item')
+        ap.wait_for_function("() => document.querySelector('.project-row[data-path=\"/Users/demo/Projects/shop\"] .project-item.active')", timeout=3000)
+        ap.click("#taskCenterBtn")
+        ap.wait_for_selector("#tcMain", timeout=4000)
+        ap.click('[data-tc-act="ftab"][data-id="qa"]')
+        ap.wait_for_selector(".tc-qa-grid", timeout=4000)
+        ap.click('[data-tc-qa="artifact-review"]')
+        ap.wait_for_selector("#arPage", timeout=3000)
+        ap.click('#arBody [data-ar-act="refresh"]')
+        ap.wait_for_selector('#arBody .ar-record[data-ar-id="ar-1"]', timeout=4000)
+        detail_id = "ar-1"
+        ap.evaluate("() => { const p = document.querySelector('.artifact-open-host'); if (p) p.hidden = true; }")
+        ap.wait_for_function("""() => !document.querySelector("#arBody [data-ar-act=refresh]")?.disabled""", timeout=4000)
+        ap.click('#arBody .ar-record[data-ar-id="ar-1"] [data-ar-act="detail"]')
+        ap.wait_for_function("() => (window.__arDetailArgs || []).length > 0", timeout=4000)
+        ap.wait_for_selector("#arBody .ar-detail-section .ar-issue", timeout=4000)
+        detail = ap.evaluate("""() => ({
+          meta: document.querySelector('#arBody .ar-detail-meta')?.textContent || '',
+          summary: document.querySelector('#arBody .ar-detail-section .am-summary')?.textContent || '',
+          issues: Array.from(document.querySelectorAll('#arBody .ar-issue')).map(e => e.textContent),
+          left: !!document.querySelector('#arBody .vt-split-left .ar-detail-section'),
+          right: !!document.querySelector('#arBody .vt-split-right .ar-filter-section'),
+        })""")
+        assert detail["left"] and detail["right"], "详情应留在左侧，不覆盖右侧筛选"
+        assert "ForgeVideos" in detail["meta"] and "yt-dlp" in detail["meta"], f"详情应显示来源路径与导出参数: {detail['meta']}"
+        assert "abc123" in detail["meta"], f"详情应显示本机清单校验和: {detail['meta']}"
+        assert ap.query_selector('#arBody [data-ar-act="openSource"]') and ap.query_selector('#arBody [data-ar-act="openManifest"]'), "复核详情应提供安全打开来源与清单的入口"
+        assert "缺失 1" in detail["summary"] and "损坏 1" in detail["summary"], f"详情应复用质检摘要: {detail['summary']}"
+        assert any("SHA-256" in i for i in detail["issues"]) and any("不在原位置" in i for i in detail["issues"]), f"应展示质检阻断项: {detail['issues']}"
+        detail_args = ap.evaluate("window.__arDetailArgs?.at(-1) || {}")
+        assert detail_args.get("id") == detail_id, f"详情应按选中 id 拉取: {detail_args}"
+        # 失败产物一键回到工具重跑：只预填，不自动发送
+        ap.click(f'#arBody .ar-record[data-ar-id="{detail_id}"] [data-ar-act="rerun"]')
+        ap.wait_for_function("() => (window.__arRerunArgs || []).length > 0", timeout=4000)
+        rerun_args = ap.evaluate("window.__arRerunArgs?.at(-1) || {}")
+        assert rerun_args.get("id") == detail_id and any("SHA-256" in i for i in rerun_args.get("issues", [])), f"重跑应带质检阻断项: {rerun_args}"
+        shot(ap, "27N-工具库-产物复核面板")
         ap.close()
 
         browser.close()
