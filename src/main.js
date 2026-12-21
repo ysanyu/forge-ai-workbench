@@ -3290,8 +3290,6 @@ function renderApp() {
         <div id="setupBanner"></div>
         <div id="readinessBanner"></div>
         <div id="qualityBanner"></div>
-        ${S.toolsOpen ? "" : selfUpgradeTopBarHtml()}
-        ${S.toolsOpen ? "" : taskFlightBarHtml(safeState(taskRunner?.state, null, "taskRunner.state"))}
         <div id="viewContainer"></div>
       </main>
     </div>`;
