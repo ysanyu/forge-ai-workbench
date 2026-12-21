@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.120] - 2026-12-21
+
+### 新增
+- **project-memory-system 本机记忆体系**：Forge 项目启用 `.claude/skills/project-memory-system/`；更新 `CLAUDE.md`、`问题记录.md`、`坑点记录.md`、`目录结构.md` 为当前 v2.33.x 架构（85 个 Rust 模块 / 419 个命令 / 833 个测试），这些本地记忆文件全部 `.gitignore` 不提交线上。
+- **任务中心整合本地日志与自升级状态**：设置页的「本地日志与诊断包」「自升级任务状态」迁入任务中心「质检 / 证据」子页；保留日志中心、生成诊断包、刷新 / 取消 / 重试 / 本地日志与自升级状态机能力，设置页只保留配置项。
+- **本地内容忽略规则**：Forge 仓库与受管项目 `.gitignore` 自动忽略 `.claude/skills/project-memory-system/`、`CLAUDE.md`、`问题记录.md`、`坑点记录.md`、`项目计划.md`、`目录结构.md`、`methods/`、`diagnostics/`、`tasks/`、`tool-jobs/`、`self-upgrade/`、`local-insights/`、`acceptance-gate.json` 等任务中心 / 自升级 / 诊断本地产物。
+
+### 修复
+- **移除自动嗅探**：任务中心删除「开启嗅探」开关与相关绑定，`self_upgrade::init` 不再从旧配置启动后台嗅探；任务中心只保留「手动提需求」与手动迭代，日志入口改名为「迭代日志」，避免误以为自动嗅探仍在运行。
+- UI 冒烟同步更新设置迁移、手动提需求与移除自动嗅探的断言；Forge 受管项目新建 / 导入时的 `.gitignore` 补齐本地忽略项。
+
 ## [2.33.119] - 2026-12-21
 
 ### 新增

@@ -43,3 +43,19 @@ Thumbs.db
 # Python 缓存
 __pycache__/
 *.pyc
+
+# ── project-memory-system 技能与本机记忆文件：不提交线上 ──────────────
+.claude/skills/project-memory-system/
+问题记录.md
+坑点记录.md
+项目计划.md
+目录结构.md
+methods/
+
+# ── 任务中心 / 自升级 / 诊断等本机产物：不提交线上 ───────────────────
+diagnostics/
+tasks/
+tool-jobs/
+self-upgrade/
+local-insights/
+acceptance-gate.json

@@ -3385,7 +3385,7 @@ fn generate_docs(
         &dir.join(".gitignore"),
         // 只保留前端 / 后端工程与 README，其余内容（问题记录、原型、.claude、.forge 等）全部忽略，
         // 避免本地记录里夹带的敏感信息随提交推到远端服务器。小程序 / uni-app 本身也是前端工程。
-        ".forge/\nnode_modules/\ndist/\nbuild/\nrelease/\nlibrary/\nlocal/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\n\n# 根目录默认全部忽略：只保留前端 / 后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/miniprogram/\n!/uniapp/\n!/README.md\n!/README.en.md\n",
+        ".forge/\nnode_modules/\ndist/\nbuild/\nrelease/\nlibrary/\nlocal/\n__pycache__/\n.venv/\nvenv/\n.env\n.env.local\n.env.*.local\ntarget/\n*.log\n.DS_Store\ndiagnostics/\nCLAUDE.md\n问题记录.md\n坑点记录.md\n项目计划.md\n目录结构.md\nmethods/\n.claude/skills/project-memory-system/\n\n# 根目录默认全部忽略：只保留前端 / 后端工程与 README\n/*\n!/.gitignore\n!/frontend/\n!/backend/\n!/miniprogram/\n!/uniapp/\n!/README.md\n!/README.en.md\n",
     )?;
     Ok(())
 }
@@ -3400,12 +3400,27 @@ pub fn ensure_forge_ignored(project_dir: &Path) {
     let cur = fs::read_to_string(&gi).unwrap_or_default();
     let mut next = cur.clone();
     let mut changed = false;
-    if !cur.lines().any(|l| l.trim().trim_end_matches('/') == ".forge") {
-        if !next.is_empty() && !next.ends_with('\n') {
+    // 任务中心 / 诊断 / 记忆技能产生的本地内容一律不提交线上。
+    for entry in [
+        ".forge/",
+        "diagnostics/",
+        "CLAUDE.md",
+        "问题记录.md",
+        "坑点记录.md",
+        "项目计划.md",
+        "目录结构.md",
+        "methods/",
+        ".claude/skills/project-memory-system/",
+    ] {
+        let key = entry.trim_end_matches('/');
+        if !cur.lines().any(|l| l.trim().trim_end_matches('/') == key) {
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(entry);
             next.push('\n');
+            changed = true;
         }
-        next.push_str(".forge/\n");
-        changed = true;
     }
     // 有 frontend/ 或 backend/ 的工程：根目录除前后端与 README 外全部忽略
     let structured = project_dir.join("frontend").is_dir() || project_dir.join("backend").is_dir();

@@ -524,7 +524,9 @@ fn load_persisted(app: &AppHandle) -> SelfUpgradeState {
 
 /// 应用启动时恢复状态并启动后台工作线程。
 pub fn init(app: AppHandle) {
-    let cfg_enabled = crate::config::load(&app).self_upgrade.unwrap_or(false);
+    // 自动嗅探已移除：即使旧配置里还留着 selfUpgrade=true，启动也不再进入后台嗅探；
+    // 手动迭代仍通过任务中心「手动提需求 / 开始迭代所选」驱动。
+    let cfg_enabled = false;
     let mut st = load_persisted(&app);
     refresh_derived(&mut st);
     let now = now_ms();

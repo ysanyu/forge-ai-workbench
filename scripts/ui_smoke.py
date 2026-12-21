@@ -3788,58 +3788,69 @@ def main():
         page.click("#settingsBtn")
         page.wait_for_timeout(400)
         shot(page, "02-设置页")
-        # 设置页常驻自升级任务状态：六态 + PID / 启动时间 / 最后心跳；不提供手动释放，只提供取消 / 重试 / 本地日志
-        assert page.query_selector("#suLockRelease") is None, "设置页不再提供手动释放锁按钮"
-        assert "手动释放" not in page.inner_text("#suLockCard"), "设置页不得引导手动释放锁"
+        # 设置页只保留配置；本地日志与诊断包 / 自升级任务状态已移入任务中心「质检 / 证据」
+        assert page.query_selector("#suLockCard") is None, "设置页不再放自升级任务状态"
+        assert page.query_selector("#openLogCenter") is None, "设置页不再放本地日志入口"
+        page.click("#closeSettings")
+        page.wait_for_function("() => !document.querySelector('.overlay')", timeout=2000)
+        page.click("#taskCenterBtn")
+        page.wait_for_selector("#tcMain", timeout=3000)
+        page.click('[data-tc-act="ftab"][data-id="qa"]')
+        page.wait_for_selector("[data-qa-self-flight]", timeout=3000)
+        assert "手动释放" not in page.inner_text("[data-qa-self-flight]"), "任务中心自升级状态不得引导手动释放锁"
         page.evaluate("() => { window.__selfFlightCalls = []; window.__selfFlightState = { state: 'running', code: 'none', taskId: 'su-run', stage: 'building', pid: 4242, startedAt: Date.now() - 42000, heartbeatAt: Date.now() - 2000, heartbeatAgeMs: 2000, elapsedMs: 42000, queued: false, canStart: false, canCancel: true, canRetry: false, stuck: false, reason: '自升级任务 su-run 正在运行（PID 4242，阶段：本地构建）' }; }")
-        page.click("#suLockRefresh")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'running'", timeout=2000)
-        assert "运行中" in page.inner_text("#suLockBadge"), "设置页必须展示运行状态"
-        assert "4242" in page.inner_text("#suLockDetail"), "设置页应展示占用锁的 PID 与阶段"
-        meta_text = page.inner_text("#suLockMeta")
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-refresh"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'running'", timeout=2000)
+        assert "运行中" in page.inner_text("[data-qa-self-flight]"), "任务中心必须展示运行状态"
+        assert "4242" in page.inner_text("[data-qa-self-flight]"), "任务中心应展示占用锁的 PID 与阶段"
         for want in ["启动时间", "最后心跳"]:
-            assert want in meta_text, f"设置页必须展示「{want}」: {meta_text}"
-        assert page.eval_on_selector("#suLockCancel", "el => !el.hidden && !el.disabled"), "运行中必须可取消"
-        assert page.eval_on_selector("#suLockRetry", "el => el.hidden"), "运行中不得重复启动 / 重试"
+            assert want in page.inner_text("[data-qa-self-flight]"), f"任务中心必须展示「{want}」"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-cancel"]'), "运行中必须可取消"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-retry"]') is None, "运行中不得重复启动 / 重试"
         # 心跳超时 → 疑似卡死：只提供取消 / 重试
         page.evaluate("() => { window.__selfFlightState = { state: 'stuck', code: 'heartbeat_timeout', taskId: 'su-stuck', stage: 'building', pid: 98644, startedAt: Date.now() - 120000, heartbeatAt: Date.now() - 90000, heartbeatAgeMs: 90000, elapsedMs: 120000, queued: false, canStart: false, canCancel: true, canRetry: true, stuck: true, reason: '自升级任务 su-stuck 疑似卡死（PID 98644 存活，但已 90000 毫秒无心跳）；请点「取消」释放锁或「重试」重新发起，锁由任务收尾自动回收。' }; }")
-        page.click("#suLockRefresh")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'stuck'", timeout=2000)
-        assert "疑似卡死" in page.inner_text("#suLockBadge"), "设置页必须展示疑似卡死状态"
-        assert "98644" in page.inner_text("#suLockDetail"), "疑似卡死必须展示原 PID"
-        assert "最后心跳" in page.inner_text("#suLockMeta"), "疑似卡死必须展示最后心跳"
-        assert page.eval_on_selector("#suLockCancel", "el => !el.hidden && !el.disabled"), "疑似卡死必须可取消"
-        assert page.eval_on_selector("#suLockRetry", "el => !el.hidden && !el.disabled"), "疑似卡死必须可重试"
-        assert "手动释放" not in page.inner_text("#suLockCard"), "疑似卡死也不得引导手动释放"
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-refresh"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'stuck'", timeout=2000)
+        assert "疑似卡死" in page.inner_text("[data-qa-self-flight]"), "任务中心必须展示疑似卡死状态"
+        assert "98644" in page.inner_text("[data-qa-self-flight]"), "疑似卡死必须展示原 PID"
+        assert "最后心跳" in page.inner_text("[data-qa-self-flight]"), "疑似卡死必须展示最后心跳"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-cancel"]'), "疑似卡死必须可取消"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-retry"]'), "疑似卡死必须可重试"
+        assert "手动释放" not in page.inner_text("[data-qa-self-flight]"), "疑似卡死也不得引导手动释放"
         page.evaluate("() => { window.__selfFlightCalls = []; }")
-        page.click("#suLockRetry")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'running'", timeout=2000)
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-retry"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'running'", timeout=2000)
         assert page.evaluate("() => (window.__selfFlightCalls || []).some(c => c.cmd === 'retry')"), "重试必须调用 retry_self_upgrade"
-        page.click("#suLockCancel")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'cancelling'", timeout=2000)
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-cancel"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'cancelling'", timeout=2000)
         assert page.evaluate("() => (window.__selfFlightCalls || []).some(c => c.cmd === 'cancel')"), "取消必须调用 cancel_self_upgrade"
         page.evaluate("() => { window.__selfFlightState = { state: 'cancelled', code: 'cancelled', taskId: 'su-run', stage: 'idle', pid: 4242, startedAt: 1, heartbeatAt: 2, heartbeatAgeMs: 0, elapsedMs: 42000, canStart: true, canCancel: false, canRetry: true, reason: '自升级任务已取消，锁已释放；可以安全重新发起。', lastResult: 'cancelled' }; }")
-        page.click("#suLockRefresh")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'cancelled'", timeout=2000)
-        assert "已取消" in page.inner_text("#suLockBadge"), "设置页必须展示已取消状态"
-        assert page.eval_on_selector("#suLockRetry", "el => !el.hidden && !el.disabled"), "取消后必须可重新发起"
-        assert page.query_selector("#suLockLogs"), "设置页必须保留本地日志入口"
-        page.click("#suLockLogs")
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-refresh"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'cancelled'", timeout=2000)
+        assert "已取消" in page.inner_text("[data-qa-self-flight]"), "任务中心必须展示已取消状态"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-retry"]'), "取消后必须可重新发起"
+        assert page.query_selector('[data-qa-self-flight] [data-tc-act="self-flight-logs"]'), "任务中心必须保留本地日志入口"
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-logs"]')
         page.wait_for_selector(".su-logs-overlay", timeout=2000)
-        assert "自升级嗅探日志" in page.inner_text(".su-logs-overlay"), "本地日志入口必须打开本机日志弹窗"
+        assert "自升级迭代日志" in page.inner_text(".su-logs-overlay"), "本地日志入口必须打开本机日志弹窗"
         page.click("#suLogsClose")
         page.wait_for_timeout(100)
-        shot(page, "02a1-设置页-自升级任务六态与本地日志")
+        shot(page, "02a1-任务中心-自升级任务六态与本地日志")
         page.evaluate("() => { window.__selfFlightState = null; }")
-        page.click("#suLockRefresh")
-        page.wait_for_function("() => document.querySelector('#suLockBadge')?.dataset.lockState === 'idle'", timeout=2000)
-        assert "空闲" in page.inner_text("#suLockBadge"), "清理后设置页应回到空闲状态"
-        # 设置页可直达日志中心：关闭设置弹窗并切到日志页
-        assert page.query_selector("#openLogCenter"), "设置页应有日志中心入口"
-        page.click("#openLogCenter")
+        page.click('[data-qa-self-flight] [data-tc-act="self-flight-refresh"]')
+        page.wait_for_function("() => document.querySelector('[data-qa-self-flight]')?.dataset.qaState === 'idle'", timeout=2000)
+        assert "空闲" in page.inner_text("[data-qa-self-flight]"), "清理后任务中心应回到空闲状态"
+        # 任务中心可直达日志中心：切到日志页
+        assert page.query_selector('[data-tc-act="open-log-center"]'), "任务中心应有日志中心入口"
+        page.click('[data-tc-act="open-log-center"]')
         page.wait_for_selector(".log-view .log-filters", timeout=3000)
-        assert page.query_selector(".overlay") is None, "跳转日志中心后设置弹窗应关闭"
         assert page.eval_on_selector('.tab[data-tab="logs"]', "el => el.classList.contains('active')"), "应切到日志页"
+        # 把任务中心 tab 复位到「待办」，后续用例仍从默认页开始
+        page.click("#taskCenterBtn")
+        page.wait_for_selector("#tcMain", timeout=3000)
+        page.click('[data-tc-act="ftab"][data-id="todo"]')
+        page.click("#taskCenterBack")
+        page.wait_for_function("() => !document.querySelector('.tc-page')", timeout=3000)
         page.click('.tab[data-tab="chat"]')
         page.click("#settingsBtn")
         page.wait_for_timeout(150)
@@ -3925,46 +3936,12 @@ def main():
         page.wait_for_selector(".tc-page", timeout=3000)
         assert page.query_selector("#taskDrawer") is None and page.query_selector("#taskMask") is None, "任务中心不应再使用弹窗/抽屉"
         assert "任务中心" in page.inner_text("#viewContainer"), "任务中心应显示在右侧主面板"
-        assert page.query_selector(".tc-selfup #setSelfUpgrade") is not None, "自升级开关应在任务中心内"
+        # 自动嗅探已移除：任务中心不再有开启嗅探开关，只保留手动提需求入口
+        assert page.query_selector(".tc-selfup #setSelfUpgrade") is None, "任务中心不应再出现自动嗅探开关"
+        assert "开启嗅探" not in page.inner_text("#viewContainer"), "任务中心不应再显示开启嗅探文案"
+        assert page.query_selector('[data-tc-act="manual-add"]') is not None, "任务中心应保留手动提需求入口"
         assert page.query_selector("#settingsBtn") is not None
-        # 设置页不再保留自升级开关
-        page.wait_for_timeout(200)
-        assert not page.eval_on_selector(
-            ".tc-selfup #setSelfUpgrade", "el => el.checked"
-        ), "自升级默认关闭"
-        # 开启自升级同样需要二次确认防误触：点一次弹确认，取消保持关闭；再次确认才开启
-        page.click(".tc-selfup .su-switch")
-        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
-        assert "开启嗅探" in page.inner_text(".tc-confirm-overlay")
-        assert page.evaluate("document.activeElement?.id === 'tcConfirmCancel'"), "开启确认框默认焦点应在取消"
-        assert not page.evaluate("(window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)"), "确认前不应开启自升级"
-        page.click("#tcConfirmCancel")
-        page.wait_for_function("() => !document.querySelector('.tc-confirm-overlay')", timeout=2000)
-        assert not page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "取消确认后应保持关闭"
-        page.click(".tc-selfup .su-switch")
-        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
-        page.click("#tcConfirmOk")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === true)", timeout=2000)
-        page.wait_for_function("() => document.querySelector('#suPhase')?.textContent.includes('待嗅探')", timeout=2000)
-        # 关闭自升级需要确认，防误触：点一次先弹确认，取消后保持开启；确认后才关闭
-        page.click(".tc-selfup .su-switch")
-        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
-        assert page.evaluate("!!document.querySelector('#tcConfirmCancel') && document.activeElement?.id === 'tcConfirmCancel'"), "关闭确认框默认焦点应在取消"
-        assert not page.evaluate("(window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)"), "确认前不应关闭自升级"
-        page.click("#tcConfirmCancel")
-        page.wait_for_function("() => !document.querySelector('.tc-confirm-overlay')", timeout=2000)
-        assert page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "取消确认后自升级应保持开启"
-        page.click(".tc-selfup .su-switch")
-        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
-        page.click("#tcConfirmOk")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).some(c => c.cmd === 'set_enabled' && c.enabled === false)", timeout=2000)
-        assert not page.eval_on_selector(".tc-selfup #setSelfUpgrade", "el => el.checked"), "确认关闭后开关应关闭"
         page.wait_for_timeout(150)
-        # 再开启，准备看板数据（同样需要确认）
-        page.click(".tc-selfup .su-switch")
-        page.wait_for_selector(".tc-confirm-overlay", timeout=2000)
-        page.click("#tcConfirmOk")
-        page.wait_for_function("() => (window.__selfUpgradeCalls || []).filter(c => c.cmd === 'set_enabled' && c.enabled === true).length >= 2", timeout=2000)
         # 模拟：自升级待办（跨分类 + 未开始/进行中）+ 工具任务（运行中/失败/取消/已完成）
         page.evaluate("""() => {
           const now = Date.now();
@@ -4079,7 +4056,7 @@ def main():
         assert page.evaluate("(window.__selfFlightCalls || []).some(c => c.cmd === 'retry')"), "顶部状态条重试必须调用 retry_self_upgrade"
         page.click('#suTopBar [data-su-top-act="logs"]')
         page.wait_for_selector(".su-logs-overlay", timeout=2000)
-        assert "自升级嗅探日志" in page.inner_text(".su-logs-overlay"), "顶部本地日志入口必须打开本机日志弹窗"
+        assert "自升级迭代日志" in page.inner_text(".su-logs-overlay"), "顶部本地日志入口必须打开本机日志弹窗"
         page.click("#suLogsClose")
         page.wait_for_timeout(100)
         # 陈旧锁自动回收：界面回执为 process_exited / stale_recovered，不卡在 running
@@ -4352,7 +4329,7 @@ def main():
         assert page.evaluate("document.querySelectorAll('#tcLogDetail script').length === 0"), "日志里的 HTML 必须转义"
         assert "<script>" in page.inner_text("#tcLogDetail .su-log-ev.thinking"), "思考内容里的脚本标签应以文本显示"
         page.wait_for_timeout(200)
-        shot(page, "02d-任务中心-嗅探日志")
+        shot(page, "02d-任务中心-迭代日志")
         page.click('.tc-logs-view .su-log-row[data-id="log-fail-1"]')
         page.wait_for_function("() => document.querySelector('#tcLogDetail .su-log-retry')", timeout= 3000)
         # 继承修复：应用退出中断后日志变成可重试状态，点「重新推进」给出真实回执；
@@ -8669,11 +8646,12 @@ def main():
             w: Math.round(r.width), h: Math.round(r.height), viewport: window.innerWidth,
             drawer: !!document.querySelector('#taskDrawer'),
             hasSelfUp: !!document.querySelector('.tc-selfup #setSelfUpgrade'),
+            hasManual: !!document.querySelector('[data-tc-act="manual-add"]'),
             tabs,
             text: page.innerText.slice(0, 1200),
           };
         }""")
-        assert not task_style["drawer"] and task_style["hasSelfUp"], f"任务中心应是右侧主页面并包含自升级开关: {task_style}"
+        assert not task_style["drawer"] and not task_style["hasSelfUp"] and task_style["hasManual"], f"任务中心应是右侧主页面、无自动嗅探开关、保留手动提需求: {task_style}"
         assert task_style["w"] > 700 and task_style["h"] > 400, f"任务中心应占满右侧主区域: {task_style}"
         assert len(task_style["tabs"]) >= 3 and "待办" in task_style["tabs"][0] and "待发布" in task_style["tabs"][1] and "已办" in task_style["tabs"][2], f"任务中心 tab 不对: {task_style['tabs']}"
         assert "渲染台灯白模对比" in task_style["text"] or "质检 / 证据" in task_style["text"], task_style["text"]

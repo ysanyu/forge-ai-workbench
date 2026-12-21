@@ -3247,7 +3247,7 @@ function renderApp() {
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
           <div class="tool-lib">
-            <button class="tool-lib-head ${S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与嗅探日志">
+            <button class="tool-lib-head ${S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与迭代日志">
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
@@ -13160,7 +13160,7 @@ function handleUiAuditMessage(d) {
   }
 }
 
-// ---------- 5. 任务中心（右侧主面板：待办 / 已办 / 失败&取消 + 工具任务 + 嗅探日志归档 + 嗅探开关） ----------
+// ---------- 5. 任务中心（右侧主面板：待办 / 待发布 / 已办 / 质检证据 + 工具任务 + 迭代日志归档） ----------
 const taskCenter = {
   open: false,
   items: [],
@@ -14957,7 +14957,7 @@ function taskCenterTasksHtml() {
       <button class="btn-sm" type="button" data-tc-act="clear-sel" data-id="${tab}">清空勾选</button>
       <span class="tc-sel-count">已选 ${selected.length} 项</span>
       <button class="btn btn-primary btn-sm" id="tcStartBtn" type="button" data-tc-act="start-todo" ${startDisabled ? "disabled" : ""}>${startLabel}</button>
-      <span class="tc-toolbar-note">${buildRunning ? esc(st.buildCurrentTitle || "正在实现构建队列…") : "勾选后可多选；构建线只负责实现，关闭嗅探不影响构建与发布"}</span>`;
+      <span class="tc-toolbar-note">${buildRunning ? esc(st.buildCurrentTitle || "正在实现构建队列…") : "自动嗅探已关闭；可点「手动提需求」添加，勾选后可多选，构建线只负责实现"}</span>`;
   } else if (tab === "ready") {
     toolbar = `
       <button class="btn-sm" type="button" data-tc-act="select-all-ready">全选待发布</button>
@@ -14970,7 +14970,7 @@ function taskCenterTasksHtml() {
       <button class="btn-sm" type="button" data-tc-act="clear-history">${icon("trash-2", 12)} 清空工具任务历史</button>`;
   }
   const emptyText = tab === "todo"
-    ? "待办为空：嗅探候选与失败项都会出现在这里，勾选后可开始迭代。"
+    ? "待办为空：点「手动提需求」添加一条需求，失败项也会出现在这里。"
     : tab === "ready"
       ? "待发布为空：勾选待办并点「开始迭代所选」后，实现完成的项会进入这里；发布时才生成版本号。"
       : tab === "done"
@@ -15041,6 +15041,8 @@ function taskCenterQaHtml() {
     S.toolPage = page;
     renderApp();
   };
+  const f = selfFlightView(taskCenter.selfFlight || {});
+  const retryable = ["stuck", "failed", "cancelled", "done"].includes(f.state) || f.canRetry;
   return `
     <div class="tc-qa-grid">
       <button class="tc-qa-card" type="button" data-tc-qa="acceptance-report">
@@ -15092,6 +15094,27 @@ function taskCenterQaHtml() {
         <span>工具任务阶段进度、取消回执与失败重试</span>
       </button>
     </div>
+    <div class="tc-qa-grid" style="margin-top:10px">
+      <div class="tc-qa-card tc-qa-actions">
+        <b>${icon("scroll-text", 16)} 本地日志与诊断包</b>
+        <span>按级别 / 日期查看应用日志；错误诊断视图可聚类查看 JS 异常次数与首末次时间；一键把日志、任务时间线、最近错误、验收失败快照、版本与系统信息打包成 zip 到本机目录，全程不上传。</span>
+        <div class="tc-qa-buttons">
+          <button class="btn-sm" type="button" data-tc-act="open-log-center">${icon("scroll-text", 12)} 打开日志中心</button>
+          <button class="btn-sm" type="button" data-tc-act="generate-diag" title="选择本机目录后生成 zip 诊断包，不联网、不上传">${icon("download", 12)} 生成诊断包</button>
+        </div>
+      </div>
+      <div class="tc-qa-card tc-qa-actions" data-qa-self-flight data-qa-state="${esc(f.state)}">
+        <b>${icon("activity", 16)} 自升级任务状态</b>
+        <span>${esc(f.label)}${f.pid ? ` · PID ${esc(String(f.pid))}` : ""}${f.taskId ? ` · ${esc(f.taskId)}` : ""} · 启动时间：${esc(f.startedLabel)} · 最后心跳：${esc(f.heartbeatLabel)} · 耗时：${esc(f.startedAt ? f.elapsed : "—")}</span>
+        <span class="tc-qa-reason">${esc(f.reason || "当前没有自升级任务；本机执行，不上传 GitHub。")}</span>
+        <div class="tc-qa-buttons">
+          <button class="btn-sm" type="button" data-tc-act="self-flight-refresh">${icon("rotate-ccw", 12)} 刷新状态</button>
+          ${f.canCancel ? `<button class="btn-sm danger" type="button" data-tc-act="self-flight-cancel">${icon("square", 11)} 取消任务</button>` : ""}
+          ${f.state === "idle" ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-start">${icon("play", 12)} 启动自升级</button>` : retryable ? `<button class="btn-sm primary" type="button" data-tc-act="self-flight-retry">${icon("rotate-ccw", 12)} 重试 / 重新发起</button>` : ""}
+          <button class="btn-sm" type="button" data-tc-act="self-flight-logs">${icon("scroll-text", 12)} 本地日志</button>
+        </div>
+      </div>
+    </div>
     <div class="tc-qa-note">质检与证据属于补充能力，默认放在任务中心；工具箱只保留常用功能入口。当前项目：${esc(project || "（未选择）")}</div>`;
 }
 
@@ -15108,7 +15131,7 @@ function taskCenterLogsHtml() {
       <div class="su-log-row-meta">${esc(fmtSuLogDate(l.createdAt))}${l.newVersion ? ` · v${esc(l.newVersion)}` : ""} · ${Number(l.eventCount) || 0} 条记录</div>
       ${l.summary ? `<div class="su-log-row-sum">${esc(l.summary)}</div>` : ""}
       ${l.status === "error" ? `<button class="btn-sm su-log-row-retry" type="button" data-tc-act="retry-log" data-id="${esc(l.id)}">重新推进</button>` : ""}
-    </div>`).join("") : `<div class="su-log-empty">${taskCenter.logsLoading ? "加载中…" : "还没有嗅探日志。开启嗅探并开始嗅探 / 迭代后，完整过程会归档在这里。"}</div>`;
+    </div>`).join("") : `<div class="su-log-empty">${taskCenter.logsLoading ? "加载中…" : "还没有迭代日志。在任务中心勾选待办并开始手动迭代后，完整过程会归档在这里。"}</div>`;
   let detailHtml = `<div class="su-log-empty">选择左侧一条日志查看详细过程。</div>`;
   if (data) {
     const meta = data.meta || {};
@@ -15166,7 +15189,7 @@ function renderTaskCenterSelfExtras() {
   const logsToggle = host.querySelector("#tcLogsToggle");
   if (logsToggle) {
     logsToggle.classList.toggle("primary", taskCenter.view === "logs");
-    logsToggle.innerHTML = `${icon("scroll-text", 14)} ${taskCenter.view === "logs" ? "返回任务列表" : "嗅探日志"}`;
+    logsToggle.innerHTML = `${icon("scroll-text", 14)} ${taskCenter.view === "logs" ? "返回任务列表" : "迭代日志"}`;
   }
 }
 
@@ -15507,6 +15530,7 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     renderApp();
   } else if (act === "self-flight-refresh") {
     await refreshSelfFlight();
+    renderTaskCenterDynamic();
   } else if (act === "self-flight-start") {
     await selfFlightStartFromUi();
   } else if (act === "self-flight-retry") {
@@ -15695,6 +15719,11 @@ async function handleTaskCenterAction(act, id, el, source = "") {
     }
   } else if (act === "manual-add") {
     openManualTodoDialog();
+  } else if (act === "open-log-center") {
+    switchTab("logs");
+  } else if (act === "generate-diag") {
+    switchTab("logs");
+    setTimeout(() => void exportDiagnostics(), 120);
   } else if (act === "evidence-refresh") {
     await Promise.all([refreshVerificationEvidence(), refreshUpgradeGate(), refreshUpgradeFailures(), refreshUpgradeUnified()]);
   } else if (act === "upgrade-queue") {
@@ -15946,69 +15975,19 @@ function mountTaskCenterPage(host) {
       <div class="vt-page-head tc-head">
         <div class="vt-page-titles">
           <div class="vt-page-title">${icon("list-tree", 21)}<span>任务中心</span></div>
-          <div class="vt-sub toolbox-sub">自升级待办 / 已办 / 失败&取消 · 工具任务统一进度 · 本地嗅探日志归档</div>
+          <div class="vt-sub toolbox-sub">自升级待办 / 已办 / 失败&取消 · 工具任务统一进度 · 本地迭代日志归档</div>
         </div>
         <div class="tc-head-actions">
-          <button class="btn-sm" id="tcLogsToggle" type="button" data-tc-act="toggle-logs">${icon("scroll-text", 14)} 嗅探日志</button>
+          <button class="btn-sm" id="tcLogsToggle" type="button" data-tc-act="toggle-logs">${icon("scroll-text", 14)} 迭代日志</button>
           <button class="btn-sm" id="tcRefresh" type="button" data-tc-act="refresh">${icon("refresh-cw", 13)} 刷新</button>
           <button class="toolbox-back" id="taskCenterBack" type="button" data-tc-act="close" title="关闭任务中心，${backLabel}">${icon("arrow-left", 14)}<span>${backLabel}</span></button>
         </div>
       </div>
       <div class="vt-page-body vt-stack" id="tcBody">
-        <div class="su-card tc-selfup" id="suCard">
-          <div class="su-row">
-            <label class="su-switch">
-              <input type="checkbox" id="setSelfUpgrade" />
-              <span class="su-switch-ui"></span>
-              <b>开启嗅探</b>
-            </label>
-            <span class="su-badge" id="suPhase">检测中…</span>
-          </div>
-        </div>
         <div class="tc-main" id="tcMain"></div>
       </div>
     </div>`;
   const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "tasks" && host.dataset.tcSession === String(session);
-  const box = host.querySelector("#setSelfUpgrade");
-  box?.addEventListener("change", async () => {
-    const want = !!box.checked;
-    // 开启 / 关闭都做二次确认防误触：先恢复开关原状态，确认后再真正切换
-    box.checked = !want;
-    const ok = await confirmSelfUpgradeToggle(want);
-    if (!ok || !alive()) return;
-    box.checked = want;
-    selfUpgradeUi.toggleBusy = true;
-    box.disabled = true;
-    try {
-      const next = await invoke("self_upgrade_set_enabled", { enabled: want });
-      selfUpgradeUi.toggleBusy = false;
-      box.disabled = false;
-      handleSelfUpgradeState(next);
-      toast(want ? "已开启嗅探：将在本机嗅探新技术 / 新功能（不上传 GitHub）" : "已关闭嗅探", "success");
-      if (want) refreshLocalInsights();
-      await refreshSelfUpgradeTodos();
-      renderTaskCenterSelfExtras();
-    } catch (e) {
-      selfUpgradeUi.toggleBusy = false;
-      box.checked = !want;
-      box.disabled = false;
-      toast(`切换自升级失败：${e}`, "error");
-    }
-  });
-  host.querySelector("#suSniffNow")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      const next = await invoke("self_upgrade_sniff_now");
-      handleSelfUpgradeState(next);
-      toast("已开始嗅探新技术 / 新功能…");
-    } catch (err) {
-      toast(`无法开始嗅探：${err}`, "error");
-      renderSelfUpgradeCard();
-    } finally {
-      btn.disabled = false;
-    }
-  });
   const bugBox = host.querySelector("#setBugCollect");
   const wheelBox = host.querySelector("#setWheelCollect");
   const saveInsights = async () => {
@@ -32407,7 +32386,7 @@ function showSelfUpgradeTodoModal() {
     statsEl.textContent = `待办 ${counts.todo} · 进行中 ${counts.running} · 已办 ${counts.done} · 失败 ${counts.failed}`;
     const list = filteredTodos();
     if (!list.length) {
-      listEl.innerHTML = `<div class="su-log-empty">${todos.length ? "这个分类下还没有待办。" : "还没有嗅探项。开启嗅探并开始嗅探后，候选会自动加入这里。"}</div>`;
+      listEl.innerHTML = `<div class="su-log-empty">${todos.length ? "这个分类下还没有待办。" : "还没有待办项。点「手动提需求」添加一条迭代需求。"}</div>`;
     } else {
       listEl.innerHTML = list.map((t) => {
         const cat = suTodoCategory(t);
@@ -32682,7 +32661,7 @@ function showSelfUpgradeLogsModal() {
   overlay.innerHTML = `
     <div class="modal su-logs-modal">
       <div class="modal-head">
-        <h2>自升级嗅探日志</h2>
+        <h2>自升级迭代日志</h2>
         <button class="icon-btn" id="suLogsClose">${icon("x", 16)}</button>
       </div>
       <div class="modal-body su-logs-body">
@@ -32757,7 +32736,7 @@ function showSelfUpgradeLogsModal() {
 
   const renderList = () => {
     if (!logs.length) {
-      listEl.innerHTML = `<div class="su-log-empty">还没有嗅探日志。开启嗅探并开始嗅探 / 自我迭代后，这里会记录完整过程。</div>`;
+      listEl.innerHTML = `<div class="su-log-empty">还没有迭代日志。在任务中心勾选待办并开始手动迭代后，这里会记录完整过程。</div>`;
       return;
     }
     listEl.innerHTML = logs.map((l) => `
@@ -33086,31 +33065,6 @@ function openSettings() {
         </div>
 
         <div class="field">
-          <label>本地日志与诊断包</label>
-          <div class="field-hint" style="margin-top:0">按级别 / 日期查看应用日志；错误诊断视图可聚类查看 JS 异常次数与首末次时间，按任务 / 工具过滤；一键把日志、任务时间线、最近错误、验收失败快照、版本与系统信息打包成 zip 到你指定的本机目录，全程不上传。</div>
-          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-            <button class="btn-sm" id="openLogCenter" type="button">${icon("scroll-text", 13)} 打开日志中心</button>
-            <button class="btn-sm" id="settingsGenerateDiag" type="button" title="选择本机目录后生成 zip 诊断包，不联网、不上传">${icon("download", 13)} 生成诊断包</button>
-          </div>
-        </div>
-
-        <div class="field">
-          <label>自升级任务状态</label>
-          <div class="su-lock-card" id="suLockCard" data-su-settings-state="idle">
-            <div class="su-lock-line"><span class="su-lock-badge" id="suLockBadge">读取中…</span><span class="su-lock-detail" id="suLockDetail"></span></div>
-            <div class="su-lock-meta" id="suLockMeta"></div>
-            <div class="su-lock-reason" id="suLockReason">仅显示本机应用数据目录里的任务状态，不上传任何信息。</div>
-            <div class="su-lock-actions">
-              <button class="btn-sm" id="suLockRefresh" type="button">${icon("rotate-ccw", 12)} 刷新状态</button>
-              <button class="btn-sm danger" id="suLockCancel" type="button">${icon("square", 11)} 取消任务</button>
-              <button class="btn-sm primary" id="suLockRetry" type="button">${icon("play", 12)} 启动自升级</button>
-              <button class="btn-sm" id="suLockLogs" type="button">${icon("scroll-text", 12)} 本地日志</button>
-            </div>
-          </div>
-          <div class="field-hint">展示排队 / 运行 / 取消 / 完成 / 失败 / 疑似卡死，以及 PID、启动时间与最后心跳；心跳超时可取消或重试，锁由任务收尾自动释放。</div>
-        </div>
-
-        <div class="field">
           <label>环境状态</label>
           <div class="env-card">
             <div class="env-top">
@@ -33223,7 +33177,6 @@ function openSettings() {
   });
   const close = () => {
     document.removeEventListener("keydown", onShortcutKey, true);
-    if (overlay.__suLockTimer) { clearInterval(overlay.__suLockTimer); overlay.__suLockTimer = null; }
     if (selfUpgradeUi.card === overlay) selfUpgradeUi.card = null;
     overlay.remove();
   };
@@ -33257,53 +33210,6 @@ function openSettings() {
 
   // 打开就刷一次状态：Claude CLI 是否就绪不该等用户点测试才知道
   refreshClaudeStatus();
-  void refreshSettingsLock(overlay);
-  overlay.__suLockTimer = setInterval(() => {
-    if (!overlay.isConnected) { clearInterval(overlay.__suLockTimer); overlay.__suLockTimer = null; return; }
-    void refreshSettingsLock(overlay);
-  }, 2000);
-  overlay.querySelector("#suLockRefresh").onclick = () => void refreshSettingsLock(overlay);
-  overlay.querySelector("#suLockCancel").onclick = async () => {
-    const btn = overlay.querySelector("#suLockCancel");
-    btn.disabled = true;
-    try {
-      const next = selfFlightView(await invokeCommand("cancelSelfUpgrade"));
-      taskCenter.selfFlight = next;
-      paintSelfUpgradeTopBar();
-      toast(next.state === "cancelled"
-        ? `自升级任务 ${next.taskId || ""} 已取消，本机锁已清理；可点「重试」重新发起`
-        : next.state === "cancelling"
-          ? "已请求取消，正在等待当前阶段收尾"
-          : next.reason || "当前没有需要取消的自升级任务", next.state === "cancelled" ? "success" : "info");
-      await refreshSettingsLock(overlay);
-      await refreshSelfFlight();
-    } catch (e) {
-      toast(`取消失败：${e}`, "error");
-      btn.disabled = false;
-    }
-  };
-  overlay.querySelector("#suLockRetry").onclick = async () => {
-    const btn = overlay.querySelector("#suLockRetry");
-    btn.disabled = true;
-    try {
-      const f = taskCenter.selfFlight || selfFlightView();
-      const cmd = f.state === "idle" ? "startSelfUpgrade" : "retrySelfUpgrade";
-      const next = selfFlightView(await invokeCommand(cmd, { taskId: `su-${Date.now()}`, stage: "implementing" }));
-      taskCenter.selfFlight = next;
-      paintSelfUpgradeTopBar();
-      toast(next.code === "busy_queued"
-        ? next.reason
-        : next.state === "running"
-          ? "已启动自升级任务，可在顶部状态条查看 PID 与心跳"
-          : next.reason || "已处理自升级任务", "success");
-      await refreshSettingsLock(overlay);
-      await refreshSelfFlight();
-    } catch (e) {
-      toast(`启动 / 重试自升级任务失败：${e}`, "error");
-      btn.disabled = false;
-    }
-  };
-  overlay.querySelector("#suLockLogs").onclick = () => showSelfUpgradeLogsModal();
 
   document.getElementById("envTest").onclick = () =>
     runCredTest("claude", document.getElementById("setClaude").value.trim(),
@@ -33376,18 +33282,6 @@ function openSettings() {
     } catch (e) {
       toast(`检测失败: ${e}`, "error");
     }
-  };
-
-  // 设置页 → 日志中心：关掉设置（不保存未改输入），直接切到日志页
-  overlay.querySelector("#openLogCenter").onclick = () => {
-    overlay.remove();
-    switchTab("logs");
-  };
-  // 设置页 → 一键生成诊断包：切到日志页后弹出目录选择，全程只写本机 zip
-  overlay.querySelector("#settingsGenerateDiag").onclick = () => {
-    overlay.remove();
-    switchTab("logs");
-    setTimeout(() => void exportDiagnostics(), 120);
   };
 
   document.getElementById("saveSettings").onclick = async () => {
