@@ -268,6 +268,7 @@ for (const token of [
   "BR.summary = next.summary",
   "BR.selected = next.selected",
   "BR.rerunState = failed.rerun",
+  "BR.result = next.freshResult || null",
 ]) {
   assert.ok(main.includes(token), `src/main.js 缺少 ${token}`);
 }
@@ -325,6 +326,9 @@ for (const token of [
   "pub struct EvidencePreview",
   "pub fn evidence_preview",
   "pub struct RerunCheckOutcome",
+  "pub fresh_result: Option<serde_json::Value>",
+  "fresh_result: Some(fresh.clone())",
+  "rerun_check_returns_fresh_result_for_chained_reruns",
   "pub fn resolve_fresh_result",
   "pub fn rerun_check_with_result",
   "pub fn rerun_check",
@@ -364,6 +368,7 @@ for (const token of [
   "window.__rerunArgs",
   "window.__rerunMode",
   "window.__fixSummaryArgs",
+  "window.__freshResult",
   'data-br-act="viewEvidence"',
   'data-br-act="locateArtifact"',
   'data-br-act="rerunCheck"',
@@ -384,4 +389,24 @@ for (const token of [
   assert.ok(smoke.includes(token), `scripts/ui_smoke.py 缺少 ${token}`);
 }
 
-console.log("quality-report: 10 组回归用例通过");
+// 11) 复跑串联：带回复跑后的最新结果 JSON，下一次复跑不回放旧结果
+const carriedFresh = { stage: "animation-gate", checks: { boneMapping: { status: "pass" } }, issues: [] };
+const chained = applyRerunOutcome(state0, {
+  findingId: "br-mapping",
+  status: "passed",
+  resolved: true,
+  message: "单项复跑通过",
+  ranAt: "2026-12-21 10:32:00",
+  summary: passedSummary,
+  freshResult: carriedFresh,
+});
+assert.equal(chained.freshResult, carriedFresh, "应带回复跑后的最新结果 JSON");
+const legacyOutcome = applyRerunOutcome(state0, {
+  findingId: "br-mapping",
+  status: "passed",
+  summary: passedSummary,
+});
+assert.equal(legacyOutcome.freshResult, null, "旧后端未带 freshResult 时为 null，前端清空旧结果避免回放");
+assert.equal(applyRerunOutcome(state0, { status: "passed", summary: passedSummary, freshResult: [1, 2] }).freshResult, null, "非对象 freshResult 必须丢弃");
+
+console.log("quality-report: 11 组回归用例通过");

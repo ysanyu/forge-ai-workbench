@@ -568,6 +568,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
             &pages,
         );
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
+        // 同时落一份默认数值卡模板（template: true），用户可在「数值」页修改并保存
+        let _ = crate::game_balance::write_default_balance(&project_dir);
     } else {
         // 非小游戏项目先落一份默认需求 / 验收卡，用户可在顶栏「需求/验收卡」里编辑
         let template = product_spec_template(&opts.name, desc, kind, &pages);
@@ -593,7 +595,7 @@ pub struct GameDesignState {
     pub from_template: bool,
 }
 
-fn design_page_names(project_dir: &Path) -> Vec<String> {
+pub(crate) fn design_page_names(project_dir: &Path) -> Vec<String> {
     let raw = fs::read_to_string(project_dir.join(".forge/arch.json")).unwrap_or_default();
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return Vec::new();
@@ -644,7 +646,7 @@ pub fn game_design_template(
 
 > 引擎：{engine} ｜ 方向：{orientation}（{w:.0}×{h:.0}）
 > 一句话玩法：{brief}
-> 这张卡是「玩法原型 → 代码 → 验收」的共同依据；改玩法时先改这里，再同步原型和代码。
+> 这张卡是「数值卡 → 玩法原型 → 代码 → 验收」的共同依据；改玩法时先改这里，再同步数值卡、原型和代码。
 
 ## 1. 核心循环（必填）
 - 开始界面：标题 + 开始按钮（点击 / 空格进入游戏）
@@ -672,6 +674,7 @@ pub fn game_design_template(
 
 ## 5. 关卡与难度节奏
 - （首版至少 1 个可玩关卡 / 波次；难度如何递增？）
+- 数值约定：玩家生命 / 速度 / 伤害、敌人属性、刷新间隔、得分与掉落等关键数值统一维护在「数值」页的数值卡（`.forge/game-balance.json`），本节只写节奏与规则，不另写一套数值。
 
 ## 6. 资源与占位规则
 - 首版全部用代码绘制的图形 / 渐变 / 内置几何体占位，不引用联网素材。
@@ -685,6 +688,7 @@ pub fn game_design_template(
 - [ ] 结算后可重新开始，分数 / 血量 / 位置 / 计时全部重置
 - [ ] 角色与动作按设计卡实现：动作状态可切换；素材缺失或加载失败时回退代码占位、不白屏
 - [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
+- [ ] 关键数值（生命 / 速度 / 伤害 / 得分 / 刷新间隔 / 难度成长）与「数值」页数值卡一致，代码里没有另写硬编码
 "#,
         name = name,
         engine = game_engine_label(engine),
@@ -770,6 +774,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     );
     // 素材清单与各引擎加载 / 占位回退规则跟随设计卡一起注入
     out.push_str(&crate::game_assets::game_assets_prompt_block(project_dir));
+    // 数值卡（玩家 / 敌人 / 关卡 / 得分与经济）跟随设计卡一起注入对话 / 原型 / 代码
+    out.push_str(&crate::game_balance::game_balance_prompt_block(project_dir));
     out
 }
 
@@ -3277,7 +3283,7 @@ fn generate_docs(
         "- 原型未生成：新建时没有填写原型骨架，可在 Forge 的原型页用「一句话创建」补齐\n"
     };
     let game_design_doc = if meta.kind == KIND_MINIGAME {
-        "- `.forge/game-design.md` — 玩法设计卡（核心循环 / 操作 / 胜负 / 资源与验收，原型和代码都要对齐）\n"
+        "- `.forge/game-design.md` — 玩法设计卡（核心循环 / 操作 / 胜负 / 资源与验收，原型和代码都要对齐）\n- `.forge/game-balance.json` — 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值，保存前校验，对话 / 原型 / 代码都会读取）\n"
     } else {
         ""
     };
@@ -4144,12 +4150,19 @@ mod tests {
         assert!(state.content.contains("竖屏躲避赛"), "{}", state.content);
         assert!(state.content.contains("核心循环"), "{}", state.content);
         assert!(state.content.contains("540×960"), "{}", state.content);
+        assert!(state.content.contains("game-balance.json"), "设计卡模板应提到数值卡: {}", state.content);
+        // 新建小游戏同时落默认数值卡模板
+        assert!(dir.join(".forge/game-balance.json").is_file());
+        let bal = crate::game_balance::game_balance_state(&dir).unwrap();
+        assert!(bal.from_template, "新建默认数值卡应标记为模板");
+        assert!(bal.params.iter().any(|p| p.key == "player.maxHp"));
 
         let saved = save_game_design(&dir, "## 核心循环\n- 新玩法内容").unwrap();
         assert!(!saved.from_template);
         assert_eq!(game_design_state(&dir).unwrap().content, "## 核心循环\n- 新玩法内容\n");
         let prompt = game_design_prompt_block(&dir);
         assert!(prompt.contains("玩法设计卡") && prompt.contains("新玩法内容"), "{}", prompt);
+        assert!(prompt.contains("小游戏数值卡"), "设计卡提示词应同时注入数值卡: {}", prompt);
         assert!(save_game_design(&dir, "   ").unwrap_err().contains("不能为空"));
 
         // 非小游戏项目：读取/保存都被拒绝，聊天提示词也不注入设计卡

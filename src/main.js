@@ -85,6 +85,19 @@ import {
   normalizeCheckpointState,
   summarizeCheckpointCompare,
 } from "./flow-checkpoint.js";
+import {
+  balanceParamPayload,
+  buildBalancePromptPreview,
+  gameFlowSummary,
+  groupBalanceParams,
+  makeEmptyBalanceParam,
+  normalizeBalanceState,
+  normalizeGameFlow,
+  parseBalanceNumber,
+  validateBalanceParams,
+  MAX_BALANCE_NOTES,
+  MAX_BALANCE_PARAMS,
+} from "./game-balance.js";
 
 const app = document.getElementById("app");
 
@@ -2272,10 +2285,14 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "spec", "design", "proto", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
+  if (!["chat", "spec", "design", "balance", "proto", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
   noteAction(`切换页签：${name}`);
   if (name === "design" && S.active?.kind !== "minigame") {
     toast("玩法设计卡只用于小游戏项目", "info");
+    return;
+  }
+  if (name === "balance" && S.active?.kind !== "minigame") {
+    toast("数值卡只用于小游戏项目", "info");
     return;
   }
   if (name === "spec" && S.active?.kind === "minigame") {
@@ -3291,8 +3308,9 @@ function renderApp() {
   const isGame = active?.kind === "minigame";
   // 切页 / 切项目时收起项目级弹窗（验收 / 素材动画）；正在跑的任务状态仍保留在内存里
   document.querySelectorAll(".overlay.verify-overlay, .overlay.ga-overlay").forEach((el) => el.remove());
-  // 「玩法」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
+  // 「玩法」「数值」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
+  if (S.tab === "balance" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
   app.innerHTML = `
     <div class="app">
@@ -3345,6 +3363,7 @@ function renderApp() {
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
             ${active && !isGame ? `<button class="tab ${S.tab === "spec" ? "active" : ""}" data-tab="spec" title="需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span>需求/验收</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
+            ${isGame ? `<button class="tab ${S.tab === "balance" ? "active" : ""}" data-tab="balance" title="小游戏数值卡：玩家 / 敌人 / 关卡 / 得分与经济数值，保存前校验并注入对话、原型与代码">${icon("tag", 15)}<span>数值</span></button>` : ""}
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
             <button class="tab ${S.tab === "checklist" ? "active" : ""}" data-tab="checklist" title="原型 / UI 验收清单：对话后自动生成，勾选通过 / 标记未通过，未通过项一键回填对话">${icon("list-checks", 15)}<span>验收清单</span><span class="tab-count" id="checklistTabCount"></span></button>
@@ -4202,6 +4221,8 @@ function renderView() {
     renderHooks(c);
   } else if (S.tab === "design" && S.active?.kind === "minigame") {
     renderDesign(c);
+  } else if (S.tab === "balance" && S.active?.kind === "minigame") {
+    renderBalance(c);
   } else if (S.tab === "spec" && S.active && S.active.kind !== "minigame") {
     renderProductSpec(c);
   } else if (S.tab === "proto") {
@@ -4258,7 +4279,10 @@ async function renderDesign(container) {
   if (!gd.loaded && !gd.loading) {
     gd.loading = true;
     try {
-      const st = await invoke("game_design_read", { project: path });
+      const [st] = await Promise.all([
+        invoke("game_design_read", { project: path }),
+        loadGameFlow(path).catch(() => null),
+      ]);
       if (S.active?.path === path) {
         gd.content = st?.content || "";
         gd.fromTemplate = !!st?.fromTemplate;
@@ -4303,13 +4327,14 @@ async function renderDesign(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("ruler", 22)}</div>
         <h2>玩法设计卡</h2>
-        <p>先把核心循环、操作、胜负条件和验收清单写清楚；之后「玩法原型」与对话改代码都会读取并遵守这张卡。</p>
+        <p>先把核心循环、操作、胜负条件和验收清单写清楚；之后「数值」「玩法原型」与对话改代码都会读取并遵守这些卡。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
         <span class="gd-chip">方向：${esc(orientationLabel)}</span>
         <span class="gd-chip" id="gdStatus">${gd.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/game-design.md"}</span>
       </div>
+      <div class="gb-flow-slot" id="gdFlowSlot">${gameFlowHtml(gameFlowCache(path).data)}</div>
       <div class="pi-card gd-card">
         <div class="gd-split">
           <div class="gd-pane gd-pane-edit">
@@ -4333,6 +4358,7 @@ async function renderDesign(container) {
   const editor = document.getElementById("gdContent");
   const preview = document.getElementById("gdPreview");
   const saveBtn = document.getElementById("gdSave");
+  bindGameFlow(document.getElementById("gdFlowSlot"));
   const renderPreview = () => {
     if (!preview) return;
     const html = renderClueMarkdown(gd.content);
@@ -4370,6 +4396,12 @@ async function renderDesign(container) {
         preview.innerHTML = html || '<p class="gd-preview-empty">还没有内容——在左侧写 Markdown，这里会实时渲染。</p>';
       }
       toast("玩法设计卡已保存，对话和原型会按它对齐", "success");
+      const flow = await loadGameFlow(path, true);
+      const slot = document.getElementById("gdFlowSlot");
+      if (slot) {
+        slot.innerHTML = gameFlowHtml(flow);
+        bindGameFlow(slot);
+      }
     } catch (e) {
       toast(`保存玩法设计卡失败：${e}`, "error");
     } finally {
@@ -4378,6 +4410,442 @@ async function renderDesign(container) {
       saveBtn.innerHTML = `${icon("save", 14)} 保存设计卡`;
     }
   };
+}
+
+// ---------- 小游戏：数值卡（结构化参数 + 校验 + 流程进度） ----------
+
+const gameFlowByPath = new Map();
+function gameFlowCache(path) {
+  if (!gameFlowByPath.has(path)) {
+    gameFlowByPath.set(path, { data: null, loading: false, error: "" });
+  }
+  return gameFlowByPath.get(path);
+}
+
+async function loadGameFlow(path, force = false) {
+  const cache = gameFlowCache(path);
+  if (cache.loading) return cache.data;
+  if (cache.data && !force) return cache.data;
+  cache.loading = true;
+  try {
+    const raw = await invoke("game_flow_state", { project: path });
+    cache.data = normalizeGameFlow(raw);
+    cache.error = "";
+  } catch (e) {
+    cache.error = String(e);
+  }
+  cache.loading = false;
+  return cache.data;
+}
+
+function gameFlowHtml(flow) {
+  if (!flow || !Array.isArray(flow.steps) || !flow.steps.length) return "";
+  const next = flow.nextStep;
+  const steps = flow.steps
+    .map(
+      (s, i) => `
+      <button type="button" class="gb-flow-step ${s.done ? "done" : ""} ${next && next.id === s.id ? "next" : ""}" data-flow-tab="${esc(s.tab || "chat")}" title="${esc(s.hint || s.label)}">
+        <span class="gb-flow-idx">${s.done ? icon("check", 12) : i + 1}</span>
+        <span class="gb-flow-name">${esc(s.label)}</span>
+        ${s.optional && !s.done ? '<span class="gb-flow-opt">可选</span>' : ""}
+        ${next && next.id === s.id ? '<span class="gb-flow-tag">下一步</span>' : ""}
+      </button>`
+    )
+    .join("");
+  const pct = Number.isFinite(Number(flow.percent)) ? Math.max(0, Math.min(100, Number(flow.percent))) : 0;
+  return `
+    <div class="gb-flow" data-gb-flow>
+      <div class="gb-flow-head">
+        <span class="gb-flow-title">${icon("list-checks", 14)} 小游戏流程</span>
+        <span class="gb-flow-stat">${esc(gameFlowSummary(flow) || flow.conclusion || "")}</span>
+        <span class="gb-flow-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>
+        ${next ? `<button type="button" class="btn-sm btn-primary gb-flow-next" data-flow-tab="${esc(next.tab || "chat")}">${esc(next.action || "下一步")} →</button>` : ""}
+      </div>
+      <div class="gb-flow-steps">${steps}</div>
+    </div>`;
+}
+
+function bindGameFlow(root) {
+  if (!root) return;
+  root.querySelectorAll("[data-flow-tab]").forEach((btn) => {
+    btn.onclick = () => switchTab(btn.dataset.flowTab);
+  });
+}
+
+const gameBalanceByPath = new Map();
+function gameBalanceState(path) {
+  if (!gameBalanceByPath.has(path)) {
+    gameBalanceByPath.set(path, {
+      loaded: false,
+      loading: false,
+      saving: false,
+      dirty: false,
+      error: "",
+      engineLabel: "",
+      orientationLabel: "",
+      notes: "",
+      params: [],
+      issues: [],
+      errorCount: 0,
+      warnCount: 0,
+      fromTemplate: true,
+      updatedAt: "",
+    });
+  }
+  return gameBalanceByPath.get(path);
+}
+
+function balanceIssuesHtml(bal) {
+  const errs = Number(bal.errorCount) || 0;
+  const warns = Number(bal.warnCount) || 0;
+  const head = `
+    <div class="gb-issue-summary">
+      <span class="gd-chip">${bal.params.length} 个参数</span>
+      <span class="gb-badge ${errs ? "error" : "ok"}">${errs ? `${errs} 项错误` : "校验通过"}</span>
+      ${warns ? `<span class="gb-badge warn">${warns} 项提醒</span>` : ""}
+    </div>`;
+  const issues = Array.isArray(bal.issues) ? bal.issues : [];
+  if (!issues.length) {
+    return `${head}<div class="gb-issues-empty">${icon("circle-check", 15)} 数值都在设定范围内；保存后会注入对话、玩法原型与代码提示词。</div>`;
+  }
+  const items = issues
+    .map((it) => {
+      const who = it.key || it.label || (it.index >= 0 ? `第 ${it.index + 1} 行` : "数值卡");
+      return `
+      <div class="gb-issue ${it.level === "warn" ? "warn" : "error"}" ${it.index >= 0 ? `data-goto="${it.index}"` : ""}>
+        <div class="gb-issue-top"><span class="gb-issue-tag">${it.level === "warn" ? "提醒" : "错误"}</span><b>${esc(who)}</b></div>
+        <div class="gb-issue-msg">${esc(it.message)}</div>
+        ${it.fix ? `<div class="gb-issue-fix">建议：${esc(it.fix)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+  return `${head}<div class="gb-issue-list">${items}</div>`;
+}
+
+function balanceEditorHtml(params, issues) {
+  const groups = groupBalanceParams(params);
+  const flagsByIndex = new Map();
+  (issues || []).forEach((it) => {
+    if (it.index < 0) return;
+    const cur = flagsByIndex.get(it.index) || { error: 0, warn: 0 };
+    if (it.level === "warn") cur.warn += 1;
+    else cur.error += 1;
+    flagsByIndex.set(it.index, cur);
+  });
+  const numVal = (v) => (v === null || v === undefined || Number.isNaN(v) ? "" : String(v));
+  return groups
+    .map((g) => {
+      const rows = g.items
+        .map(({ param: p, index: i }) => {
+          const flags = flagsByIndex.get(i) || { error: 0, warn: 0 };
+          const tone = flags.error ? "has-error" : flags.warn ? "has-warn" : "";
+          return `
+          <div class="gb-row ${tone}" data-row="${i}">
+            <div class="gb-row-main">
+              <input class="gb-key" data-f="key" value="${esc(p.key)}" placeholder="key（如 player.maxHp）" spellcheck="false" />
+              <input class="gb-label" data-f="label" value="${esc(p.label)}" placeholder="显示名（如 初始生命）" />
+              <input class="gb-value" data-f="value" type="number" step="any" value="${numVal(p.value)}" placeholder="数值" />
+              <input class="gb-unit" data-f="unit" value="${esc(p.unit)}" placeholder="单位" />
+              <button class="gb-del" type="button" data-del="${i}" title="删除这个参数">${icon("trash-2", 13)}</button>
+            </div>
+            <div class="gb-row-aux">
+              <label>下限 <input data-f="min" type="number" step="any" value="${numVal(p.min)}" /></label>
+              <label>上限 <input data-f="max" type="number" step="any" value="${numVal(p.max)}" /></label>
+              <input class="gb-note-input" data-f="note" value="${esc(p.note)}" placeholder="备注 / 用途（可选）" />
+            </div>
+          </div>`;
+        })
+        .join("");
+      return `
+        <div class="gb-group" data-group="${esc(g.id)}">
+          <div class="gb-group-head"><span>${esc(g.label)}</span><span class="gb-group-count">${g.items.length} 项</span></div>
+          ${rows || `<div class="gb-group-empty">还没有${esc(g.label)}参数</div>`}
+          <button type="button" class="btn-sm gb-add" data-add="${esc(g.id)}">${icon("plus", 13)} 添加${esc(g.label)}参数</button>
+        </div>`;
+    })
+    .join("");
+}
+
+function balanceStatusText(bal) {
+  if (bal.dirty) return bal.fromTemplate ? "默认模板 · 有未保存修改" : "有未保存修改";
+  return bal.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/game-balance.json";
+}
+
+async function renderBalance(container) {
+  container = ensureViewContainer(container);
+  if (!S.active || S.active.kind !== "minigame") {
+    renderChat(container);
+    return;
+  }
+  const path = S.active.path;
+  const bal = gameBalanceState(path);
+  if (!bal.loaded && !bal.loading) {
+    bal.loading = true;
+    try {
+      const [raw] = await Promise.all([
+        invoke("game_balance_read", { project: path }),
+        loadGameFlow(path).catch(() => null),
+      ]);
+      if (S.active?.path === path) {
+        const st = normalizeBalanceState(raw);
+        bal.notes = st.notes;
+        bal.params = st.params;
+        bal.issues = st.issues;
+        bal.errorCount = st.errorCount;
+        bal.warnCount = st.warnCount;
+        bal.fromTemplate = st.fromTemplate;
+        bal.updatedAt = st.updatedAt;
+        bal.engineLabel = st.engineLabel;
+        bal.orientationLabel = st.orientationLabel;
+        bal.dirty = false;
+        bal.error = "";
+      }
+    } catch (e) {
+      bal.error = String(e);
+    }
+    bal.loaded = true;
+    bal.loading = false;
+    if (S.active?.path === path && S.tab === "balance") renderBalance(container);
+    return;
+  }
+  if (bal.loading) {
+    container.innerHTML = `<div class="gd-view"><div class="gd-loading"><span class="spinner"></span> 正在读取数值卡…</div></div>`;
+    return;
+  }
+  if (bal.error) {
+    container.innerHTML = `
+      <div class="gd-view">
+        <div class="pi-head">
+          <div class="pi-icon">${icon("tag", 22)}</div>
+          <h2>数值卡</h2>
+        </div>
+        <div class="pi-card gd-error">
+          <p>读取失败：${esc(bal.error)}</p>
+          <button class="btn-sm" id="gbRetry">重试</button>
+        </div>
+      </div>`;
+    document.getElementById("gbRetry").onclick = () => {
+      bal.loaded = false;
+      bal.error = "";
+      renderBalance(container);
+    };
+    return;
+  }
+  // 进入页面时按当前编辑内容重算一次校验，避免沿用磁盘上的旧结果
+  const v0 = validateBalanceParams(bal.params, bal.notes);
+  bal.issues = v0.issues;
+  bal.errorCount = v0.errorCount;
+  bal.warnCount = v0.warnCount;
+  const flow = gameFlowCache(path).data;
+  container.innerHTML = `
+    <div class="gd-view gb-view">
+      <div class="pi-head">
+        <div class="pi-icon">${icon("tag", 22)}</div>
+        <h2>数值卡</h2>
+        <p>把小游戏的玩家、敌人、关卡与得分 / 经济数值集中写清楚；保存前自动校验，保存后对话、玩法原型和代码都会按这张数值卡对齐。</p>
+      </div>
+      <div class="gd-meta">
+        <span class="gd-chip">引擎：${esc(bal.engineLabel || GAME_ENGINE_SHORT[S.active?.frontend] || S.active?.frontend || "未识别")}</span>
+        <span class="gd-chip">方向：${esc(bal.orientationLabel || ORIENTATION_LABEL[S.active?.orientation] || "未设置方向")}</span>
+        <span class="gd-chip" id="gbStatus">${esc(balanceStatusText(bal))}</span>
+      </div>
+      <div class="gb-flow-slot" id="gbFlowSlot">${gameFlowHtml(flow)}</div>
+      <div class="pi-card gd-card gb-card">
+        <div class="gd-split gb-split">
+          <div class="gd-pane gd-pane-edit gb-pane-params">
+            <div class="gd-pane-head"><span>数值参数</span><span class="gd-pane-hint">按分组编辑；最多 ${MAX_BALANCE_PARAMS} 项</span></div>
+            <div class="gb-params" id="gbParams">${balanceEditorHtml(bal.params, bal.issues)}</div>
+            <div class="gb-notes-wrap">
+              <label class="gb-notes-label" for="gbNotes">成长公式 / 数值说明（最多 ${MAX_BALANCE_NOTES} 字）</label>
+              <textarea class="gb-notes" id="gbNotes" spellcheck="false" placeholder="例如：敌人生命每波 × level.difficultyStep；得分 = score.perHit × (1 + 连击数 × score.comboBonus)…">${esc(bal.notes)}</textarea>
+            </div>
+          </div>
+          <div class="gd-pane gd-pane-preview gb-pane-check">
+            <div class="gd-pane-head"><span>实时校验与提示词预览</span><span class="gd-pane-hint">错误必须修正后才能保存</span></div>
+            <div class="gb-issues" id="gbIssues">${balanceIssuesHtml(bal)}</div>
+            <div class="gb-preview-head">注入对话 / 原型 / 代码的数值卡</div>
+            <pre class="gb-preview" id="gbPreview"></pre>
+          </div>
+        </div>
+        <div class="gd-foot">
+          <span class="field-hint">保存在 .forge/game-balance.json；数值卡会注入对话、玩法原型与代码提示词，不改动其它用户文件。</span>
+          <div class="gd-actions">
+            <button class="btn-sm" id="gbGoProto">${icon("layout-template", 14)} 去玩法原型</button>
+            <button class="btn btn-sm btn-primary" id="gbSave">${icon("save", 14)} 保存数值卡</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const paramsBox = document.getElementById("gbParams");
+  const notesBox = document.getElementById("gbNotes");
+  const issuesBox = document.getElementById("gbIssues");
+  const previewBox = document.getElementById("gbPreview");
+  const statusChip = document.getElementById("gbStatus");
+  const saveBtn = document.getElementById("gbSave");
+  const flowSlot = document.getElementById("gbFlowSlot");
+  bindGameFlow(flowSlot);
+
+  const updateRowHighlights = () => {
+    if (!paramsBox) return;
+    const flags = new Map();
+    (bal.issues || []).forEach((it) => {
+      if (it.index < 0) return;
+      const cur = flags.get(it.index) || { error: 0, warn: 0 };
+      if (it.level === "warn") cur.warn += 1;
+      else cur.error += 1;
+      flags.set(it.index, cur);
+    });
+    paramsBox.querySelectorAll(".gb-row").forEach((row) => {
+      const idx = Number(row.dataset.row);
+      const f = flags.get(idx) || { error: 0, warn: 0 };
+      row.classList.toggle("has-error", f.error > 0);
+      row.classList.toggle("has-warn", f.error === 0 && f.warn > 0);
+    });
+  };
+  const refreshDerived = () => {
+    const v = validateBalanceParams(bal.params, bal.notes);
+    bal.issues = v.issues;
+    bal.errorCount = v.errorCount;
+    bal.warnCount = v.warnCount;
+    if (issuesBox) issuesBox.innerHTML = balanceIssuesHtml(bal);
+    updateRowHighlights();
+    if (previewBox) {
+      previewBox.textContent = buildBalancePromptPreview({
+        notes: bal.notes,
+        params: bal.params,
+        fromTemplate: bal.fromTemplate,
+      });
+    }
+    if (statusChip) statusChip.textContent = balanceStatusText(bal);
+  };
+  if (previewBox) {
+    previewBox.textContent = buildBalancePromptPreview({
+      notes: bal.notes,
+      params: bal.params,
+      fromTemplate: bal.fromTemplate,
+    });
+  }
+  const rerenderEditor = () => {
+    if (paramsBox) paramsBox.innerHTML = balanceEditorHtml(bal.params, bal.issues);
+    refreshDerived();
+  };
+  if (paramsBox) {
+    paramsBox.addEventListener("input", (ev) => {
+      const el = ev.target;
+      const rowEl = el.closest && el.closest(".gb-row");
+      if (!rowEl) return;
+      const idx = Number(rowEl.dataset.row);
+      const field = el.dataset ? el.dataset.f : "";
+      const p = bal.params[idx];
+      if (!p || !field) return;
+      if (field === "value") p.value = parseBalanceNumber(el.value);
+      else if (field === "min" || field === "max") {
+        p[field] = String(el.value || "").trim() === "" ? null : parseBalanceNumber(el.value);
+      } else {
+        p[field] = el.value;
+      }
+      bal.dirty = true;
+      refreshDerived();
+    });
+    paramsBox.addEventListener("click", (ev) => {
+      const del = ev.target.closest && ev.target.closest("[data-del]");
+      if (del) {
+        const idx = Number(del.dataset.del);
+        if (Number.isInteger(idx) && bal.params[idx]) {
+          bal.params.splice(idx, 1);
+          bal.dirty = true;
+          rerenderEditor();
+        }
+        return;
+      }
+      const add = ev.target.closest && ev.target.closest("[data-add]");
+      if (add) {
+        if (bal.params.length >= MAX_BALANCE_PARAMS) {
+          toast(`数值卡最多 ${MAX_BALANCE_PARAMS} 个参数，请先合并或删除部分参数`, "info");
+          return;
+        }
+        bal.params.push(makeEmptyBalanceParam(add.dataset.add));
+        bal.dirty = true;
+        rerenderEditor();
+      }
+    });
+  }
+  if (issuesBox) {
+    issuesBox.addEventListener("click", (ev) => {
+      const hit = ev.target.closest && ev.target.closest("[data-goto]");
+      if (!hit || !paramsBox) return;
+      const row = paramsBox.querySelector(`.gb-row[data-row="${hit.dataset.goto}"]`);
+      if (!row) return;
+      row.scrollIntoView({ block: "center" });
+      row.classList.add("gb-flash");
+      setTimeout(() => row.classList.remove("gb-flash"), 1200);
+      const input = row.querySelector("input.gb-value") || row.querySelector("input");
+      if (input) input.focus();
+    });
+  }
+  if (notesBox) {
+    notesBox.addEventListener("input", () => {
+      bal.notes = notesBox.value;
+      bal.dirty = true;
+      refreshDerived();
+    });
+  }
+  const goProto = document.getElementById("gbGoProto");
+  if (goProto) goProto.onclick = () => switchTab("proto");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      if (bal.saving) return;
+      const v = validateBalanceParams(bal.params, bal.notes);
+      bal.issues = v.issues;
+      bal.errorCount = v.errorCount;
+      bal.warnCount = v.warnCount;
+      if (issuesBox) issuesBox.innerHTML = balanceIssuesHtml(bal);
+      updateRowHighlights();
+      if (v.errorCount > 0) {
+        toast(`数值卡还有 ${v.errorCount} 项错误，请先修正标红的参数再保存`, "error");
+        return;
+      }
+      if (!bal.params.length) {
+        toast("数值卡至少需要一个参数；请先添加或恢复默认模板参数", "error");
+        return;
+      }
+      bal.saving = true;
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner"></span> 保存中…';
+      try {
+        const raw = await invoke("game_balance_save", {
+          project: path,
+          notes: bal.notes,
+          params: bal.params.map(balanceParamPayload),
+        });
+        const st = normalizeBalanceState(raw);
+        bal.notes = st.notes;
+        bal.params = st.params;
+        bal.issues = st.issues;
+        bal.errorCount = st.errorCount;
+        bal.warnCount = st.warnCount;
+        bal.fromTemplate = st.fromTemplate;
+        bal.updatedAt = st.updatedAt;
+        bal.dirty = false;
+        if (paramsBox) paramsBox.innerHTML = balanceEditorHtml(bal.params, bal.issues);
+        if (notesBox && notesBox.value !== bal.notes) notesBox.value = bal.notes;
+        refreshDerived();
+        toast("数值卡已保存，对话 / 玩法原型 / 代码会按它对齐", "success");
+        const nextFlow = await loadGameFlow(path, true);
+        if (flowSlot) {
+          flowSlot.innerHTML = gameFlowHtml(nextFlow);
+          bindGameFlow(flowSlot);
+        }
+      } catch (e) {
+        toast(`保存数值卡失败：${e}`, "error");
+      } finally {
+        bal.saving = false;
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = `${icon("save", 14)} 保存数值卡`;
+      }
+    };
+  }
+  refreshDerived();
 }
 
 // ---------- 通用需求 / 验收卡（非小游戏）：与玩法页同样的左右分屏编辑 ----------
@@ -23036,14 +23504,14 @@ function openGenerator() {
       const byClaude = plan?.source === "claude";
       if (brief) {
         toast(
-          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡已生成，可在「玩法」页调整" : ""}`,
+          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡与数值卡已生成，可在「玩法」「数值」页调整" : ""}`,
           "success"
         );
         notifyDone("项目已生成", `「${name}」已创建（${pages} 页），正在生成首版骨架`);
         // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
         void generateSkeletonForProject(meta.path, brief, plan);
       } else if (state.kind === "minigame") {
-        toast(`项目「${name}」已生成 · 先到「玩法」页补全设计卡，再去「玩法原型」`, "success");
+        toast(`项目「${name}」已生成 · 先到「玩法」「数值」页补全设计卡与数值卡，再去「玩法原型」`, "success");
         notifyDone("项目已生成", `「${name}」已创建`);
       } else {
         toast(`项目「${name}」已生成 · 未填写原型骨架，可在原型页补充`, "success");
@@ -24894,13 +25362,24 @@ function mountDiskToolPage(host) {
     scanning: false,
     error: "",
     selected: new Set(),
+    expanded: new Set(),
     filter: "all",
     query: "",
     deleting: false,
   };
   const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "disk";
   const deletableLabel = { safe: "可删除", caution: "谨慎删除", no: "不可删除" };
-  const catLabel = { apps: "应用程序", developer: "开发者", documents: "文稿", caches: "缓存", system: "系统数据", other: "其他" };
+  const catLabel = { apps: "应用程序", developer: "开发者", documents: "文稿", photos: "照片", icloud: "iCloud 云盘", caches: "缓存", system: "系统数据", other: "其他" };
+  const catDesc = {
+    apps: "已安装的应用程序（.app）",
+    developer: "代码仓库、依赖、编译产物与开发工具缓存",
+    documents: "桌面、文稿、下载、影片、音乐等个人文件",
+    photos: "照片图库与图片素材",
+    icloud: "iCloud 云盘本地副本",
+    caches: "应用与工具缓存、废纸篓",
+    system: "系统数据、应用支持、日志与偏好设置",
+    other: "其他未归类文件",
+  };
   host.innerHTML = `
     <div class="vt-page" id="diskPage">
       <div class="vt-page-head">
@@ -24985,36 +25464,53 @@ function mountDiskToolPage(host) {
   };
   const renderList = () => {
     if (!listEl) return;
-    if (state.loading) { listEl.innerHTML = ""; return; }
-    if (state.error) { listEl.innerHTML = ""; return; }
-    const items = filteredItems();
-    if (!items.length) {
-      listEl.innerHTML = `<div class="disk-empty">没有匹配的文件；可以换个关键词或点「重新扫描」。</div>`;
-      return;
+    if (state.loading || state.error) { listEl.innerHTML = ""; return; }
+    const q = String(state.query || "").trim().toLowerCase();
+    const filtering = !!q || state.filter !== "all";
+    const filtered = filteredItems();
+    const cats = Array.isArray(state.data?.categories) ? state.data.categories : [];
+    const sections = [];
+    for (const c of cats) {
+      const items = filtered.filter((it) => it.category === c.key);
+      const bytes = Number(c.bytes) || 0;
+      if (!bytes && !items.length) continue;
+      if (filtering && !items.length) continue;
+      const open = state.expanded.has(c.key) || filtering;
+      const cleanable = items.filter((it) => it.deletable !== "no").length;
+      const rows = items.map((it) => {
+        const can = it.deletable !== "no";
+        const checked = state.selected.has(it.path);
+        return `<label class="disk-row ${checked ? "selected" : ""} ${can ? "" : "protected"}">
+          <input type="checkbox" data-disk-path="${esc(it.path)}" ${checked ? "checked" : ""} ${can ? "" : "disabled"} />
+          <span class="disk-file">
+            <b title="${esc(it.path)}">${esc(it.name || it.path)}</b>
+            <small title="${esc(it.path)}">${esc(it.path)}</small>
+          </span>
+          <span class="disk-size">${esc(fmtBytes(it.bytes))}</span>
+          <span class="disk-cat cat-${esc(it.category)}">${esc(catLabel[it.category] || it.categoryLabel || it.category || "其他")}</span>
+          <span class="disk-purpose">
+            <b>${esc(it.purpose || "普通文件")}</b>
+            <small>${esc(it.deleteReason || "")}</small>
+          </span>
+          <span class="disk-del ${esc(it.deletable)}">${esc(deletableLabel[it.deletable] || it.deletable || "谨慎删除")}</span>
+        </label>`;
+      }).join("");
+      sections.push(`<section class="disk-cat-section ${open ? "open" : ""}">
+        <button class="disk-cat-head" type="button" data-disk-cat-toggle="${esc(c.key)}" aria-expanded="${open ? "true" : "false"}">
+          <span class="disk-cat-dot cat-${esc(c.key)}"></span>
+          <span class="disk-cat-info">
+            <b>${esc(catLabel[c.key] || c.label || c.key)}</b>
+            <small>${esc(catDesc[c.key] || "文件分类")} · ${items.length} 个文件${cleanable ? ` · 可清理 ${cleanable} 个` : ""}</small>
+          </span>
+          <span class="disk-cat-size">${esc(fmtBytes(bytes))}</span>
+          <span class="disk-cat-toggle">${open ? "收起" : "展开"}</span>
+        </button>
+        ${open ? (items.length
+          ? `<div class="disk-rows-wrap"><div class="disk-row disk-head"><span></span><span>文件 / 路径</span><span>大小</span><span>分类</span><span>是干啥的 / 删除建议</span><span>能否删除</span></div><div class="disk-rows">${rows}</div></div>`
+          : `<div class="disk-empty">该分类下暂无列入清单的文件。</div>`) : ""}
+      </section>`);
     }
-    const rows = items.map((it) => {
-      const can = it.deletable !== "no";
-      const checked = state.selected.has(it.path);
-      return `<label class="disk-row ${checked ? "selected" : ""} ${can ? "" : "protected"}">
-        <input type="checkbox" data-disk-path="${esc(it.path)}" ${checked ? "checked" : ""} ${can ? "" : "disabled"} />
-        <span class="disk-file">
-          <b title="${esc(it.path)}">${esc(it.name || it.path)}</b>
-          <small title="${esc(it.path)}">${esc(it.path)}</small>
-        </span>
-        <span class="disk-size">${esc(fmtBytes(it.bytes))}</span>
-        <span class="disk-cat cat-${esc(it.category)}">${esc(catLabel[it.category] || it.categoryLabel || it.category || "其他")}</span>
-        <span class="disk-purpose">
-          <b>${esc(it.purpose || "普通文件")}</b>
-          <small>${esc(it.deleteReason || "")}</small>
-        </span>
-        <span class="disk-del ${esc(it.deletable)}">${esc(deletableLabel[it.deletable] || it.deletable || "谨慎删除")}</span>
-      </label>`;
-    }).join("");
-    listEl.innerHTML = `
-      <div class="disk-row disk-head">
-        <span></span><span>文件 / 路径</span><span>大小</span><span>分类</span><span>是干啥的 / 删除建议</span><span>能否删除</span>
-      </div>
-      <div class="disk-rows">${rows}</div>`;
+    listEl.innerHTML = sections.length ? sections.join("") : `<div class="disk-empty">没有匹配的文件；可以换个关键词或点「重新扫描」。</div>`;
   };
   const renderAll = () => {
     renderSummary();
@@ -25079,6 +25575,14 @@ function mountDiskToolPage(host) {
   });
   filterEl?.addEventListener("change", () => {
     state.filter = filterEl.value || "all";
+    renderList();
+  });
+  host.addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-disk-cat-toggle]");
+    if (!toggle) return;
+    const key = toggle.dataset.diskCatToggle || "";
+    if (!key) return;
+    if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
     renderList();
   });
   host.querySelector("#diskSelectSafe").onclick = () => {
@@ -29382,6 +29886,8 @@ function mountBlockerReviewPage(host) {
         BR.summary = next.summary;
         BR.selected = next.selected;
         BR.rerunState = next.rerun;
+        // 继续使用复跑带回的最新结果 JSON；旧后端未返回时清空，避免回放旧结果。
+        BR.result = next.freshResult || null;
         clearEvidence();
         toast(next.rerun.message, next.rerun.status === "passed" ? "success" : "info");
       } catch (e) {

@@ -2052,6 +2052,7 @@ fn ui_page_task_blocking(
             &staged_instruction,
             &logic,
         );
+        base.push_str(&crate::generator::game_design_prompt_block(&dir));
         base.push_str(&crate::generator::product_spec_prompt_block(&dir));
         base
     };
@@ -2378,6 +2379,7 @@ fn generate_designs_blocking(
     let clues = crate::prototype::read_clues(dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
     let mut base = crate::ui_design::build_design_prompt(pages, &logic);
+    base.push_str(&crate::generator::game_design_prompt_block(dir));
     base.push_str(&crate::generator::product_spec_prompt_block(dir));
     let mut prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
@@ -2598,6 +2600,7 @@ fn ui_replicate_blocking(
     let clues = crate::prototype::read_clues(&dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
     let mut base = crate::ui_design::build_replicate_prompt(selected, &logic);
+    base.push_str(&crate::generator::game_design_prompt_block(&dir));
     base.push_str(&crate::generator::product_spec_prompt_block(&dir));
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
@@ -3306,7 +3309,7 @@ fn chat_blocking(
                 _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
             };
             format!(
-                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，并同步更新设计卡；素材先用代码图形 / 内置几何体占位，不引用联网资源。",
+                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单）与 `.forge/game-balance.json` 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，数值按数值卡执行并同步更新两张卡；素材先用代码图形 / 内置几何体占位，不引用联网资源。",
                 crate::generator::game_engine_label(&meta.frontend),
                 crate::generator::orientation_label(&meta.orientation),
                 w,
@@ -4372,6 +4375,60 @@ pub async fn game_design_save(
     })
     .await
     .map_err(|e| format!("保存玩法设计卡异常: {}", e))?
+}
+
+/// 读取小游戏数值卡（`.forge/game-balance.json`；不存在时返回默认模板，不落盘）。
+#[tauri::command]
+pub async fn game_balance_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_balance::GameBalanceState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_balance::game_balance_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取数值卡异常: {}", e))?
+}
+
+/// 保存小游戏数值卡（校验不通过时拒绝保存，返回人话错误，不改动磁盘文件）。
+#[tauri::command]
+pub async fn game_balance_save(
+    app: tauri::AppHandle,
+    project: String,
+    notes: String,
+    params: Vec<crate::game_balance::BalanceParam>,
+) -> Result<crate::game_balance::GameBalanceState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_balance::save_game_balance(&dir, &notes, params)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "game",
+            &format!("保存小游戏数值卡（{} 个参数）", state.params.len()),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存数值卡异常: {}", e))?
+}
+
+/// 读取小游戏流程进度（玩法设计卡 → 数值卡 → 玩法原型 → 界面/HUD → 验收清单）。
+#[tauri::command]
+pub async fn game_flow_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_balance::GameFlowState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_balance::game_flow_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取小游戏流程进度异常: {}", e))?
 }
 
 /// 读取小游戏素材 / 动画资产状态：扫描项目素材目录 + 清单 + 校验问题。

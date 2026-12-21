@@ -165,6 +165,72 @@ export default function StatusBar() {
       localOnly: true,
     };
   }
+  // v2.33.132：项目流程检查点与一键恢复桩
+  function cpKindLabel(kind) {
+    const map = { create: "新建项目", import: "导入完成", chat: "对话里程碑", prototype: "原型版本", ui: "UI 版本", acceptance: "验收完成", "pre-restore": "恢复前保护", manual: "手动检查点" };
+    return map[kind] || "手动检查点";
+  }
+  function cpAcceptanceStub() {
+    return { available: true, conclusion: "全部 3 项验收通过", source: "checklist", passed: 3, failed: 0, pending: 0, total: 3, updatedAt: "2026-12-21 10:00:00" };
+  }
+  function checkpointSeedStub(project) {
+    const artifacts = [
+      { path: "prototype/index.html", absPath: project + "/prototype/index.html", kind: "prototype", label: "index.html", exists: true },
+      { path: ".forge/ui/designs/home.html", absPath: project + "/.forge/ui/designs/home.html", kind: "ui", label: "home.html", exists: true },
+    ];
+    return [
+      { id: "cp-seed-proto", name: "原型版本 · 12-21 10:10", kind: "prototype", kindLabel: "原型版本", createdAt: "2026-12-21 10:10:00", note: "首版骨架已生成（3 项任务）", summary: "3 个文件（3.2 KB）· 验收：全部 3 项验收通过 · 2 个产物", source: "auto", fileCount: 3, sizeBytes: 3200,
+        files: [ { path: "prototype/index.html", sizeBytes: 1200, hash: "hash-v2" }, { path: "prototype/cart.html", sizeBytes: 900, hash: "hash-new" }, { path: ".forge/project.json", sizeBytes: 300, hash: "hash-proj" } ],
+        artifacts, acceptance: cpAcceptanceStub() },
+      { id: "cp-seed-chat", name: "对话里程碑 · 12-21 10:05", kind: "chat", kindLabel: "对话里程碑", createdAt: "2026-12-21 10:05:00", note: "对话完成：点击 <b>立即购买</b> 未绑定", summary: "2 个文件（1.5 KB）· 验收：1 项未通过 · 1 项通过 · 1 项待验收 · 2 个产物", source: "auto", fileCount: 2, sizeBytes: 1500,
+        files: [ { path: "prototype/index.html", sizeBytes: 1200, hash: "hash-v1" }, { path: ".forge/project.json", sizeBytes: 300, hash: "hash-proj" } ],
+        artifacts, acceptance: { available: true, conclusion: "1 项未通过 · 1 项通过 · 1 项待验收", source: "checklist", passed: 1, failed: 1, pending: 1, total: 3, updatedAt: "2026-12-21 10:05:00" } },
+      { id: "cp-seed-create", name: "新建项目 · 12-21 10:00", kind: "create", kindLabel: "新建项目", createdAt: "2026-12-21 10:00:00", note: "新建项目「示例商城」", summary: "1 个文件（0.3 KB）· 尚未验收 · 2 个产物", source: "auto", fileCount: 1, sizeBytes: 300,
+        files: [ { path: ".forge/project.json", sizeBytes: 300, hash: "hash-proj" } ], artifacts, acceptance: { available: false, conclusion: "", source: "", passed: 0, failed: 0, pending: 0, total: 0, updatedAt: "" } },
+    ];
+  }
+  function checkpointStatePayload(project) {
+    const entries = window.__cpState?.checkpoints || [];
+    return { project: project || window.__cpState?.project || "", checkpoints: entries, total: entries.length, latestId: entries[0]?.id || "", latestSummary: entries[0]?.summary || "", localOnly: true };
+  }
+  // v2.33.136：小游戏数值卡 + 流程条桩
+  function gameBalanceStatePayload() {
+    const st = window.__gbState || { notes: "", params: [], fromTemplate: true, engineLabel: "Phaser 3", orientationLabel: "横屏 16:9" };
+    return {
+      project: "/Users/demo/Projects/shop", engine: "phaser",
+      engineLabel: st.engineLabel || "Phaser 3", orientation: "landscape",
+      orientationLabel: st.orientationLabel || "横屏 16:9",
+      notes: st.notes || "", params: JSON.parse(JSON.stringify(st.params || [])),
+      issues: [], errorCount: 0, warnCount: 0, fromTemplate: !!st.fromTemplate,
+      updatedAt: st.updatedAt || "", path: ".forge/game-balance.json", localOnly: true,
+    };
+  }
+  function gameFlowStatePayload(project) {
+    const balDone = !!(window.__gbState && !window.__gbState.fromTemplate);
+    const designContent = window.__gameDesignContent || "";
+    const designDone = !!designContent && !designContent.includes("示例玩法设计卡");
+    const protoDone = !!window.__gameFlowProtoDone;
+    const steps = [
+      { id: "design", label: "玩法设计卡", hint: "写清核心循环、操作方式、胜负条件与验收清单", done: designDone, optional: false, tab: "design", action: "去写玩法设计卡" },
+      { id: "balance", label: "数值卡", hint: "确认玩家 / 敌人 / 关卡 / 得分与经济数值并通过校验", done: balDone, optional: false, tab: "balance", action: "去填数值卡" },
+      { id: "proto", label: "玩法原型", hint: "用一句话生成可点击的玩法原型", done: protoDone, optional: false, tab: "proto", action: "去玩法原型" },
+      { id: "ui", label: "界面 / HUD", hint: "可选：整理界面 / HUD 设计稿", done: false, optional: true, tab: "ui", action: "去界面 / HUD" },
+      { id: "checklist", label: "验收清单", hint: "生成验收清单并逐项确认通过", done: false, optional: false, tab: "checklist", action: "去验收清单" },
+    ];
+    const doneCount = steps.filter((s) => s.done).length;
+    const next = steps.find((s) => !s.done && !s.optional) || steps.find((s) => !s.done) || null;
+    return {
+      project: project || "/Users/demo/Projects/shop", steps, doneCount, total: 5,
+      percent: Math.round((doneCount / 5) * 100),
+      nextStep: next ? next.id : "", nextLabel: next ? next.label : "",
+      nextTab: next ? next.tab : "", nextAction: next ? next.action : "",
+      allDone: doneCount === 5, requiredDone: steps.filter((s) => !s.optional).every((s) => s.done),
+      conclusion: next
+        ? `已完成 ${doneCount}/5 步，下一步：${next.label}。点任意步骤可跳转。`
+        : "小游戏流程已全部完成；可以继续对话迭代玩法并复跑验收清单。",
+      localOnly: true,
+    };
+  }
   function mock(cmd, args) {
     // 导入场景切换：no-conflict 时预检清单为空、导入无提醒；每次重开向导重置上报参数
     window.__defineSceneStub = (scene) => {
@@ -416,6 +482,48 @@ export default function StatusBar() {
         window.__gameDesignSaved = args.content;
         window.__gameDesignContent = args.content;
         return { content: args.content, fromTemplate: false };
+
+      // ---- 小游戏数值卡 + 流程 ----
+      case "game_balance_read": {
+        window.__gameBalanceProject = args.project;
+        if (!window.__gbState) {
+          window.__gbState = {
+            notes: "成长公式：敌人生命每波 × level.difficultyStep",
+            params: [
+              { category: "player", key: "player.maxHp", label: "初始生命", value: 3, unit: "点", min: 1, max: 99, note: "归零即失败" },
+              { category: "enemy", key: "enemy.hp", label: "基础敌人生命", value: 30, unit: "点", min: 1, max: 9999, note: "第一波生命" },
+              { category: "economy", key: "drop.chance", label: "道具掉落概率", value: 0.15, unit: "", min: 0, max: 1, note: "0~1" },
+            ],
+            fromTemplate: true,
+            updatedAt: "",
+            engineLabel: "Phaser 3",
+            orientationLabel: "横屏 16:9",
+          };
+        }
+        return gameBalanceStatePayload();
+      }
+      case "game_balance_save": {
+        window.__gameBalanceSaved = { project: args.project, notes: args.notes, params: JSON.parse(JSON.stringify(args.params || [])) };
+        if (window.__gbSaveFail) throw new Error(window.__gbSaveFail);
+        const errs = [];
+        (args.params || []).forEach((p, i) => {
+          if (!String(p.key || "").trim()) errs.push({ index: i, level: "error", message: "参数 key 不能为空" });
+          if (p.min !== null && p.min !== undefined && Number(p.value) < p.min) errs.push({ index: i, level: "error", message: `当前值 ${p.value} 小于下限 ${p.min}` });
+          if (p.max !== null && p.max !== undefined && Number(p.value) > p.max) errs.push({ index: i, level: "error", message: `当前值 ${p.value} 大于上限 ${p.max}` });
+        });
+        if (errs.length) throw new Error(`数值卡保存失败（${errs.length} 项校验未通过）。请修正后重试。`);
+        window.__gbState = {
+          notes: args.notes, params: JSON.parse(JSON.stringify(args.params || [])),
+          fromTemplate: false, updatedAt: "2026-12-21 11:00:00",
+          engineLabel: "Phaser 3", orientationLabel: "横屏 16:9",
+        };
+        return gameBalanceStatePayload();
+      }
+      case "game_flow_state":
+        window.__gameFlowProject = args.project;
+        window.__gameFlowCalls = (window.__gameFlowCalls || 0) + 1;
+        if (window.__gameFlowOverride) return JSON.parse(JSON.stringify(window.__gameFlowOverride));
+        return gameFlowStatePayload(args.project);
 
       // ---- 小游戏素材 / 动画 ----
       case "game_assets_state": {
@@ -1821,21 +1929,23 @@ export default router;`],
             passed: next.passedChecks.length,
           };
           next.conclusion = `发现 ${next.blockingCount} 项阻断（其中 ${next.errorCount} 项必须修复），当前不可继续；请按每行的期望 / 实际 / 证据 / 修复建议处理后重新验收。`;
+          window.__freshResult = next;
           return {
             findingId: args.id, checkKey: "footSlip", checkLabel: "足部滑移", title: "骨骼映射缺失",
             status: "passed", resolved: true,
             message: "单项复跑通过：「骨骼映射缺失」已不再出现在最新结果中；摘要已自动更新。",
-            ranAt: "2026-12-21 10:30:00", summary: next, localOnly: true,
+            ranAt: "2026-12-21 10:30:00", summary: next, freshResult: next, localOnly: true,
           };
         }
         if (mode === "fail") {
           const item = next.blockers.find((b) => b.id === args.id || (b.findingId || b.id) === args.id);
           if (item) item.actual = "<b>仍存在</b>：复跑后仍为 0.09 m";
+          window.__freshResult = next;
           return {
             findingId: args.id, checkKey: "rootDrift", checkLabel: "根位移漂移", title: "根位移出现跳变",
             status: "failed", resolved: false,
             message: "单项复跑未通过：「根位移出现跳变」仍然存在（复跑后仍为 0.09 m）。已用最新结果更新摘要与证据。",
-            ranAt: "2026-12-21 10:31:00", summary: next, localOnly: true,
+            ranAt: "2026-12-21 10:31:00", summary: next, freshResult: next, localOnly: true,
           };
         }
         throw new Error("未知复跑模式");
@@ -3394,6 +3504,94 @@ export default router;`],
         const items = (window.__clState?.items || []).filter((it) => it.status !== 'pass');
         const list = (args.ids && args.ids.length ? items.filter((it) => args.ids.includes(it.id)) : items);
         return '【原型 / UI 验收清单 · 未通过项回填】\\n' + list.map((it, i) => `${i + 1}. [${it.categoryLabel || it.category} · 未通过] ${it.title}\\n   期望：${it.expected || ''}${it.note ? '\\n   当前说明：' + it.note : ''}${it.artifact ? '\\n   关联产物：' + it.artifact : ''}`).join('\\n') + '\\n全程仅在本机处理，不上传任何内容。';
+      }
+      // v2.33.132：项目流程检查点与一键恢复（时间线 / 命名 / 对比 / 恢复前保护 / 手动保存）
+      case "checkpoint_load": {
+        (window.__cpLoadCalls ||= []).push(args.project);
+        if (!window.__cpState) window.__cpState = { project: args.project, checkpoints: checkpointSeedStub(args.project) };
+        return JSON.parse(JSON.stringify(checkpointStatePayload(args.project)));
+      }
+      case "checkpoint_create": {
+        (window.__cpCreateArgs ||= []).push({ project: args.project, kind: args.kind, name: args.name, note: args.note, artifacts: args.artifacts });
+        if (!window.__cpState) window.__cpState = { project: args.project, checkpoints: checkpointSeedStub(args.project) };
+        const kind = String(args.kind || "manual");
+        const kindLabel = cpKindLabel(kind);
+        const seq = (window.__cpSeq = (window.__cpSeq || 0) + 1);
+        const entry = {
+          id: "cp-new-" + seq,
+          name: args.name || (kindLabel + " · 12-21 10:" + String(10 + seq).padStart(2, "0")),
+          kind, kindLabel,
+          createdAt: "2026-12-21 10:" + String(10 + seq).padStart(2, "0") + ":00",
+          note: args.note || "",
+          summary: "1 个文件（0.3 KB）· 验收：1 项未通过 · 1 项通过 · 1 项待验收 · 1 个产物",
+          source: kind === "pre-restore" ? "restore-protect" : (args.name ? "manual" : "auto"),
+          fileCount: 1, sizeBytes: 300,
+          files: [ { path: ".forge/project.json", sizeBytes: 300, hash: "hash-proj" } ],
+          artifacts: [{ path: "prototype/index.html", absPath: args.project + "/prototype/index.html", kind: "prototype", label: "index.html", exists: true }],
+          acceptance: { available: true, conclusion: "1 项未通过 · 1 项通过 · 1 项待验收", source: "checklist", passed: 1, failed: 1, pending: 1, total: 3, updatedAt: "2026-12-21 10:00:00" },
+        };
+        window.__cpState.checkpoints.unshift(entry);
+        return JSON.parse(JSON.stringify(checkpointStatePayload(args.project)));
+      }
+      case "checkpoint_rename": {
+        (window.__cpRenameArgs ||= []).push({ project: args.project, id: args.id, name: args.name });
+        const entry = (window.__cpState?.checkpoints || []).find((x) => x.id === args.id);
+        if (!entry) throw new Error("找不到这个检查点，可能已被清理；请点「刷新」后重试。");
+        if (!String(args.name || "").trim()) throw new Error("检查点名称不能为空");
+        entry.name = String(args.name).trim();
+        return JSON.parse(JSON.stringify(checkpointStatePayload(args.project)));
+      }
+      case "checkpoint_compare": {
+        (window.__cpCompareArgs ||= []).push({ project: args.project, fromId: args.fromId, toId: args.toId });
+        const list = window.__cpState?.checkpoints || [];
+        const from = list.find((x) => x.id === args.fromId);
+        const to = list.find((x) => x.id === args.toId);
+        if (!from) throw new Error("找不到作为对比基准的检查点");
+        if (!to) throw new Error("找不到要对比的检查点");
+        const fromMap = new Map((from.files || []).map((f) => [f.path, f.hash]));
+        const toMap = new Map((to.files || []).map((f) => [f.path, f.hash]));
+        const addedFiles = [...toMap.keys()].filter((p) => !fromMap.has(p));
+        const removedFiles = [...fromMap.keys()].filter((p) => !toMap.has(p));
+        const changedFiles = [...toMap.keys()].filter((p) => fromMap.has(p) && fromMap.get(p) !== toMap.get(p));
+        const unchangedCount = [...toMap.keys()].filter((p) => fromMap.has(p) && fromMap.get(p) === toMap.get(p)).length;
+        const fromArt = new Set((from.artifacts || []).map((a) => a.path));
+        const toArt = new Set((to.artifacts || []).map((a) => a.path));
+        const fromAcc = from.acceptance?.conclusion || "无验收结论";
+        const toAcc = to.acceptance?.conclusion || "无验收结论";
+        return {
+          project: args.project, fromId: from.id, toId: to.id, fromName: from.name, toName: to.name,
+          addedFiles, removedFiles, changedFiles, unchangedCount,
+          addedArtifacts: [...toArt].filter((p) => !fromArt.has(p)),
+          removedArtifacts: [...fromArt].filter((p) => !toArt.has(p)),
+          fromAcceptance: from.acceptance || {}, toAcceptance: to.acceptance || {},
+          acceptanceChanged: fromAcc !== toAcc,
+          summary: `「${from.name}」→「${to.name}」：新增 ${addedFiles.length} 个文件、修改 ${changedFiles.length} 个、移除 ${removedFiles.length} 个、未变 ${unchangedCount} 个；验收：${fromAcc} → ${toAcc}`,
+          localOnly: true,
+        };
+      }
+      case "checkpoint_restore": {
+        (window.__cpRestoreArgs ||= []).push({ project: args.project, id: args.id });
+        if (!window.__cpState) window.__cpState = { project: args.project, checkpoints: checkpointSeedStub(args.project) };
+        const list = window.__cpState.checkpoints;
+        const target = list.find((x) => x.id === args.id);
+        if (!target) throw new Error("找不到要恢复的检查点，可能已被清理；请刷新时间线后重试。");
+        const preId = "cp-pre-" + (window.__cpPreSeq = (window.__cpPreSeq || 0) + 1);
+        const pre = {
+          id: preId, name: "恢复前检查点", kind: "pre-restore", kindLabel: "恢复前保护",
+          createdAt: "2026-12-21 10:30:00", note: `恢复到「${target.name}」前自动保存的当前状态`,
+          summary: "2 个文件（1.5 KB）· 验收：1 项未通过 · 1 项通过 · 1 项待验收 · 1 个产物",
+          source: "restore-protect", fileCount: 2, sizeBytes: 1500,
+          files: [{ path: "prototype/index.html", sizeBytes: 1200, hash: "hash-pre" }, { path: ".forge/project.json", sizeBytes: 300, hash: "hash-proj" }],
+          artifacts: [{ path: "prototype/index.html", absPath: args.project + "/prototype/index.html", kind: "prototype", label: "index.html", exists: true }],
+          acceptance: { available: true, conclusion: "1 项未通过 · 1 项通过 · 1 项待验收", source: "checklist", passed: 1, failed: 1, pending: 1, total: 3, updatedAt: "2026-12-21 10:30:00" },
+        };
+        list.unshift(pre);
+        return {
+          project: args.project, restoredId: target.id, restoredName: target.name, preRestoreId: preId,
+          restoredFiles: target.fileCount || 1, skippedFiles: 0,
+          message: `已恢复到检查点「${target.name}」：写回 ${target.fileCount || 1} 个文件；恢复前状态已保存为「恢复前检查点」（${preId}），可随时切回。`,
+          state: checkpointStatePayload(args.project), localOnly: true,
+        };
       }
       // v2.33.65：本地失败证据包 / 历史 / 对比（全链路只读本机，复制不联网）
       case "acceptance_failure_details":
@@ -6614,13 +6812,16 @@ def main():
             ".tabs .tab", "els => els.map(e => [e.dataset.tab, e.textContent.trim()])"
         )
         assert game_tabs == [
-            ["chat", "对话"], ["design", "玩法"], ["proto", "玩法原型"],
-            ["ui", "界面/HUD"], ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"], ["hooks", "Hooks 配方"],
+            ["chat", "对话"], ["design", "玩法"], ["balance", "数值"], ["proto", "玩法原型"],
+            ["ui", "界面/HUD"], ["checklist", "验收清单"], ["checkpoints", "检查点"],
+            ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"], ["hooks", "Hooks 配方"],
         ], f"小游戏页签不对: {game_tabs}"
         game_page.click('.tab[data-tab="design"]')
         game_page.wait_for_selector("#gdContent", timeout=5000)
         assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"
         assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
+        assert game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-step", "els => els.length") == 5, "玩法页应显示 5 步小游戏流程"
+        assert "去写玩法设计卡" in game_page.inner_text("#gdFlowSlot .gb-flow-next"), "初始下一步应指向玩法设计卡"
         # 左右分屏：左边 Markdown 编辑，右边实时高亮渲染
         assert game_page.query_selector(".gd-split .gd-pane-edit #gdContent") is not None, "左侧应为 Markdown 编辑区"
         assert game_page.query_selector(".gd-split .gd-pane-preview #gdPreview") is not None, "右侧应为实时预览区"
@@ -6644,6 +6845,66 @@ def main():
         game_page.click("#gdSave")
         game_page.wait_for_function("() => (window.__gameDesignSaved || '').includes('吃金币')", timeout=3000)
         game_page.wait_for_function("() => (document.getElementById('gdStatus')?.textContent || '').includes('已保存')", timeout=3000)
+        game_page.wait_for_function("() => (document.querySelector('#gdFlowSlot .gb-flow-next')?.textContent || '').includes('去填数值卡')", timeout=4000)
+
+        # 数值卡：仅小游戏多出「数值」页签；左右分屏参数编辑 + 实时校验 + 流程条 + 提示词预览
+        game_page.click('.tab[data-tab="balance"]')
+        game_page.wait_for_selector("#gbParams .gb-row", timeout=5000)
+        assert game_page.evaluate("window.__gameBalanceProject") == "/Users/demo/Projects/shop"
+        assert game_page.evaluate("window.__gameFlowProject") == "/Users/demo/Projects/shop"
+        gb_groups = game_page.eval_on_selector_all("#gbParams .gb-group", "els => els.map(e => e.dataset.group)")
+        assert gb_groups == ["player", "enemy", "level", "economy", "other"], f"数值卡分组顺序不对: {gb_groups}"
+        assert game_page.eval_on_selector_all("#gbParams .gb-row", "els => els.length") == 3
+        gb_left = game_page.eval_on_selector(".gb-pane-params", "el => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height }; }")
+        gb_right = game_page.eval_on_selector(".gb-pane-check", "el => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height }; }")
+        assert gb_right["x"] > gb_left["x"] + 100, f"校验区应在参数编辑区右侧: {gb_left} / {gb_right}"
+        assert abs(gb_right["h"] - gb_left["h"]) <= 2, f"数值卡左右分屏高度应一致: {gb_left} / {gb_right}"
+        assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step", "els => els.length") == 5
+        assert "去填数值卡" in game_page.inner_text("#gbFlowSlot .gb-flow-next")
+        gb_preview = game_page.inner_text("#gbPreview")
+        assert "小游戏数值卡" in gb_preview and "player.maxHp" in gb_preview and "初始生命" in gb_preview, "提示词预览应包含数值卡内容"
+        assert "默认模板" in gb_preview, "未保存模板应在提示词预览中提示"
+        assert "校验通过" in game_page.inner_text("#gbIssues")
+        # 实时校验：低于下限 → 行标红 / 错误面板列出 / 阻止保存
+        game_page.fill('#gbParams .gb-row[data-row="0"] .gb-value', "0")
+        game_page.wait_for_function("() => document.querySelector('#gbIssues .gb-issue.error') && document.querySelector('#gbIssues')?.textContent.includes('小于下限')", timeout=3000)
+        assert game_page.eval_on_selector('#gbParams .gb-row[data-row="0"]', "el => el.classList.contains('has-error')"), "越界行应标红"
+        assert game_page.query_selector("#gbIssues .gb-badge.error") is not None
+        game_page.click("#gbSave")
+        game_page.wait_for_function("() => document.body.textContent.includes('数值卡还有')", timeout=3000)
+        assert game_page.evaluate("window.__gameBalanceSaved") is None, "校验不通过不应调用保存"
+        # 修正数值 + 特殊字符转义（输入值转义，提示词预览用 textContent 原文展示）
+        game_page.fill('#gbParams .gb-row[data-row="0"] .gb-value', "5")
+        game_page.fill('#gbParams .gb-row[data-row="0"] .gb-label', "<b>生命</b>")
+        game_page.wait_for_function("() => !document.querySelector('#gbIssues .gb-issue.error') && document.querySelector('#gbIssues')?.textContent.includes('校验通过')", timeout=3000)
+        assert not game_page.eval_on_selector("#gbParams", "el => el.innerHTML.includes('<b>生命</b>')"), "参数名必须转义"
+        assert "<b>生命</b>" in game_page.inner_text("#gbPreview"), "提示词预览应原文展示"
+        # 添加 / 删除参数
+        game_page.click('#gbParams .gb-add[data-add="level"]')
+        game_page.wait_for_function("() => document.querySelectorAll('#gbParams .gb-row').length === 4", timeout=3000)
+        new_row = game_page.eval_on_selector('#gbParams .gb-group[data-group="level"] .gb-row', "el => Number(el.dataset.row)")
+        game_page.fill(f'#gbParams .gb-row[data-row="{new_row}"] .gb-key', "level.wave")
+        game_page.fill(f'#gbParams .gb-row[data-row="{new_row}"] .gb-label', "波次")
+        game_page.fill(f'#gbParams .gb-row[data-row="{new_row}"] .gb-value', "3")
+        game_page.click(f'#gbParams .gb-row[data-row="{new_row}"] .gb-del')
+        game_page.wait_for_function("() => document.querySelectorAll('#gbParams .gb-row').length === 3", timeout=3000)
+        # 填写说明并保存：调用 game_balance_save，状态变已保存，流程条进入下一步「玩法原型」
+        game_page.fill("#gbNotes", "成长公式：生命每波 ×1.2；<i>测试</i>")
+        game_page.wait_for_function("() => document.querySelector('#gbPreview')?.textContent.includes('<i>测试</i>')", timeout=3000)
+        game_page.click("#gbSave")
+        game_page.wait_for_function("() => !!window.__gameBalanceSaved", timeout=4000)
+        gb_saved = game_page.evaluate("window.__gameBalanceSaved")
+        assert gb_saved["project"] == "/Users/demo/Projects/shop", gb_saved
+        assert gb_saved["params"][0]["value"] == 5 and gb_saved["params"][0]["label"] == "<b>生命</b>", gb_saved
+        assert len(gb_saved["params"]) == 3, gb_saved
+        assert gb_saved["notes"] == "成长公式：生命每波 ×1.2；<i>测试</i>", gb_saved
+        game_page.wait_for_function("() => (document.getElementById('gbStatus')?.textContent || '').includes('已保存到 .forge/game-balance.json')", timeout=3000)
+        assert not game_page.eval_on_selector("#gbParams", "el => el.innerHTML.includes('<b>生命</b>')"), "保存回填后参数名必须转义"
+        assert "&lt;b&gt;生命&lt;/b&gt;" in game_page.eval_on_selector("#gbParams", "el => el.innerHTML"), "保存回填应输出转义后的参数名"
+        game_page.wait_for_function("() => (document.querySelector('#gbFlowSlot .gb-flow-next')?.textContent || '').includes('去玩法原型')", timeout=4000)
+        assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step.done", "els => els.length") >= 2, "设计卡与数值卡应标记完成"
+        shot(game_page, "29a-小游戏-数值卡与流程条")
+
         # 素材 / 动画：仅小游戏顶栏有入口，可导入本机文件、看到校验问题与提醒、登记角色动作帧规格并保存
         assert game_page.query_selector("#openGameAssetsBtn") is not None, "小游戏顶栏应有「素材/动画」入口"
         game_page.click("#openGameAssetsBtn")
@@ -6702,10 +6963,11 @@ def main():
         game_page.click('.tab[data-tab="proto"]')
         game_page.wait_for_timeout(500)
         game_page.close()
-        # 非小游戏项目不出现「玩法」页签，也没有素材 / 动画入口
+        # 非小游戏项目不出现「玩法」「数值」页签，也没有素材 / 动画入口
         assert page.query_selector('.tab[data-tab="design"]') is None, "非小游戏项目不应有玩法设计页签"
+        assert page.query_selector('.tab[data-tab="balance"]') is None, "非小游戏项目不应有数值卡页签"
         assert page.query_selector("#openGameAssetsBtn") is None, "非小游戏项目不应有素材 / 动画入口"
-        print("  · 小游戏专属流程: 「玩法」设计卡页签 / 玩法原型 / 界面HUD 改名，保存设计卡正常；其它类型不受影响")
+        print("  · 小游戏专属流程: 「玩法」设计卡 / 「数值」数值卡页签 / 流程条 / 玩法原型 / 界面HUD 改名，设计卡与数值卡校验保存正常；其它类型不受影响")
 
         # uni-app 代码页一键启动：先选运行平台，再唤醒 HBuilderX
         uni_page = extra_page("uniapp")
@@ -8233,12 +8495,15 @@ def main():
         assert page.evaluate("() => document.querySelectorAll('#brPage .br-item').length === 2"), "复跑通过后摘要应自动移除该项"
         after_pass = page.evaluate("() => ({ stats: document.querySelector('.fw-group-stats')?.textContent || '', passed: document.querySelectorAll('.fw-group[data-fw-group=\\'passed\\'] .fw-pass-item').length, summary: document.querySelector('.br-summary-meta')?.textContent || '' })")
         assert "阻断 1" in after_pass["stats"] and "警告 1" in after_pass["stats"] and after_pass["passed"] == 3, f"复跑后分组计数应自动更新: {after_pass}"
+        assert page.evaluate("() => window.__freshResult && Array.isArray(window.__freshResult.blockers) && window.__freshResult.blockers.length === 2"), "复跑应带回最新结果供下一次复跑继续使用"
         # 复跑未通过态：保留摘要并更新证据，仍未通过项继续高亮
         page.click('[data-br-act="select"][data-id="br-roots"]')
         page.wait_for_function("() => document.querySelector('.br-detail-head')?.textContent.includes('根位移出现跳变')", timeout=2000)
         page.evaluate("() => { window.__rerunMode = 'fail'; }")
         page.click('.br-detail [data-br-act="rerunCheck"]')
         page.wait_for_selector(".fw-rerun-banner.bad", timeout=3000)
+        chained_args = page.evaluate("() => window.__rerunArgs && window.__rerunArgs[1]")
+        assert chained_args and isinstance(chained_args.get("result"), dict) and len(chained_args["result"].get("blockers") or []) == 2, f"下一次复跑应携带上次复跑带回的最新结果，不回放旧结果: {chained_args}"
         assert "单项复跑未通过" in page.inner_text(".fw-rerun-banner.bad"), "未通过应展示失败横幅"
         assert "&lt;b&gt;仍存在&lt;/b&gt;" in page.inner_html(".br-detail") and page.evaluate("() => document.querySelector('.br-detail .br-cell b') === null"), "复跑更新的实际文本仍必须转义"
         # 复跑请求失败态：保留当前摘要，展示可操作错误提示
@@ -8955,6 +9220,70 @@ def main():
         np.wait_for_function("() => document.querySelectorAll('#clList .cl-item').length === 4", timeout=4000)
         cl_fallback_text = np.eval_on_selector('#clView', "el => el.textContent")
         assert "解析失败" in cl_fallback_text and "布局与原型 / UI 设计稿一致" in cl_fallback_text, f"解析失败回退需在界面提示并展示默认项: {cl_fallback_text[:200]}"
+        # v2.33.132：项目流程检查点与一键恢复——自动埋点、时间线、命名、对比、恢复前保护、手动保存
+        cp_auto = np.evaluate("() => (window.__cpCreateArgs || []).map(a => a.kind)")
+        assert "chat" in cp_auto, f"对话里程碑完成应自动调用 checkpoint_create 埋点: {cp_auto}"
+        np.evaluate("""() => {
+          window.__cpState = null; window.__cpLoadCalls = []; window.__cpCreateArgs = [];
+          window.__cpRenameArgs = []; window.__cpCompareArgs = []; window.__cpRestoreArgs = [];
+          window.__cpSeq = 0; window.__cpPreSeq = 0;
+        }""")
+        np.click('.tab[data-tab="checkpoints"]')
+        np.wait_for_selector('#cpView', timeout=4000)
+        np.wait_for_function("() => document.querySelectorAll('#cpList .cp-item').length === 3", timeout=4000)
+        cp_layout = np.evaluate("""() => ({
+          tabActive: !!document.querySelector('.tab[data-tab="checkpoints"].active'),
+          head: !!document.querySelector('#cpView .cp-head'),
+          split: !!document.querySelector('#cpView .cp-split'),
+          timeline: document.querySelectorAll('#cpList .cp-item').length,
+          detail: !!document.querySelector('#cpDetail .cp-detail'),
+          back: !!document.querySelector('.tab[data-tab="proto"]') && !!document.querySelector('.tab[data-tab="checklist"]'),
+          kinds: [...document.querySelectorAll('#cpList .cp-kind')].map(e => e.textContent.trim()),
+          loadCalls: (window.__cpLoadCalls || []).length,
+        })""")
+        assert cp_layout["tabActive"] and cp_layout["head"] and cp_layout["split"] and cp_layout["timeline"] == 3 and cp_layout["detail"] and cp_layout["back"], f"检查点页签应时间线 + 详情左右分屏并保留原页签: {cp_layout}"
+        assert "原型版本" in cp_layout["kinds"] and "对话里程碑" in cp_layout["kinds"] and cp_layout["loadCalls"] >= 1, f"时间线节点标签 / 读取调用不符: {cp_layout}"
+        np.click('#cpList .cp-item[data-id="cp-seed-chat"]')
+        np.wait_for_selector('#cpDetail .cp-detail[data-cp-selected="cp-seed-chat"]', timeout=2000)
+        cp_detail_html = np.eval_on_selector('#cpDetail', 'el => el.innerHTML')
+        cp_detail_text = np.eval_on_selector('#cpDetail', 'el => el.textContent')
+        assert "1 项未通过" in cp_detail_text and "通过 1 / 未通过 1 / 待验收 1" in cp_detail_text, f"检查点详情应展示当时验收结论: {cp_detail_text[:300]}"
+        assert "&lt;b&gt;立即购买&lt;/b&gt;" in cp_detail_html and "<b>立即购买</b>" not in cp_detail_html, "检查点备注必须走 esc() 转义"
+        assert "prototype/index.html" in cp_detail_text and ".forge/ui/designs/home.html" in cp_detail_text, "检查点详情应记录工具 / 项目产物路径"
+        # 命名
+        np.fill('#cpNameInput', '对话里程碑 · 已命名')
+        np.click('#cpDetail [data-cp-act="rename"]')
+        np.wait_for_function("() => (window.__cpRenameArgs || []).some(a => a.id === 'cp-seed-chat' && a.name === '对话里程碑 · 已命名')", timeout=4000)
+        np.wait_for_function("() => document.querySelector('#cpList .cp-item[data-id=\"cp-seed-chat\"] b')?.textContent === '对话里程碑 · 已命名'", timeout=4000)
+        # 对比（基准：原型版本 → 当前：对话里程碑；包含修改 / 移除文件与验收变化）
+        np.select_option('#cpCompareFrom', 'cp-seed-proto')
+        np.click('#cpDetail [data-cp-act="compare"]')
+        np.wait_for_function("() => (window.__cpCompareArgs || []).some(a => a.fromId === 'cp-seed-proto' && a.toId === 'cp-seed-chat')", timeout=4000)
+        np.wait_for_selector('#cpCompare', timeout=4000)
+        cp_cmp_text = np.eval_on_selector('#cpCompare', 'el => el.textContent')
+        assert "修改文件" in cp_cmp_text and "移除文件" in cp_cmp_text and "prototype/index.html" in cp_cmp_text, f"对比应显示文件增删改与验收变化: {cp_cmp_text[:400]}"
+        assert "1 项未通过" in cp_cmp_text and "全部 3 项验收通过" in cp_cmp_text, f"对比应展示验收结论变化: {cp_cmp_text[:400]}"
+        # 恢复：二次确认默认焦点在取消，确认后调用 checkpoint_restore 并生成恢复前检查点
+        np.click('#cpDetail [data-cp-act="restore"]')
+        np.wait_for_selector('#cfOk', timeout=4000)
+        cp_confirm = np.evaluate("""() => ({
+          title: document.querySelector('.modal-head h2')?.textContent || '',
+          msg: document.querySelector('.cf-msg')?.textContent || '',
+          focus: document.activeElement?.id || '',
+        })""")
+        assert "恢复项目检查点" in cp_confirm["title"] and "恢复前检查点" in cp_confirm["msg"] and "不会删除" in cp_confirm["msg"], f"恢复确认框需说明恢复前保护与不删除用户文件: {cp_confirm}"
+        assert cp_confirm["focus"] == "cfCancel", f"危险恢复确认默认焦点必须在「取消」: {cp_confirm['focus']}"
+        assert not np.evaluate("() => (window.__cpRestoreArgs || []).length"), "未确认前不得调用 checkpoint_restore"
+        np.click('#cfOk')
+        np.wait_for_function("() => (window.__cpRestoreArgs || []).some(a => a.id === 'cp-seed-chat')", timeout=4000)
+        np.wait_for_function("() => document.querySelectorAll('#cpList .cp-item[data-kind=\"pre-restore\"]').length === 1", timeout=4000)
+        cp_restored_text = np.eval_on_selector('#cpList', 'el => el.textContent')
+        assert "恢复前检查点" in cp_restored_text and "恢复前保护" in cp_restored_text, f"恢复后时间线应出现恢复前检查点: {cp_restored_text[:300]}"
+        assert np.evaluate("() => !!document.querySelector('.tab[data-tab=\"proto\"]') && !!document.querySelector('.tab[data-tab=\"checklist\"]')"), "恢复后原项目页签与主视图入口必须保留"
+        # 手动保存当前检查点
+        np.click('#cpView [data-cp-act="create"]')
+        np.wait_for_function("() => (window.__cpCreateArgs || []).some(a => a.kind === 'manual')", timeout=4000)
+        np.wait_for_function("() => document.querySelectorAll('#cpList .cp-item').length >= 5", timeout=4000)
         np.evaluate("() => { window.__chatReply = undefined; }")
         np.click('.tab[data-tab="chat"]')
         np.wait_for_selector('.chat-verify-card', timeout=4000)

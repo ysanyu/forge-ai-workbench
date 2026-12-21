@@ -50,6 +50,7 @@ mod ui_audit;
 mod devtools;
 mod doctor;
 mod generator;
+mod game_balance;
 mod hook_recipes;
 mod jobs;
 mod game_assets;
@@ -194,6 +195,9 @@ pub fn run() {
             commands::prototype_create_brief,
             commands::game_design_read,
             commands::game_design_save,
+            commands::game_balance_read,
+            commands::game_balance_save,
+            commands::game_flow_state,
             commands::game_assets_state,
             commands::game_assets_import,
             commands::game_assets_save_meta,

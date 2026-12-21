@@ -232,7 +232,9 @@ export function buildRerunArgs(summary, id, options = {}) {
  * 应用单项复跑结果（成功 / 仍未通过都自动更新摘要）：
  * - 通过：摘要里该项消失，选中下一条剩余项；
  * - 仍未通过：保留更新后的证据与摘要，选中最新的对应项；
- * - 摘要更新后分组计数自动重算。
+ * - 摘要更新后分组计数自动重算；
+ * - 带回后端复跑使用的完整最新结果 JSON（freshResult），下一次复跑继续基于它，
+ *   不回放旧结果（旧结果会把已通过的项重新带回来）。
  */
 export function applyRerunOutcome(state, outcome) {
   if (!outcome || typeof outcome !== "object" || !outcome.summary || typeof outcome.summary !== "object") {
@@ -245,9 +247,13 @@ export function applyRerunOutcome(state, outcome) {
     : null;
   const selected = matched ? matched.id : String(summary.blockers[0]?.id || "");
   const status = String(outcome.status || "") === "passed" ? "passed" : "failed";
+  const fresh = outcome.freshResult && typeof outcome.freshResult === "object" && !Array.isArray(outcome.freshResult)
+    ? outcome.freshResult
+    : null;
   return {
     summary,
     selected,
+    freshResult: fresh,
     rerun: {
       status,
       resolved: status === "passed" || !!outcome.resolved,

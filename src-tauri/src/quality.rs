@@ -260,6 +260,10 @@ pub struct RerunCheckOutcome {
     pub ran_at: String,
     #[serde(default)]
     pub summary: BlockerSummary,
+    /// 本次复跑使用的完整最新结果 JSON：前端下一次复跑继续使用它，
+    /// 避免回放旧结果导致已通过的检查项重新出现。
+    #[serde(default)]
+    pub fresh_result: Option<serde_json::Value>,
     #[serde(default = "default_local_only")]
     pub local_only: bool,
 }
@@ -397,6 +401,7 @@ pub fn rerun_check_with_result(
         message,
         ran_at: ran_at.to_string(),
         summary: fresh_summary,
+        fresh_result: Some(fresh.clone()),
         local_only: true,
     })
 }
@@ -659,6 +664,41 @@ mod tests {
         assert!(outcome.summary.blockers[0].actual.contains("0.09"));
         assert_eq!(outcome.summary.group_counts.blocking, 1);
         assert_eq!(outcome.summary.group_counts.warning, 0);
+    }
+
+    #[test]
+    fn rerun_check_returns_fresh_result_for_chained_reruns() {
+        let s = sample_summary();
+        let foot = s.blockers[0].id.clone();
+        let fresh = json!({
+            "stage": "animation-gate",
+            "passed": false,
+            "reportPath": "/Users/demo/quality-reports/walk.html",
+            "meta": { "fileName": "walk.bvh" },
+            "checks": {
+                "footSlip": { "status": "pass", "summary": "未发现异常" },
+                "jointAngle": { "status": "warn", "summary": "仍有 1 处突变" }
+            },
+            "issues": [
+                {
+                    "code": "JOINT_JUMP", "severity": "warn", "key": "jointAngle",
+                    "title": "关节角度突变", "detail": "第 77 帧变化 82°", "fix": "删除坏帧"
+                }
+            ]
+        });
+        let first = rerun_check_with_result(&s, &foot, &fresh, &HashSet::new(), "2026-12-21 10:20:00").unwrap();
+        assert_eq!(first.status, "passed");
+        let carried = first.fresh_result.clone().expect("复跑结果应带回最新结果 JSON");
+        assert_eq!(carried["checks"]["footSlip"]["status"], "pass");
+        assert_eq!(carried["issues"].as_array().map(|a| a.len()), Some(1));
+        // 用带回的最新结果继续复跑第二项：已通过项不会被旧结果重新带回来。
+        let joint_id = first.summary.blockers[0].id.clone();
+        let second = rerun_check_with_result(&first.summary, &joint_id, &carried, &HashSet::new(), "2026-12-21 10:21:00").unwrap();
+        assert_eq!(second.status, "failed");
+        assert_eq!(second.summary.blockers.len(), 1);
+        assert_eq!(second.summary.blockers[0].code, "JOINT_JUMP");
+        assert!(second.summary.blockers.iter().all(|b| b.code != "FOOT_SLIP"));
+        assert_eq!(second.fresh_result.as_ref().and_then(|v| v.get("issues")).and_then(|v| v.as_array()).map(|a| a.len()), Some(1));
     }
 
     #[test]

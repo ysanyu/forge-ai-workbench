@@ -81,6 +81,8 @@ fn category_label(key: &str) -> &'static str {
         "apps" => "应用程序",
         "developer" => "开发者",
         "documents" => "文稿",
+        "photos" => "照片",
+        "icloud" => "iCloud 云盘",
         "caches" => "缓存",
         "system" => "系统数据",
         _ => "其他",
@@ -110,13 +112,22 @@ fn path_category(path: &Path, home: &Path) -> &'static str {
     {
         return "developer";
     }
+    if low.contains("/library/mobile documents/") {
+        return "icloud";
+    }
+    if low.contains("/library/application support/photos/")
+        || low.contains("/pictures/photos library.photoslibrary/")
+        || s.starts_with(&format!("{}/Pictures/", home_s))
+    {
+        return "photos";
+    }
     if low.contains("/.cache/") || low.contains("/library/caches/") || low.contains("/.trash/") {
         return "caches";
     }
     if s.starts_with(&format!("{}/Library/", home_s)) || low.contains("/library/application support/") {
         return "system";
     }
-    for dir in ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Public"] {
+    for dir in ["Desktop", "Documents", "Downloads", "Movies", "Music", "Public"] {
         if s.starts_with(&format!("{}/{}/", home_s, dir)) {
             return "documents";
         }
@@ -377,7 +388,7 @@ pub fn scan() -> Result<DiskOverview, String> {
         items.truncate(MAX_LIST_ITEMS);
         truncated = true;
     }
-    let mut categories: Vec<DiskCategory> = ["apps", "developer", "documents", "caches", "system", "other"]
+    let mut categories: Vec<DiskCategory> = ["apps", "developer", "documents", "photos", "icloud", "caches", "system", "other"]
         .iter()
         .map(|k| DiskCategory {
             key: k.to_string(),
@@ -522,5 +533,7 @@ mod tests {
         assert_eq!(path_category(Path::new("/Users/a/.cache/x"), home), "caches");
         assert_eq!(path_category(Path::new("/Users/a/Documents/x.txt"), home), "documents");
         assert_eq!(path_category(Path::new("/Users/a/Library/Preferences/x"), home), "system");
+        assert_eq!(path_category(Path::new("/Users/a/Pictures/a.png"), home), "photos");
+        assert_eq!(path_category(Path::new("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/x"), home), "icloud");
     }
 }
