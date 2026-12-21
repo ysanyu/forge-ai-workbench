@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Forge",
-  "version": "2.33.137",
+  "version": "2.33.138",
   "identifier": "com.forge.workbench",
   "build": {
     "beforeDevCommand": "npm run dev",

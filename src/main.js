@@ -17852,7 +17852,8 @@ function mountTaskCenterPage(host) {
     if (!raw) { toast("请先输入需求内容", "error"); reqInput?.focus(); return; }
     const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const title = (lines[0] || raw).slice(0, 120);
-    const summary = lines.slice(1).join("\n").slice(0, 2000);
+    // 单行输入也要把完整需求写入描述，避免生成只有标题、没有上下文的待办。
+    const summary = (lines.length > 1 ? lines.slice(1).join("\n") : raw).slice(0, 2000);
     if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = "生成中…"; }
     try {
       await invoke("self_upgrade_todo_add", {

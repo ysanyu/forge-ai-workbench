@@ -1597,6 +1597,8 @@ pub fn add_manual_todo(
         return Err("标题太长了，请控制在 120 字以内，详细说明放到描述里".into());
     }
     let summary = summary.trim();
+    let summary = if summary.is_empty() { title.to_string() } else { summary.to_string() };
+    let summary = summary.as_str();
     let mut todos = read_todos(app);
     if todos
         .iter()
