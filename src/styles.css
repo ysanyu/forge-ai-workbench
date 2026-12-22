@@ -8805,3 +8805,10 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   .al-left-scroll, .al-right-scroll { max-height: 46vh; }
   .al-form { grid-template-columns: 1fr; }
 }
+
+/* 资产库：左侧分组完整可滚动，不能被 flex 压缩成一条 */
+.al-left-scroll > *, .al-right-scroll > * { flex-shrink: 0; }
+.al-groups { flex-shrink: 0; }
+.al-group { flex-shrink: 0; }
+.al-group-list { min-height: 0; }
+.al-split { min-height: 460px; }

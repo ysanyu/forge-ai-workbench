@@ -5255,6 +5255,8 @@ async function renderAssets(container) {
                 <button type="button" class="btn-sm" id="alDoubaoSettings">${icon("settings", 13)} 豆包生图设置</button>
                 <button type="button" class="btn-sm" id="alAddManual" ${busy ? "disabled" : ""}>${icon("plus", 13)} 登记资产</button>
                 <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
+                <button type="button" class="btn-sm" id="alConfirmAllTop" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"} title="确认全部资产后才能生成 UI 设计稿">${confirmAllLabel}</button>
+                <button type="button" class="btn-sm btn-primary" id="alGenUiTop" ${gate.ok && !busy ? "" : "disabled"} title="${esc(gate.message)}">${icon("sparkles", 13)} 生成 UI 设计稿</button>
               </div>
               ${!doubao.configured
                 ? `<div class="al-ui-issues al-doubao-warn" id="alDoubaoWarn">${icon("triangle-alert", 13)} 还没配置图像生成：不会用本地 SVG 模板冒充 AI 资产。点「豆包生图设置」选择豆包 API 或本地代理网关并填入 Key 后，再生成真实图片资产。</div>`
@@ -5512,7 +5514,7 @@ async function renderAssets(container) {
     if (alive()) renderAssets(container);
   });
   pick("#alGoProto")?.addEventListener("click", () => switchTab("proto"));
-  pick("#alConfirmAll")?.addEventListener("click", () => {
+  const confirmAllAssets = () => {
     if (st.busy || !summary.total || summary.allConfirmed) return;
     void runAssetAction(
       "confirm",
@@ -5520,8 +5522,8 @@ async function renderAssets(container) {
       (data) => `已确认全部 ${data.confirmed} 个资产，可以生成 UI 设计稿`,
       { checkpoint: `已确认全部美术资产（${summary.total} 个）`, failPrefix: "确认资产失败" }
     );
-  });
-  pick("#alGenUi")?.addEventListener("click", () => {
+  };
+  const generateUiFromAssets = () => {
     const current = canGenerateUi(assetLibraryState(path).data || {});
     if (!current.ok) {
       toast(current.message, "info");
@@ -5534,7 +5536,11 @@ async function renderAssets(container) {
         doPrototypeToUI(document.getElementById("viewContainer"));
       }
     }, 80);
-  });
+  };
+  pick("#alConfirmAll")?.addEventListener("click", confirmAllAssets);
+  pick("#alConfirmAllTop")?.addEventListener("click", confirmAllAssets);
+  pick("#alGenUi")?.addEventListener("click", generateUiFromAssets);
+  pick("#alGenUiTop")?.addEventListener("click", generateUiFromAssets);
 
   root?.addEventListener("click", (ev) => {
     if (!alive() || st.busy) return;
