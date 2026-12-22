@@ -4921,9 +4921,24 @@ function assetLibraryState(path) {
       busy: "",
       selected: "",
       selectedCat: "all",
+      doubao: null,
     });
   }
   return assetLibraryByPath.get(path);
+}
+
+async function loadAssetDoubaoStatus(st) {
+  if (!st) return null;
+  if (st.doubao) return st.doubao;
+  try {
+    const r = await invoke("asset_library_doubao_status");
+    st.doubao = r && typeof r === "object"
+      ? { configured: !!r.configured, model: String(r.model || ""), defaultModel: String(r.defaultModel || "") }
+      : { configured: false, model: "", defaultModel: "" };
+  } catch (_) {
+    st.doubao = { configured: false, model: "", defaultModel: "" };
+  }
+  return st.doubao;
 }
 
 function assetLibApply(path, raw) {
@@ -5126,6 +5141,7 @@ async function renderAssets(container) {
     container.innerHTML = `<div class="gd-view al-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏美术资产库…</div></div>`;
     await Promise.all([
       loadAssetLibrary(path, true),
+      loadAssetDoubaoStatus(st),
       loadDesignPresets().catch(() => null),
       loadGameFlow(path).catch(() => null),
     ]);
@@ -5161,7 +5177,13 @@ async function renderAssets(container) {
     return;
   }
 
+  if (!st.doubao) {
+    await loadAssetDoubaoStatus(st);
+    if (S.active?.path === path && S.tab === "assets") renderAssets(container);
+    return;
+  }
   const lib = st.data || normalizeAssetLibraryState({});
+  const doubao = st.doubao || { configured: false, model: "", defaultModel: "" };
   const summary = summarizeAssetLibrary(lib);
   const gate = canGenerateUi(lib);
   const flow = gameFlowCache(path).data;
@@ -5170,8 +5192,8 @@ async function renderAssets(container) {
   const engineLabel = GAME_ENGINE_SHORT[active?.frontend] || active?.frontend || "未识别";
   const busy = !!st.busy;
   const genBtnLabel = st.busy === "generate"
-    ? '<span class="spinner"></span> 生成中…'
-    : `${icon("sparkles", 14)} ${lib.total ? "按当前风格全部重生成" : "生成资产清单与预览"}`;
+    ? '<span class="spinner"></span> 豆包生成中…'
+    : `${icon("sparkles", 14)} ${doubao.configured ? (lib.total ? "用豆包按当前风格全部重生成" : "用豆包生成美术资产") : "配置豆包并生成资产"}`;
   const confirmAllLabel = st.busy === "confirm"
     ? '<span class="spinner"></span> 确认中…'
     : `${icon("check", 13)} 确认全部资产`;
@@ -5186,6 +5208,7 @@ async function renderAssets(container) {
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
         <span class="gd-chip">风格：${esc(lib.style ? lib.style.presetName : "未选择")}</span>
+        <span class="gd-chip ${doubao.configured ? "ok" : "warn"}" id="alDoubaoState">${icon(doubao.configured ? "circle-check" : "circle-alert", 12)} 豆包生图：${doubao.configured ? `已连接 · ${esc(doubao.model || "")}` : "未配置"}</span>
         <span class="gd-chip" id="alStatus">资产 ${summary.total} 个 · 已确认 ${summary.confirmed} · 待确认 ${summary.unconfirmed} · 待重生成 ${summary.stale}</span>
       </div>
       <div class="gb-flow-slot" id="alFlowSlot">${gameFlowHtml(flow)}</div>
@@ -5207,9 +5230,13 @@ async function renderAssets(container) {
               <div class="al-token-slot">${assetStyleTokensHtml(lib.style)}</div>
               <div class="al-toolbar">
                 <button type="button" class="btn-sm btn-primary" id="alGenerate" ${busy ? "disabled" : ""}>${genBtnLabel}</button>
+                <button type="button" class="btn-sm" id="alDoubaoSettings">${icon("settings", 13)} 豆包生图设置</button>
                 <button type="button" class="btn-sm" id="alAddManual" ${busy ? "disabled" : ""}>${icon("plus", 13)} 登记资产</button>
                 <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
               </div>
+              ${!doubao.configured
+                ? `<div class="al-ui-issues al-doubao-warn" id="alDoubaoWarn">${icon("triangle-alert", 13)} 还没配置豆包 API Key：现在不会用本地 SVG 模板冒充 AI 资产。点「豆包生图设置」填入火山方舟 Key 后，再生成真实图片资产。</div>`
+                : `<div class="al-doubao-hint">${icon("sparkles", 13)} 资产由豆包图像模型生成（<code>${esc(doubao.model || "")}</code>）；提示词会带上当前风格令牌与用途，生成后可逐张确认。</div>`}
               ${lib.uiIssues.length ? `<div class="al-ui-issues">${icon("triangle-alert", 13)} UI 设计稿校验：${esc(lib.uiIssues.join("；"))}</div>` : ""}
               ${assetListHtml(lib, st)}
             </div>
@@ -5310,8 +5337,81 @@ async function renderAssets(container) {
     );
   };
 
+  const openDoubaoSettings = () => {
+    const wasConfigured = !!doubao.configured;
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.innerHTML = `<div class="modal" style="width:500px">
+      <div class="modal-head"><h2>豆包生图设置</h2><button class="icon-btn" id="dbClose" type="button">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="dbKey">火山方舟 API Key</label>
+          <input id="dbKey" type="text" autocomplete="off" spellcheck="false" placeholder="${wasConfigured ? "已配置（留空保持不变）" : "粘贴火山方舟 API Key（只存本机 0600 配置）"}" />
+          <div class="field-hint">用于调用豆包 Seedream 图像生成；Key 只保存在本机 forge-config.json（0600），界面与日志都不回显</div>
+        </div>
+        <div class="field">
+          <label for="dbModel">图像模型名</label>
+          <input id="dbModel" type="text" value="${esc(doubao.model || doubao.defaultModel || "")}" placeholder="${esc(doubao.defaultModel || "")}" />
+          <div class="field-hint">火山方舟图像生成模型（例如 doubao-seedream-4-0-250828）；接口：/api/v3/images/generations</div>
+        </div>
+        <div class="al-ui-issues" style="margin-top:8px">${icon("info", 13)} 配置后点「生成资产」才会调用豆包生成 1024×1024 真实图片；未配置时不再生成本地 SVG 小人。</div>
+      </div>
+      <div class="modal-foot">
+        ${wasConfigured ? `<button class="btn-sm danger" id="dbClear" type="button">清除 Key</button>` : ""}
+        <span style="flex:1"></span>
+        <button class="btn" id="dbCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="dbSave" type="button">保存配置</button>
+      </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector("#dbClose").onclick = close;
+    overlay.querySelector("#dbCancel").onclick = close;
+    overlay.onclick = (e) => { if (e.target === overlay) close(); };
+    const applyResult = async (res) => {
+      st.doubao = res && typeof res === "object"
+        ? { configured: !!res.configured, model: String(res.model || ""), defaultModel: String(res.defaultModel || "") }
+        : { configured: false, model: "", defaultModel: "" };
+      close();
+      if (alive()) renderAssets(container);
+    };
+    overlay.querySelector("#dbSave").onclick = async () => {
+      const key = String(overlay.querySelector("#dbKey")?.value || "").trim();
+      const model = String(overlay.querySelector("#dbModel")?.value || "").trim();
+      if (!wasConfigured && !key) { toast("请填写豆包 API Key", "error"); return; }
+      const btn = overlay.querySelector("#dbSave");
+      btn.disabled = true; btn.textContent = "保存中…";
+      try {
+        const res = await invoke("asset_library_set_doubao", { apiKey: key || null, model });
+        toast(res?.configured ? "豆包生图已配置；点「用豆包生成美术资产」即可生成真实图片" : "已保存配置", "success");
+        await applyResult(res);
+      } catch (e) {
+        btn.disabled = false; btn.textContent = "保存配置";
+        toast(`保存豆包配置失败：${String(e).split("\n")[0]}`, "error");
+      }
+    };
+    const clearBtn = overlay.querySelector("#dbClear");
+    if (clearBtn) clearBtn.onclick = async () => {
+      clearBtn.disabled = true;
+      try {
+        const res = await invoke("asset_library_set_doubao", { apiKey: "", model: String(overlay.querySelector("#dbModel")?.value || "").trim() });
+        toast("已清除豆包 API Key", "success");
+        await applyResult(res);
+      } catch (e) {
+        clearBtn.disabled = false;
+        toast(`清除失败：${String(e).split("\n")[0]}`, "error");
+      }
+    };
+    overlay.querySelector("#dbKey")?.focus();
+  };
+
   const generate = () => {
     if (st.busy) return;
+    if (!doubao.configured) {
+      toast("请先配置豆包 API Key，才能生成真实美术资产", "info");
+      openDoubaoSettings();
+      return;
+    }
     const sel = pick("#alPreset");
     const chosen = sel ? sel.value : "";
     const needStyle = chosen && chosen !== (lib.style?.presetId || "");
@@ -5330,6 +5430,7 @@ async function renderAssets(container) {
 
   pick("#alApplyStyle")?.addEventListener("click", applyStyle);
   pick("#alGenerate")?.addEventListener("click", generate);
+  pick("#alDoubaoSettings")?.addEventListener("click", openDoubaoSettings);
   pick("#alRefresh")?.addEventListener("click", async () => {
     st.loaded = false;
     const data = await loadAssetLibrary(path, true);
@@ -5410,6 +5511,11 @@ async function renderAssets(container) {
     }
     const regen = ev.target.closest && ev.target.closest("[data-al-regenerate]");
     if (regen) {
+      if (!doubao.configured) {
+        toast("请先配置豆包 API Key，才能重新生成真实美术资产", "info");
+        openDoubaoSettings();
+        return;
+      }
       const id = regen.dataset.alRegenerate || "";
       void runAssetAction(
         "regenerate",

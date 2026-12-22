@@ -205,6 +205,8 @@ pub fn run() {
             commands::game_special_attach_evidence,
             commands::game_special_set_genre,
             commands::game_special_fail_prompt,
+            commands::asset_library_doubao_status,
+            commands::asset_library_set_doubao,
             commands::asset_library_state,
             commands::asset_library_set_style,
             commands::asset_library_generate,

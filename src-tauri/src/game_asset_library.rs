@@ -10,6 +10,7 @@
 //! 5. 不删除用户文件、不联网，所有状态只写项目 `.forge/` 内。
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -23,7 +24,55 @@ const MAX_USAGE_CHARS: usize = 300;
 const MAX_LINKED_CHARS: usize = 160;
 const MAX_NOTE_CHARS: usize = 400;
 const MAX_PROMPT_ASSETS: usize = 40;
-const MAX_PREVIEW_IMAGE_BYTES: u64 = 1_500_000;
+const MAX_PREVIEW_IMAGE_BYTES: u64 = 8_000_000;
+pub const DEFAULT_DOUBAO_MODEL: &str = "doubao-seedream-4-0-250828";
+pub const DEFAULT_DOUBAO_BASE_URL: &str = "https://ark.cn-beijing.volces.com/api/v3";
+
+/// 豆包 / 火山方舟图像生成配置。API Key 只从本机 config 传入，不写进项目或状态。
+#[derive(Debug, Clone)]
+pub struct DoubaoConfig {
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+}
+
+pub fn doubao_config_from(cfg: &crate::config::Config) -> Option<DoubaoConfig> {
+    let key = cfg.doubao_api_key.as_deref().unwrap_or("").trim();
+    if key.is_empty() {
+        return None;
+    }
+    let model = cfg
+        .doubao_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_DOUBAO_MODEL);
+    Some(DoubaoConfig {
+        api_key: key.to_string(),
+        model: model.to_string(),
+        base_url: DEFAULT_DOUBAO_BASE_URL.to_string(),
+    })
+}
+
+pub fn doubao_status(cfg: &crate::config::Config) -> serde_json::Value {
+    let configured = cfg
+        .doubao_api_key
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let model = cfg
+        .doubao_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_DOUBAO_MODEL);
+    serde_json::json!({
+        "configured": configured,
+        "model": model,
+        "defaultModel": DEFAULT_DOUBAO_MODEL,
+        "localOnly": true,
+    })
+}
 
 /// 资产分类：id + 中文标签（与前端 `ASSET_CATEGORIES` 一致）。
 pub const ASSET_CATEGORIES: [(&str, &str); 5] = [
@@ -723,6 +772,185 @@ pub fn validate_asset_svg(svg: &str, style: &AssetStyle, name: &str) -> Result<(
         return Err("资产预览里还留着占位内容".to_string());
     }
     Ok(())
+}
+
+fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) -> String {
+    let style_name = if style.preset_name.trim().is_empty() {
+        "游戏美术风格"
+    } else {
+        style.preset_name.trim()
+    };
+    let primary = safe_color(&style.tokens.primary, "#1f5eff");
+    let category_hint = match normalize_category(category).as_str() {
+        "character" => "角色立绘，全身完整，居中构图，轮廓清晰，适合 2D 横版游戏使用",
+        "scene" => "场景原画 / 关卡背景，环境氛围完整，层次清晰，适合 2D 横版游戏使用",
+        "ui" => "游戏界面 / HUD 元素，清晰可读，结构完整，适合 2D 游戏界面使用",
+        "audio" => "音效 / 音乐封面图标，主体明确，适合游戏内提示与资产列表展示",
+        _ => "道具图标，主体完整，轮廓清晰，适合 2D 游戏拾取与装备展示",
+    };
+    let usage = usage.trim();
+    let mut out = format!(
+        "{style_name}游戏美术资产：{name}。用途：{}。{category_hint}。主色参考：{primary}。",
+        if usage.is_empty() { "游戏内美术资产" } else { usage }
+    );
+    if !style.prompt.trim().is_empty() {
+        let excerpt: String = style.prompt.chars().take(260).collect();
+        out.push_str(&format!("风格设定：{}。", excerpt.replace('\n', " ")));
+    }
+    out.push_str("高质量游戏美术，细节精致，光影与氛围明确，主体清晰，构图完整；画面中不要出现任何文字、水印、logo、边框或界面文字。");
+    out
+}
+
+fn image_ext_from_bytes(bytes: &[u8], content_type: Option<&str>) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if content_type
+        .map(|c| c.to_lowercase().contains("jpeg") || c.to_lowercase().contains("jpg"))
+        .unwrap_or(false)
+    {
+        "jpg"
+    } else if content_type
+        .map(|c| c.to_lowercase().contains("webp"))
+        .unwrap_or(false)
+    {
+        "webp"
+    } else {
+        "png"
+    }
+}
+
+fn doubao_error_message(status: reqwest::StatusCode, body: &str) -> String {
+    let msg = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message").or_else(|| v.get("message")))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.trim().chars().take(300).collect());
+    format!(
+        "豆包图像生成失败（HTTP {}）：{}。请检查豆包 API Key、模型名与账号额度；文档：https://www.volcengine.com/docs/82379/1541523",
+        status.as_u16(),
+        if msg.trim().is_empty() { "服务返回空错误" } else { msg.trim() }
+    )
+}
+
+fn doubao_generate_image(cfg: &DoubaoConfig, prompt: &str) -> Result<Vec<u8>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("初始化豆包请求客户端失败：{}", e))?;
+    let url = format!("{}/images/generations", cfg.base_url.trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "model": cfg.model,
+        "prompt": prompt,
+        "size": "1024x1024",
+        "response_format": "url",
+        "watermark": false,
+    });
+    let resp = client
+        .post(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", cfg.api_key))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&payload)
+        .send()
+        .map_err(|e| format!("请求豆包图像生成服务失败：{}。请检查本机网络后重试。", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("读取豆包返回失败：{}", e))?;
+    if !status.is_success() {
+        return Err(doubao_error_message(status, &text));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("豆包返回不是合法 JSON：{}", e))?;
+    let item = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| "豆包没有返回生成图片：请检查模型名是否支持图像生成".to_string())?;
+    if let Some(b64) = item.get("b64_json").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+        let bytes = STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("解码豆包 b64_json 图片失败：{}", e))?;
+        if bytes.len() > 1000 {
+            return Ok(bytes);
+        }
+        return Err("豆包返回的图片数据过短".into());
+    }
+    let image_url = item
+        .get("url")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "豆包返回里没有图片 URL 或 b64_json".to_string())?;
+    let img_resp = client
+        .get(image_url)
+        .send()
+        .map_err(|e| format!("下载豆包生成图片失败：{}", e))?;
+    let st2 = img_resp.status();
+    if !st2.is_success() {
+        return Err(format!("下载豆包生成图片失败（HTTP {}）", st2.as_u16()));
+    }
+    let ct = img_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = img_resp
+        .bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("读取豆包生成图片失败：{}", e))?;
+    if bytes.len() < 1000 {
+        return Err("豆包生成图片内容为空或过短".into());
+    }
+    let ext = image_ext_from_bytes(&bytes, ct.as_deref());
+    if ext == "png" && !bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        // 有些 CDN 会忽略 content-type；仍保存，但必须保证不是空数据
+    }
+    Ok(bytes)
+}
+
+fn write_doubao_asset(
+    project_dir: &Path,
+    id: &str,
+    name: &str,
+    category: &str,
+    usage: &str,
+    style: &AssetStyle,
+    cfg: &DoubaoConfig,
+) -> Result<String, String> {
+    let prompt = doubao_prompt(style, name, category, usage);
+    let bytes = doubao_generate_image(cfg, &prompt)?;
+    let ext = image_ext_from_bytes(&bytes, None);
+    let rel = format!("{}/{}.{}", ASSET_PREVIEW_DIR_REL, safe_id_part(id), ext);
+    let path = project_dir.join(&rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建资产预览目录失败：{}；请检查项目目录权限后重试。", e))?;
+    }
+    fs::write(&path, &bytes)
+        .map_err(|e| format!("保存豆包生成图片失败：{}；请检查项目目录权限后重试。", e))?;
+    Ok(rel)
+}
+
+fn write_asset_artifact(
+    project_dir: &Path,
+    doubao: Option<&DoubaoConfig>,
+    id: &str,
+    name: &str,
+    category: &str,
+    usage: &str,
+    style: &AssetStyle,
+) -> Result<String, String> {
+    if let Some(cfg) = doubao {
+        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg).map_err(|e| {
+            format!("「{}」豆包资产生成未完成：{}", name, e)
+        });
+    }
+    write_asset_preview(project_dir, id, name, category, style)
 }
 
 fn write_asset_preview(
@@ -1465,6 +1693,16 @@ pub fn generate_assets(
     preset_id: Option<String>,
     config_dir: Option<&Path>,
 ) -> Result<AssetLibraryState, String> {
+    generate_assets_with_doubao(project_dir, categories, preset_id, config_dir, None)
+}
+
+pub fn generate_assets_with_doubao(
+    project_dir: &Path,
+    categories: Option<Vec<String>>,
+    preset_id: Option<String>,
+    config_dir: Option<&Path>,
+    doubao: Option<&DoubaoConfig>,
+) -> Result<AssetLibraryState, String> {
     let meta = require_minigame(project_dir)?;
     let mut file = read_library_file(project_dir)?.unwrap_or_default();
 
@@ -1524,7 +1762,15 @@ pub fn generate_assets(
     let mut generated: Vec<LibraryAsset> = Vec::new();
     for d in drafts {
         if let Some(style_check) = Some(&style) {
-            let preview = write_asset_preview(project_dir, d.id, &d.name, d.category, style_check)?;
+            let preview = write_asset_artifact(
+                project_dir,
+                doubao,
+                d.id,
+                &d.name,
+                d.category,
+                &d.usage,
+                style_check,
+            )?;
             let now2 = now.clone();
             generated.push(LibraryAsset {
                 id: d.id.to_string(),
@@ -1536,7 +1782,11 @@ pub fn generate_assets(
                 file: preview.clone(),
                 preview,
                 preset_id: style.preset_id.clone(),
-                note: d.note,
+                note: if doubao.is_some() {
+                    "由豆包图像模型生成；可单独重新生成或换风格".to_string()
+                } else {
+                    d.note
+                },
                 confirmed: false,
                 stale: false,
                 created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
@@ -1559,6 +1809,14 @@ pub fn generate_assets(
 
 /// 单独重新生成某个资产（只更新它的预览与风格版本，不影响其它资产与已有 UI 产物）。
 pub fn regenerate_asset(project_dir: &Path, id: &str) -> Result<AssetLibraryState, String> {
+    regenerate_asset_with_doubao(project_dir, id, None)
+}
+
+pub fn regenerate_asset_with_doubao(
+    project_dir: &Path,
+    id: &str,
+    doubao: Option<&DoubaoConfig>,
+) -> Result<AssetLibraryState, String> {
     let meta = require_minigame(project_dir)?;
     let mut file = read_library_file(project_dir)?.unwrap_or_default();
     let Some(style) = file.style.clone() else {
@@ -1571,11 +1829,19 @@ pub fn regenerate_asset(project_dir: &Path, id: &str) -> Result<AssetLibraryStat
             target_id
         ));
     };
-    let (asset_name, category) = {
+    let (asset_name, category, usage) = {
         let a = &file.assets[pos];
-        (a.name.clone(), a.category.clone())
+        (a.name.clone(), a.category.clone(), a.usage.clone())
     };
-    let preview = write_asset_preview(project_dir, target_id, &asset_name, &category, &style)?;
+    let preview = write_asset_artifact(
+        project_dir,
+        doubao,
+        target_id,
+        &asset_name,
+        &category,
+        &usage,
+        &style,
+    )?;
     {
         let a = &mut file.assets[pos];
         let is_generated = normalize_source(&a.source) == "generated";
@@ -1853,6 +2119,29 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn doubao_config_and_prompt_are_local_safe() {
+        let mut cfg = crate::config::Config::default();
+        assert!(!doubao_status(&cfg)["configured"].as_bool().unwrap());
+        assert!(doubao_config_from(&cfg).is_none());
+        cfg.doubao_api_key = Some("ark-test-key".into());
+        cfg.doubao_model = Some("doubao-seedream-4-0-250828".into());
+        let dc = doubao_config_from(&cfg).unwrap();
+        assert_eq!(dc.api_key, "ark-test-key");
+        assert_eq!(dc.model, "doubao-seedream-4-0-250828");
+        let st = doubao_status(&cfg);
+        assert_eq!(st["configured"], true);
+        assert!(!st.to_string().contains("ark-test-key"), "状态不能泄漏 API Key");
+        let style = AssetStyle {
+            preset_name: "暗黑地下城风格".into(),
+            prompt: "暗黑地下城风格".into(),
+            tokens: default_tokens(),
+            ..Default::default()
+        };
+        let prompt = doubao_prompt(&style, "主角（玩家角色）", "character", "玩家操控角色");
+        assert!(prompt.contains("暗黑地下城风格") && prompt.contains("主角") && prompt.contains("不要出现任何文字"));
     }
 
     #[test]

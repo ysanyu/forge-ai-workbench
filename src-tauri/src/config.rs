@@ -71,6 +71,12 @@ pub struct Config {
     /// 工具库 · 短视频解析服务（Redfox）API Key。只存本机配置文件，绝不回传前端。
     #[serde(default)]
     pub tool_redfox_key: Option<String>,
+    /// 小游戏美术资产：豆包 / 火山方舟图像生成 API Key。只存本机 0600 配置，绝不回传前端或日志。
+    #[serde(default)]
+    pub doubao_api_key: Option<String>,
+    /// 小游戏美术资产：豆包图像生成模型名（留空用内置默认值）。
+    #[serde(default)]
+    pub doubao_model: Option<String>,
     /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
     #[serde(default)]
     pub tool_export_dir: Option<String>,
@@ -338,6 +344,8 @@ mod tests {
     fn old_config_without_tool_fields_loads() {
         let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
         assert!(c.tool_redfox_key.is_none());
+        assert!(c.doubao_api_key.is_none());
+        assert!(c.doubao_model.is_none());
         assert!(c.tool_export_dir.is_none());
     }
 

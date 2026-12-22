@@ -4532,6 +4532,45 @@ pub async fn game_special_set_genre(
     .map_err(|e| format!("切换小游戏类型异常：{}；请重试。", e))?
 }
 
+/// 读取豆包生图配置状态（只回是否已配置与模型名，绝不回传 API Key）。
+#[tauri::command]
+pub async fn asset_library_doubao_status(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let cfg = crate::config::load(&app);
+    Ok(crate::game_asset_library::doubao_status(&cfg))
+}
+
+/// 保存豆包生图 API Key / 模型（只写本机 0600 配置，日志与界面不回显 Key）。
+#[tauri::command]
+pub async fn asset_library_set_doubao(
+    app: tauri::AppHandle,
+    api_key: Option<String>,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = crate::config::load(&app2);
+        if let Some(k) = api_key {
+            let k = k.trim().to_string();
+            cfg.doubao_api_key = if k.is_empty() { None } else { Some(k) };
+        }
+        if let Some(m) = model {
+            let m = m.trim().to_string();
+            cfg.doubao_model = if m.is_empty() { None } else { Some(m) };
+        }
+        crate::config::save(&app2, &cfg)?;
+        app2.state::<crate::logger::Logger>().log(
+            "INFO",
+            "assets",
+            "已保存豆包生图配置（API Key 不回显、不写日志）",
+        );
+        Ok(crate::game_asset_library::doubao_status(&cfg))
+    })
+    .await
+    .map_err(|e| format!("保存豆包生图配置异常：{}；请重试。", e))?
+}
+
 /// 读取小游戏美术资产库状态（风格令牌 / 分类资产 / 预览 / 流程进度 / 提示词预览）。
 #[tauri::command]
 pub async fn asset_library_state(
@@ -4583,11 +4622,14 @@ pub async fn asset_library_generate(
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
         let cfg = presets_config_dir(&app2).ok();
-        let state = crate::game_asset_library::generate_assets(
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        let state = crate::game_asset_library::generate_assets_with_doubao(
             &dir,
             categories,
             preset_id,
             cfg.as_deref(),
+            doubao.as_ref(),
         )?;
         app2.state::<crate::logger::Logger>().log_for(
             &dir,
@@ -4611,7 +4653,9 @@ pub async fn asset_library_regenerate(
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
-        crate::game_asset_library::regenerate_asset(&dir, &id)
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        crate::game_asset_library::regenerate_asset_with_doubao(&dir, &id, doubao.as_ref())
     })
     .await
     .map_err(|e| format!("重新生成美术资产异常：{}；请重试。", e))?

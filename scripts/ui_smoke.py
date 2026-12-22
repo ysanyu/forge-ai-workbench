@@ -834,6 +834,12 @@ export default function StatusBar() {
       }
 
       // ---- 小游戏美术资产库（v2.33.143） ----
+      case "asset_library_doubao_status":
+        return { configured: true, model: "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", localOnly: true };
+      case "asset_library_set_doubao": {
+        (window.__alDoubaoCalls ||= []).push({ apiKey: args.apiKey || "", model: args.model || "" });
+        return { configured: true, model: args.model || "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", localOnly: true };
+      }
       case "asset_library_state": {
         (window.__alReadCalls ||= []).push(args.project);
         if (window.__alReadFail) throw new Error(window.__alReadFail);

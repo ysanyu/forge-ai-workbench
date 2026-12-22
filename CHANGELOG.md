@@ -5,6 +5,15 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.147] - 2026-12-22
+
+### 新增
+- **小游戏美术资产接入豆包图像生成**：新增「豆包生图设置」弹窗（火山方舟 API Key + 图像模型名，默认 `doubao-seedream-4-0-250828`）；Key 只存本机 `forge-config.json`（0600），界面、日志与状态均不回显原文。配置后「用豆包生成美术资产 / 按当前风格全部重生成 / 单资产重新生成」会调用火山方舟 `/api/v3/images/generations` 生成 1024×1024 真实图片并落盘 `.forge/game-asset-previews/<id>.png|jpg|webp`，替换本地 SVG 示意缩略图。
+- 新增 Rust 命令 `asset_library_doubao_status` / `asset_library_set_doubao`（`async + spawn_blocking`）；`generate_assets_with_doubao` / `regenerate_asset_with_doubao` 传入配置，旧的无 Key 本地 SVG 逻辑保留为兜底，但前端未配置时不再自动生成本地示意，而是打开豆包配置引导。
+
+### 修复
+- **浅色/白色占位小人资产无法确认**：未配置豆包时不再重复生成蓝白 SVG 模板冒充 AI 资产；配置后按「风格令牌 + 资产名称 / 用途」生成包含画风、主体、氛围与无文字约束的提示词，生成真实图片后再让用户逐张确认。
+
 ## [2.33.146] - 2026-12-22
 
 ### 新增
