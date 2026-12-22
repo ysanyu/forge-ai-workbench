@@ -759,7 +759,7 @@ pub fn validate_ui_html(html: &str) -> Vec<String> {
         issues.push("内容为空".to_string());
         return issues;
     }
-    let lower = html.to_ascii_lowercase();
+    let lower = html.to_lowercase();
     if html.len() < 500 {
         issues.push("内容过短，可能是空白页".to_string());
     }
@@ -770,13 +770,15 @@ pub fn validate_ui_html(html: &str) -> Vec<String> {
         issues.push("没有 </html> 收尾，可能被截断".to_string());
     }
     let mut found: Vec<&str> = Vec::new();
+    // 模板占位符（ASCII 标记）按原文严格检查；中文状态词先去掉 HTML / CSS / JS 注释再查，
+    // 与 prototype::verify_preview 口径一致，避免 <input placeholder="..."> 属性
+    // 和实现说明注释里的「占位」被误判成未完成占位。
+    let cleaned = crate::prototype::strip_markup_comments(html).to_lowercase();
     for m in crate::prototype::PLACEHOLDER_MARKERS {
-        if html.contains(m) || lower.contains(&m.to_ascii_lowercase()) {
+        let hay = if m.is_ascii() { &lower } else { &cleaned };
+        if hay.contains(&m.to_lowercase()) {
             found.push(m);
         }
-    }
-    if lower.contains("placeholder") && !found.iter().any(|m| m.eq_ignore_ascii_case("placeholder")) {
-        found.push("placeholder");
     }
     if !found.is_empty() {
         issues.push(format!("还有占位符 {}", found.join(" / ")));
@@ -2008,6 +2010,16 @@ mod tests {
             "真实内容 ".repeat(80)
         );
         assert!(validate_ui_html(&placeholder_html).iter().any(|s| s.contains("占位符")));
+        // 合法表单 placeholder 属性与说明注释里的「占位」不应被误判成未完成占位符
+        let attr_html = format!(
+            "<!doctype html><html><head><style>/* 代码绘制角色占位，素材缺失兜底 */</style></head><body><h1>开始游戏</h1><input placeholder=\"搜索道具\" /><p>点击开始按钮进入关卡，收集道具并结算。</p>{}</body></html>",
+            "真实玩法内容 ".repeat(60)
+        );
+        assert!(
+            validate_ui_html(&attr_html).is_empty(),
+            "{:?}",
+            validate_ui_html(&attr_html)
+        );
         let good_html = format!(
             "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div>{}</body></html>",
             "真实玩法内容 ".repeat(60)

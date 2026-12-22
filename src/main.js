@@ -4973,7 +4973,7 @@ function assetFlowHtml(flow) {
     .join("");
   const pct = Number.isFinite(Number(flow.percent)) ? Math.max(0, Math.min(100, Number(flow.percent))) : 0;
   return `
-    <div class="gb-flow al-flow" data-al-flow>
+    <div class="gb-flow al-flow" id="alFlow" data-al-flow>
       <div class="gb-flow-head">
         <span class="gb-flow-title">${icon("image", 14)} 风格 → 资产 → 确认 → UI</span>
         <span class="gb-flow-stat">${esc(flow.conclusion || flow.gateMessage || "")}</span>

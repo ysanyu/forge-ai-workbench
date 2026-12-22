@@ -1934,7 +1934,7 @@ pub(crate) fn visible_text_len(html: &str) -> usize {
 
 /// 去掉 HTML 注释与 CSS / JS 块注释，只用于判断「占位 / 待补充」等状态词，
 /// 避免实现说明里的正常注释被误当成未完成占位。
-fn strip_markup_comments(html: &str) -> String {
+pub(crate) fn strip_markup_comments(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     loop {

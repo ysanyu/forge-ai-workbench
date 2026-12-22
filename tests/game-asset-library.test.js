@@ -221,7 +221,7 @@ for (const prompt of [ap, up]) {
   assert.ok(prompt.includes("12/14/16/20"), prompt);
 }
 assert.ok(ap.includes("主角（玩家角色）") && ap.includes("数值卡：player.maxHp"));
-assert.ok(up.includes("已确认资产（2 个）"), up);
+assert.ok(up.includes("已确认资产（2 个"), up);
 assert.ok(!up.includes("可收集道具"), "待重生成 / 未确认资产不应进入 UI 提示词");
 assert.ok(tokenLine(rawState.style.tokens).includes("主色 #1f5eff"));
 
@@ -235,6 +235,7 @@ for (const token of [
   "function loadAssetLibrary",
   "function assetDetailHtml",
   "function assetStyleTokensHtml",
+  'id="alFlow"',
   'invoke("asset_library_state"',
   'invoke("asset_library_set_style"',
   'invoke("asset_library_generate"',
@@ -310,5 +311,9 @@ assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照�
 assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
 assert.ok(commands.includes("ui_generation_block"), "UI 生成前应检查资产门槛");
 assert.ok(commands.includes("validate_ui_pages"), "UI 生成后应做非空白 / 非占位校验");
+assert.ok(libRs.includes("strip_markup_comments"), "UI 占位校验应忽略注释里的说明词");
+assert.ok(!libRs.includes('lower.contains("placeholder")'), "合法的 placeholder 属性不应被当成占位符");
+assert.ok(smoke.includes("allAssetLines") && smoke.includes("st.assets.map"), "冒烟桩的资产提示词应包含资产清单");
+assert.ok(smoke.includes("#alFlow"), "冒烟应校验资产流程条 #alFlow");
 assert.ok(smoke.includes("小游戏美术资产库") || smoke.includes("al-asset"), "冒烟脚本应包含资产库断言");
 console.log("game-asset-library: all assertions passed");

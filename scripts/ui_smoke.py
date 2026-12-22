@@ -342,7 +342,9 @@ export default function StatusBar() {
               : "资产已全部确认且与当前风格一致，可以生成 UI 设计稿。",
     };
     const stylePrompt = st.style ? `风格预设：${st.style.presetName}（${st.style.presetId}）\n主色 ${st.style.tokens.primary}` : "（尚未选择风格预设）";
-    st.assetPrompt = `【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n${stylePrompt}\n资产数量：${st.assets.length}（已确认 ${st.confirmed}）`;
+    const categoryNames = { character: "角色", scene: "场景", prop: "道具", ui: "界面", audio: "音效" };
+    const allAssetLines = st.assets.map((a) => `- [${categoryNames[a.category] || "道具"}] ${a.name}（${a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认"}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}；文件 ${a.file || "—"}`).join("\n");
+    st.assetPrompt = `【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n${stylePrompt}\n资产数量：${st.assets.length}（已确认 ${st.confirmed}）${allAssetLines ? `\n${allAssetLines}` : ""}`;
     const confirmedAssets = st.assets.filter((a) => a.confirmed && !a.stale);
     st.uiPrompt = `【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n${stylePrompt}\n已确认资产（${confirmedAssets.length} 个）\n${confirmedAssets.map((a) => `- ${a.name}`).join("\n")}\n硬性要求：UI 设计稿只能引用已确认资产。`;
     return st;
