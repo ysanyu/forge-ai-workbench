@@ -4058,6 +4058,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .gb-flow-step.done .gb-flow-idx { background: var(--green); border-color: var(--green); color: #fff; }
 .gb-flow-opt { font-size: 10px; opacity: .8; border: 1px solid currentColor; border-radius: 999px; padding: 0 5px; }
 .gb-flow-tag { font-size: 10px; font-weight: 700; color: var(--accent-text); }
+.gb-flow-checks { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 7px; border-top: 1px dashed var(--border); }
+.gb-flow-checks-title { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.gb-flow-checks-title em { font-style: normal; color: var(--muted-2); font-weight: 400; }
+.gb-flow-check {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--muted); font-size: 11px; line-height: 1.4; cursor: pointer;
+}
+.gb-flow-check:hover { border-color: var(--accent); color: var(--text); }
+.gb-flow-check.done { border-color: var(--green); color: var(--success-text); }
+.gb-flow-check.fail { border-color: var(--red); color: var(--danger-text); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.gb-flow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-2); display: inline-block; }
 .gb-card { padding: 16px; }
 .gb-split { height: 60vh; min-height: 420px; }
 .gb-pane-params { display: flex; flex-direction: column; min-height: 0; }
@@ -4116,6 +4128,85 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .gb-row-aux { grid-template-columns: 1fr 1fr; }
   .gb-note-input { grid-column: 1 / -1; }
 }
+
+/* ============ 小游戏：专项检查与产物证据 ============ */
+.gs-view { overflow-y: auto; }
+.gs-card { padding: 16px; }
+.gs-split { height: 60vh; min-height: 420px; }
+.gs-pane-checks { display: flex; flex-direction: column; min-height: 0; }
+.gs-checks { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
+.gs-checks::-webkit-scrollbar, .gs-side-scroll::-webkit-scrollbar { width: 8px; }
+.gs-checks::-webkit-scrollbar-thumb, .gs-side-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.gs-check {
+  border: 1px solid var(--border); border-left: 3px solid var(--warn-text);
+  border-radius: 9px; background: var(--sunken); padding: 9px 10px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.gs-check.pass { border-left-color: var(--green); }
+.gs-check.fail { border-left-color: var(--red); background: linear-gradient(90deg, color-mix(in srgb, var(--red) 7%, transparent), transparent 60%), var(--sunken); }
+.gs-check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gs-check-title { font-size: 12.5px; color: var(--text); }
+.gs-check-expected { font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.gs-check-hint { display: flex; align-items: flex-start; gap: 5px; font-size: 11px; line-height: 1.55; color: var(--muted-2); }
+.gs-check-note input {
+  width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel); color: var(--text); font-size: 12px; outline: none;
+}
+.gs-check-note input:focus { border-color: var(--accent); }
+.gs-check-actions, .gs-evidence-attach { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gs-check-actions .btn-sm, .gs-evidence-attach .btn-sm, .gs-genre-select {
+  height: 30px; display: inline-flex; align-items: center; gap: 5px; justify-content: center;
+  padding: 0 10px; border-radius: 7px; font-size: 11.5px; box-sizing: border-box;
+}
+.gs-check-actions .btn-sm.active { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.gs-pane-side { display: flex; flex-direction: column; min-height: 0; }
+.gs-side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 12px; }
+.gs-section { border: 1px solid var(--border); border-radius: 9px; background: var(--panel); padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.gs-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 700; color: var(--text); }
+.gs-section-head > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.gs-section-head svg { color: var(--accent); }
+.gs-genre-select {
+  height: 30px; min-width: 140px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel-2); color: var(--text); font-size: 11.5px; outline: none;
+}
+.gs-genre-select:focus { border-color: var(--accent); }
+.gs-evidence { display: flex; flex-direction: column; gap: 8px; }
+.gs-evidence-item { border: 1px solid var(--border); border-left: 3px solid var(--red); border-radius: 8px; padding: 8px 9px; background: var(--sunken); display: flex; flex-direction: column; gap: 5px; }
+.gs-evidence-item.ok { border-left-color: var(--green); }
+.gs-evidence-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text); }
+.gs-evidence-detail { font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.gs-evidence-path { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gs-evidence-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; }
+.gs-evidence-path .btn-sm { height: 30px; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px; }
+.gs-evidence-attach input {
+  flex: 1; min-width: 120px; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel); color: var(--text); font-size: 11.5px; outline: none;
+}
+.gs-evidence-attach input:focus { border-color: var(--accent); }
+.gs-evidence-hint { font-size: 10.5px; line-height: 1.55; color: var(--muted-2); }
+.gs-guide { display: flex; flex-direction: column; gap: 8px; }
+.gs-guide-block { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--sunken); }
+.gs-guide-block.warn { border-left: 3px solid var(--yellow); }
+.gs-guide-title { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+.gs-guide-block ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; line-height: 1.55; color: var(--muted); }
+.gs-guide-template { font-size: 11px; line-height: 1.6; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 7px 9px; background: var(--panel-2); }
+.gs-guide-empty { font-size: 11px; color: var(--muted-2); }
+.gs-preview { max-height: 260px; border: 1px solid var(--border); border-radius: 8px; background: var(--sunken); font-size: 11px; }
+.gs-view .gd-actions .btn-sm { height: 30px; display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 900px) {
+  .gs-split { grid-template-columns: 1fr; height: auto; }
+  .gs-pane-checks, .gs-pane-side { height: 52vh; min-height: 320px; }
+}
+
+/* 产物清单页：小游戏专项证据 */
+.am-special-section { margin-top: 0; }
+.am-special-list { display: flex; flex-direction: column; gap: 7px; }
+.am-special-item { border: 1px solid var(--border); border-left: 3px solid var(--red); border-radius: 8px; padding: 7px 9px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
+.am-special-item.ok { border-left-color: var(--green); }
+.am-special-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text); }
+.am-special-detail { font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.am-special-item code { font-size: 11px; color: var(--muted-2); word-break: break-all; }
+.am-special-checks { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 
 /* ============ 代码页：项目验收（非小游戏） ============ */
 .code-top .code-action-btn.verify {

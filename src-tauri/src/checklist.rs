@@ -188,6 +188,11 @@ fn normalize_category(raw: &str) -> String {
         "interaction" | "交互" | "交互体验" | "interact" | "flow" => "interaction",
         "accessibility" | "a11y" | "可访问性" | "无障碍" | "无障碍访问" => "accessibility",
         "asset" | "assets" | "资产" | "资产引用" | "资源" | "reference" | "references" | "image" => "asset",
+        "gameplay" | "playability" | "可玩性" | "玩法" | "玩法可玩性" => "gameplay",
+        "controls" | "control" | "input" | "操作" | "触控" | "触控与键鼠操作" | "键鼠操作" => "controls",
+        "adapt" | "adaptation" | "resolution" | "适配" | "分辨率适配" | "分辨率" => "adapt",
+        "performance" | "perf" | "fps" | "性能" | "帧率" | "帧率与加载时长" | "加载时长" => "performance",
+        "save" | "storage" | "restart" | "存档" | "重开" | "重开与存档" | "存档与恢复" => "save",
         "content" | "内容" | "other" => "other",
         _ => {
             if s.contains("布局") || s.contains("layout") {
@@ -198,6 +203,16 @@ fn normalize_category(raw: &str) -> String {
                 "accessibility"
             } else if s.contains("资产") || s.contains("资源") || s.contains("asset") || s.contains("引用") {
                 "asset"
+            } else if s.contains("可玩性") || s.contains("玩法") || s.contains("playab") {
+                "gameplay"
+            } else if s.contains("操作") || s.contains("触控") || s.contains("键鼠") || s.contains("control") {
+                "controls"
+            } else if s.contains("适配") || s.contains("分辨率") || s.contains("resolution") || s.contains("adapt") {
+                "adapt"
+            } else if s.contains("性能") || s.contains("帧率") || s.contains("加载") || s.contains("perf") || s.contains("fps") {
+                "performance"
+            } else if s.contains("存档") || s.contains("重开") || s.contains("save") || s.contains("restart") {
+                "save"
             } else {
                 "other"
             }
@@ -212,6 +227,11 @@ fn category_label(category: &str) -> String {
         "interaction" => "交互",
         "accessibility" => "可访问性",
         "asset" => "资产引用",
+        "gameplay" => "可玩性",
+        "controls" => "触控与键鼠操作",
+        "adapt" => "分辨率适配",
+        "performance" => "帧率与加载时长",
+        "save" => "重开与存档",
         _ => "检查项",
     }
     .to_string()
@@ -223,6 +243,11 @@ fn category_expected(category: &str) -> String {
         "interaction" => "导航、按钮、弹窗、表单等主要交互路径可完成主流程，返回 / 空态 / 错误态表现正确。",
         "accessibility" => "标题层级与语义标签正确，关键控件有可读名称与足够对比度，焦点可见且键盘可完成主要操作。",
         "asset" => "原型 / UI 设计稿引用的图片、图标、字体等本地资产存在且路径正确，没有坏图或缺失资源。",
+        "gameplay" => "小游戏核心循环可从开始界面走通到结算并重开，有明确目标、胜负条件与即时反馈，可玩性达到可交付水平。",
+        "controls" => "触控（点按 / 拖拽 / 虚拟按键）与键鼠（方向键 / WASD / 空格 / 鼠标）都能完成核心操作，按钮热区足够大、无误触。",
+        "adapt" => "按项目锁定的横屏或竖屏方向适配常见分辨率（含窄屏 / 宽屏），HUD 与游戏画面不裁切、不重叠、不出现大面积留白。",
+        "performance" => "目标设备上稳定在可接受帧率（建议 ≥ 50~60 fps），首屏加载时长可控（建议 ≤ 3 秒），无长时间卡顿与内存持续增长。",
+        "save" => "失败或结算后可一键重开且分数 / 血量 / 位置 / 计时全部重置；刷新或退出后能恢复进度，或明确提示本作无存档。",
         _ => "该项符合需求 / 验收卡与原型、UI 设计稿的约定。",
     }
     .to_string()

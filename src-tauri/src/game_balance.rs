@@ -121,6 +121,13 @@ pub struct GameFlowStep {
 pub struct GameFlowState {
     pub project: String,
     pub steps: Vec<GameFlowStep>,
+    /// 小游戏专项检查（核心循环 / 难度曲线 / 失败重开 / 首局引导 / 存档恢复），在流程条上可见。
+    #[serde(default)]
+    pub checks: Vec<GameFlowCheck>,
+    #[serde(default)]
+    pub checks_done: usize,
+    #[serde(default)]
+    pub checks_total: usize,
     pub done_count: usize,
     pub total: usize,
     pub percent: u32,
@@ -133,6 +140,17 @@ pub struct GameFlowState {
     pub conclusion: String,
     #[serde(default = "default_local_only")]
     pub local_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameFlowCheck {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub done: bool,
+    /// pass | fail | pending
+    pub status: String,
 }
 
 pub fn normalize_balance_category(raw: &str) -> String {
@@ -182,15 +200,24 @@ pub fn default_balance_params() -> Vec<BalanceParam> {
         param("enemy", "enemy.damage", "敌人伤害", 1.0, "点", 1.0, 99.0, "撞到玩家时造成的伤害"),
         param("level", "level.targetScore", "过关目标分数", 100.0, "分", 10.0, 100000.0, "达到该分数即过关或进入结算"),
         param("level", "level.timeLimit", "单局时限", 60.0, "秒", 10.0, 600.0, "超时未过关按失败结算"),
+        param("level", "level.totalWaves", "关卡 / 波次总数", 10.0, "波", 1.0, 200.0, "首版关卡或波次总数；整数"),
         param("level", "level.difficultyStep", "难度成长系数", 1.15, "倍", 1.0, 3.0, "每波 / 每关敌人属性乘以该系数"),
+        param("level", "level.hpScale", "敌人生命成长", 1.15, "倍", 1.0, 3.0, "每波 / 每关敌人生命乘以该系数"),
+        param("level", "level.speedScale", "敌人速度成长", 1.05, "倍", 1.0, 2.0, "每波 / 每关敌人移动速度乘以该系数"),
+        param("level", "level.rewardScale", "关卡奖励成长", 1.1, "倍", 1.0, 3.0, "每关产出 / 奖励随关卡乘以该系数"),
         param("economy", "score.perHit", "每次命中得分", 10.0, "分", 1.0, 1000.0, "命中一次敌人的基础得分"),
         param("economy", "score.comboBonus", "连击额外倍率", 0.1, "倍", 0.0, 5.0, "连击 N 次后得分 ×(1 + N × 该值)"),
+        param("economy", "economy.outputBase", "基础产出", 20.0, "金币/波", 0.0, 100000.0, "每波 / 每分钟基础产出（产出）"),
+        param("economy", "economy.outputGrowth", "产出成长系数", 1.12, "倍", 1.0, 3.0, "每波 / 每关产出乘以该系数"),
+        param("economy", "cost.upgradeBase", "升级基础成本", 30.0, "金币", 0.0, 1000000.0, "第一次升级 / 建造的消耗"),
+        param("economy", "cost.upgradeGrowth", "升级成本成长", 1.4, "倍", 1.0, 5.0, "每次升级成本乘以该系数"),
         param("economy", "drop.chance", "道具掉落概率", 0.15, "", 0.0, 1.0, "0~1 之间；1 表示必掉"),
+        param("economy", "drop.value", "掉落物价值", 5.0, "金币", 0.0, 10000.0, "掉落道具折算价值 / 直接收益"),
     ]
 }
 
 pub fn default_balance_notes() -> String {
-    "成长公式：敌人生命 / 伤害每波乘以 level.difficultyStep；得分 = score.perHit × (1 + 连击数 × score.comboBonus)。\n调整数值时同步更新「玩法」页第 5 节与「数值」页，代码里不要另写一套硬编码。".to_string()
+    "成长公式：敌人生命 / 伤害每波乘以 level.difficultyStep；得分 = score.perHit × (1 + 连击数 × score.comboBonus)；经济循环：产出 = economy.outputBase × economy.outputGrowth^波次，升级成本 = cost.upgradeBase × cost.upgradeGrowth^等级。\n调整数值时同步更新「玩法」页第 5 节与「数值」页，代码里不要另写一套硬编码。".to_string()
 }
 
 fn template_file() -> BalanceFile {
@@ -475,6 +502,85 @@ pub fn validate_balance(notes: &str, params: &[BalanceParam]) -> Vec<BalanceIssu
             }
         }
     }
+
+    // 跨参数提醒：经济系统（产出 / 消耗 / 掉落 / 升级成本）与关卡难度曲线。
+    let val_of = |key: &str| -> Option<f64> {
+        params
+            .iter()
+            .find(|p| p.key.trim() == key)
+            .map(|p| p.value)
+            .filter(|v| v.is_finite())
+    };
+    let cross_warn = |issues: &mut Vec<BalanceIssue>, key: &str, message: String, fix: &str| {
+        issues.push(BalanceIssue {
+            index: params.iter().position(|p| p.key.trim() == key),
+            key: key.to_string(),
+            label: params
+                .iter()
+                .find(|p| p.key.trim() == key)
+                .map(|p| p.label.trim().to_string())
+                .unwrap_or_default(),
+            level: "warn".to_string(),
+            message,
+            fix: fix.to_string(),
+        });
+    };
+    if let Some(step) = val_of("level.difficultyStep") {
+        if step <= 1.0 {
+            cross_warn(
+                &mut issues,
+                "level.difficultyStep",
+                format!("难度成长系数 {} 不大于 1，关卡 / 波次不会变难", fmt_num(step)),
+                "把难度成长系数调到大于 1（如 1.15），让敌人逐波变强",
+            );
+        }
+    }
+    for key in ["level.hpScale", "level.speedScale", "level.rewardScale", "economy.outputGrowth", "cost.upgradeGrowth"] {
+        if let Some(v) = val_of(key) {
+            if v < 1.0 {
+                cross_warn(
+                    &mut issues,
+                    key,
+                    format!("成长系数 {} 小于 1，数值会随关卡倒退", fmt_num(v)),
+                    "把成长系数调到 1 以上（如 1.1 ~ 1.5）",
+                );
+            }
+        }
+    }
+    if let (Some(out_g), Some(cost_g)) = (val_of("economy.outputGrowth"), val_of("cost.upgradeGrowth")) {
+        if out_g > cost_g {
+            cross_warn(
+                &mut issues,
+                "cost.upgradeGrowth",
+                format!(
+                    "产出成长 {} 快于升级成本成长 {}，后期资源会溢出、失去消耗压力",
+                    fmt_num(out_g),
+                    fmt_num(cost_g)
+                ),
+                "把升级成本成长调高到不低于产出成长，或调低产出成长",
+            );
+        }
+    }
+    if let Some(chance) = val_of("drop.chance") {
+        if chance <= 0.0 {
+            cross_warn(
+                &mut issues,
+                "drop.chance",
+                "道具掉落概率不大于 0，游戏里不会掉落任何道具".to_string(),
+                "调到 0.05 ~ 0.5 之间，或在设计卡里明确本作无掉落",
+            );
+        }
+    }
+    if let Some(waves) = val_of("level.totalWaves") {
+        if waves >= 1.0 && (waves - waves.round()).abs() > 1e-9 {
+            cross_warn(
+                &mut issues,
+                "level.totalWaves",
+                format!("关卡 / 波次总数 {} 不是整数", fmt_num(waves)),
+                "填整数（如 10 波），避免最后一波只取整导致少一波",
+            );
+        }
+    }
     issues
 }
 
@@ -673,7 +779,7 @@ pub fn game_balance_prompt_block(project_dir: &Path) -> String {
         out.push_str("- …（其余参数见 `.forge/game-balance.json`）\n");
     }
     out.push_str(
-        "硬性要求：实现与修改玩法时，初始值 / 速度 / 伤害 / 得分 / 掉落 / 刷新间隔 / 难度成长等数值必须按这张数值卡执行（或从配置读取），不要另写一套硬编码；用户要求改数值时同步更新 `.forge/game-balance.json` 与玩法设计卡第 5 节，并在验收清单里核对数值是否一致。\n",
+        "硬性要求：实现与修改玩法时，初始值 / 速度 / 伤害 / 得分 / 掉落 / 刷新间隔 / 难度成长等数值必须按这张数值卡执行（或从配置读取），不要另写一套硬编码；经济系统（产出 economy.* / 消耗 cost.* / 掉落 drop.*）与关卡难度曲线（level.totalWaves / level.*Scale / level.difficultyStep）必须按数值卡逐波或逐关计算；用户要求改数值时同步更新 `.forge/game-balance.json` 与玩法设计卡第 5 节，并在验收清单里核对数值是否一致。\n",
     );
     out
 }
@@ -750,10 +856,39 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
     // 4) 界面 / HUD 设计稿（可选）
     let ui_done = has_ui_designs(project_dir);
 
-    // 5) 验收清单：至少一条且全部通过
-    let checklist_done = crate::checklist::load_checklist(project_dir, &meta.name)
+    // 5) 验收清单：至少一条且全部通过；同时需要 5 项小游戏专项检查全部通过
+    let checklist_base_done = crate::checklist::load_checklist(project_dir, &meta.name)
         .map(|c| c.total > 0 && c.remaining == 0 && c.failed == 0)
         .unwrap_or(false);
+    let special_checks: Vec<crate::game_special::SpecialCheck> =
+        crate::game_special::game_special_state(project_dir)
+            .map(|s| s.checks)
+            .unwrap_or_default();
+    let special_ok = !special_checks.is_empty()
+        && special_checks.iter().all(|c| c.status == "pass");
+    let checklist_done = checklist_base_done && special_ok;
+    let flow_checks: Vec<GameFlowCheck> = special_checks
+        .iter()
+        .map(|c| GameFlowCheck {
+            id: c.id.clone(),
+            label: c.label.clone(),
+            hint: c.hint.clone(),
+            done: c.status == "pass",
+            status: c.status.clone(),
+        })
+        .collect();
+    let checks_total = flow_checks.len();
+    let checks_done = flow_checks.iter().filter(|c| c.done).count();
+    let checklist_hint = if checklist_done {
+        "验收清单全部通过，5 项小游戏专项检查已通过".to_string()
+    } else if checklist_base_done && !special_ok {
+        format!(
+            "验收清单已通过；还差 {} 项小游戏专项检查（核心循环 / 难度曲线 / 失败重开 / 首局引导 / 存档恢复）",
+            checks_total.saturating_sub(checks_done)
+        )
+    } else {
+        "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查".to_string()
+    };
 
     let mut steps = vec![
         GameFlowStep {
@@ -811,11 +946,7 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
         GameFlowStep {
             id: "checklist".into(),
             label: "验收清单".into(),
-            hint: if checklist_done {
-                "验收清单全部通过".into()
-            } else {
-                "对话后生成验收清单并逐项确认通过".into()
-            },
+            hint: checklist_hint,
             done: checklist_done,
             optional: false,
             tab: "checklist".into(),
@@ -857,6 +988,9 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
     Ok(GameFlowState {
         project: project_dir.to_string_lossy().to_string(),
         steps,
+        checks: flow_checks,
+        checks_done,
+        checks_total,
         done_count,
         total,
         percent,
@@ -1105,7 +1239,19 @@ mod tests {
         assert!(!flow.required_done);
         assert_eq!(flow.next_step, "checklist");
         crate::checklist::mark_item(&dir, "flow-game", "cl-1", Some(true), Some("pass".into())).unwrap();
+        // 验收清单通过但 5 项小游戏专项检查未完成 → 验收步骤仍未完成，提示去「专项」页
         let flow = game_flow_state(&dir).unwrap();
+        assert!(!flow.required_done);
+        assert_eq!(flow.checks_total, 5);
+        assert_eq!(flow.checks_done, 0);
+        let checklist_step = flow.steps.iter().find(|s| s.id == "checklist").unwrap();
+        assert!(!checklist_step.done);
+        assert!(checklist_step.hint.contains("小游戏专项检查"), "{}", checklist_step.hint);
+        for (id, _, _, _) in crate::game_special::CHECK_DEFS {
+            crate::game_special::mark_check(&dir, id, "pass", None).unwrap();
+        }
+        let flow = game_flow_state(&dir).unwrap();
+        assert_eq!(flow.checks_done, 5);
         assert!(flow.required_done);
         assert!(!flow.all_done);
         assert_eq!(flow.next_step, "ui", "核心完成后下一步指向可选 UI");

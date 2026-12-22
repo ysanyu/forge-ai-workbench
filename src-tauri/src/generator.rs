@@ -570,6 +570,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
         // 同时落一份默认数值卡模板（template: true），用户可在「数值」页修改并保存
         let _ = crate::game_balance::write_default_balance(&project_dir);
+        // 落一份默认小游戏专项检查记录（5 项检查 + 3 类证据，模板状态），可在「专项」页更新
+        let _ = crate::game_special::write_default_special(&project_dir);
     } else {
         // 非小游戏项目先落一份默认需求 / 验收卡，用户可在顶栏「需求/验收卡」里编辑
         let template = product_spec_template(&opts.name, desc, kind, &pages);
@@ -641,6 +643,7 @@ pub fn game_design_template(
         "laya" => "frontend/assets/（LayaAir 代码里用 `assets/...` 引用）",
         _ => "frontend/public/assets/（代码里用 `assets/...` 引用）",
     };
+    let genre_block = crate::game_special::genre_markdown_block(description, name);
     format!(
         r#"# {name} · 玩法设计卡
 
@@ -686,9 +689,13 @@ pub fn game_design_template(
 - [ ] 核心玩法有明确目标，分数 / 血量 / 计时会随操作变化
 - [ ] 达成胜利或失败条件后进入结算界面，显示结果与得分
 - [ ] 结算后可重新开始，分数 / 血量 / 位置 / 计时全部重置
+- [ ] 首局 30 秒内给出操作与目标引导，引导可跳过或自动消失、不遮挡核心玩法
+- [ ] 刷新 / 退出后能恢复进度或明确提示无存档；本地存档有版本号与损坏兜底
 - [ ] 角色与动作按设计卡实现：动作状态可切换；素材缺失或加载失败时回退代码占位、不白屏
 - [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
-- [ ] 关键数值（生命 / 速度 / 伤害 / 得分 / 刷新间隔 / 难度成长）与「数值」页数值卡一致，代码里没有另写硬编码
+- [ ] 关键数值（生命 / 速度 / 伤害 / 得分 / 刷新间隔 / 难度成长 / 产出 / 消耗 / 掉落 / 升级成本）与「数值」页数值卡一致，代码里没有另写硬编码
+
+{genre_block}
 "#,
         name = name,
         engine = game_engine_label(engine),
@@ -697,7 +704,8 @@ pub fn game_design_template(
         w = w,
         h = h,
         brief = brief_line,
-        page_lines = page_lines
+        page_lines = page_lines,
+        genre_block = genre_block
     )
 }
 
@@ -776,6 +784,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_assets::game_assets_prompt_block(project_dir));
     // 数值卡（玩家 / 敌人 / 关卡 / 得分与经济）跟随设计卡一起注入对话 / 原型 / 代码
     out.push_str(&crate::game_balance::game_balance_prompt_block(project_dir));
+    // 小游戏专项检查状态 + 类型玩法检查清单 / 常见坑提示词模板
+    out.push_str(&crate::game_special::game_special_prompt_block(project_dir));
     out
 }
 
@@ -4151,11 +4161,16 @@ mod tests {
         assert!(state.content.contains("核心循环"), "{}", state.content);
         assert!(state.content.contains("540×960"), "{}", state.content);
         assert!(state.content.contains("game-balance.json"), "设计卡模板应提到数值卡: {}", state.content);
-        // 新建小游戏同时落默认数值卡模板
+        assert!(state.content.contains("类型玩法检查清单与常见坑"), "设计卡模板应自动注入类型检查清单: {}", state.content);
+        assert!(state.content.contains("首局"), "设计卡模板应包含首局引导检查项: {}", state.content);
+        // 新建小游戏同时落默认数值卡模板与小游戏专项检查模板
         assert!(dir.join(".forge/game-balance.json").is_file());
+        assert!(dir.join(".forge/game-special.json").is_file());
         let bal = crate::game_balance::game_balance_state(&dir).unwrap();
         assert!(bal.from_template, "新建默认数值卡应标记为模板");
         assert!(bal.params.iter().any(|p| p.key == "player.maxHp"));
+        assert!(bal.params.iter().any(|p| p.key == "cost.upgradeGrowth"));
+        assert!(bal.params.iter().any(|p| p.key == "level.totalWaves"));
 
         let saved = save_game_design(&dir, "## 核心循环\n- 新玩法内容").unwrap();
         assert!(!saved.from_template);
@@ -4163,6 +4178,8 @@ mod tests {
         let prompt = game_design_prompt_block(&dir);
         assert!(prompt.contains("玩法设计卡") && prompt.contains("新玩法内容"), "{}", prompt);
         assert!(prompt.contains("小游戏数值卡"), "设计卡提示词应同时注入数值卡: {}", prompt);
+        assert!(prompt.contains("小游戏专项检查"), "设计卡提示词应注入小游戏专项检查: {}", prompt);
+        assert!(prompt.contains("常见坑"), "设计卡提示词应注入类型常见坑: {}", prompt);
         assert!(save_game_design(&dir, "   ").unwrap_err().contains("不能为空"));
 
         // 非小游戏项目：读取/保存都被拒绝，聊天提示词也不注入设计卡

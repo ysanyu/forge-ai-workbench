@@ -205,22 +205,119 @@ export default function StatusBar() {
       updatedAt: st.updatedAt || "", path: ".forge/game-balance.json", localOnly: true,
     };
   }
+  // v2.33.141：小游戏专项检查 / 产物证据 / 类型玩法指南桩
+  function gsGuideStub(id, label) {
+    const guides = {
+      casual: {
+        checklist: ["30 秒内让玩家理解目标与操作（首局引导）", "失败后一键重开且状态完全重置", "难度随局数 / 波次平滑上升"],
+        pitfalls: ["首局没有目标提示，玩家不知道点哪里", "失败后重开没有重置分数 / 计时"],
+        promptTemplate: "按休闲小游戏实现：首屏 30 秒内看懂目标与操作；失败后可一键重开并重置全部状态。",
+      },
+      tower_defense: {
+        checklist: ["出怪路线与波次表清晰", "炮塔有明确差异（射程 / 攻速 / 伤害 / 造价）", "漏怪扣生命且结算后可重开"],
+        pitfalls: ["波次与怪物属性写死在代码里，与数值卡不一致", "漏怪后不及时结算"],
+        promptTemplate: "按塔防小游戏实现：波次与怪物属性读取数值卡；至少 2 种炮塔；漏怪扣生命并可重开。",
+      },
+      idle: {
+        checklist: ["离线收益有上限与结算弹窗", "升级成本与产出成长匹配"],
+        pitfalls: ["离线收益不设上限导致资源膨胀", "刷新或退出后丢档"],
+        promptTemplate: "按放置 / 挂机小游戏实现：离线收益设上限；成本与产出读取数值卡；本地存档带版本号。",
+      },
+      generic: {
+        checklist: ["核心循环闭环：开始 → 玩法 → 结算 → 重开"],
+        pitfalls: ["只做玩法画面，没有开始 / 结算 / 重开闭环"],
+        promptTemplate: "按小游戏通用规范实现完整闭环。",
+      },
+    };
+    const g = guides[id] || guides.generic;
+    return { id, label: label || id, checklist: g.checklist.slice(), pitfalls: g.pitfalls.slice(), promptTemplate: g.promptTemplate };
+  }
+  function gsDefaultState(project) {
+    if (!window.__gsState) {
+      window.__gsState = {
+        project: project || "/Users/demo/Projects/shop",
+        genre: "casual", genreLabel: "休闲",
+        checks: [
+          { id: "coreLoop", label: "核心循环", expected: "开始界面 → 核心玩法 → 结算 → 重开可以完整走通，有明确目标与即时反馈。", hint: "先跑一遍玩法原型，确认从开始到结算没有死路。", status: "pending", note: "" },
+          { id: "difficultyCurve", label: "关卡与难度曲线", expected: "首版至少 1 个可玩关卡 / 波次；难度按数值卡逐波递增。", hint: "对照数值卡 level.* 参数，试玩至少 3 波。", status: "pending", note: "" },
+          { id: "failRestart", label: "失败与重开", expected: "失败条件明确；结算后可一键重开且分数 / 生命 / 位置 / 计时全部重置。", hint: "故意触发一次失败，再点重开确认状态归零。", status: "pending", note: "" },
+          { id: "firstRunGuide", label: "首局引导", expected: "首局 30 秒内给出操作提示与当前目标，可跳过或自动消失。", hint: "清空本地存档后首次进入确认引导。", status: "pending", note: "" },
+          { id: "saveRestore", label: "存档与恢复", expected: "刷新 / 退出后可恢复进度，或明确说明本作无存档。", hint: "刷新页面或重开应用确认进度。", status: "pending", note: "" },
+        ],
+        evidence: [
+          { id: "playthrough", label: "通关验证截图或录屏", hint: "放在 .forge/evidence/ 下，文件名含 playthrough / win / 通关 / 结算。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「通关验证截图或录屏」的本地证据。", manual: false },
+          { id: "performance", label: "性能数据", hint: "提供帧率与加载时长数据（perf.json / fps.txt 等）。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「性能数据」的本地证据。", manual: false },
+          { id: "restart", label: "失败与重开流程验证", hint: "提供失败 → 结算 → 重开的验证记录，或把专项检查「失败与重开」标记为通过。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「失败与重开流程验证」的本地证据。", manual: false },
+        ],
+        updatedAt: "",
+      };
+    }
+    return window.__gsState;
+  }
+  function gameSpecialStatePayload(project) {
+    const st = gsDefaultState(project);
+    const checks = JSON.parse(JSON.stringify(st.checks));
+    const evidence = JSON.parse(JSON.stringify(st.evidence));
+    const passCount = checks.filter((c) => c.status === "pass").length;
+    const failCount = checks.filter((c) => c.status === "fail").length;
+    const pendingCount = checks.length - passCount - failCount;
+    const evidencePass = evidence.filter((e) => e.status === "pass").length;
+    const allDone = checks.length > 0 && passCount === checks.length && evidencePass === evidence.length;
+    const guide = gsGuideStub(st.genre, st.genreLabel);
+    const conclusion = allDone
+      ? "小游戏专项检查与产物证据已全部完成；可以继续对话迭代玩法并复跑验收清单。"
+      : `专项检查已完成 ${passCount}/${checks.length} 项，未通过 ${failCount} 项、待验收 ${pendingCount} 项；请逐项验证，或把未完成项回填对话修复。`;
+    const promptPreview = [
+      "【小游戏专项检查（.forge/game-special.json，本机）】",
+      `类型：${st.genreLabel}`,
+      `专项检查：${passCount}/${checks.length} 通过（未通过 ${failCount} / 待验收 ${pendingCount}）`,
+      ...checks.map((c) => `- [${c.status === "pass" ? "通过" : c.status === "fail" ? "未通过" : "待验收"}] ${c.label}：${c.expected}`),
+      `产物证据：${evidencePass}/${evidence.length} 已提供`,
+      ...evidence.map((e) => `- [${e.status === "pass" ? "已提供" : "缺失"}] ${e.label}${e.path ? `（${e.path}）` : ""}`),
+      `【小游戏类型玩法指南（${guide.label}）】`,
+      "玩法设计检查清单：",
+      ...guide.checklist.map((t) => `- ${t}`),
+      "常见坑（实现与自检时逐项规避）：",
+      ...guide.pitfalls.map((t) => `- ${t}`),
+      `提示词模板：${guide.promptTemplate}`,
+      "硬性要求：实现与修改玩法时逐项满足上述专项检查，补齐通关截图 / 录屏、性能数据与失败重开验证。",
+    ].join("\\n");
+    return {
+      project: project || st.project,
+      genre: st.genre, genreLabel: st.genreLabel,
+      genres: [{ id: "casual", label: "休闲" }, { id: "idle", label: "放置 / 挂机" }, { id: "tower_defense", label: "塔防" }, { id: "runner", label: "跑酷 / 无尽跑" }, { id: "match", label: "消除 / 三消" }, { id: "shooter", label: "射击 / 弹幕" }, { id: "platformer", label: "平台跳跃" }, { id: "puzzle", label: "解谜 / 益智" }, { id: "sim", label: "模拟经营" }, { id: "rpg", label: "冒险 / 角色扮演" }, { id: "generic", label: "通用小游戏" }],
+      checks, evidence,
+      doneCount: passCount, total: checks.length,
+      passCount, failCount, pendingCount,
+      evidencePass, evidenceTotal: evidence.length,
+      allDone, conclusion, guide, promptPreview,
+      updatedAt: st.updatedAt || "", path: ".forge/game-special.json", localOnly: true,
+    };
+  }
   function gameFlowStatePayload(project) {
     const balDone = !!(window.__gbState && !window.__gbState.fromTemplate);
     const designContent = window.__gameDesignContent || "";
     const designDone = !!designContent && !designContent.includes("示例玩法设计卡");
     const protoDone = !!window.__gameFlowProtoDone;
+    const gs = gsDefaultState(project || "/Users/demo/Projects/shop");
+    const checks = gs.checks.map((c) => ({
+      id: c.id, label: c.label, hint: c.hint,
+      done: c.status === "pass", status: c.status || "pending",
+    }));
+    const specialOk = checks.length > 0 && checks.every((c) => c.done);
     const steps = [
       { id: "design", label: "玩法设计卡", hint: "写清核心循环、操作方式、胜负条件与验收清单", done: designDone, optional: false, tab: "design", action: "去写玩法设计卡" },
       { id: "balance", label: "数值卡", hint: "确认玩家 / 敌人 / 关卡 / 得分与经济数值并通过校验", done: balDone, optional: false, tab: "balance", action: "去填数值卡" },
       { id: "proto", label: "玩法原型", hint: "用一句话生成可点击的玩法原型", done: protoDone, optional: false, tab: "proto", action: "去玩法原型" },
       { id: "ui", label: "界面 / HUD", hint: "可选：整理界面 / HUD 设计稿", done: false, optional: true, tab: "ui", action: "去界面 / HUD" },
-      { id: "checklist", label: "验收清单", hint: "生成验收清单并逐项确认通过", done: false, optional: false, tab: "checklist", action: "去验收清单" },
+      { id: "checklist", label: "验收清单", hint: specialOk ? "验收清单全部通过，5 项小游戏专项检查已通过" : "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查", done: false, optional: false, tab: "checklist", action: "去验收清单" },
     ];
     const doneCount = steps.filter((s) => s.done).length;
     const next = steps.find((s) => !s.done && !s.optional) || steps.find((s) => !s.done) || null;
     return {
-      project: project || "/Users/demo/Projects/shop", steps, doneCount, total: 5,
+      project: project || "/Users/demo/Projects/shop", steps,
+      checks, checksDone: checks.filter((c) => c.done).length, checksTotal: checks.length,
+      doneCount, total: 5,
       percent: Math.round((doneCount / 5) * 100),
       nextStep: next ? next.id : "", nextLabel: next ? next.label : "",
       nextTab: next ? next.tab : "", nextAction: next ? next.action : "",
@@ -524,6 +621,71 @@ export default function StatusBar() {
         window.__gameFlowCalls = (window.__gameFlowCalls || 0) + 1;
         if (window.__gameFlowOverride) return JSON.parse(JSON.stringify(window.__gameFlowOverride));
         return gameFlowStatePayload(args.project);
+
+      // ---- 小游戏专项检查 / 产物证据 / 类型玩法指南 ----
+      case "game_special_read": {
+        (window.__gsReadCalls ||= []).push(args.project);
+        if (window.__gsReadFail) throw new Error(window.__gsReadFail);
+        return gameSpecialStatePayload(args.project);
+      }
+      case "game_special_mark": {
+        (window.__gsMarkArgs ||= []).push({ project: args.project, id: args.id, status: args.status, note: args.note });
+        const st = gsDefaultState(args.project);
+        const item = st.checks.find((c) => c.id === args.id);
+        if (!item) throw new Error('找不到小游戏专项检查项。请刷新页面后重试。');
+        if (!["pass", "fail", "pending"].includes(args.status)) throw new Error('检查状态只能是 通过 / 未通过 / 待验收 三种，请重新选择。');
+        item.status = args.status;
+        if (args.note !== undefined && args.note !== null) item.note = String(args.note);
+        st.updatedAt = "2026-12-21 12:00:00";
+        return gameSpecialStatePayload(args.project);
+      }
+      case "game_special_attach_evidence": {
+        (window.__gsAttachArgs ||= []).push({ project: args.project, id: args.id, path: args.path });
+        const p = String(args.path || "").trim();
+        if (p && (p.startsWith("..") || p.startsWith("/"))) throw new Error(`无法登记证据路径「${p}」：请填写当前项目目录内存在的文件（相对路径，如 .forge/evidence/playthrough.png）。`);
+        const st = gsDefaultState(args.project);
+        const ev = st.evidence.find((e) => e.id === args.id) || st.evidence[0];
+        if (p) {
+          ev.path = p; ev.absPath = `/Users/demo/Projects/shop/${p}`; ev.exists = true; ev.status = "pass"; ev.manual = true;
+          ev.detail = `已登记本机证据：${p}`;
+        } else {
+          ev.path = ""; ev.absPath = ""; ev.exists = false; ev.status = "fail"; ev.manual = false;
+          ev.detail = `尚未发现「${ev.label}」的本地证据。`;
+        }
+        return gameSpecialStatePayload(args.project);
+      }
+      case "game_special_set_genre": {
+        (window.__gsGenreArgs ||= []).push({ project: args.project, genre: args.genre });
+        const st = gsDefaultState(args.project);
+        const labels = { casual: "休闲", idle: "放置 / 挂机", tower_defense: "塔防", runner: "跑酷 / 无尽跑", match: "消除 / 三消", shooter: "射击 / 弹幕", platformer: "平台跳跃", puzzle: "解谜 / 益智", sim: "模拟经营", rpg: "冒险 / 角色扮演", generic: "通用小游戏" };
+        if (!labels[args.genre]) throw new Error(`不认识的小游戏类型「${args.genre}」。`);
+        st.genre = args.genre; st.genreLabel = labels[args.genre];
+        return gameSpecialStatePayload(args.project);
+      }
+      case "game_special_fail_prompt": {
+        (window.__gsPromptArgs ||= []).push({ project: args.project, ids: args.ids });
+        const payload = gameSpecialStatePayload(args.project);
+        const want = Array.isArray(args.ids) ? args.ids : [];
+        const matchId = (id) => !want.length || want.includes(id);
+        const checks = payload.checks.filter((c) => c.status !== "pass" && matchId(c.id));
+        const evidence = payload.evidence.filter((e) => e.status !== "pass" && matchId(e.id));
+        if (!checks.length && !evidence.length) throw new Error('当前没有未通过或待完成的小游戏专项检查与证据，无需回填对话。');
+        const lines = ["【小游戏专项检查 · 未完成项回填】", "项目：示例商城", `类型：${payload.genreLabel}`, `以下 ${checks.length + evidence.length} 项未通过 / 待验收或缺少证据，请下一轮只聚焦这些点修复并自检：`];
+        let idx = 0;
+        checks.forEach((c) => {
+          idx += 1;
+          lines.push(`${idx}. [专项检查 · ${c.status === "fail" ? "未通过" : "待验收"}] ${c.label}`);
+          lines.push(`   期望：${c.expected}`);
+          if (c.note) lines.push(`   当前说明：${c.note}`);
+        });
+        evidence.forEach((e) => {
+          idx += 1;
+          lines.push(`${idx}. [产物证据 · 未提供] ${e.label}`);
+          lines.push(`   要求：${e.hint}`);
+        });
+        lines.push("", `类型「${payload.genreLabel}」常见坑（修完逐项对照，不要重复踩坑）：`, ...payload.guide.pitfalls.map((p) => `- ${p}`), "", "要求：逐项修复后说明改动文件、通关验证方式、性能数据与失败重开验证结果；全程仅在本机处理，不上传任何内容。");
+        return lines.join("\\n");
+      }
 
       // ---- 小游戏素材 / 动画 ----
       case "game_assets_state": {
@@ -6812,7 +6974,7 @@ def main():
             ".tabs .tab", "els => els.map(e => [e.dataset.tab, e.textContent.trim()])"
         )
         assert game_tabs == [
-            ["chat", "对话"], ["design", "玩法"], ["balance", "数值"], ["proto", "玩法原型"],
+            ["chat", "对话"], ["design", "玩法"], ["balance", "数值"], ["special", "专项"], ["proto", "玩法原型"],
             ["ui", "界面/HUD"], ["checklist", "验收清单"], ["checkpoints", "检查点"],
             ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"], ["hooks", "Hooks 配方"],
         ], f"小游戏页签不对: {game_tabs}"
@@ -6821,6 +6983,10 @@ def main():
         assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"
         assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
         assert game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-step", "els => els.length") == 5, "玩法页应显示 5 步小游戏流程"
+        flow_check_labels = game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-check", "els => els.map(e => e.textContent.trim())")
+        assert len(flow_check_labels) == 5, f"流程条应显示 5 项小游戏专项检查: {flow_check_labels}"
+        for want_label in ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复"]:
+            assert any(want_label in x for x in flow_check_labels), f"流程条缺少专项检查「{want_label}」: {flow_check_labels}"
         assert "去写玩法设计卡" in game_page.inner_text("#gdFlowSlot .gb-flow-next"), "初始下一步应指向玩法设计卡"
         # 左右分屏：左边 Markdown 编辑，右边实时高亮渲染
         assert game_page.query_selector(".gd-split .gd-pane-edit #gdContent") is not None, "左侧应为 Markdown 编辑区"
@@ -6905,6 +7071,82 @@ def main():
         assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step.done", "els => els.length") >= 2, "设计卡与数值卡应标记完成"
         shot(game_page, "29a-小游戏-数值卡与流程条")
 
+        # 小游戏专项检查（v2.33.141）：5 项专项检查 + 3 类证据 + 类型指南 + 提示词预览 + 回填对话
+        game_page.click('.tab[data-tab="special"]')
+        game_page.wait_for_selector("#gsChecks .gs-check", timeout=5000)
+        assert game_page.evaluate("(window.__gsReadCalls || []).length > 0"), "专项页应调用 game_special_read"
+        gs_check_labels = game_page.eval_on_selector_all("#gsChecks .gs-check .gs-check-title", "els => els.map(e => e.textContent.trim())")
+        assert gs_check_labels == ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复"], f"专项检查项不对: {gs_check_labels}"
+        gs_ev_labels = game_page.eval_on_selector_all("#gsEvidence .gs-evidence-item .gs-evidence-head b", "els => els.map(e => e.textContent.trim())")
+        assert gs_ev_labels == ["通关验证截图或录屏", "性能数据", "失败与重开流程验证"], f"专项证据项不对: {gs_ev_labels}"
+        gs_guide_text = game_page.inner_text("#gsGuide")
+        assert "玩法设计检查清单" in gs_guide_text and "常见坑" in gs_guide_text and "提示词模板" in gs_guide_text, gs_guide_text
+        gs_preview = game_page.inner_text("#gsPreview")
+        for gs_want in ["小游戏专项检查", "失败与重开", "常见坑", "硬性要求"]:
+            assert gs_want in gs_preview, f"专项提示词预览缺少「{gs_want}」: {gs_preview}"
+        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-step", "els => els.length") == 5
+        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-check", "els => els.length") == 5
+        gs_layout = game_page.evaluate("""() => {
+          const left = document.querySelector('.gs-pane-checks').getBoundingClientRect();
+          const right = document.querySelector('.gs-pane-side').getBoundingClientRect();
+          const checks = document.querySelector('#gsChecks');
+          const side = document.querySelector('#gsSide');
+          const btns = Array.from(document.querySelectorAll('#gsChecks .gs-check-actions .btn-sm')).map((b) => b.getBoundingClientRect().height);
+          return {
+            left, right,
+            checksOverflow: getComputedStyle(checks).overflowY,
+            sideOverflow: getComputedStyle(side).overflowY,
+            btns,
+          };
+        }""")
+        assert gs_layout["right"]["x"] > gs_layout["left"]["x"] + 100, f"专项页应左右分屏: {gs_layout}"
+        assert abs(gs_layout["right"]["height"] - gs_layout["left"]["height"]) <= 2, f"专项页左右面板高度应一致: {gs_layout}"
+        assert gs_layout["checksOverflow"] == "auto" and gs_layout["sideOverflow"] == "auto", f"专项页两侧应独立滚动: {gs_layout}"
+        assert len(set(round(h) for h in gs_layout["btns"])) == 1, f"同一行操作按钮高度应一致: {gs_layout['btns']}"
+        # 标记未通过 + 备注转义；再标记通过并同步流程条
+        game_page.fill('#gsChecks .gs-check[data-gs-id="coreLoop"] input[data-gs-note="coreLoop"]', "<b>重开没清分数</b>")
+        game_page.click('#gsChecks .gs-check[data-gs-id="coreLoop"] [data-gs-mark="fail"]')
+        game_page.wait_for_function("() => (window.__gsMarkArgs || []).some(a => a.id === 'coreLoop' && a.status === 'fail')", timeout=4000)
+        game_page.wait_for_function("() => document.querySelector('#gsChecks .gs-check[data-gs-id=\"coreLoop\"] .gb-badge')?.textContent.includes('未通过')", timeout=4000)
+        assert not game_page.eval_on_selector("#gsChecks", "el => el.innerHTML.includes('<b>重开没清分数</b>')"), "专项备注必须转义"
+        assert game_page.eval_on_selector('#gsChecks .gs-check[data-gs-id="coreLoop"] input[data-gs-note="coreLoop"]', "el => el.value") == "<b>重开没清分数</b>", "备注应原文保留"
+        game_page.click('#gsChecks .gs-check[data-gs-id="difficultyCurve"] [data-gs-mark="pass"]')
+        game_page.wait_for_function("() => (window.__gsMarkArgs || []).some(a => a.id === 'difficultyCurve' && a.status === 'pass')", timeout=4000)
+        game_page.wait_for_function("() => document.querySelector('#gsChecks .gs-check[data-gs-id=\"difficultyCurve\"] .gb-badge')?.textContent.includes('通过')", timeout=4000)
+        game_page.wait_for_function("() => document.querySelector('#gsFlowSlot .gb-flow-check[data-check-id=\"difficultyCurve\"]')?.classList.contains('done')", timeout=4000)
+        # 登记本机证据路径
+        game_page.fill('#gsEvidence .gs-evidence-item[data-gs-evidence="playthrough"] input[data-gs-attach-input]', ".forge/evidence/playthrough.png")
+        game_page.click('#gsEvidence .gs-evidence-item[data-gs-evidence="playthrough"] [data-gs-attach="playthrough"]')
+        game_page.wait_for_function("() => (window.__gsAttachArgs || []).some(a => a.id === 'playthrough' && a.path === '.forge/evidence/playthrough.png')", timeout=4000)
+        game_page.wait_for_function("() => document.querySelector('#gsEvidence .gs-evidence-item[data-gs-evidence=\"playthrough\"] .gb-badge')?.textContent.includes('已提供')", timeout=4000)
+        # 切换类型 → 类型检查清单与常见坑更新
+        game_page.select_option("#gsGenre", "tower_defense")
+        game_page.wait_for_function("() => (window.__gsGenreArgs || []).some(a => a.genre === 'tower_defense')", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#gsGuide')?.textContent || '').includes('波次')", timeout=4000)
+        assert game_page.eval_on_selector("#gsGenre", "el => el.value") == "tower_defense"
+        shot(game_page, "29c-小游戏-专项检查与证据")
+        # 未完成项回填对话（只预填输入框，不自动发送）
+        game_page.click("#gsBackfill")
+        game_page.wait_for_function("() => (document.querySelector('#promptInput')?.value || '').includes('未完成项回填')", timeout=4000)
+        gs_prompt = game_page.evaluate("() => document.querySelector('#promptInput')?.value || ''")
+        assert "重开没清分数" in gs_prompt and "常见坑" in gs_prompt and "不上传" in gs_prompt, f"专项回填提示词应包含未通过项与本机约束: {gs_prompt}"
+        assert game_page.evaluate("() => (window.__gsPromptArgs || []).length > 0"), "专项回填应优先调用 game_special_fail_prompt"
+        # 小游戏验收清单：从产物生成时额外包含可玩性 / 操作 / 适配 / 性能 / 存档 5 项专项
+        game_page.click('.tab[data-tab="checklist"]')
+        game_page.wait_for_selector("#clView", timeout=5000)
+        game_page.click('#clView [data-cl-act="generate"]')
+        game_page.wait_for_function("() => (window.__clSaveArgs || []).length > 0", timeout=5000)
+        cl_game_items = game_page.evaluate("() => {
+          const args = window.__clSaveArgs[window.__clSaveArgs.length - 1];
+          return (args.items || []).map((it) => [it.category, it.title]);
+        }")
+        for cl_cat in ["gameplay", "controls", "adapt", "performance", "save"]:
+            assert any(c == cl_cat for c, _ in cl_game_items), f"小游戏验收清单缺少专项分类 {cl_cat}: {cl_game_items}"
+        game_page.wait_for_function("() => (document.querySelector('#clList')?.textContent || '').includes('核心玩法可玩性达标')", timeout=4000)
+        cl_filters_text = game_page.inner_text("#clView .cl-filters")
+        assert "可玩性" in cl_filters_text and "帧率与加载时长" in cl_filters_text, f"小游戏验收筛选应出现专项分类: {cl_filters_text}"
+        shot(game_page, "29d-小游戏-验收清单专项项")
+
         # 素材 / 动画：仅小游戏顶栏有入口，可导入本机文件、看到校验问题与提醒、登记角色动作帧规格并保存
         assert game_page.query_selector("#openGameAssetsBtn") is not None, "小游戏顶栏应有「素材/动画」入口"
         game_page.click("#openGameAssetsBtn")
@@ -6959,15 +7201,59 @@ def main():
         game_page.keyboard.press("Escape")
         game_page.wait_for_function("() => !document.querySelector('.ga-overlay')", timeout=3000)
 
+        # 产物清单 / 产物质检中心：小游戏专项证据（通关 / 性能 / 重开）与失败项回填
+        game_page.click("#taskCenterBtn")
+        game_page.wait_for_selector("#tcMain", timeout=4000)
+        game_page.click('[data-tc-act="ftab"][data-id="qa"]')
+        game_page.wait_for_selector(".tc-qa-grid", timeout=4000)
+        game_page.click('[data-tc-qa="artifact-manifest"]')
+        game_page.wait_for_selector("#amPage", timeout=4000)
+        game_page.wait_for_selector("#amBody .am-special-item", timeout=4000)
+        am_special = game_page.evaluate("""() => ({
+          count: document.querySelectorAll('#amBody .am-special-item').length,
+          text: document.querySelector('#amBody .am-special-section')?.textContent || '',
+          backfillDisabled: !!document.querySelector('#amBody [data-am-act="specialBackfill"]')?.disabled,
+          readCalls: (window.__gsReadCalls || []).length,
+        })""")
+        assert am_special["count"] == 3, f"产物清单应展示 3 类小游戏专项证据: {am_special}"
+        assert "通关验证截图或录屏" in am_special["text"] and "性能数据" in am_special["text"] and "失败与重开流程验证" in am_special["text"], am_special["text"]
+        assert not am_special["backfillDisabled"], "仍有未完成项时「失败项回填对话」应可用"
+        game_page.click('#amBody [data-am-act="specialRefresh"]')
+        game_page.wait_for_function("(n) => (window.__gsReadCalls || []).length > n", arg=am_special["readCalls"], timeout=4000)
+        # 产物质检中心：小游戏专项质检入口 → 待办清单 → 发给对话（预填）
+        game_page.click('#amPage [data-am-act="openQa"]')
+        game_page.wait_for_selector("#aqPage", timeout=4000)
+        qa_tools = game_page.eval_on_selector_all(".aq-tool b", "els => els.map(e => e.textContent.trim())")
+        assert "小游戏" in qa_tools, f"质检中心应有小游戏专项入口: {qa_tools}"
+        game_page.click('.aq-tool[data-tool="minigame"]')
+        game_page.wait_for_selector('#aqBody [data-aq-act="inspect"]', timeout=3000)
+        game_page.click('#aqBody [data-aq-act="inspect"]')
+        game_page.wait_for_selector("#aqBody .aq-check", timeout=4000)
+        qa_gs = game_page.evaluate("""() => ({
+          checks: Array.from(document.querySelectorAll('#aqBody .aq-check')).map(e => e.textContent),
+          todos: Array.from(document.querySelectorAll('#aqBody .aq-todo')).map(e => e.textContent),
+          guide: document.querySelector('#aqBody .aq-structure-section')?.textContent || '',
+          sendDisabled: !!document.querySelector('#aqBody [data-aq-act="send"]')?.disabled,
+        })""")
+        assert len(qa_gs["checks"]) == 5, f"小游戏专项质检应列出 5 项检查: {qa_gs}"
+        assert any("核心循环" in c for c in qa_gs["checks"]) and any("性能数据" in t for t in qa_gs["todos"]), qa_gs["todos"]
+        assert "常见坑" in qa_gs["guide"], "类型指南应展示在结构化查看器"
+        assert not qa_gs["sendDisabled"], "有未完成项时应可发送专项待办"
+        game_page.click('#aqBody [data-aq-act="send"]')
+        game_page.wait_for_function("() => (document.querySelector('#promptInput')?.value || '').includes('未完成项回填')", timeout=4000)
+        assert game_page.evaluate("() => (window.__gsPromptArgs || []).length > 0"), "小游戏专项质检待办应走 game_special_fail_prompt"
+        shot(game_page, "29e-小游戏-专项质检与产物证据")
+
         # 玩法原型页的一句话提示改成玩法循环描述
         game_page.click('.tab[data-tab="proto"]')
         game_page.wait_for_timeout(500)
         game_page.close()
-        # 非小游戏项目不出现「玩法」「数值」页签，也没有素材 / 动画入口
+        # 非小游戏项目不出现「玩法」「数值」「专项」页签，也没有素材 / 动画入口
         assert page.query_selector('.tab[data-tab="design"]') is None, "非小游戏项目不应有玩法设计页签"
         assert page.query_selector('.tab[data-tab="balance"]') is None, "非小游戏项目不应有数值卡页签"
+        assert page.query_selector('.tab[data-tab="special"]') is None, "非小游戏项目不应有专项页签"
         assert page.query_selector("#openGameAssetsBtn") is None, "非小游戏项目不应有素材 / 动画入口"
-        print("  · 小游戏专属流程: 「玩法」设计卡 / 「数值」数值卡页签 / 流程条 / 玩法原型 / 界面HUD 改名，设计卡与数值卡校验保存正常；其它类型不受影响")
+        print("  · 小游戏专属流程: 「玩法」设计卡 / 「数值」数值卡 / 「专项」专项检查与证据 / 流程条 / 玩法原型 / 界面HUD 改名，设计卡、数值卡、专项检查与验收清单专项项正常；其它类型不受影响")
 
         # uni-app 代码页一键启动：先选运行平台，再唤醒 HBuilderX
         uni_page = extra_page("uniapp")
@@ -10474,7 +10760,7 @@ def main():
         }"""), "质检中心应左右分屏：左侧报告 / 结构化查看，右侧工具与待办，各自独立可见"
         assert ap.query_selector("#aqBack") is not None, "质检中心必须保留返回入口"
         tools = ap.eval_on_selector_all(".aq-tool b", "els => els.map(e => e.textContent.trim())")
-        assert tools == ["短视频", "UP 主", "Blender", "Sculta"], f"四类工具入口应齐全: {tools}"
+        assert tools == ["短视频", "UP 主", "Blender", "Sculta", "小游戏"], f"工具入口应齐全: {tools}"
         ap.fill("#aqDir", "/Users/demo/Downloads/ForgeVideos")
         ap.click('#aqBody [data-aq-act="inspect"]')
         ap.wait_for_selector("#aqBody .aq-structure-item", timeout=4000)

@@ -23,6 +23,7 @@ const helperFiles = [
   ["acceptance-checklist", "src/acceptance-checklist.js"],
   ["flow-checkpoint", "src/flow-checkpoint.js"],
   ["game-balance", "src/game-balance.js"],
+  ["game-special", "src/game-special.js"],
 ];
 
 // 1) 纯逻辑模块不能互相 import（无循环依赖），且按 main.js 的声明顺序加载成功。

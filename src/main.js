@@ -98,6 +98,14 @@ import {
   MAX_BALANCE_NOTES,
   MAX_BALANCE_PARAMS,
 } from "./game-balance.js";
+import {
+  buildSpecialBackfillPrompt,
+  buildSpecialPromptPreview,
+  normalizeGameSpecialState,
+  specialCheckStatusLabel,
+  specialEvidenceStatusLabel,
+  summarizeGameSpecial,
+} from "./game-special.js";
 
 const app = document.getElementById("app");
 
@@ -2285,7 +2293,7 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "spec", "design", "balance", "proto", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
+  if (!["chat", "spec", "design", "balance", "special", "proto", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
   noteAction(`切换页签：${name}`);
   if (name === "design" && S.active?.kind !== "minigame") {
     toast("玩法设计卡只用于小游戏项目", "info");
@@ -2293,6 +2301,10 @@ function switchTab(name) {
   }
   if (name === "balance" && S.active?.kind !== "minigame") {
     toast("数值卡只用于小游戏项目", "info");
+    return;
+  }
+  if (name === "special" && S.active?.kind !== "minigame") {
+    toast("小游戏专项检查只用于小游戏项目", "info");
     return;
   }
   if (name === "spec" && S.active?.kind === "minigame") {
@@ -2312,6 +2324,8 @@ function switchTab(name) {
   if (name === "hooks" && S.active?.path) void loadHookRecipes(S.active.path);
   // 验收清单页签进入时从项目 .forge/checklist/ 读取并刷新可关联产物
   if (name === "checklist" && S.active?.path) void checklistLoad(S.active.path);
+  // 专项页签进入时读取小游戏专项检查、证据扫描与类型指南
+  if (name === "special" && S.active?.path) void loadGameSpecial(S.active.path);
   // 检查点页签进入时从项目 .forge/checkpoints/ 读取时间线
   if (name === "checkpoints" && S.active?.path) void checkpointLoad(S.active.path);
 }
@@ -3308,9 +3322,10 @@ function renderApp() {
   const isGame = active?.kind === "minigame";
   // 切页 / 切项目时收起项目级弹窗（验收 / 素材动画）；正在跑的任务状态仍保留在内存里
   document.querySelectorAll(".overlay.verify-overlay, .overlay.ga-overlay").forEach((el) => el.remove());
-  // 「玩法」「数值」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
+  // 「玩法」「数值」「专项」页签只属于小游戏项目，「需求/验收」只属于非小游戏项目；切到不匹配的项目时回到对话页
   if (S.tab === "design" && !isGame) S.tab = "chat";
   if (S.tab === "balance" && !isGame) S.tab = "chat";
+  if (S.tab === "special" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
   app.innerHTML = `
     <div class="app">
@@ -3364,6 +3379,7 @@ function renderApp() {
             ${active && !isGame ? `<button class="tab ${S.tab === "spec" ? "active" : ""}" data-tab="spec" title="需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span>需求/验收</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "balance" ? "active" : ""}" data-tab="balance" title="小游戏数值卡：玩家 / 敌人 / 关卡 / 得分与经济数值，保存前校验并注入对话、原型与代码">${icon("tag", 15)}<span>数值</span></button>` : ""}
+            ${isGame ? `<button class="tab ${S.tab === "special" ? "active" : ""}" data-tab="special" title="小游戏专项检查与证据：核心循环 / 关卡难度 / 失败重开 / 首局引导 / 存档恢复、通关截图与性能数据">${icon("shield-check", 15)}<span>专项</span></button>` : ""}
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
             <button class="tab ${S.tab === "checklist" ? "active" : ""}" data-tab="checklist" title="原型 / UI 验收清单：对话后自动生成，勾选通过 / 标记未通过，未通过项一键回填对话">${icon("list-checks", 15)}<span>验收清单</span><span class="tab-count" id="checklistTabCount"></span></button>
@@ -4223,6 +4239,8 @@ function renderView() {
     renderDesign(c);
   } else if (S.tab === "balance" && S.active?.kind === "minigame") {
     renderBalance(c);
+  } else if (S.tab === "special" && S.active?.kind === "minigame") {
+    renderGameSpecial(c);
   } else if (S.tab === "spec" && S.active && S.active.kind !== "minigame") {
     renderProductSpec(c);
   } else if (S.tab === "proto") {
@@ -4453,6 +4471,22 @@ function gameFlowHtml(flow) {
     )
     .join("");
   const pct = Number.isFinite(Number(flow.percent)) ? Math.max(0, Math.min(100, Number(flow.percent))) : 0;
+  const checks = Array.isArray(flow.checks) ? flow.checks : [];
+  const checksDone = checks.filter((c) => c.done).length;
+  const checksHtml = checks.length
+    ? `<div class="gb-flow-checks" data-gb-checks>
+        <span class="gb-flow-checks-title">${icon("shield-check", 12)} 小游戏专项检查 <em>${checksDone}/${checks.length}</em></span>
+        ${checks
+          .map((c) => {
+            const tone = c.status === "fail" ? "fail" : c.done ? "done" : "";
+            return `<button type="button" class="gb-flow-check ${tone}" data-flow-tab="special" data-check-id="${esc(c.id)}" title="${esc(c.hint || c.label)}">
+              ${c.done ? icon("check", 11) : c.status === "fail" ? icon("triangle-alert", 11) : '<span class="gb-flow-dot"></span>'}
+              <span>${esc(c.label)}</span>
+            </button>`;
+          })
+          .join("")}
+      </div>`
+    : "";
   return `
     <div class="gb-flow" data-gb-flow>
       <div class="gb-flow-head">
@@ -4462,6 +4496,7 @@ function gameFlowHtml(flow) {
         ${next ? `<button type="button" class="btn-sm btn-primary gb-flow-next" data-flow-tab="${esc(next.tab || "chat")}">${esc(next.action || "下一步")} →</button>` : ""}
       </div>
       <div class="gb-flow-steps">${steps}</div>
+      ${checksHtml}
     </div>`;
 }
 
@@ -4848,6 +4883,374 @@ async function renderBalance(container) {
   refreshDerived();
 }
 
+// ---------- 小游戏：专项检查、产物证据与类型玩法指南 ----------
+const gameSpecialByPath = new Map();
+function gameSpecialCache(path) {
+  if (!gameSpecialByPath.has(path)) {
+    gameSpecialByPath.set(path, {
+      data: null, loaded: false, loading: false, saving: false, error: "", seq: 0, promise: null,
+    });
+  }
+  return gameSpecialByPath.get(path);
+}
+
+async function loadGameSpecial(path, force = false) {
+  if (!path) return null;
+  const cache = gameSpecialCache(path);
+  if (cache.loading) return cache.promise || cache.data;
+  if (cache.loaded && !force && cache.data) return cache.data;
+  cache.loading = true;
+  const seq = ++cache.seq;
+  const run = (async () => {
+    try {
+      const raw = await invoke("game_special_read", { project: path });
+      if (cache.seq !== seq) return cache.data;
+      cache.data = normalizeGameSpecialState(raw);
+      cache.error = "";
+      cache.loaded = true;
+    } catch (e) {
+      if (cache.seq !== seq) return cache.data;
+      cache.error = `读取小游戏专项检查失败：${String(e).split("\n")[0]}；请点「重试」或重新选择项目。`;
+      cache.loaded = true;
+    } finally {
+      if (cache.seq === seq) {
+        cache.loading = false;
+        cache.promise = null;
+      }
+    }
+    return cache.data;
+  })();
+  cache.promise = run;
+  return run;
+}
+
+function gsBadgeClass(status) {
+  if (status === "pass") return "ok";
+  if (status === "fail") return "error";
+  return "warn";
+}
+
+function gsChecksHtml(st) {
+  return st.checks
+    .map((c) => `
+      <article class="gs-check ${esc(c.status)}${c.status === "fail" ? " failed" : ""}" data-gs-id="${esc(c.id)}">
+        <div class="gs-check-head">
+          <b class="gs-check-title">${esc(c.label)}</b>
+          <span class="gb-badge ${gsBadgeClass(c.status)}" data-gs-status="${esc(c.status)}">${esc(specialCheckStatusLabel(c.status))}</span>
+        </div>
+        <div class="gs-check-expected">${esc(c.expected)}</div>
+        <div class="gs-check-hint">${icon("info", 11)} ${esc(c.hint)}</div>
+        <div class="gs-check-note">
+          <input type="text" data-gs-note="${esc(c.id)}" value="${esc(c.note)}" placeholder="本机备注（可选，如：试玩 3 波节奏正常）" spellcheck="false" />
+        </div>
+        <div class="gs-check-actions">
+          <button class="btn-sm${c.status === "pass" ? " active" : ""}" type="button" data-gs-mark="pass" data-id="${esc(c.id)}">${icon("check", 12)} 通过</button>
+          <button class="btn-sm${c.status === "fail" ? " active" : ""}" type="button" data-gs-mark="fail" data-id="${esc(c.id)}">${icon("triangle-alert", 12)} 未通过</button>
+          <button class="btn-sm${c.status === "pending" ? " active" : ""}" type="button" data-gs-mark="pending" data-id="${esc(c.id)}">待验收</button>
+        </div>
+      </article>`)
+    .join("");
+}
+
+function gsEvidenceHtml(st) {
+  return st.evidence
+    .map((e) => `
+      <article class="gs-evidence-item ${esc(e.status === "pass" ? "ok" : "bad")}" data-gs-evidence="${esc(e.id)}">
+        <div class="gs-evidence-head">
+          <b>${esc(e.label)}</b>
+          <span class="gb-badge ${e.status === "pass" ? "ok" : "error"}" data-gs-ev-status="${esc(e.status)}">${esc(specialEvidenceStatusLabel(e.status))}</span>
+        </div>
+        <div class="gs-evidence-detail">${esc(e.detail || e.hint)}</div>
+        ${e.path ? `<div class="gs-evidence-path"><code title="${esc(e.path)}">${esc(e.path)}</code>${e.exists ? `<button class="btn-sm" type="button" data-gs-reveal="${esc(e.id)}">${icon("folder-open", 12)} 定位</button>` : ""}</div>` : ""}
+        <div class="gs-evidence-attach">
+          <input type="text" data-gs-attach-input="${esc(e.id)}" value="${esc(e.path)}" placeholder="项目内证据路径，如 .forge/evidence/playthrough.png" spellcheck="false" />
+          <button class="btn-sm" type="button" data-gs-attach="${esc(e.id)}">登记</button>
+        </div>
+        <div class="gs-evidence-hint">${esc(e.hint)}</div>
+      </article>`)
+    .join("");
+}
+
+function gsGuideHtml(st) {
+  const guide = st.guide;
+  const checklist = guide.checklist.length
+    ? `<ul>${guide.checklist.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+    : `<div class="gs-guide-empty">该类型暂无检查清单。</div>`;
+  const pitfalls = guide.pitfalls.length
+    ? `<ul>${guide.pitfalls.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+    : "";
+  return `
+    <div class="gs-guide-block">
+      <div class="gs-guide-title">${icon("list-checks", 12)} 玩法设计检查清单</div>
+      ${checklist}
+    </div>
+    ${pitfalls ? `<div class="gs-guide-block warn">
+      <div class="gs-guide-title">${icon("triangle-alert", 12)} 常见坑（实现时逐项规避）</div>
+      ${pitfalls}
+    </div>` : ""}
+    ${guide.promptTemplate ? `<div class="gs-guide-template"><div class="gs-guide-title">${icon("sparkles", 12)} 提示词模板</div><div>${esc(guide.promptTemplate)}</div></div>` : ""}`;
+}
+
+function gsApplyState(path, raw) {
+  const cache = gameSpecialCache(path);
+  cache.data = normalizeGameSpecialState(raw);
+  cache.loaded = true;
+  cache.error = "";
+  return cache.data;
+}
+
+async function renderGameSpecial(container) {
+  container = ensureViewContainer(container);
+  if (!S.active || S.active.kind !== "minigame") {
+    renderChat(container);
+    return;
+  }
+  const path = S.active.path;
+  const cache = gameSpecialCache(path);
+  if (!cache.loaded && !cache.loading) {
+    const p = loadGameSpecial(path).then(() => loadGameFlow(path).catch(() => null));
+    container.innerHTML = `<div class="gd-view gs-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏专项检查与证据…</div></div>`;
+    await p;
+    if (S.active?.path === path && S.tab === "special") renderGameSpecial(container);
+    return;
+  }
+  if (cache.loading && !cache.data) {
+    container.innerHTML = `<div class="gd-view gs-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏专项检查与证据…</div></div>`;
+    return;
+  }
+  if (cache.error && !cache.data) {
+    container.innerHTML = `
+      <div class="gd-view gs-view">
+        <div class="pi-head">
+          <div class="pi-icon">${icon("shield-check", 22)}</div>
+          <h2>小游戏专项检查</h2>
+        </div>
+        <div class="pi-card gd-error">
+          <p>${esc(cache.error)}</p>
+          <button class="btn-sm" id="gsRetry" type="button">重试</button>
+        </div>
+      </div>`;
+    document.getElementById("gsRetry").onclick = () => {
+      cache.loaded = false;
+      cache.error = "";
+      renderGameSpecial(container);
+    };
+    return;
+  }
+  const st = cache.data || normalizeGameSpecialState({});
+  const summary = summarizeGameSpecial(st);
+  const flow = gameFlowCache(path).data;
+  const genres = st.genres.length ? st.genres : [{ id: "generic", label: "通用小游戏" }];
+  const genreOptions = genres
+    .map((g) => `<option value="${esc(g.id)}"${g.id === st.genre ? " selected" : ""}>${esc(g.label)}</option>`)
+    .join("");
+  const promptPreview = buildSpecialPromptPreview(st);
+  container.innerHTML = `
+    <div class="gd-view gs-view">
+      <div class="pi-head">
+        <div class="pi-icon">${icon("shield-check", 22)}</div>
+        <h2>小游戏专项检查</h2>
+        <p>在玩法设计卡与数值卡之外，逐项验证核心循环、关卡难度、失败重开、首局引导与存档恢复，并收集通关截图 / 录屏、性能数据与失败重开证据；未完成项可一键回填对话修复。</p>
+      </div>
+      <div class="gd-meta">
+        <span class="gd-chip">类型：${esc(st.genreLabel)}</span>
+        <span class="gd-chip" id="gsStatus">${esc(st.conclusion || "")}</span>
+        <span class="gd-chip">专项检查 ${summary.passCount}/${summary.total}</span>
+        <span class="gd-chip">证据 ${summary.evidencePass}/${summary.evidenceTotal}</span>
+      </div>
+      <div class="gb-flow-slot" id="gsFlowSlot">${gameFlowHtml(flow)}</div>
+      <div class="pi-card gd-card gs-card">
+        <div class="gd-split gs-split">
+          <div class="gd-pane gd-pane-edit gs-pane-checks">
+            <div class="gd-pane-head">
+              <span>小游戏专项检查（5 项）</span>
+              <span class="gd-pane-hint">通过 ${summary.passCount} / 未通过 ${summary.failCount} / 待验收 ${summary.pendingCount}</span>
+            </div>
+            <div class="gs-checks" id="gsChecks">${gsChecksHtml(st)}</div>
+          </div>
+          <div class="gd-pane gd-pane-preview gs-pane-side">
+            <div class="gd-pane-head">
+              <span>产物证据与类型玩法指南</span>
+              <span class="gd-pane-hint">证据仅只读扫描项目内文件</span>
+            </div>
+            <div class="gs-side-scroll" id="gsSide">
+              <section class="gs-section">
+                <div class="gs-section-head">
+                  <span>${icon("file-text", 13)} 小游戏专项证据</span>
+                  <span class="gb-badge ${summary.evidencePass === summary.evidenceTotal ? "ok" : "warn"}">${summary.evidencePass}/${summary.evidenceTotal} 已提供</span>
+                </div>
+                <div class="gs-evidence" id="gsEvidence">${gsEvidenceHtml(st)}</div>
+              </section>
+              <section class="gs-section">
+                <div class="gs-section-head">
+                  <span>${icon("file-text", 13)} 类型玩法检查清单与常见坑</span>
+                  <select class="gs-genre-select" id="gsGenre" title="切换小游戏类型，匹配对应的检查清单与常见坑">${genreOptions}</select>
+                </div>
+                <div class="gs-guide" id="gsGuide">${gsGuideHtml(st)}</div>
+              </section>
+              <section class="gs-section">
+                <div class="gs-section-head"><span>${icon("message-square", 13)} 注入对话 / 原型 / 代码的专项提示词</span></div>
+                <pre class="gb-preview gs-preview" id="gsPreview"></pre>
+              </section>
+            </div>
+          </div>
+        </div>
+        <div class="gd-foot">
+          <span class="field-hint">状态保存在 .forge/game-special.json；证据只读扫描 .forge/evidence/、evidence/、screenshots/、recordings/、test-results/、docs/、prototype/，不删除任何用户文件。</span>
+          <div class="gd-actions">
+            <button class="btn-sm" id="gsRefresh" type="button">${icon("refresh-cw", 14)} 刷新证据</button>
+            <button class="btn btn-sm btn-primary" id="gsBackfill" type="button" ${summary.remaining ? "" : "disabled"}>${icon("message-square", 14)} 未完成项回填对话</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const root = container.querySelector(".gs-view");
+  const previewBox = document.getElementById("gsPreview");
+  if (previewBox) previewBox.textContent = promptPreview;
+  const flowSlot = document.getElementById("gsFlowSlot");
+  bindGameFlow(flowSlot);
+  const alive = () => S.active?.path === path && S.tab === "special" && !S.toolsOpen && root?.isConnected;
+
+  const refreshFlow = async () => {
+    const nextFlow = await loadGameFlow(path, true);
+    const slot = document.getElementById("gsFlowSlot");
+    if (slot && alive()) {
+      slot.innerHTML = gameFlowHtml(nextFlow);
+      bindGameFlow(slot);
+    }
+  };
+
+  root?.addEventListener("input", (ev) => {
+    if (!alive()) return;
+    const note = ev.target.closest && ev.target.closest("[data-gs-note]");
+    if (!note || !cache.data) return;
+    const item = cache.data.checks.find((c) => c.id === note.dataset.gsNote);
+    if (item) item.note = note.value;
+  });
+
+  root?.addEventListener("click", async (ev) => {
+    if (!alive() || cache.saving) return;
+    const markBtn = ev.target.closest && ev.target.closest("[data-gs-mark]");
+    if (markBtn) {
+      const id = markBtn.dataset.id || "";
+      const status = markBtn.dataset.gsMark || "pending";
+      const noteInput = root.querySelector(`input[data-gs-note="${id}"]`);
+      const note = noteInput ? noteInput.value : "";
+      cache.saving = true;
+      try {
+        const raw = await invoke("game_special_mark", { project: path, id, status, note });
+        gsApplyState(path, raw);
+        await refreshFlow();
+        toast(`已更新专项检查：${specialCheckStatusLabel(status)}`, "success");
+      } catch (e) {
+        toast(`更新专项检查失败：${String(e).split("\n")[0]}`, "error");
+      } finally {
+        cache.saving = false;
+      }
+      if (alive()) renderGameSpecial(container);
+      return;
+    }
+    const attachBtn = ev.target.closest && ev.target.closest("[data-gs-attach]");
+    if (attachBtn) {
+      const id = attachBtn.dataset.gsAttach || "";
+      const input = root.querySelector(`input[data-gs-attach-input="${id}"]`);
+      const value = input ? input.value.trim() : "";
+      cache.saving = true;
+      try {
+        const raw = await invoke("game_special_attach_evidence", { project: path, id, path: value });
+        gsApplyState(path, raw);
+        toast(value ? "已登记本机证据路径" : "已清空手动登记的证据", "success");
+      } catch (e) {
+        toast(`登记证据失败：${String(e).split("\n")[0]}`, "error");
+      } finally {
+        cache.saving = false;
+      }
+      if (alive()) renderGameSpecial(container);
+      return;
+    }
+    const revealBtn = ev.target.closest && ev.target.closest("[data-gs-reveal]");
+    if (revealBtn) {
+      const id = revealBtn.dataset.gsReveal || "";
+      const evItem = (cache.data?.evidence || []).find((e) => e.id === id);
+      if (!evItem || !evItem.absPath) {
+        toast("这条证据还没有可定位的本机路径", "info");
+        return;
+      }
+      try {
+        const res = await invoke("reveal_in_finder", { path: evItem.absPath });
+        toast(res?.note || "已在 Finder 中显示证据", "success");
+      } catch (e) {
+        const failure = classifyArtifactError(e);
+        toast(failure.message || "定位证据失败", "error");
+      }
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("#gsRefresh")) {
+      cache.loaded = false;
+      const next = await loadGameSpecial(path, true);
+      if (next && alive()) toast("已重新扫描小游戏专项证据", "success");
+      if (alive()) renderGameSpecial(container);
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("#gsBackfill")) {
+      void gameSpecialBackfill(path);
+      return;
+    }
+  });
+
+  root?.addEventListener("change", async (ev) => {
+    if (!alive() || cache.saving) return;
+    const sel = ev.target.closest && ev.target.closest("#gsGenre");
+    if (!sel) return;
+    cache.saving = true;
+    try {
+      const raw = await invoke("game_special_set_genre", { project: path, genre: sel.value });
+      gsApplyState(path, raw);
+      toast(`已切换小游戏类型：${cache.data.genreLabel}`, "success");
+    } catch (e) {
+      toast(`切换小游戏类型失败：${String(e).split("\n")[0]}`, "error");
+    } finally {
+      cache.saving = false;
+    }
+    if (alive()) renderGameSpecial(container);
+  });
+}
+
+async function gameSpecialBackfill(path) {
+  if (!path) return;
+  const cache = gameSpecialCache(path);
+  let st = cache.data;
+  if (!st) st = await loadGameSpecial(path);
+  if (!st) {
+    toast("还没有可回填的小游戏专项检查，请先点「刷新证据」", "info");
+    return;
+  }
+  const summary = summarizeGameSpecial(st);
+  if (!summary.remaining) {
+    toast("小游戏专项检查与证据已全部完成，无需回填对话", "info");
+    return;
+  }
+  let prompt = "";
+  try {
+    prompt = await invoke("game_special_fail_prompt", { project: path, ids: summary.failedIds });
+  } catch (_) {
+    prompt = "";
+  }
+  if (!prompt || !String(prompt).trim()) {
+    try {
+      prompt = buildSpecialBackfillPrompt(st, {
+        projectName: S.active?.name || String(path).split(/[\\/]/).filter(Boolean).pop() || "当前项目",
+        ids: summary.failedIds,
+      });
+    } catch (e) {
+      toast(String(e), "error");
+      return;
+    }
+  }
+  checklistFillChatPrompt(String(prompt));
+  toast(`已回填 ${summary.remaining} 项未完成专项检查 / 证据到对话输入框，可补充后发送`, "success");
+}
+
 // ---------- 通用需求 / 验收卡（非小游戏）：与玩法页同样的左右分屏编辑 ----------
 
 const productSpecByPath = new Map();
@@ -5175,7 +5578,11 @@ async function checklistGenerateFallback(path) {
       }
     }
     const existing = st.state?.items || [];
-    const items = mergeChecklistItems(fallbackChecklistItems({ artifacts: links }), existing);
+    const isMinigame = S.active?.path === path && S.active?.kind === "minigame";
+    const items = mergeChecklistItems(
+      fallbackChecklistItems({ artifacts: links, kind: isMinigame ? "minigame" : "" }),
+      existing
+    );
     const raw = await invoke("checklist_save", {
       project: path,
       items,
@@ -5183,7 +5590,12 @@ async function checklistGenerateFallback(path) {
       parseError: "",
     });
     checklistApplyState(path, raw, links);
-    toast(`已按项目原型 / UI 产物生成 ${items.length} 项默认检查项`, "success");
+    toast(
+      isMinigame
+        ? `已按项目产物生成 ${items.length} 项默认检查项（含小游戏可玩性 / 操作 / 适配 / 性能 / 存档 5 项专项）`
+        : `已按项目原型 / UI 产物生成 ${items.length} 项默认检查项`,
+      "success"
+    );
   } catch (e) {
     st.error = `生成验收项失败：${String(e).split("\n")[0]}；请确认项目里已有原型或 UI 设计稿后重试。`;
   } finally {
@@ -5343,7 +5755,11 @@ async function autoGenerateChecklistAfterChat(path, msg) {
       }
     }
     if (st.autoSeq !== autoSeq) return;
-    const parsed = extractChecklistFromText(text, { artifacts: links });
+    const isMinigame = S.active?.path === path && S.active?.kind === "minigame";
+    const parsed = extractChecklistFromText(text, {
+      artifacts: links,
+      kind: isMinigame ? "minigame" : "",
+    });
     const existing = st.state?.items || [];
     if (!parsed.found && !parsed.parseError && existing.length) {
       // 普通对话回复没有结构化清单：保留已有清单与人工勾选，不覆盖。
@@ -5502,12 +5918,15 @@ function renderChecklist(container) {
     : (Array.isArray(state.artifacts) ? state.artifacts : []);
   const catCounts = {};
   for (const it of allItems) catCounts[it.category] = (catCounts[it.category] || 0) + 1;
+  const baseCats = ["layout", "interaction", "accessibility", "asset"];
+  const gameCats = ["gameplay", "controls", "adapt", "performance", "save"];
   const filterDefs = [
     ["all", "全部", allItems.length],
     ["fail", "未通过", summary.failed],
     ["pending", "待验收", summary.pending],
     ["pass", "通过", summary.passed],
-    ...Object.keys(CHECKLIST_CATEGORIES).filter((k) => k !== "other").map((k) => [k, checklistCategoryLabel(k), catCounts[k] || 0]),
+    ...baseCats.map((k) => [k, checklistCategoryLabel(k), catCounts[k] || 0]),
+    ...gameCats.filter((k) => catCounts[k] > 0).map((k) => [k, checklistCategoryLabel(k), catCounts[k] || 0]),
   ];
   const filterHtml = filterDefs
     .map(([key, label, count]) => `<button type="button" class="cl-filter${st.filter === key ? " active" : ""}" data-cl-act="filter" data-filter="${esc(key)}">${esc(label)} <span>${count}</span></button>`)
@@ -5527,7 +5946,7 @@ function renderChecklist(container) {
           <div class="cl-icon">${icon("list-checks", 22)}</div>
           <div>
             <h2>原型 / UI 验收清单</h2>
-            <p>对话结束后自动解析结构化验收项并绑定原型 / UI 产物；勾选通过、标记未通过，未通过项一键回填到下一轮对话。</p>
+            <p>对话结束后自动解析结构化验收项并绑定原型 / UI 产物；勾选通过、标记未通过，未通过项一键回填到下一轮对话。${active.kind === "minigame" ? "小游戏会额外生成可玩性 / 触控与键鼠操作 / 分辨率适配 / 帧率与加载时长 / 重开与存档 5 项专项验收。" : ""}</p>
           </div>
         </div>
         <div class="cl-head-meta">
@@ -24737,6 +25156,44 @@ function amStatusBadge(status) {
   return `<span class="am-badge ${cls}">${esc(status || "未知")}</span>`;
 }
 
+function amSpecialEvidenceHtml() {
+  const active = S.active;
+  if (!active || active.kind !== "minigame" || !active.path) return "";
+  const cache = gameSpecialCache(active.path);
+  const head = `<div class="vt-history-head">
+      <div class="vt-history-title">${icon("shield-check", 15)}<span>小游戏专项证据</span><span class="vt-history-count">${cache.data ? `证据 ${summarizeGameSpecial(cache.data).evidencePass}/${summarizeGameSpecial(cache.data).evidenceTotal}` : "读取中"}</span></div>
+      <div class="vt-history-actions">
+        <button class="btn-sm" type="button" data-am-act="specialRefresh">${icon("refresh-cw", 12)} 刷新</button>
+        <button class="btn-sm" type="button" data-am-act="specialBackfill" ${cache.data && summarizeGameSpecial(cache.data).remaining ? "" : "disabled"}>${icon("message-square", 12)} 失败项回填对话</button>
+      </div>
+    </div>`;
+  if (!cache.data) {
+    if (!cache.error || !cache.loaded) {
+      void loadGameSpecial(active.path).then(() => {
+        if (S.toolPage === "artifact-manifest" && AM.pageEl?.isConnected) renderArtifactManifestPage();
+      });
+    }
+    return `<section class="vt-history am-special-section">${head}<div class="vt-history-empty">${cache.error && cache.loaded ? esc(cache.error) : '<span class="spinner"></span> 正在只读扫描小游戏专项证据…'}</div></section>`;
+  }
+  const st = cache.data;
+  const summary = summarizeGameSpecial(st);
+  return `<section class="vt-history am-special-section">
+    ${head}
+    <div class="am-special-list">
+      ${st.evidence
+        .map(
+          (e) => `<div class="am-special-item ${e.status === "pass" ? "ok" : "bad"}">
+            <div class="am-special-top"><b>${esc(e.label)}</b><span class="am-badge ${e.status === "pass" ? "ok" : "bad"}">${esc(specialEvidenceStatusLabel(e.status))}</span></div>
+            <div class="am-special-detail">${esc(e.detail || e.hint)}</div>
+            ${e.path ? `<code title="${esc(e.path)}">${esc(e.path)}</code>` : ""}
+          </div>`
+        )
+        .join("")}
+    </div>
+    ${summary.failedChecks.length ? `<div class="am-special-checks">${summary.failedChecks.map((c) => `<span class="am-badge warn">${esc(c.label)} · ${esc(specialCheckStatusLabel(c.status))}</span>`).join("")}</div>` : `<div class="am-special-checks"><span class="am-badge ok">5 项专项检查全部通过</span></div>`}
+  </section>`;
+}
+
 function renderArtifactManifestPage() {
   const host = AM.pageEl;
   if (!host?.isConnected) return;
@@ -24769,7 +25226,8 @@ function renderArtifactManifestPage() {
       <div class="am-issue-line">${esc(it.detail || "")}</div>
       <div class="am-issue-hint">${icon("info", 12)} ${esc(it.hint || "")}</div>
     </div>`).join("")}</div>` : `<div class="vt-history-empty">暂无问题${report ? "；所有记录产物均通过本地自检。" : "，点「运行质检」开始检查。"}</div>`}
-  </section>`;
+  </section>
+  ${amSpecialEvidenceHtml()}`;
   const right = `<section class="vt-history am-tool-section">
     <div class="vt-history-head"><div class="vt-history-title">${icon("folder-open", 15)}<span>导出目录与清单</span></div><span class="vt-chip">${icon("shield-check", 12)} 纯本机计算</span></div>
     <div class="am-form">
@@ -24829,6 +25287,18 @@ function mountArtifactManifestPage(host) {
     }
     if (act === "openQa") {
       aqOpen("video", AM.dir, "artifact-manifest");
+      return;
+    }
+    if (act === "specialRefresh") {
+      if (S.active?.kind === "minigame" && S.active?.path) {
+        gameSpecialCache(S.active.path).loaded = false;
+        await loadGameSpecial(S.active.path, true);
+        if (amAlive(host, seq)) renderArtifactManifestPage();
+      }
+      return;
+    }
+    if (act === "specialBackfill") {
+      if (S.active?.kind === "minigame" && S.active?.path) void gameSpecialBackfill(S.active.path);
       return;
     }
     if (act === "pickDir") {
@@ -24892,6 +25362,7 @@ const AQ = {
   subtitles: "",
   keyframes: "",
   view: null,
+  specialState: null,
   section: "chapter",
   selected: new Set(),
   busy: false,
@@ -24905,6 +25376,7 @@ const AQ_TOOLS = [
   { key: "up", label: "UP 主", hint: "解析结果结构化" },
   { key: "blender", label: "Blender", hint: "渲染帧 / 命名" },
   { key: "sculta", label: "Sculta", hint: "3D 模型 / 贴图" },
+  { key: "minigame", label: "小游戏", hint: "通关 / 性能 / 重开证据" },
 ];
 
 function aqAlive(host, seq) {
@@ -24916,6 +25388,7 @@ function aqOpen(tool, dir, from) {
   AQ.dir = dir || "";
   AQ.returnPage = from || "artifact-manifest";
   AQ.view = null;
+  AQ.specialState = null;
   AQ.error = "";
   AQ.selected = new Set();
   S.toolsOpen = true;
@@ -25002,18 +25475,23 @@ function renderArtifactQaPage() {
     ${!files.length && !issues.length ? `<div class="vt-history-empty">还没有文件清单。质检中心只读取本机 manifest，不改动你的产物。</div>` : ""}
   </section>`;
 
-  const right = `<section class="vt-history aq-tool-section">
-    <div class="vt-history-head"><div class="vt-history-title">${icon("folder-open", 15)}<span>质检范围</span></div><span class="vt-chip">纯本机</span></div>
-    <div class="aq-tool-grid">${AQ_TOOLS.map((t) => `<button class="aq-tool ${AQ.tool === t.key ? "active" : ""}" type="button" data-aq-act="tool" data-tool="${esc(t.key)}"><b>${esc(t.label)}</b><span>${esc(t.hint)}</span></button>`).join("")}</div>
-    <div class="am-form">
-      <label class="ag-field"><span>产物目录</span><input id="aqDir" type="text" value="${esc(AQ.dir)}" placeholder="项目内相对路径，或本机绝对路径" /></label>
+  const minigameTool = AQ.tool === "minigame";
+  const scopeFields = minigameTool
+    ? `<div class="am-note">${icon("info", 12)} 小游戏专项质检只读当前小游戏项目的 5 项专项检查与 3 类产物证据（通关截图 / 录屏、性能数据、失败重开验证），不需要选择导出目录。当前项目：${esc(S.active?.kind === "minigame" ? (S.active?.name || S.active?.path || "") : "未选择小游戏项目")}</div>`
+    : `<label class="ag-field"><span>产物目录</span><input id="aqDir" type="text" value="${esc(AQ.dir)}" placeholder="项目内相对路径，或本机绝对路径" /></label>
       <div class="am-row">
         <button class="btn-sm" type="button" data-aq-act="pickDir" ${AQ.busy ? "disabled" : ""}>${icon("folder-open", 12)} 选择目录</button>
         <button class="btn btn-primary btn-sm" type="button" data-aq-act="inspect" ${AQ.busy ? "disabled" : ""}>${AQ.busy ? '<span class="spinner"></span> 质检中…' : `${icon("shield-check", 12)} 开始质检`}</button>
       </div>
       <label class="ag-field"><span>章节 JSON（可选）</span><input id="aqChapters" type="text" value="${esc(AQ.chapters)}" placeholder="留空自动识别 chapters.json" /></label>
       <label class="ag-field"><span>字幕 JSON / SRT（可选）</span><input id="aqSubtitles" type="text" value="${esc(AQ.subtitles)}" placeholder="留空自动识别 subtitles.json / transcript.json" /></label>
-      <label class="ag-field"><span>关键帧 JSON（可选）</span><input id="aqKeyframes" type="text" value="${esc(AQ.keyframes)}" placeholder="留空自动识别 keyframes.json" /></label>
+      <label class="ag-field"><span>关键帧 JSON（可选）</span><input id="aqKeyframes" type="text" value="${esc(AQ.keyframes)}" placeholder="留空自动识别 keyframes.json" /></label>`;
+  const right = `<section class="vt-history aq-tool-section">
+    <div class="vt-history-head"><div class="vt-history-title">${icon("folder-open", 15)}<span>质检范围</span></div><span class="vt-chip">纯本机</span></div>
+    <div class="aq-tool-grid">${AQ_TOOLS.map((t) => `<button class="aq-tool ${AQ.tool === t.key ? "active" : ""}" type="button" data-aq-act="tool" data-tool="${esc(t.key)}"><b>${esc(t.label)}</b><span>${esc(t.hint)}</span></button>`).join("")}</div>
+    <div class="am-form">
+      ${scopeFields}
+      ${minigameTool ? `<div class="am-row"><button class="btn btn-primary btn-sm" type="button" data-aq-act="inspect" ${AQ.busy ? "disabled" : ""}>${AQ.busy ? '<span class="spinner"></span> 质检中…' : `${icon("shield-check", 12)} 开始专项质检`}</button></div>` : ""}
       <div class="am-note">${icon("info", 12)} 所有路径都被限制在产物目录内；清单、尺寸、时长与哈希均在本机计算，不上传、不删用户文件。</div>
       ${AQ.error ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(AQ.error)}</span></div>` : ""}
       ${ov ? `<div class="am-manifest-meta"><b>已质检</b><span>${esc(ov.toolLabel)} · ${ov.fileCount} 个产物 · 缺失 ${ov.missing} / 损坏 ${ov.corrupted} / 规格 ${ov.mismatch}</span><span class="am-path" title="${esc(ov.dir)}">${esc(ov.dir)}</span></div>` : ""}
@@ -25050,7 +25528,7 @@ function mountArtifactQaPage(host) {
         <button class="toolbox-back" id="aqBack" type="button" title="${esc(backLabel)}">${icon("arrow-left", 14)}<span>${esc(backLabel)}</span></button>
         <div class="vt-page-titles">
           <div class="vt-page-title">${icon("clipboard-check", 21)}<span>产物质检中心</span></div>
-          <div class="vt-sub toolbox-sub">短视频 · UP 主 · Blender · Sculta · 结构化查看 / 缺口待办 / 对话重跑，全程本机</div>
+          <div class="vt-sub toolbox-sub">短视频 · UP 主 · Blender · Sculta · 小游戏专项证据 · 结构化查看 / 缺口待办 / 对话重跑，全程本机</div>
         </div>
         <div class="aq-head-actions"><button class="btn-sm" type="button" data-aq-act="review">${icon("archive", 13)} 产物复核</button><button class="btn-sm" type="button" data-aq-act="clear">${icon("refresh-cw", 13)} 清空结果</button></div>
       </div>
@@ -25073,7 +25551,7 @@ function mountArtifactQaPage(host) {
     if (act === "review") { arOpen("artifact-qa"); return; }
     if (act === "section") { AQ.section = btn.dataset.kind || "chapter"; renderArtifactQaPage(); return; }
     if (act === "tool") {
-      AQ.tool = btn.dataset.tool || "video"; AQ.view = null; AQ.error = ""; AQ.selected = new Set();
+      AQ.tool = btn.dataset.tool || "video"; AQ.view = null; AQ.specialState = null; AQ.error = ""; AQ.selected = new Set();
       renderArtifactQaPage(); return;
     }
     if (act === "toggleAll") {
@@ -25085,6 +25563,32 @@ function mountArtifactQaPage(host) {
     if (act === "send") {
       const todos = (AQ.view?.todos || []).filter((t) => AQ.selected.has(t.id));
       if (!todos.length) { toast("请先勾选要重跑的质检待办", "info"); return; }
+      if (AQ.tool === "minigame") {
+        if (!S.active || S.active.kind !== "minigame" || !AQ.specialState) {
+          toast("请先选择一个当前小游戏项目并点「开始专项质检」", "info");
+          return;
+        }
+        const ids = todos.map((t) => String(t.id || "").replace(/^gs-(check|ev)-/, "")).filter(Boolean);
+        let prompt = "";
+        try {
+          prompt = await invoke("game_special_fail_prompt", { project: S.active.path, ids });
+        } catch (_) {
+          prompt = "";
+        }
+        if (!prompt || !String(prompt).trim()) {
+          try {
+            prompt = buildSpecialBackfillPrompt(AQ.specialState, {
+              projectName: S.active?.name || "",
+              ids,
+            });
+          } catch (e) {
+            toast(`整理专项待办失败：${String(e).split("\n")[0]}`, "error");
+            return;
+          }
+        }
+        fillChatPrompt(String(prompt), "已把小游戏专项待办填入对话输入框，确认后再发送");
+        return;
+      }
       try {
         const prompt = await invoke("artifact_qa_prompt", { todos, tool: AQ.tool });
         fillChatPrompt(String(prompt || ""), "已把质检待办填入对话输入框，确认后再发送");
@@ -25111,21 +25615,98 @@ function mountArtifactQaPage(host) {
       return;
     }
     if (act !== "inspect") return;
-    if (!AQ.dir.trim()) {
+    if (AQ.tool === "minigame") {
+      if (!S.active || S.active.kind !== "minigame" || !S.active.path) {
+        AQ.error = "小游戏专项质检需要先在左侧选择一个小游戏项目，再点「开始专项质检」。";
+        renderArtifactQaPage(); return;
+      }
+    } else if (!AQ.dir.trim()) {
       AQ.error = "还没有选择产物目录：请先点「选择目录」，或输入项目内的导出目录。";
       renderArtifactQaPage(); return;
     }
     AQ.busy = true; AQ.error = ""; renderArtifactQaPage();
     try {
-      AQ.view = await invoke("artifact_qa_inspect", {
-        project: S.active?.path || "",
-        input: {
-          tool: AQ.tool, dir: AQ.dir,
-          chaptersPath: AQ.chapters, subtitlesPath: AQ.subtitles, keyframesPath: AQ.keyframes,
-        },
-      });
-      AQ.selected = new Set((AQ.view?.todos || []).map((t) => t.id));
-      toast(AQ.view?.overview?.passed ? "产物质检通过" : "质检发现缺口：请看左侧待办清单", AQ.view?.overview?.passed ? "success" : "info");
+      if (AQ.tool === "minigame") {
+        const raw = await invoke("game_special_read", { project: S.active.path });
+        const st = normalizeGameSpecialState(raw);
+        AQ.specialState = st;
+        const summary = summarizeGameSpecial(st);
+        const checks = st.checks.map((c) => ({
+          key: c.id,
+          label: c.label,
+          status: c.status === "pass" ? "pass" : c.status === "fail" ? "fail" : "warn",
+          detail: c.expected,
+          hint: c.note || c.hint,
+        }));
+        const files = st.evidence.map((e) => ({
+          name: e.path || e.label,
+          path: e.path,
+          status: e.status === "pass" ? "pass" : "fail",
+          detail: e.detail || e.hint,
+        }));
+        const issues = st.evidence
+          .filter((e) => e.status !== "pass")
+          .map((e) => ({ level: "error", path: e.label, detail: e.detail || e.hint, hint: e.hint }));
+        const todos = [
+          ...summary.failedChecks.map((c) => ({
+            id: `gs-check-${c.id}`,
+            step: c.label,
+            detail: c.expected,
+            target: ".forge/game-special.json",
+            severity: "error",
+          })),
+          ...summary.missingEvidence.map((e) => ({
+            id: `gs-ev-${e.id}`,
+            step: e.label,
+            detail: e.hint,
+            target: ".forge/evidence",
+            severity: "error",
+          })),
+        ];
+        const sections = st.guide.checklist.length
+          ? [{
+              kind: "guide",
+              label: `类型指南 · ${st.genreLabel}`,
+              count: st.guide.checklist.length + st.guide.pitfalls.length,
+              present: true,
+              hint: "",
+              items: [
+                ...st.guide.checklist.map((t, i) => ({ kind: "check", label: `检查清单 ${i + 1}`, present: true, text: t, time: "" })),
+                ...st.guide.pitfalls.map((t, i) => ({ kind: "pitfall", label: `常见坑 ${i + 1}`, present: true, text: t, time: "" })),
+              ],
+            }]
+          : [];
+        AQ.view = {
+          overview: {
+            passed: summary.allDone,
+            toolLabel: `小游戏 · ${st.genreLabel}`,
+            fileCount: summary.evidenceTotal,
+            missing: summary.missingEvidence.length,
+            corrupted: 0,
+            mismatch: summary.failedChecks.length,
+            dir: S.active.path,
+            headline: st.conclusion || (summary.allDone ? "小游戏专项检查与证据全部通过" : `还需完成 ${summary.remaining} 项专项检查 / 证据`),
+          },
+          checks,
+          sections,
+          todos,
+          files,
+          issues,
+        };
+        AQ.selected = new Set(todos.map((t) => t.id));
+        toast(summary.allDone ? "小游戏专项质检通过" : "小游戏专项质检发现缺口：请看左侧待办清单", summary.allDone ? "success" : "info");
+      } else {
+        AQ.specialState = null;
+        AQ.view = await invoke("artifact_qa_inspect", {
+          project: S.active?.path || "",
+          input: {
+            tool: AQ.tool, dir: AQ.dir,
+            chaptersPath: AQ.chapters, subtitlesPath: AQ.subtitles, keyframesPath: AQ.keyframes,
+          },
+        });
+        AQ.selected = new Set((AQ.view?.todos || []).map((t) => t.id));
+        toast(AQ.view?.overview?.passed ? "产物质检通过" : "质检发现缺口：请看左侧待办清单", AQ.view?.overview?.passed ? "success" : "info");
+      }
     } catch (e) {
       AQ.error = String(e).split("\n")[0] || "本机产物质检失败，请检查目录后重试。";
     } finally {

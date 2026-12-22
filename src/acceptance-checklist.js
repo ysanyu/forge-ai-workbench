@@ -33,6 +33,31 @@ export const CHECKLIST_CATEGORIES = Object.freeze({
     label: "资产引用",
     expected: "原型 / UI 设计稿引用的图片、图标、字体等本地资产存在且路径正确，没有坏图或缺失资源。",
   },
+  gameplay: {
+    key: "gameplay",
+    label: "可玩性",
+    expected: "小游戏核心循环可从开始界面走通到结算并重开，有明确目标、胜负条件与即时反馈，可玩性达到可交付水平。",
+  },
+  controls: {
+    key: "controls",
+    label: "触控与键鼠操作",
+    expected: "触控（点按 / 拖拽 / 虚拟按键）与键鼠（方向键 / WASD / 空格 / 鼠标）都能完成核心操作，按钮热区足够大、无误触。",
+  },
+  adapt: {
+    key: "adapt",
+    label: "分辨率适配",
+    expected: "按项目锁定的横屏或竖屏方向适配常见分辨率（含窄屏 / 宽屏），HUD 与游戏画面不裁切、不重叠、不出现大面积留白。",
+  },
+  performance: {
+    key: "performance",
+    label: "帧率与加载时长",
+    expected: "目标设备上稳定在可接受帧率（建议 ≥ 50~60 fps），首屏加载时长可控（建议 ≤ 3 秒），无长时间卡顿与内存持续增长。",
+  },
+  save: {
+    key: "save",
+    label: "重开与存档",
+    expected: "失败或结算后可一键重开且分数 / 血量 / 位置 / 计时全部重置；刷新或退出后能恢复进度，或明确提示本作无存档。",
+  },
   other: {
     key: "other",
     label: "检查项",
@@ -76,10 +101,71 @@ const CATEGORY_ALIASES = Object.freeze({
   reference: "asset",
   references: "asset",
   image: "asset",
+  gameplay: "gameplay",
+  playability: "gameplay",
+  "可玩性": "gameplay",
+  "玩法": "gameplay",
+  "玩法可玩性": "gameplay",
+  controls: "controls",
+  control: "controls",
+  input: "controls",
+  "操作": "controls",
+  "触控": "controls",
+  "触控与键鼠操作": "controls",
+  "键鼠操作": "controls",
+  adapt: "adapt",
+  adaptation: "adapt",
+  resolution: "adapt",
+  "适配": "adapt",
+  "分辨率适配": "adapt",
+  "分辨率": "adapt",
+  performance: "performance",
+  perf: "performance",
+  fps: "performance",
+  "性能": "performance",
+  "帧率": "performance",
+  "帧率与加载时长": "performance",
+  "加载时长": "performance",
+  save: "save",
+  storage: "save",
+  restart: "save",
+  "存档": "save",
+  "重开": "save",
+  "重开与存档": "save",
+  "存档与恢复": "save",
   content: "other",
   "内容": "other",
   other: "other",
 });
+
+/** 小游戏专项验收项（仅小游戏项目追加到默认检查项）。 */
+export const MINIGAME_CHECKLIST_DEFS = Object.freeze([
+  {
+    category: "gameplay",
+    title: "核心玩法可玩性达标",
+    expected: CHECKLIST_CATEGORIES.gameplay.expected,
+  },
+  {
+    category: "controls",
+    title: "触控与键鼠操作均可完成核心操作",
+    expected: CHECKLIST_CATEGORIES.controls.expected,
+  },
+  {
+    category: "adapt",
+    title: "锁定方向下分辨率适配正常",
+    expected: CHECKLIST_CATEGORIES.adapt.expected,
+  },
+  {
+    category: "performance",
+    title: "帧率稳定且加载时长可控",
+    expected: CHECKLIST_CATEGORIES.performance.expected,
+  },
+  {
+    category: "save",
+    title: "失败与重开流程可重开且存档正确",
+    expected: CHECKLIST_CATEGORIES.save.expected,
+  },
+]);
 
 function pickText(...values) {
   for (const value of values) {
@@ -108,6 +194,11 @@ export function normalizeCategory(raw) {
   if (s.includes("交互") || s.includes("互动") || s.includes("interact")) return "interaction";
   if (s.includes("可访问") || s.includes("无障碍") || s.includes("a11y") || s.includes("access")) return "accessibility";
   if (s.includes("资产") || s.includes("资源") || s.includes("asset") || s.includes("引用")) return "asset";
+  if (s.includes("可玩性") || s.includes("玩法") || s.includes("playab")) return "gameplay";
+  if (s.includes("操作") || s.includes("触控") || s.includes("键鼠") || s.includes("control")) return "controls";
+  if (s.includes("适配") || s.includes("分辨率") || s.includes("resolution") || s.includes("adapt")) return "adapt";
+  if (s.includes("性能") || s.includes("帧率") || s.includes("加载") || s.includes("perf") || s.includes("fps")) return "performance";
+  if (s.includes("存档") || s.includes("重开") || s.includes("save") || s.includes("restart")) return "save";
   return "other";
 }
 
@@ -207,10 +298,10 @@ function defaultArtifactFor(category, artifacts) {
   if (category === "layout") {
     return byKind("prototype") || byKind("ui") || byPath((p) => p.endsWith(".html")) || byKind("screenshot") || list[0] || null;
   }
-  if (category === "interaction") {
+  if (category === "interaction" || category === "gameplay" || category === "controls" || category === "performance" || category === "save") {
     return byKind("prototype") || byKind("ui") || byPath((p) => p.endsWith(".html")) || list[0] || null;
   }
-  if (category === "accessibility") {
+  if (category === "accessibility" || category === "adapt") {
     return byKind("ui") || byKind("prototype") || byPath((p) => p.endsWith(".html")) || list[0] || null;
   }
   if (category === "asset") {
@@ -471,7 +562,7 @@ export function parseChecklistJsonFromText(text) {
   return { found: false, items: [], parseError };
 }
 
-/** 按产物生成默认检查项：布局 / 交互 / 可访问性 / 资产引用。 */
+/** 按产物生成默认检查项：布局 / 交互 / 可访问性 / 资产引用；小游戏额外追加可玩性 / 操作 / 适配 / 性能 / 存档 5 项。 */
 export function fallbackChecklistItems(opts = {}) {
   const artifacts = normalizedArtifacts(opts.artifacts);
   const find = (pred) => artifacts.find(pred) || null;
@@ -479,6 +570,7 @@ export function fallbackChecklistItems(opts = {}) {
   const ui = find((a) => a.kind === "ui") || find((a) => a.path.startsWith(".forge/ui/designs/"));
   const shot = find((a) => a.kind === "screenshot") || find((a) => /\.(png|jpe?g|webp|gif)$/i.test(a.path));
   const htmlArtifact = proto || ui;
+  const isMinigame = opts.kind === "minigame" || opts.isMinigame === true || opts.game === true;
   const items = [
     {
       category: "layout",
@@ -509,6 +601,17 @@ export function fallbackChecklistItems(opts = {}) {
       screenshot: shot?.path || "",
     },
   ];
+  if (isMinigame) {
+    for (const def of MINIGAME_CHECKLIST_DEFS) {
+      items.push({
+        category: def.category,
+        title: def.title,
+        expected: def.expected,
+        artifact: (def.category === "adapt" ? (ui || proto) : proto)?.path || htmlArtifact?.path || "",
+        screenshot: shot?.path || "",
+      });
+    }
+  }
   const textHint = pickText(opts.userText, opts.lastText);
   return normalizeChecklistItems(
     items.map((it, index) => ({
@@ -540,6 +643,9 @@ export function extractChecklistFromText(text, opts = {}) {
     artifacts: opts.artifacts,
     userText: opts.userText,
     lastText: text,
+    kind: opts.kind,
+    isMinigame: opts.isMinigame,
+    game: opts.game,
   });
   return {
     found: false,

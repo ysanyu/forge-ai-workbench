@@ -4431,6 +4431,98 @@ pub async fn game_flow_state(
     .map_err(|e| format!("读取小游戏流程进度异常: {}", e))?
 }
 
+/// 读取小游戏专项检查（5 项专项检查 + 3 类产物证据 + 类型玩法指南，全程本机只读扫描）。
+#[tauri::command]
+pub async fn game_special_read(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_special::GameSpecialState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_special::game_special_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取小游戏专项检查异常：{}；请重试。", e))?
+}
+
+/// 标记小游戏专项检查（通过 / 未通过 / 待验收 + 备注），只写项目 `.forge/game-special.json`。
+#[tauri::command]
+pub async fn game_special_mark(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    status: String,
+    note: Option<String>,
+) -> Result<crate::game_special::GameSpecialState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_special::mark_check(&dir, &id, &status, note.as_deref())?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "game",
+            &format!(
+                "更新小游戏专项检查：{} → {}（{}/{} 通过）",
+                id, status, state.pass_count, state.total
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存小游戏专项检查异常：{}；请重试。", e))?
+}
+
+/// 登记或清空小游戏产物证据（只接受当前项目目录内存在的文件，拒绝项目外路径与 `..`）。
+#[tauri::command]
+pub async fn game_special_attach_evidence(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    path: String,
+) -> Result<crate::game_special::GameSpecialState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_special::attach_evidence(&dir, &id, &path)
+    })
+    .await
+    .map_err(|e| format!("登记小游戏产物证据异常：{}；请重试。", e))?
+}
+
+/// 切换小游戏类型（休闲 / 放置 / 塔防等），用于匹配对应的检查清单与常见坑。
+#[tauri::command]
+pub async fn game_special_set_genre(
+    app: tauri::AppHandle,
+    project: String,
+    genre: String,
+) -> Result<crate::game_special::GameSpecialState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_special::set_genre(&dir, &genre)
+    })
+    .await
+    .map_err(|e| format!("切换小游戏类型异常：{}；请重试。", e))?
+}
+
+/// 生成小游戏专项未完成项回填提示词（只预填对话输入框，不自动发送、不联网）。
+#[tauri::command]
+pub async fn game_special_fail_prompt(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Option<Vec<String>>,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_special::fail_prompt(&dir, ids.as_deref())
+    })
+    .await
+    .map_err(|e| format!("生成小游戏专项回填提示词异常：{}；请重试。", e))?
+}
+
 /// 读取小游戏素材 / 动画资产状态：扫描项目素材目录 + 清单 + 校验问题。
 #[tauri::command]
 pub async fn game_assets_state(

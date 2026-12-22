@@ -51,6 +51,7 @@ mod devtools;
 mod doctor;
 mod generator;
 mod game_balance;
+mod game_special;
 mod hook_recipes;
 mod jobs;
 mod game_assets;
@@ -198,6 +199,11 @@ pub fn run() {
             commands::game_balance_read,
             commands::game_balance_save,
             commands::game_flow_state,
+            commands::game_special_read,
+            commands::game_special_mark,
+            commands::game_special_attach_evidence,
+            commands::game_special_set_genre,
+            commands::game_special_fail_prompt,
             commands::game_assets_state,
             commands::game_assets_import,
             commands::game_assets_save_meta,

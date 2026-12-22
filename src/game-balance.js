@@ -226,6 +226,60 @@ export function validateBalanceParams(params, notes = "") {
       }
     }
   });
+  // 跨参数提醒：经济系统（产出 / 消耗 / 掉落 / 升级成本）与关卡难度曲线，与 Rust validate_balance 对齐。
+  const findParam = (key) => list.find((raw) => String(raw?.key ?? "").trim() === key);
+  const valueOf = (key) => {
+    const hit = findParam(key);
+    const n = hit ? Number(hit.value) : NaN;
+    return Number.isFinite(n) && hit && String(hit.value) !== "" ? n : null;
+  };
+  const crossWarn = (key, message, fix) => {
+    const hit = findParam(key);
+    const idx = list.findIndex((raw) => String(raw?.key ?? "").trim() === key);
+    issues.push({
+      index: idx >= 0 ? idx : -1,
+      key,
+      label: String(hit?.label ?? "").trim(),
+      level: "warn",
+      message,
+      fix,
+    });
+  };
+  const diffStep = valueOf("level.difficultyStep");
+  if (diffStep !== null && diffStep <= 1) {
+    crossWarn(
+      "level.difficultyStep",
+      `难度成长系数 ${formatBalanceNumber(diffStep)} 不大于 1，关卡 / 波次不会变难`,
+      "把难度成长系数调到大于 1（如 1.15），让敌人逐波变强"
+    );
+  }
+  for (const key of ["level.hpScale", "level.speedScale", "level.rewardScale", "economy.outputGrowth", "cost.upgradeGrowth"]) {
+    const v = valueOf(key);
+    if (v !== null && v < 1) {
+      crossWarn(key, `成长系数 ${formatBalanceNumber(v)} 小于 1，数值会随关卡倒退`, "把成长系数调到 1 以上（如 1.1 ~ 1.5）");
+    }
+  }
+  const outGrowth = valueOf("economy.outputGrowth");
+  const costGrowth = valueOf("cost.upgradeGrowth");
+  if (outGrowth !== null && costGrowth !== null && outGrowth > costGrowth) {
+    crossWarn(
+      "cost.upgradeGrowth",
+      `产出成长 ${formatBalanceNumber(outGrowth)} 快于升级成本成长 ${formatBalanceNumber(costGrowth)}，后期资源会溢出、失去消耗压力`,
+      "把升级成本成长调高到不低于产出成长，或调低产出成长"
+    );
+  }
+  const dropChance = valueOf("drop.chance");
+  if (dropChance !== null && dropChance <= 0) {
+    crossWarn("drop.chance", "道具掉落概率不大于 0，游戏里不会掉落任何道具", "调到 0.05 ~ 0.5 之间，或在设计卡里明确本作无掉落");
+  }
+  const totalWaves = valueOf("level.totalWaves");
+  if (totalWaves !== null && totalWaves >= 1 && Math.abs(totalWaves - Math.round(totalWaves)) > 1e-9) {
+    crossWarn(
+      "level.totalWaves",
+      `关卡 / 波次总数 ${formatBalanceNumber(totalWaves)} 不是整数`,
+      "填整数（如 10 波），避免最后一波只取整导致少一波"
+    );
+  }
   const errorCount = issues.filter((it) => it.level === "error").length;
   const warnCount = issues.filter((it) => it.level === "warn").length;
   return { issues, errorCount, warnCount, ok: errorCount === 0 };
@@ -311,7 +365,7 @@ export function buildBalancePromptPreview(state) {
   });
   if (params.length > 60) lines.push("- …（其余参数见 `.forge/game-balance.json`）");
   lines.push(
-    "硬性要求：实现与修改玩法时，初始值 / 速度 / 伤害 / 得分 / 掉落 / 刷新间隔 / 难度成长等数值必须按这张数值卡执行（或从配置读取），不要另写一套硬编码；用户要求改数值时同步更新 `.forge/game-balance.json` 与玩法设计卡第 5 节，并在验收清单里核对数值是否一致。"
+    "硬性要求：实现与修改玩法时，初始值 / 速度 / 伤害 / 得分 / 掉落 / 刷新间隔 / 难度成长等数值必须按这张数值卡执行（或从配置读取），不要另写一套硬编码；经济系统（产出 economy.* / 消耗 cost.* / 掉落 drop.*）与关卡难度曲线（level.totalWaves / level.*Scale / level.difficultyStep）必须按数值卡逐波或逐关计算；用户要求改数值时同步更新 `.forge/game-balance.json` 与玩法设计卡第 5 节，并在验收清单里核对数值是否一致。"
   );
   return lines.join("\n");
 }
@@ -333,6 +387,17 @@ export function normalizeGameFlow(raw) {
     .filter((s) => s.id);
   const total = steps.length;
   const doneCount = steps.filter((s) => s.done).length;
+  const checks = (Array.isArray(r.checks) ? r.checks : [])
+    .map((c) => ({
+      id: String(c?.id ?? ""),
+      label: String(c?.label ?? ""),
+      hint: String(c?.hint ?? ""),
+      status: ["pass", "fail"].includes(c?.status) ? c.status : c?.done ? "pass" : "pending",
+      done: c?.done === true || c?.status === "pass",
+    }))
+    .filter((c) => c.id);
+  const checksDone = checks.filter((c) => c.done).length;
+  const checksTotal = checks.length;
   let nextStep = steps.find((s) => !s.done && !s.optional) || steps.find((s) => !s.done) || null;
   if (r.nextStep) {
     const byId = steps.find((s) => s.id === r.nextStep);
@@ -354,6 +419,9 @@ export function normalizeGameFlow(raw) {
   return {
     project: String(r.project ?? ""),
     steps,
+    checks,
+    checksDone,
+    checksTotal,
     doneCount,
     total,
     percent,

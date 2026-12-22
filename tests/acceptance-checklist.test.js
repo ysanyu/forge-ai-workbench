@@ -98,6 +98,29 @@ const plain = extractChecklistFromText("已经改好了，你可以看预览。"
 assert.equal(plain.source, "fallback");
 assert.equal(plain.parseError, "");
 assert.equal(plain.items.length, 4);
+// 小游戏项目：额外生成可玩性 / 触控与键鼠操作 / 分辨率适配 / 帧率与加载时长 / 重开与存档 5 项专项
+const gameFallback = fallbackChecklistItems({ artifacts: ARTIFACTS, kind: "minigame" });
+assert.equal(gameFallback.length, 9);
+assert.deepEqual(
+  gameFallback.slice(4).map((it) => it.category),
+  ["gameplay", "controls", "adapt", "performance", "save"]
+);
+for (const label of ["可玩性", "触控与键鼠操作", "分辨率适配", "帧率与加载时长", "重开与存档"]) {
+  assert.ok(gameFallback.some((it) => it.categoryLabel === label), `小游戏验收项缺少「${label}」`);
+}
+assert.equal(gameFallback[0].category, "layout");
+assert.ok(gameFallback.slice(4).every((it) => it.status === "pending" && it.expected));
+const gameExtracted = extractChecklistFromText("普通回复没有 JSON", { artifacts: ARTIFACTS, kind: "minigame" });
+assert.equal(gameExtracted.items.length, 9);
+assert.equal(extractChecklistFromText("普通回复", { artifacts: ARTIFACTS }).items.length, 4, "非小游戏仍为 4 项");
+const gamePrompt = buildBackfillPrompt(gameFallback, { projectName: "小游戏示例" });
+assert.ok(gamePrompt.includes("可玩性") && gamePrompt.includes("重开与存档"), gamePrompt);
+// 分类别名
+assert.equal(categoryLabel("可玩性"), "可玩性");
+assert.equal(categoryLabel("触控与键鼠操作"), "触控与键鼠操作");
+assert.equal(categoryLabel("分辨率适配"), "分辨率适配");
+assert.equal(categoryLabel("帧率与加载时长"), "帧率与加载时长");
+assert.equal(categoryLabel("重开与存档"), "重开与存档");
 // 只有产物、没有原型 / UI 文件时也能生成可勾选检查项
 const onlyShot = fallbackChecklistItems({ artifacts: [{ path: ".forge/ui/pages/01-home.png", kind: "screenshot", exists: true }] });
 assert.equal(onlyShot.length, 4);
@@ -175,6 +198,8 @@ for (const token of [
   "function renderChecklist",
   "function autoGenerateChecklistAfterChat",
   "autoGenerateChecklistAfterChat(projectPath, assistantMsg)",
+  'kind: isMinigame ? "minigame" : ""',
+  "小游戏会额外生成可玩性",
   "function checklistBackfill",
   "checklistFillChatPrompt",
   'invoke("checklist_load"',
@@ -201,6 +226,11 @@ for (const token of [
   "pub fn fail_prompt",
   "rel_inside_project",
   "resolve_artifact_path",
+  "可玩性",
+  "触控与键鼠操作",
+  "分辨率适配",
+  "帧率与加载时长",
+  "重开与存档",
   "#[test]",
 ]) {
   assert.ok(checklistRs.includes(token), `checklist.rs 缺少 ${token}`);
