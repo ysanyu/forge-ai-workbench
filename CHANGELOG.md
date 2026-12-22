@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.149] - 2026-12-22
+
+### 修复
+- **本地图像代理通道 401**：切换为本地网关时，Base URL / 模型可能沿用了火山方舟地址与豆包模型，导致本地 Key 被发往火山方舟返回 401 `The API key format is incorrect`。现在前端切换通道会重置对应默认值（本地默认 `http://127.0.0.1:7863/v1` + `cn:hunyuan-image-alpha`），保存与读取状态都做规范化；后端 `doubao_config_from` / `doubao_status` 增加防串通道自愈，本地通道遇到 `volces.com` / `ark.cn` 地址或 `doubao-*` 模型时自动回退本地默认，绝不把本地 Key 发到外部域名。
+- 错误前缀由「豆包资产」改为通用的「资产」，新增单测覆盖本地通道误填方舟地址 / 模型的自愈行为。
+
 ## [2.33.148] - 2026-12-22
 
 ### 新增

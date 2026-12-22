@@ -4927,23 +4927,37 @@ function assetLibraryState(path) {
   return assetLibraryByPath.get(path);
 }
 
+const IMAGE_GEN_DEFAULTS = {
+  doubao: { model: "doubao-seedream-4-0-250828", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+  local: { model: "cn:hunyuan-image-alpha", baseUrl: "http://127.0.0.1:7863/v1" },
+};
+function normalizeImageGenStatus(r) {
+  const src = r && typeof r === "object" ? r : {};
+  const provider = String(src.provider || "doubao") === "local" ? "local" : "doubao";
+  const def = IMAGE_GEN_DEFAULTS[provider];
+  let baseUrl = String(src.baseUrl || def.baseUrl);
+  let model = String(src.model || def.model);
+  // 防串通道：本地代理绝不沿用火山方舟地址 / 豆包模型
+  if (provider === "local" && /volces\.com|ark\.cn/i.test(baseUrl)) baseUrl = IMAGE_GEN_DEFAULTS.local.baseUrl;
+  if (provider === "local" && /^doubao-/i.test(model)) model = IMAGE_GEN_DEFAULTS.local.model;
+  return {
+    configured: !!src.configured,
+    provider,
+    model,
+    defaultModel: String(src.defaultModel || def.model),
+    baseUrl,
+    defaultBaseUrl: String(src.defaultBaseUrl || def.baseUrl),
+  };
+}
+
 async function loadAssetDoubaoStatus(st) {
   if (!st) return null;
   if (st.doubao) return st.doubao;
   try {
     const r = await invoke("asset_library_doubao_status");
-    st.doubao = r && typeof r === "object"
-      ? {
-          configured: !!r.configured,
-          provider: String(r.provider || "doubao"),
-          model: String(r.model || ""),
-          defaultModel: String(r.defaultModel || ""),
-          baseUrl: String(r.baseUrl || ""),
-          defaultBaseUrl: String(r.defaultBaseUrl || ""),
-        }
-      : { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
+    st.doubao = normalizeImageGenStatus(r);
   } catch (_) {
-    st.doubao = { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
+    st.doubao = normalizeImageGenStatus(null);
   }
   return st.doubao;
 }
@@ -5348,6 +5362,10 @@ async function renderAssets(container) {
   const openDoubaoSettings = () => {
     const wasConfigured = !!doubao.configured;
     const initProvider = doubao.provider === "local" ? "local" : "doubao";
+    const initDef = IMAGE_GEN_DEFAULTS[initProvider];
+    const initModel = (initProvider === "local" && /^doubao-/i.test(doubao.model || "")) ? initDef.model : (doubao.model || initDef.model);
+    let initBase = (initProvider === "local" && /volces\.com|ark\.cn/i.test(doubao.baseUrl || "")) ? initDef.baseUrl : (doubao.baseUrl || initDef.baseUrl);
+    if (initProvider !== "local") initBase = initDef.baseUrl;
     const overlay = document.createElement("div");
     overlay.className = "overlay";
     overlay.innerHTML = `<div class="modal" style="width:540px">
@@ -5368,12 +5386,12 @@ async function renderAssets(container) {
         </div>
         <div class="field">
           <label for="dbModel">模型名</label>
-          <input id="dbModel" type="text" value="${esc(doubao.model || doubao.defaultModel || (initProvider === "local" ? "cn:hunyuan-image-alpha" : "doubao-seedream-4-0-250828"))}" placeholder="${esc(doubao.defaultModel || "")}" />
+          <input id="dbModel" type="text" value="${esc(initModel)}" placeholder="${esc(initDef.model)}" />
           <div class="field-hint">豆包默认 doubao-seedream-4-0-250828；本地网关默认 cn:hunyuan-image-alpha（可改成本地代理支持的图像模型）</div>
         </div>
         <div class="field" id="dbBaseField" ${initProvider === "local" ? "" : "hidden"}>
           <label for="dbBase">本地代理 Base URL</label>
-          <input id="dbBase" type="text" value="${esc(doubao.baseUrl || doubao.defaultBaseUrl || "http://127.0.0.1:7863/v1")}" placeholder="http://127.0.0.1:7863/v1" />
+          <input id="dbBase" type="text" value="${esc(initBase)}" placeholder="${esc(IMAGE_GEN_DEFAULTS.local.baseUrl)}" />
           <div class="field-hint">请求最终发到 <code>&lt;Base URL&gt;/images/generations</code>；只允许本机 / 私有网络地址由你填写</div>
         </div>
         <div class="al-ui-issues" style="margin-top:8px">${icon("info", 13)} 配置后点「生成资产」才会调用图像模型生成 1024×1024 真实图片；未配置时不再生成本地 SVG 小人。</div>
@@ -5393,25 +5411,18 @@ async function renderAssets(container) {
     const providerEl = overlay.querySelector("#dbProvider");
     const baseField = overlay.querySelector("#dbBaseField");
     const modelEl = overlay.querySelector("#dbModel");
-    const syncProviderFields = () => {
+    const baseEl = overlay.querySelector("#dbBase");
+    const syncProviderFields = (resetValues = true) => {
       const p = providerEl?.value === "local" ? "local" : "doubao";
       if (baseField) baseField.hidden = p !== "local";
-      if (modelEl && !modelEl.value.trim()) {
-        modelEl.value = p === "local" ? "cn:hunyuan-image-alpha" : "doubao-seedream-4-0-250828";
+      if (resetValues) {
+        if (modelEl) modelEl.value = IMAGE_GEN_DEFAULTS[p].model;
+        if (baseEl) baseEl.value = IMAGE_GEN_DEFAULTS[p].baseUrl;
       }
     };
-    providerEl?.addEventListener("change", syncProviderFields);
+    providerEl?.addEventListener("change", () => syncProviderFields(true));
     const applyResult = async (res) => {
-      st.doubao = res && typeof res === "object"
-        ? {
-            configured: !!res.configured,
-            provider: String(res.provider || "doubao"),
-            model: String(res.model || ""),
-            defaultModel: String(res.defaultModel || ""),
-            baseUrl: String(res.baseUrl || ""),
-            defaultBaseUrl: String(res.defaultBaseUrl || ""),
-          }
-        : { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
+      st.doubao = normalizeImageGenStatus(res);
       close();
       if (alive()) renderAssets(container);
     };

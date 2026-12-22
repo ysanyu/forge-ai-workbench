@@ -52,18 +52,30 @@ pub fn doubao_config_from(cfg: &crate::config::Config) -> Option<DoubaoConfig> {
         if key.is_empty() {
             return None;
         }
-        let model = cfg
-            .local_image_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL);
-        let base = cfg
+        // 防串通道：本地通道绝不把本地 Key 发到火山方舟域名；旧配置误填的豆包地址 / 模型自动回退本地默认。
+        let raw_base = cfg
             .local_image_base_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_LOCAL_IMAGE_BASE_URL);
+        let low = raw_base.to_ascii_lowercase();
+        let base = if low.contains("volces.com") || low.contains("ark.cn") {
+            DEFAULT_LOCAL_IMAGE_BASE_URL
+        } else {
+            raw_base
+        };
+        let raw_model = cfg
+            .local_image_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL);
+        let model = if raw_model.to_ascii_lowercase().starts_with("doubao-") {
+            DEFAULT_LOCAL_IMAGE_MODEL
+        } else {
+            raw_model
+        };
         return Some(DoubaoConfig {
             api_key: key.to_string(),
             model: model.to_string(),
@@ -102,12 +114,20 @@ pub fn doubao_status(cfg: &crate::config::Config) -> serde_json::Value {
             .unwrap_or(false)
     };
     let (model, default_model, base_url, default_base_url) = if local {
-        (
-            cfg.local_image_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL),
-            DEFAULT_LOCAL_IMAGE_MODEL,
-            cfg.local_image_base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_BASE_URL),
-            DEFAULT_LOCAL_IMAGE_BASE_URL,
-        )
+        let raw_base = cfg.local_image_base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_BASE_URL);
+        let low = raw_base.to_ascii_lowercase();
+        let base = if low.contains("volces.com") || low.contains("ark.cn") {
+            DEFAULT_LOCAL_IMAGE_BASE_URL
+        } else {
+            raw_base
+        };
+        let raw_model = cfg.local_image_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL);
+        let model = if raw_model.to_ascii_lowercase().starts_with("doubao-") {
+            DEFAULT_LOCAL_IMAGE_MODEL
+        } else {
+            raw_model
+        };
+        (model, DEFAULT_LOCAL_IMAGE_MODEL, base, DEFAULT_LOCAL_IMAGE_BASE_URL)
     } else {
         (
             cfg.doubao_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_DOUBAO_MODEL),
@@ -123,6 +143,10 @@ pub fn doubao_status(cfg: &crate::config::Config) -> serde_json::Value {
         "defaultModel": default_model,
         "baseUrl": base_url,
         "defaultBaseUrl": default_base_url,
+        "defaults": {
+            "doubao": {"model": DEFAULT_DOUBAO_MODEL, "baseUrl": DEFAULT_DOUBAO_BASE_URL},
+            "local": {"model": DEFAULT_LOCAL_IMAGE_MODEL, "baseUrl": DEFAULT_LOCAL_IMAGE_BASE_URL},
+        },
         "localOnly": true,
     })
 }
@@ -1000,7 +1024,7 @@ fn write_asset_artifact(
 ) -> Result<String, String> {
     if let Some(cfg) = doubao {
         return write_doubao_asset(project_dir, id, name, category, usage, style, cfg).map_err(|e| {
-            format!("「{}」豆包资产生成未完成：{}", name, e)
+            format!("「{}」资产生成未完成：{}", name, e)
         });
     }
     write_asset_preview(project_dir, id, name, category, style)
@@ -2205,6 +2229,13 @@ mod tests {
         assert_eq!(st2["provider"], "local");
         assert_eq!(st2["configured"], true);
         assert!(!st2.to_string().contains("local-test-key"));
+        // 旧配置把本地通道误填成火山方舟地址 / 豆包模型时，自愈回本地默认，绝不把本地 Key 发到外部。
+        cfg.local_image_base_url = Some("https://ark.cn-beijing.volces.com/api/v3".into());
+        cfg.local_image_model = Some("doubao-seedream-4-0-250828".into());
+        let lc2 = doubao_config_from(&cfg).unwrap();
+        assert_eq!(lc2.base_url, DEFAULT_LOCAL_IMAGE_BASE_URL);
+        assert_eq!(lc2.model, DEFAULT_LOCAL_IMAGE_MODEL);
+        assert_eq!(doubao_status(&cfg)["baseUrl"], DEFAULT_LOCAL_IMAGE_BASE_URL);
     }
 
     #[test]
