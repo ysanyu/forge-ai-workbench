@@ -4547,28 +4547,54 @@ pub async fn asset_library_set_doubao(
     app: tauri::AppHandle,
     api_key: Option<String>,
     model: Option<String>,
+    provider: Option<String>,
+    base_url: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut cfg = crate::config::load(&app2);
+        let provider = provider
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s == "doubao" || s == "local")
+            .unwrap_or_else(|| {
+                cfg.image_provider
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| s == "doubao" || s == "local")
+                    .unwrap_or_else(|| "doubao".to_string())
+            });
+        cfg.image_provider = Some(provider.clone());
         if let Some(k) = api_key {
             let k = k.trim().to_string();
-            cfg.doubao_api_key = if k.is_empty() { None } else { Some(k) };
+            if provider == "local" {
+                cfg.local_image_api_key = if k.is_empty() { None } else { Some(k) };
+            } else {
+                cfg.doubao_api_key = if k.is_empty() { None } else { Some(k) };
+            }
         }
         if let Some(m) = model {
             let m = m.trim().to_string();
-            cfg.doubao_model = if m.is_empty() { None } else { Some(m) };
+            if provider == "local" {
+                cfg.local_image_model = if m.is_empty() { None } else { Some(m) };
+            } else {
+                cfg.doubao_model = if m.is_empty() { None } else { Some(m) };
+            }
+        }
+        if let Some(b) = base_url {
+            let b = b.trim().to_string();
+            cfg.local_image_base_url = if b.is_empty() { None } else { Some(b) };
         }
         crate::config::save(&app2, &cfg)?;
         app2.state::<crate::logger::Logger>().log(
             "INFO",
             "assets",
-            "已保存豆包生图配置（API Key 不回显、不写日志）",
+            "已保存图像生成配置（API Key 不回显、不写日志）",
         );
         Ok(crate::game_asset_library::doubao_status(&cfg))
     })
     .await
-    .map_err(|e| format!("保存豆包生图配置异常：{}；请重试。", e))?
+    .map_err(|e| format!("保存图像生成配置异常：{}；请重试。", e))?
 }
 
 /// 读取小游戏美术资产库状态（风格令牌 / 分类资产 / 预览 / 流程进度 / 提示词预览）。

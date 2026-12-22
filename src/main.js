@@ -4933,10 +4933,17 @@ async function loadAssetDoubaoStatus(st) {
   try {
     const r = await invoke("asset_library_doubao_status");
     st.doubao = r && typeof r === "object"
-      ? { configured: !!r.configured, model: String(r.model || ""), defaultModel: String(r.defaultModel || "") }
-      : { configured: false, model: "", defaultModel: "" };
+      ? {
+          configured: !!r.configured,
+          provider: String(r.provider || "doubao"),
+          model: String(r.model || ""),
+          defaultModel: String(r.defaultModel || ""),
+          baseUrl: String(r.baseUrl || ""),
+          defaultBaseUrl: String(r.defaultBaseUrl || ""),
+        }
+      : { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
   } catch (_) {
-    st.doubao = { configured: false, model: "", defaultModel: "" };
+    st.doubao = { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
   }
   return st.doubao;
 }
@@ -5183,7 +5190,8 @@ async function renderAssets(container) {
     return;
   }
   const lib = st.data || normalizeAssetLibraryState({});
-  const doubao = st.doubao || { configured: false, model: "", defaultModel: "" };
+  const doubao = st.doubao || { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
+  const providerLabel = doubao.provider === "local" ? "本地代理网关" : "豆包 Seedream";
   const summary = summarizeAssetLibrary(lib);
   const gate = canGenerateUi(lib);
   const flow = gameFlowCache(path).data;
@@ -5193,7 +5201,7 @@ async function renderAssets(container) {
   const busy = !!st.busy;
   const genBtnLabel = st.busy === "generate"
     ? '<span class="spinner"></span> 豆包生成中…'
-    : `${icon("sparkles", 14)} ${doubao.configured ? (lib.total ? "用豆包按当前风格全部重生成" : "用豆包生成美术资产") : "配置豆包并生成资产"}`;
+    : `${icon("sparkles", 14)} ${doubao.configured ? (lib.total ? "按当前风格全部重生成" : "生成美术资产") : "配置豆包并生成资产"}`;
   const confirmAllLabel = st.busy === "confirm"
     ? '<span class="spinner"></span> 确认中…'
     : `${icon("check", 13)} 确认全部资产`;
@@ -5208,7 +5216,7 @@ async function renderAssets(container) {
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
         <span class="gd-chip">风格：${esc(lib.style ? lib.style.presetName : "未选择")}</span>
-        <span class="gd-chip ${doubao.configured ? "ok" : "warn"}" id="alDoubaoState">${icon(doubao.configured ? "circle-check" : "circle-alert", 12)} 豆包生图：${doubao.configured ? `已连接 · ${esc(doubao.model || "")}` : "未配置"}</span>
+        <span class="gd-chip ${doubao.configured ? "ok" : "warn"}" id="alDoubaoState">${icon(doubao.configured ? "circle-check" : "circle-alert", 12)} 图像生成：${doubao.configured ? `${esc(providerLabel)} · ${esc(doubao.model || "")}` : "未配置"}</span>
         <span class="gd-chip" id="alStatus">资产 ${summary.total} 个 · 已确认 ${summary.confirmed} · 待确认 ${summary.unconfirmed} · 待重生成 ${summary.stale}</span>
       </div>
       <div class="gb-flow-slot" id="alFlowSlot">${gameFlowHtml(flow)}</div>
@@ -5235,8 +5243,8 @@ async function renderAssets(container) {
                 <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
               </div>
               ${!doubao.configured
-                ? `<div class="al-ui-issues al-doubao-warn" id="alDoubaoWarn">${icon("triangle-alert", 13)} 还没配置豆包 API Key：现在不会用本地 SVG 模板冒充 AI 资产。点「豆包生图设置」填入火山方舟 Key 后，再生成真实图片资产。</div>`
-                : `<div class="al-doubao-hint">${icon("sparkles", 13)} 资产由豆包图像模型生成（<code>${esc(doubao.model || "")}</code>）；提示词会带上当前风格令牌与用途，生成后可逐张确认。</div>`}
+                ? `<div class="al-ui-issues al-doubao-warn" id="alDoubaoWarn">${icon("triangle-alert", 13)} 还没配置图像生成：不会用本地 SVG 模板冒充 AI 资产。点「豆包生图设置」选择豆包 API 或本地代理网关并填入 Key 后，再生成真实图片资产。</div>`
+                : `<div class="al-doubao-hint">${icon("sparkles", 13)} 资产由 ${esc(providerLabel)} 生成（<code>${esc(doubao.model || "")}</code>）；提示词会带上当前风格令牌与用途，生成后可逐张确认。</div>`}
               ${lib.uiIssues.length ? `<div class="al-ui-issues">${icon("triangle-alert", 13)} UI 设计稿校验：${esc(lib.uiIssues.join("；"))}</div>` : ""}
               ${assetListHtml(lib, st)}
             </div>
@@ -5339,22 +5347,36 @@ async function renderAssets(container) {
 
   const openDoubaoSettings = () => {
     const wasConfigured = !!doubao.configured;
+    const initProvider = doubao.provider === "local" ? "local" : "doubao";
     const overlay = document.createElement("div");
     overlay.className = "overlay";
-    overlay.innerHTML = `<div class="modal" style="width:500px">
-      <div class="modal-head"><h2>豆包生图设置</h2><button class="icon-btn" id="dbClose" type="button">${icon("x", 16)}</button></div>
+    overlay.innerHTML = `<div class="modal" style="width:540px">
+      <div class="modal-head"><h2>图像生成设置（豆包 / 本地代理）</h2><button class="icon-btn" id="dbClose" type="button">${icon("x", 16)}</button></div>
       <div class="modal-body">
         <div class="field">
-          <label for="dbKey">火山方舟 API Key</label>
-          <input id="dbKey" type="text" autocomplete="off" spellcheck="false" placeholder="${wasConfigured ? "已配置（留空保持不变）" : "粘贴火山方舟 API Key（只存本机 0600 配置）"}" />
-          <div class="field-hint">用于调用豆包 Seedream 图像生成；Key 只保存在本机 forge-config.json（0600），界面与日志都不回显</div>
+          <label for="dbProvider">生成通道</label>
+          <select id="dbProvider">
+            <option value="doubao" ${initProvider === "doubao" ? "selected" : ""}>豆包 API（火山方舟 Seedream）</option>
+            <option value="local" ${initProvider === "local" ? "selected" : ""}>本地代理网关（OpenAI 兼容 /v1/images/generations）</option>
+          </select>
+          <div class="field-hint">本地代理可接本机 WorkBuddy2API / 自建豆包代理，例如 http://127.0.0.1:7863/v1；本地配置只存本机 0600 配置，不提交仓库。</div>
         </div>
         <div class="field">
-          <label for="dbModel">图像模型名</label>
-          <input id="dbModel" type="text" value="${esc(doubao.model || doubao.defaultModel || "")}" placeholder="${esc(doubao.defaultModel || "")}" />
-          <div class="field-hint">火山方舟图像生成模型（例如 doubao-seedream-4-0-250828）；接口：/api/v3/images/generations</div>
+          <label for="dbKey">API Key</label>
+          <input id="dbKey" type="text" autocomplete="off" spellcheck="false" placeholder="${wasConfigured ? "已配置（留空保持不变）" : "粘贴 API Key（只存本机 forge-config.json）"}" />
+          <div class="field-hint">Key 只保存在本机 forge-config.json（0600），界面与日志都不回显；清除 Key 用下方按钮</div>
         </div>
-        <div class="al-ui-issues" style="margin-top:8px">${icon("info", 13)} 配置后点「生成资产」才会调用豆包生成 1024×1024 真实图片；未配置时不再生成本地 SVG 小人。</div>
+        <div class="field">
+          <label for="dbModel">模型名</label>
+          <input id="dbModel" type="text" value="${esc(doubao.model || doubao.defaultModel || (initProvider === "local" ? "cn:hunyuan-image-alpha" : "doubao-seedream-4-0-250828"))}" placeholder="${esc(doubao.defaultModel || "")}" />
+          <div class="field-hint">豆包默认 doubao-seedream-4-0-250828；本地网关默认 cn:hunyuan-image-alpha（可改成本地代理支持的图像模型）</div>
+        </div>
+        <div class="field" id="dbBaseField" ${initProvider === "local" ? "" : "hidden"}>
+          <label for="dbBase">本地代理 Base URL</label>
+          <input id="dbBase" type="text" value="${esc(doubao.baseUrl || doubao.defaultBaseUrl || "http://127.0.0.1:7863/v1")}" placeholder="http://127.0.0.1:7863/v1" />
+          <div class="field-hint">请求最终发到 <code>&lt;Base URL&gt;/images/generations</code>；只允许本机 / 私有网络地址由你填写</div>
+        </div>
+        <div class="al-ui-issues" style="margin-top:8px">${icon("info", 13)} 配置后点「生成资产」才会调用图像模型生成 1024×1024 真实图片；未配置时不再生成本地 SVG 小人。</div>
       </div>
       <div class="modal-foot">
         ${wasConfigured ? `<button class="btn-sm danger" id="dbClear" type="button">清除 Key</button>` : ""}
@@ -5368,34 +5390,60 @@ async function renderAssets(container) {
     overlay.querySelector("#dbClose").onclick = close;
     overlay.querySelector("#dbCancel").onclick = close;
     overlay.onclick = (e) => { if (e.target === overlay) close(); };
+    const providerEl = overlay.querySelector("#dbProvider");
+    const baseField = overlay.querySelector("#dbBaseField");
+    const modelEl = overlay.querySelector("#dbModel");
+    const syncProviderFields = () => {
+      const p = providerEl?.value === "local" ? "local" : "doubao";
+      if (baseField) baseField.hidden = p !== "local";
+      if (modelEl && !modelEl.value.trim()) {
+        modelEl.value = p === "local" ? "cn:hunyuan-image-alpha" : "doubao-seedream-4-0-250828";
+      }
+    };
+    providerEl?.addEventListener("change", syncProviderFields);
     const applyResult = async (res) => {
       st.doubao = res && typeof res === "object"
-        ? { configured: !!res.configured, model: String(res.model || ""), defaultModel: String(res.defaultModel || "") }
-        : { configured: false, model: "", defaultModel: "" };
+        ? {
+            configured: !!res.configured,
+            provider: String(res.provider || "doubao"),
+            model: String(res.model || ""),
+            defaultModel: String(res.defaultModel || ""),
+            baseUrl: String(res.baseUrl || ""),
+            defaultBaseUrl: String(res.defaultBaseUrl || ""),
+          }
+        : { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
       close();
       if (alive()) renderAssets(container);
     };
     overlay.querySelector("#dbSave").onclick = async () => {
+      const provider = providerEl?.value === "local" ? "local" : "doubao";
       const key = String(overlay.querySelector("#dbKey")?.value || "").trim();
-      const model = String(overlay.querySelector("#dbModel")?.value || "").trim();
-      if (!wasConfigured && !key) { toast("请填写豆包 API Key", "error"); return; }
+      const model = String(modelEl?.value || "").trim();
+      const baseUrl = String(overlay.querySelector("#dbBase")?.value || "").trim();
+      if (!wasConfigured && !key) { toast("请填写 API Key", "error"); return; }
       const btn = overlay.querySelector("#dbSave");
       btn.disabled = true; btn.textContent = "保存中…";
       try {
-        const res = await invoke("asset_library_set_doubao", { apiKey: key || null, model });
-        toast(res?.configured ? "豆包生图已配置；点「用豆包生成美术资产」即可生成真实图片" : "已保存配置", "success");
+        const res = await invoke("asset_library_set_doubao", { apiKey: key || null, model, provider, baseUrl });
+        toast(res?.configured ? "图像生成已配置；点「生成美术资产」即可生成真实图片" : "已保存配置", "success");
         await applyResult(res);
       } catch (e) {
         btn.disabled = false; btn.textContent = "保存配置";
-        toast(`保存豆包配置失败：${String(e).split("\n")[0]}`, "error");
+        toast(`保存图像生成配置失败：${String(e).split("\n")[0]}`, "error");
       }
     };
     const clearBtn = overlay.querySelector("#dbClear");
     if (clearBtn) clearBtn.onclick = async () => {
       clearBtn.disabled = true;
+      const provider = providerEl?.value === "local" ? "local" : "doubao";
       try {
-        const res = await invoke("asset_library_set_doubao", { apiKey: "", model: String(overlay.querySelector("#dbModel")?.value || "").trim() });
-        toast("已清除豆包 API Key", "success");
+        const res = await invoke("asset_library_set_doubao", {
+          apiKey: "",
+          model: String(modelEl?.value || "").trim(),
+          provider,
+          baseUrl: String(overlay.querySelector("#dbBase")?.value || "").trim(),
+        });
+        toast("已清除 API Key", "success");
         await applyResult(res);
       } catch (e) {
         clearBtn.disabled = false;

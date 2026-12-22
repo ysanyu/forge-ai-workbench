@@ -5,6 +5,12 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.148] - 2026-12-22
+
+### 新增
+- **美术资产图像生成支持本地代理网关**：资产页「豆包生图设置」升级为「图像生成设置（豆包 / 本地代理）」，可选豆包 API（火山方舟 Seedream）或本地 OpenAI 兼容代理网关（默认 `http://127.0.0.1:7863/v1`，默认模型 `cn:hunyuan-image-alpha`），本机已有 WorkBuddy2API 等代理时无需外部 Key 通路即可生成真实图片；本地地址 / 模型 / API Key 只写本机 `forge-config.json`（0600），不进仓库、不回显、不写日志。
+- **生成通道配置命令扩展**：`asset_library_set_doubao` 支持 `provider`（`doubao` / `local`）与 `baseUrl`；状态返回 provider / model / baseUrl / defaultBaseUrl，前端状态芯片显示当前通道，未配置时继续引导配置而非生成 SVG 占位图。
+
 ## [2.33.147] - 2026-12-22
 
 ### 新增

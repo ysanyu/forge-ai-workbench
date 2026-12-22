@@ -27,6 +27,8 @@ const MAX_PROMPT_ASSETS: usize = 40;
 const MAX_PREVIEW_IMAGE_BYTES: u64 = 8_000_000;
 pub const DEFAULT_DOUBAO_MODEL: &str = "doubao-seedream-4-0-250828";
 pub const DEFAULT_DOUBAO_BASE_URL: &str = "https://ark.cn-beijing.volces.com/api/v3";
+pub const DEFAULT_LOCAL_IMAGE_BASE_URL: &str = "http://127.0.0.1:7863/v1";
+pub const DEFAULT_LOCAL_IMAGE_MODEL: &str = "cn:hunyuan-image-alpha";
 
 /// 豆包 / 火山方舟图像生成配置。API Key 只从本机 config 传入，不写进项目或状态。
 #[derive(Debug, Clone)]
@@ -36,7 +38,38 @@ pub struct DoubaoConfig {
     pub base_url: String,
 }
 
+fn image_provider(cfg: &crate::config::Config) -> &'static str {
+    match cfg.image_provider.as_deref().unwrap_or("doubao").trim().to_ascii_lowercase().as_str() {
+        "local" | "gateway" | "openai" => "local",
+        _ => "doubao",
+    }
+}
+
 pub fn doubao_config_from(cfg: &crate::config::Config) -> Option<DoubaoConfig> {
+    let provider = image_provider(cfg);
+    if provider == "local" {
+        let key = cfg.local_image_api_key.as_deref().unwrap_or("").trim();
+        if key.is_empty() {
+            return None;
+        }
+        let model = cfg
+            .local_image_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL);
+        let base = cfg
+            .local_image_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LOCAL_IMAGE_BASE_URL);
+        return Some(DoubaoConfig {
+            api_key: key.to_string(),
+            model: model.to_string(),
+            base_url: base.to_string(),
+        });
+    }
     let key = cfg.doubao_api_key.as_deref().unwrap_or("").trim();
     if key.is_empty() {
         return None;
@@ -55,21 +88,41 @@ pub fn doubao_config_from(cfg: &crate::config::Config) -> Option<DoubaoConfig> {
 }
 
 pub fn doubao_status(cfg: &crate::config::Config) -> serde_json::Value {
-    let configured = cfg
-        .doubao_api_key
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let model = cfg
-        .doubao_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_DOUBAO_MODEL);
+    let provider = image_provider(cfg);
+    let local = provider == "local";
+    let configured = if local {
+        cfg.local_image_api_key
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    } else {
+        cfg.doubao_api_key
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    };
+    let (model, default_model, base_url, default_base_url) = if local {
+        (
+            cfg.local_image_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_MODEL),
+            DEFAULT_LOCAL_IMAGE_MODEL,
+            cfg.local_image_base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_LOCAL_IMAGE_BASE_URL),
+            DEFAULT_LOCAL_IMAGE_BASE_URL,
+        )
+    } else {
+        (
+            cfg.doubao_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_DOUBAO_MODEL),
+            DEFAULT_DOUBAO_MODEL,
+            DEFAULT_DOUBAO_BASE_URL,
+            DEFAULT_DOUBAO_BASE_URL,
+        )
+    };
     serde_json::json!({
         "configured": configured,
+        "provider": provider,
         "model": model,
-        "defaultModel": DEFAULT_DOUBAO_MODEL,
+        "defaultModel": default_model,
+        "baseUrl": base_url,
+        "defaultBaseUrl": default_base_url,
         "localOnly": true,
     })
 }
@@ -834,7 +887,7 @@ fn doubao_error_message(status: reqwest::StatusCode, body: &str) -> String {
         })
         .unwrap_or_else(|| body.trim().chars().take(300).collect());
     format!(
-        "豆包图像生成失败（HTTP {}）：{}。请检查豆包 API Key、模型名与账号额度；文档：https://www.volcengine.com/docs/82379/1541523",
+        "图像生成失败（HTTP {}）：{}。请检查当前通道（豆包 / 本地代理）的 API Key、模型名、地址与账号额度。",
         status.as_u16(),
         if msg.trim().is_empty() { "服务返回空错误" } else { msg.trim() }
     )
@@ -2142,6 +2195,16 @@ mod tests {
         };
         let prompt = doubao_prompt(&style, "主角（玩家角色）", "character", "玩家操控角色");
         assert!(prompt.contains("暗黑地下城风格") && prompt.contains("主角") && prompt.contains("不要出现任何文字"));
+        cfg.image_provider = Some("local".into());
+        cfg.local_image_api_key = Some("local-test-key".into());
+        cfg.local_image_base_url = Some("http://127.0.0.1:7863/v1".into());
+        let lc = doubao_config_from(&cfg).unwrap();
+        assert_eq!(lc.base_url, "http://127.0.0.1:7863/v1");
+        assert_eq!(lc.model, DEFAULT_LOCAL_IMAGE_MODEL);
+        let st2 = doubao_status(&cfg);
+        assert_eq!(st2["provider"], "local");
+        assert_eq!(st2["configured"], true);
+        assert!(!st2.to_string().contains("local-test-key"));
     }
 
     #[test]

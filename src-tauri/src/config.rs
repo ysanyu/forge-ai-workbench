@@ -77,6 +77,18 @@ pub struct Config {
     /// 小游戏美术资产：豆包图像生成模型名（留空用内置默认值）。
     #[serde(default)]
     pub doubao_model: Option<String>,
+    /// 小游戏美术资产：图像生成通道 doubao（火山方舟）| local（本机 OpenAI 兼容代理网关）。
+    #[serde(default)]
+    pub image_provider: Option<String>,
+    /// 本地图像代理网关 API Key（只存本机 0600，不进项目、不回显）。
+    #[serde(default)]
+    pub local_image_api_key: Option<String>,
+    /// 本地图像代理网关 Base URL（默认 http://127.0.0.1:7863/v1）。
+    #[serde(default)]
+    pub local_image_base_url: Option<String>,
+    /// 本地图像代理模型名（默认 cn:hunyuan-image-alpha）。
+    #[serde(default)]
+    pub local_image_model: Option<String>,
     /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
     #[serde(default)]
     pub tool_export_dir: Option<String>,
@@ -346,6 +358,8 @@ mod tests {
         assert!(c.tool_redfox_key.is_none());
         assert!(c.doubao_api_key.is_none());
         assert!(c.doubao_model.is_none());
+        assert!(c.image_provider.is_none());
+        assert!(c.local_image_api_key.is_none());
         assert!(c.tool_export_dir.is_none());
     }
 

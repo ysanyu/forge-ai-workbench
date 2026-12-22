@@ -835,10 +835,10 @@ export default function StatusBar() {
 
       // ---- 小游戏美术资产库（v2.33.143） ----
       case "asset_library_doubao_status":
-        return { configured: true, model: "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", localOnly: true };
+        return { configured: true, provider: "doubao", model: "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3", localOnly: true };
       case "asset_library_set_doubao": {
-        (window.__alDoubaoCalls ||= []).push({ apiKey: args.apiKey || "", model: args.model || "" });
-        return { configured: true, model: args.model || "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", localOnly: true };
+        (window.__alDoubaoCalls ||= []).push({ apiKey: args.apiKey || "", model: args.model || "", provider: args.provider || "doubao", baseUrl: args.baseUrl || "" });
+        return { configured: true, provider: args.provider || "doubao", model: args.model || "doubao-seedream-4-0-250828", defaultModel: "doubao-seedream-4-0-250828", baseUrl: args.baseUrl || "http://127.0.0.1:7863/v1", defaultBaseUrl: "http://127.0.0.1:7863/v1", localOnly: true };
       }
       case "asset_library_state": {
         (window.__alReadCalls ||= []).push(args.project);
