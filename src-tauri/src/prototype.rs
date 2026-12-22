@@ -1876,7 +1876,7 @@ pub struct PreviewCheck {
 }
 
 /// 成品里一旦出现这些标记，说明 Claude 把活留在了半路上
-const PLACEHOLDER_MARKERS: [&str; 9] = [
+pub(crate) const PLACEHOLDER_MARKERS: [&str; 9] = [
     "__ROUTES__",
     "__PAGES__",
     "__CONTENT__",
@@ -1892,7 +1892,7 @@ const PLACEHOLDER_MARKERS: [&str; 9] = [
 ///
 /// 只在 ASCII 边界上按字节游走（标签与关键词都是 ASCII），
 /// 取字符时再按 UTF-8 推进，避免在中文多字节中间切断。
-fn visible_text_len(html: &str) -> usize {
+pub(crate) fn visible_text_len(html: &str) -> usize {
     let lower = html.to_lowercase();
     let bytes = lower.as_bytes();
     let mut i = 0usize;
@@ -1932,6 +1932,34 @@ fn visible_text_len(html: &str) -> usize {
     count
 }
 
+/// 去掉 HTML 注释与 CSS / JS 块注释，只用于判断「占位 / 待补充」等状态词，
+/// 避免实现说明里的正常注释被误当成未完成占位。
+fn strip_markup_comments(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let html_pos = rest.find("<!--");
+        let block_pos = rest.find("/*");
+        let (pos, close, open_len) = match (html_pos, block_pos) {
+            (Some(a), Some(b)) if a <= b => (a, "-->", 4),
+            (Some(_), Some(b)) => (b, "*/", 2),
+            (Some(a), None) => (a, "-->", 4),
+            (None, Some(b)) => (b, "*/", 2),
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+        };
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + open_len..];
+        match after.find(close) {
+            Some(end) => rest = &after[end + close.len()..],
+            None => break,
+        }
+    }
+    out
+}
+
 /// 验收成品：缺文件、占位符、空壳都算不通过。
 ///
 /// 这一步存在的意义是**别把空白页交给用户**——之前只检查「文件存在且非空」，
@@ -1961,11 +1989,26 @@ pub fn verify_preview(dir: &Path) -> PreviewCheck {
     if !lower.contains("</html>") {
         issues.push("成品结尾不完整（没有 </html>），可能写到一半被截断".to_string());
     }
-    let found: Vec<&str> = PLACEHOLDER_MARKERS
+    // 明确模板占位符必须按原文查（即使写在注释里也算未完成）；
+    // 中文状态词（占位 / 待补充 / 待实现）则先去掉 HTML / CSS 块注释再查，
+    // 否则正常实现里的说明注释（如「代码绘制角色占位，素材缺失兜底」）会被误判失败。
+    let explicit_found: Vec<&str> = ["__ROUTES__", "__PAGES__", "__CONTENT__", "__TODO__", "<!-- placeholder"]
         .iter()
         .copied()
         .filter(|m| html.contains(m))
         .collect();
+    let cleaned = strip_markup_comments(&html);
+    let text_found: Vec<&str> = ["TODO:", "待补充", "待实现", "占位"]
+        .iter()
+        .copied()
+        .filter(|m| cleaned.contains(m))
+        .collect();
+    let mut found = explicit_found;
+    for m in text_found {
+        if !found.contains(&m) {
+            found.push(m);
+        }
+    }
     if !found.is_empty() {
         issues.push(format!(
             "成品里还留着占位符 {}，这些位置本该是真实的页面内容",
@@ -3238,6 +3281,20 @@ mod tests {
         fs::write(dir.join(PREVIEW_REL), format!("<html><body>{}</body>", "内容".repeat(200))).unwrap();
         let check = verify_preview(&dir);
         assert!(check.issues.iter().any(|i| i.contains("截断")), "{:?}", check.issues);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verify_preview_ignores_descriptive_comment_word_placeholder() {
+        let dir = std::env::temp_dir().join(format!("forge-proto-v4-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("prototype")).unwrap();
+        let html = format!(
+            "<!DOCTYPE html><html><head><style>/* 代码绘制角色占位（素材缺失时兜底） */ .a{{}}</style></head><body><div class=\"nav\">首页 核心战斗 战斗结算</div>{}<script>var cfg={{ok:1}}</script></body></html>",
+            "<p>横版地下城战斗页面，支持移动、攻击、反击、连击与战斗结算。</p>".repeat(6)
+        );
+        fs::write(dir.join(PREVIEW_REL), html).unwrap();
+        let check = verify_preview(&dir);
+        assert!(check.ok, "注释里的「占位」不应误判为未完成占位符: {:?}", check.issues);
         fs::remove_dir_all(dir).unwrap();
     }
 

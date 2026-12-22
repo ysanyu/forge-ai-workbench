@@ -106,6 +106,20 @@ import {
   specialEvidenceStatusLabel,
   summarizeGameSpecial,
 } from "./game-special.js";
+import {
+  ASSET_CATEGORIES,
+  ASSET_SOURCES,
+  assetCategoryLabel,
+  assetFileLabel,
+  assetSourceLabel,
+  buildAssetPromptPreview,
+  buildUiPromptPreview,
+  canGenerateUi,
+  groupLibraryAssets,
+  normalizeAssetLibraryState,
+  summarizeAssetLibrary,
+  tokenLine,
+} from "./game-asset-library.js";
 
 const app = document.getElementById("app");
 
@@ -2293,7 +2307,7 @@ function themeBtnIcon() {
 
 /** 换页签。原生菜单、顶栏按钮、快捷键都走这里，行为只有一份。 */
 function switchTab(name) {
-  if (!["chat", "spec", "design", "balance", "special", "proto", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
+  if (!["chat", "spec", "design", "balance", "special", "proto", "assets", "ui", "checklist", "checkpoints", "code", "bugs", "logs", "hooks"].includes(name)) return;
   noteAction(`切换页签：${name}`);
   if (name === "design" && S.active?.kind !== "minigame") {
     toast("玩法设计卡只用于小游戏项目", "info");
@@ -2305,6 +2319,10 @@ function switchTab(name) {
   }
   if (name === "special" && S.active?.kind !== "minigame") {
     toast("小游戏专项检查只用于小游戏项目", "info");
+    return;
+  }
+  if (name === "assets" && S.active?.kind !== "minigame") {
+    toast("小游戏美术资产库只用于小游戏项目", "info");
     return;
   }
   if (name === "spec" && S.active?.kind === "minigame") {
@@ -2326,6 +2344,8 @@ function switchTab(name) {
   if (name === "checklist" && S.active?.path) void checklistLoad(S.active.path);
   // 专项页签进入时读取小游戏专项检查、证据扫描与类型指南
   if (name === "special" && S.active?.path) void loadGameSpecial(S.active.path);
+  // 资产页签进入时读取美术资产库（风格令牌 / 资产 / 预览 / 流程进度）
+  if (name === "assets" && S.active?.path) void loadAssetLibrary(S.active.path);
   // 检查点页签进入时从项目 .forge/checkpoints/ 读取时间线
   if (name === "checkpoints" && S.active?.path) void checkpointLoad(S.active.path);
 }
@@ -3326,6 +3346,7 @@ function renderApp() {
   if (S.tab === "design" && !isGame) S.tab = "chat";
   if (S.tab === "balance" && !isGame) S.tab = "chat";
   if (S.tab === "special" && !isGame) S.tab = "chat";
+  if (S.tab === "assets" && !isGame) S.tab = "chat";
   if (S.tab === "spec" && (isGame || !active)) S.tab = "chat";
   app.innerHTML = `
     <div class="app">
@@ -3381,6 +3402,7 @@ function renderApp() {
             ${isGame ? `<button class="tab ${S.tab === "balance" ? "active" : ""}" data-tab="balance" title="小游戏数值卡：玩家 / 敌人 / 关卡 / 得分与经济数值，保存前校验并注入对话、原型与代码">${icon("tag", 15)}<span>数值</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "special" ? "active" : ""}" data-tab="special" title="小游戏专项检查与证据：核心循环 / 关卡难度 / 失败重开 / 首局引导 / 存档恢复、通关截图与性能数据">${icon("shield-check", 15)}<span>专项</span></button>` : ""}
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
+            ${isGame ? `<button class="tab ${S.tab === "assets" ? "active" : ""}" data-tab="assets" title="小游戏美术资产库：选择风格 → 生成并确认资产 → 再基于同一风格令牌生成界面 / HUD">${icon("image", 15)}<span>资产</span></button>` : ""}
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
             <button class="tab ${S.tab === "checklist" ? "active" : ""}" data-tab="checklist" title="原型 / UI 验收清单：对话后自动生成，勾选通过 / 标记未通过，未通过项一键回填对话">${icon("list-checks", 15)}<span>验收清单</span><span class="tab-count" id="checklistTabCount"></span></button>
             <button class="tab ${S.tab === "checkpoints" ? "active" : ""}" data-tab="checkpoints" title="项目流程检查点：新建 / 导入 / 对话 / 原型 / UI / 验收节点自动保存，可命名、对比与一键恢复">${icon("flag", 15)}<span>检查点</span></button>
@@ -4241,6 +4263,8 @@ function renderView() {
     renderBalance(c);
   } else if (S.tab === "special" && S.active?.kind === "minigame") {
     renderGameSpecial(c);
+  } else if (S.tab === "assets" && S.active?.kind === "minigame") {
+    renderAssets(c);
   } else if (S.tab === "spec" && S.active && S.active.kind !== "minigame") {
     renderProductSpec(c);
   } else if (S.tab === "proto") {
@@ -4881,6 +4905,608 @@ async function renderBalance(container) {
     };
   }
   refreshDerived();
+}
+
+// ---------- 小游戏：美术资产库（风格 → 资产 → 确认 → UI） ----------
+
+const assetLibraryByPath = new Map();
+function assetLibraryState(path) {
+  if (!assetLibraryByPath.has(path)) {
+    assetLibraryByPath.set(path, {
+      data: null,
+      loaded: false,
+      loading: false,
+      error: "",
+      seq: 0,
+      busy: "",
+      selected: "",
+      selectedCat: "all",
+    });
+  }
+  return assetLibraryByPath.get(path);
+}
+
+function assetLibApply(path, raw) {
+  const cache = assetLibraryState(path);
+  cache.data = normalizeAssetLibraryState(raw);
+  cache.loaded = true;
+  cache.error = "";
+  if (cache.selected && cache.selected !== "__new__" && !cache.data.assets.some((a) => a.id === cache.selected)) {
+    cache.selected = "";
+  }
+  if (!cache.selected && cache.data.assets.length) cache.selected = cache.data.assets[0].id;
+  return cache.data;
+}
+
+async function loadAssetLibrary(path, force = false) {
+  if (!path) return null;
+  const cache = assetLibraryState(path);
+  if (cache.loading) return cache.data;
+  if (cache.loaded && !force && cache.data) return cache.data;
+  cache.loading = true;
+  const seq = ++cache.seq;
+  try {
+    const raw = await invoke("asset_library_state", { project: path });
+    if (cache.seq !== seq) return cache.data;
+    assetLibApply(path, raw);
+  } catch (e) {
+    if (cache.seq !== seq) return cache.data;
+    cache.error = `读取美术资产库失败：${String(e).split("\n")[0]}；请点「重试」或重新选择项目。`;
+    cache.loaded = true;
+  } finally {
+    if (cache.seq === seq) cache.loading = false;
+  }
+  return cache.data;
+}
+
+function assetFlowHtml(flow) {
+  if (!flow || !Array.isArray(flow.steps) || !flow.steps.length) return "";
+  const next = flow.nextStep;
+  const steps = flow.steps
+    .map((s, i) => {
+      return `<button type="button" class="gb-flow-step al-flow-step ${s.done ? "done" : ""} ${next === s.id ? "next" : ""}" data-al-step="${esc(s.id)}" title="${esc(s.hint || s.label)}">
+        <span class="gb-flow-idx">${s.done ? icon("check", 12) : i + 1}</span>
+        <span class="gb-flow-name">${esc(s.label)}</span>
+        ${next === s.id ? '<span class="gb-flow-tag">下一步</span>' : ""}
+      </button>`;
+    })
+    .join("");
+  const pct = Number.isFinite(Number(flow.percent)) ? Math.max(0, Math.min(100, Number(flow.percent))) : 0;
+  return `
+    <div class="gb-flow al-flow" data-al-flow>
+      <div class="gb-flow-head">
+        <span class="gb-flow-title">${icon("image", 14)} 风格 → 资产 → 确认 → UI</span>
+        <span class="gb-flow-stat">${esc(flow.conclusion || flow.gateMessage || "")}</span>
+        <span class="gb-flow-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>
+      </div>
+      <div class="gb-flow-steps">${steps}</div>
+    </div>`;
+}
+
+function assetThumbHtml(a) {
+  if (a.previewDataUrl) {
+    return `<img class="al-thumb-img" src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" loading="lazy" />`;
+  }
+  return `<span class="al-thumb-ph">${icon(a.category === "audio" ? "play" : "image", 22)}</span>`;
+}
+
+function assetBadgeHtml(a) {
+  if (a.stale) return '<span class="al-badge stale">待重生成</span>';
+  if (a.confirmed) return '<span class="al-badge ok">已确认</span>';
+  return '<span class="al-badge warn">待确认</span>';
+}
+
+function assetListHtml(lib, st) {
+  const filter = st.selectedCat || "all";
+  const chips = [
+    `<button type="button" class="al-cat-chip ${filter === "all" ? "active" : ""}" data-al-cat="all">全部 <em>${lib.assets.length}</em></button>`,
+    ...ASSET_CATEGORIES.map((c) => {
+      const count = lib.assets.filter((a) => a.category === c.id).length;
+      return `<button type="button" class="al-cat-chip ${filter === c.id ? "active" : ""}" data-al-cat="${esc(c.id)}">${esc(c.label)} <em>${count}</em></button>`;
+    }),
+  ].join("");
+  const groups = groupLibraryAssets(lib.assets, filter);
+  const body = groups
+    .map((g) => {
+      const items = g.items
+        .map((a) => {
+          const selected = st.selected === a.id;
+          return `<button type="button" class="al-item ${selected ? "active" : ""}" data-al-pick="${esc(a.id)}" title="${esc(a.name)}">
+            <span class="al-thumb">${assetThumbHtml(a)}</span>
+            <span class="al-item-main">
+              <span class="al-item-name">${esc(a.name)}</span>
+              <span class="al-item-meta">${esc(a.categoryLabel)} · ${esc(a.sourceLabel)} · ${esc(assetFileLabel(a))}</span>
+            </span>
+            ${assetBadgeHtml(a)}
+          </button>`;
+        })
+        .join("");
+      const empty = `<div class="al-group-empty">还没有${esc(g.label)}资产；点「生成资产清单与预览」或手动登记。</div>`;
+      return `<section class="al-group" data-al-group="${esc(g.id)}">
+        <div class="al-group-head"><span>${icon(g.icon, 13)} ${esc(g.label)}</span><em>${g.count}</em></div>
+        <div class="al-group-list">${items || empty}</div>
+      </section>`;
+    })
+    .join("");
+  return `<div class="al-cats" id="alCats">${chips}</div>
+    <div class="al-groups" id="alGroups">${body || '<div class="al-group-empty">还没有资产：先选风格并生成资产清单与预览，或手动登记资产。</div>'}</div>`;
+}
+
+function assetDetailHtml(lib, st) {
+  const isNew = st.selected === "__new__";
+  const a = isNew
+    ? {
+        id: "",
+        category: st.selectedCat !== "all" ? st.selectedCat : "prop",
+        categoryLabel: "",
+        name: "",
+        source: "manual",
+        usage: "",
+        linkedTo: "",
+        file: "",
+        previewDataUrl: "",
+        absPath: "",
+        note: "",
+        confirmed: false,
+        stale: false,
+        updatedAt: "",
+        presetId: "",
+      }
+    : lib.assets.find((x) => x.id === st.selected) || null;
+  if (!a) {
+    return `<div class="al-detail-empty">${icon("image", 22)}<span>从左侧选择一个资产查看缩略图、用途与关联；也可以点「登记资产」手动登记。</span></div>`;
+  }
+  const catOpts = ASSET_CATEGORIES.map(
+    (c) => `<option value="${esc(c.id)}" ${c.id === a.category ? "selected" : ""}>${esc(c.label)}</option>`
+  ).join("");
+  const srcOpts = ASSET_SOURCES.map(
+    (s) => `<option value="${esc(s.id)}" ${s.id === a.source ? "selected" : ""}>${esc(s.label)}</option>`
+  ).join("");
+  const fileValue = isNew || !a.file || a.file.startsWith(lib.previewDir) ? "" : a.file;
+  const actions = isNew
+    ? ""
+    : `<button type="button" class="btn-sm" data-al-regenerate="${esc(a.id)}" title="按当前风格只重新生成这一个资产，不影响其它资产与已有 UI">${icon("refresh-cw", 13)} 重新生成此资产</button>
+       <button type="button" class="btn-sm" data-al-reveal="${esc(a.id)}" title="在 Finder 中定位该资产文件">${icon("folder-open", 13)} 定位文件</button>
+       <button type="button" class="btn-sm" data-al-toggle-confirm="${esc(a.id)}" data-val="${a.confirmed ? "0" : "1"}">${icon(a.confirmed ? "circle-x" : "check", 13)} ${a.confirmed ? "取消确认" : "确认资产"}</button>
+       <button type="button" class="btn-sm" data-al-remove="${esc(a.id)}" title="只从登记表移除，不删除文件">${icon("trash-2", 13)} 移除登记</button>`;
+  return `
+    <div class="al-detail" data-al-detail="${esc(a.id || "__new__")}">
+      <div class="al-detail-head">
+        <div class="al-detail-thumb">${assetThumbHtml(a)}</div>
+        <div class="al-detail-info">
+          <div class="al-detail-title">
+            <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
+            ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
+          </div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
+          ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
+        </div>
+      </div>
+      <div class="al-form">
+        <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
+        <label class="al-field"><span>分类</span><select data-al-field="category">${catOpts}</select></label>
+        <label class="al-field"><span>来源</span><select data-al-field="source">${srcOpts}</select></label>
+        <label class="al-field"><span>用途</span><input type="text" data-al-field="usage" value="${esc(a.usage)}" spellcheck="false" placeholder="这个资产用在哪里" /></label>
+        <label class="al-field"><span>关联（数值卡 / 角色配置）</span><input type="text" data-al-field="linkedTo" value="${esc(a.linkedTo)}" spellcheck="false" placeholder="如 数值卡：player.maxHp 或 角色配置：主角状态机" /></label>
+        <label class="al-field"><span>项目内文件（可选）</span><input type="text" data-al-field="file" value="${esc(fileValue)}" spellcheck="false" placeholder="相对路径；留空 = 保留当前文件 / 自动生成缩略图" /></label>
+        <label class="al-field al-field-wide"><span>备注</span><input type="text" data-al-field="note" value="${esc(a.note)}" spellcheck="false" placeholder="可选" /></label>
+      </div>
+      <div class="al-detail-foot">
+        <span class="field-hint">编辑名称 / 用途 / 关联后点保存；只写 .forge/game-asset-library.json 与缩略图，不删除用户文件。</span>
+        <button type="button" class="btn-sm btn-primary" data-al-save="${esc(a.id || "")}">${icon("save", 13)} ${isNew ? "登记资产" : "保存资产信息"}</button>
+      </div>
+    </div>`;
+}
+
+function assetStyleTokensHtml(style) {
+  if (!style) return "";
+  const t = style.tokens || {};
+  const tokens = [
+    `<span class="al-token"><i class="al-swatch" style="background:${esc(t.primary || "#999")}"></i>主色 ${esc(t.primary || "—")}</span>`,
+    `<span class="al-token">字体 ${esc(t.fontFamily || "—")}</span>`,
+    `<span class="al-token">字号 ${esc((t.sizesPx || []).join("/") || "—")}</span>`,
+    `<span class="al-token">间距 ${esc((t.spacingPx || []).join("/") || "—")}</span>`,
+    `<span class="al-token">圆角 ${esc((t.radiusPx || []).join("/") || "—")}</span>`,
+  ].join("");
+  return `<div class="al-tokens" id="alTokens">${tokens}</div>
+    <div class="al-token-hint" title="${esc(tokenLine(t))}">资产提示词与 UI 提示词共享以上风格令牌（来自设计规范预设）。</div>`;
+}
+
+async function renderAssets(container) {
+  container = ensureViewContainer(container);
+  if (!S.active || S.active.kind !== "minigame") {
+    renderChat(container);
+    return;
+  }
+  const path = S.active.path;
+  const st = assetLibraryState(path);
+
+  if (!st.loaded && !st.loading) {
+    container.innerHTML = `<div class="gd-view al-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏美术资产库…</div></div>`;
+    await Promise.all([
+      loadAssetLibrary(path, true),
+      loadDesignPresets().catch(() => null),
+      loadGameFlow(path).catch(() => null),
+    ]);
+    if (S.active?.path === path && S.tab === "assets") renderAssets(container);
+    return;
+  }
+  if (st.loading && !st.data) {
+    container.innerHTML = `<div class="gd-view al-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏美术资产库…</div></div>`;
+    return;
+  }
+  if (st.error && !st.data) {
+    container.innerHTML = `
+      <div class="gd-view al-view">
+        <div class="pi-head">
+          <div class="pi-icon">${icon("image", 22)}</div>
+          <h2>美术资产库</h2>
+        </div>
+        <div class="pi-card gd-error">
+          <p>${esc(st.error)}</p>
+          <button class="btn-sm" id="alRetry" type="button">重试</button>
+        </div>
+      </div>`;
+    document.getElementById("alRetry").onclick = () => {
+      st.loaded = false;
+      st.error = "";
+      renderAssets(container);
+    };
+    return;
+  }
+  if (!designPresetsData) {
+    await loadDesignPresets().catch(() => null);
+    if (S.active?.path === path && S.tab === "assets") renderAssets(container);
+    return;
+  }
+
+  const lib = st.data || normalizeAssetLibraryState({});
+  const summary = summarizeAssetLibrary(lib);
+  const gate = canGenerateUi(lib);
+  const flow = gameFlowCache(path).data;
+  const active = safeState(S.active, null, "S.active");
+  const styleId = lib.style?.presetId || active?.designPreset || defaultDesignPresetId();
+  const engineLabel = GAME_ENGINE_SHORT[active?.frontend] || active?.frontend || "未识别";
+  const busy = !!st.busy;
+  const genBtnLabel = st.busy === "generate"
+    ? '<span class="spinner"></span> 生成中…'
+    : `${icon("sparkles", 14)} ${lib.total ? "按当前风格全部重生成" : "生成资产清单与预览"}`;
+  const confirmAllLabel = st.busy === "confirm"
+    ? '<span class="spinner"></span> 确认中…'
+    : `${icon("check", 13)} 确认全部资产`;
+
+  container.innerHTML = `
+    <div class="gd-view al-view">
+      <div class="pi-head">
+        <div class="pi-icon">${icon("image", 22)}</div>
+        <h2>小游戏美术资产库</h2>
+        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面与音效资产并确认；确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
+      </div>
+      <div class="gd-meta">
+        <span class="gd-chip">引擎：${esc(engineLabel)}</span>
+        <span class="gd-chip">风格：${esc(lib.style ? lib.style.presetName : "未选择")}</span>
+        <span class="gd-chip" id="alStatus">资产 ${summary.total} 个 · 已确认 ${summary.confirmed} · 待确认 ${summary.unconfirmed} · 待重生成 ${summary.stale}</span>
+      </div>
+      <div class="gb-flow-slot" id="alFlowSlot">${gameFlowHtml(flow)}</div>
+      <div class="al-flow-slot">${assetFlowHtml(lib.flow)}</div>
+      <div class="pi-card gd-card al-card">
+        <div class="gd-split al-split">
+          <div class="gd-pane gd-pane-edit al-pane-left">
+            <div class="gd-pane-head">
+              <span>风格预设与资产库（${summary.total}）</span>
+              <span class="gd-pane-hint">角色 / 场景 / 道具 / 界面 / 音效</span>
+            </div>
+            <div class="al-left-scroll">
+              <div class="al-style-row">
+                <label class="al-style-label" for="alPreset">${icon("palette", 13)} 美术风格预设</label>
+                <select id="alPreset" title="复用设计规范预设：资产与 UI 使用同一套风格令牌">${presetOptionsHtml(styleId)}</select>
+                <button type="button" class="btn-sm" id="alApplyStyle" ${busy ? "disabled" : ""}>${icon("check", 13)} 应用风格</button>
+                <button type="button" class="btn-sm" id="alStyleNew">＋ 自定义预设</button>
+              </div>
+              <div class="al-token-slot">${assetStyleTokensHtml(lib.style)}</div>
+              <div class="al-toolbar">
+                <button type="button" class="btn-sm btn-primary" id="alGenerate" ${busy ? "disabled" : ""}>${genBtnLabel}</button>
+                <button type="button" class="btn-sm" id="alAddManual" ${busy ? "disabled" : ""}>${icon("plus", 13)} 登记资产</button>
+                <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
+              </div>
+              ${lib.uiIssues.length ? `<div class="al-ui-issues">${icon("triangle-alert", 13)} UI 设计稿校验：${esc(lib.uiIssues.join("；"))}</div>` : ""}
+              ${assetListHtml(lib, st)}
+            </div>
+          </div>
+          <div class="gd-pane gd-pane-preview al-pane-right">
+            <div class="gd-pane-head">
+              <span>资产详情与 UI 生成</span>
+              <span class="gd-pane-hint">每步产物独立保存，可回退重生成</span>
+            </div>
+            <div class="al-right-scroll" id="alRightScroll">
+              <section class="al-section">
+                <div class="al-section-head"><span>${icon("image", 13)} 资产详情</span><span class="gd-pane-hint">缩略图预览与单文件定位</span></div>
+                <div id="alDetail">${assetDetailHtml(lib, st)}</div>
+              </section>
+              <section class="al-section">
+                <div class="al-section-head"><span>${icon("layout-template", 13)} 下一步：生成 UI 设计稿</span><span class="al-badge ${gate.ok ? "ok" : "warn"}" id="alGateBadge">${gate.ok ? "可以生成" : "等待资产确认"}</span></div>
+                <div class="al-gate ${gate.ok ? "ok" : "warn"}" id="alGate">${icon(gate.ok ? "circle-check" : "circle-alert", 14)}<span>${esc(gate.message)}</span></div>
+                <div class="al-actions-row">
+                  <button type="button" class="btn-sm" id="alConfirmAll" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"}>${confirmAllLabel}</button>
+                  <button type="button" class="btn-sm" id="alGoProto">${icon("layout-template", 13)} 去玩法原型</button>
+                  <button type="button" class="btn-sm btn-primary" id="alGenUi" ${gate.ok && !busy ? "" : "disabled"} title="${esc(gate.message)}">${icon("sparkles", 13)} 生成 UI 设计稿</button>
+                </div>
+                <div class="al-prompt-head">${icon("file-text", 13)} 资产提示词（风格令牌 → 资产）</div>
+                <pre class="gb-preview al-prompt" id="alAssetPrompt"></pre>
+                <div class="al-prompt-head">${icon("palette", 13)} UI 提示词（已确认资产 + 同一风格令牌）</div>
+                <pre class="gb-preview al-prompt" id="alUiPrompt"></pre>
+              </section>
+            </div>
+          </div>
+        </div>
+        <div class="gd-foot">
+          <span class="field-hint">资产库与「风格 → 资产 → 确认 → UI」步骤进度写入 .forge/game-asset-library.json 与 .forge/game-asset-previews/，并接入项目检查点快照与恢复；只改登记表与缩略图，不删除用户文件。</span>
+        </div>
+      </div>
+    </div>`;
+
+  const root = container.querySelector(".al-view");
+  const flowSlot = document.getElementById("alFlowSlot");
+  bindGameFlow(flowSlot);
+  const alive = () => S.active?.path === path && S.tab === "assets" && !S.toolsOpen && root?.isConnected;
+  const stillActive = () => S.active?.path === path && S.tab === "assets" && !S.toolsOpen;
+  const assetPromptEl = document.getElementById("alAssetPrompt");
+  if (assetPromptEl) assetPromptEl.textContent = buildAssetPromptPreview(lib);
+  const uiPromptEl = document.getElementById("alUiPrompt");
+  if (uiPromptEl) uiPromptEl.textContent = buildUiPromptPreview(lib);
+
+  const pick = (sel) => root?.querySelector(sel) || document.querySelector(sel);
+
+  const runAssetAction = async (busyKey, fn, okMsg, opts = {}) => {
+    if (st.busy) return;
+    st.busy = busyKey;
+    if (alive()) renderAssets(container);
+    try {
+      const raw = await fn();
+      st.busy = "";
+      const next = assetLibApply(path, raw);
+      let select = opts.select;
+      if (opts.selectByName) {
+        const hit = next.assets.find(
+          (a) => a.name === opts.selectByName && (!opts.selectById || opts.selectById(a))
+        );
+        if (hit) select = hit.id;
+      }
+      if (select && select !== "__new__" && next.assets.some((a) => a.id === select)) {
+        st.selected = select;
+      } else if (opts.selectByName && next.assets.length) {
+        const hit = next.assets.find((a) => a.name === opts.selectByName);
+        st.selected = hit ? hit.id : next.assets[0].id;
+      } else if (!next.assets.some((a) => a.id === st.selected)) {
+        st.selected = next.assets[0]?.id || "";
+      }
+      await loadGameFlow(path, true).catch(() => null);
+      if (opts.checkpoint) {
+        void checkpointAutoCreate(path, "assets", { note: opts.checkpoint });
+      }
+      if (okMsg) toast(typeof okMsg === "function" ? okMsg(next) : okMsg, "success");
+    } catch (e) {
+      st.busy = "";
+      toast(`${opts.failPrefix || "更新资产库失败"}：${String(e).split("\n")[0]}`, "error");
+    }
+    if (stillActive()) renderAssets(container);
+  };
+
+  const applyStyle = () => {
+    const sel = pick("#alPreset");
+    const id = sel ? sel.value : "";
+    if (!id) {
+      toast("请先选择美术风格预设", "error");
+      return;
+    }
+    if (st.busy) return;
+    const styleName = (designPresetsData?.presets || []).find((p) => p.id === id)?.name || id;
+    void runAssetAction(
+      "style",
+      () => invoke("asset_library_set_style", { project: path, presetId: id }),
+      (data) => (data.stale ? `已应用风格「${styleName}」；${data.stale} 个资产待按新风格重新生成` : `已应用风格「${styleName}」，资产与 UI 将共用同一套令牌`),
+      { checkpoint: `已选择美术风格：${styleName}`, failPrefix: "应用美术风格失败" }
+    );
+  };
+
+  const generate = () => {
+    if (st.busy) return;
+    const sel = pick("#alPreset");
+    const chosen = sel ? sel.value : "";
+    const needStyle = chosen && chosen !== (lib.style?.presetId || "");
+    void runAssetAction(
+      "generate",
+      () =>
+        invoke("asset_library_generate", {
+          project: path,
+          categories: null,
+          presetId: needStyle ? chosen : null,
+        }),
+      (data) => `已生成 ${data.total} 个美术资产预览；请确认后再生成 UI 设计稿`,
+      { checkpoint: "已生成美术资产清单与预览", failPrefix: "生成美术资产失败" }
+    );
+  };
+
+  pick("#alApplyStyle")?.addEventListener("click", applyStyle);
+  pick("#alGenerate")?.addEventListener("click", generate);
+  pick("#alRefresh")?.addEventListener("click", async () => {
+    st.loaded = false;
+    const data = await loadAssetLibrary(path, true);
+    if (stillActive()) renderAssets(container);
+    if (data) toast("已刷新美术资产库", "success");
+  });
+  pick("#alStyleNew")?.addEventListener("click", () => {
+    openCustomPresetModal((id) => {
+      if (!id) return;
+      void runAssetAction(
+        "style",
+        () => invoke("asset_library_set_style", { project: path, presetId: id }),
+        "已应用自定义风格预设",
+        { checkpoint: `已选择自定义美术风格：${id}`, failPrefix: "应用自定义风格失败" }
+      );
+    });
+  });
+  pick("#alAddManual")?.addEventListener("click", () => {
+    st.selected = "__new__";
+    if (alive()) renderAssets(container);
+  });
+  pick("#alGoProto")?.addEventListener("click", () => switchTab("proto"));
+  pick("#alConfirmAll")?.addEventListener("click", () => {
+    if (st.busy || !summary.total || summary.allConfirmed) return;
+    void runAssetAction(
+      "confirm",
+      () => invoke("asset_library_confirm", { project: path, ids: null, confirmed: true }),
+      (data) => `已确认全部 ${data.confirmed} 个资产，可以生成 UI 设计稿`,
+      { checkpoint: `已确认全部美术资产（${summary.total} 个）`, failPrefix: "确认资产失败" }
+    );
+  });
+  pick("#alGenUi")?.addEventListener("click", () => {
+    const current = canGenerateUi(assetLibraryState(path).data || {});
+    if (!current.ok) {
+      toast(current.message, "info");
+      return;
+    }
+    toast("资产已确认，开始按同一套风格令牌生成 UI 设计稿…", "success");
+    switchTab("ui");
+    setTimeout(() => {
+      if (S.active?.path === path && S.tab === "ui") {
+        doPrototypeToUI(document.getElementById("viewContainer"));
+      }
+    }, 80);
+  });
+
+  root?.addEventListener("click", (ev) => {
+    if (!alive() || st.busy) return;
+    const step = ev.target.closest && ev.target.closest("[data-al-step]");
+    if (step) {
+      const id = step.dataset.alStep;
+      if (id === "style") {
+        pick("#alPreset")?.focus();
+      } else if (id === "assets") {
+        generate();
+      } else if (id === "confirm") {
+        const btn = pick("#alConfirmAll");
+        if (btn && !btn.disabled) btn.click();
+        else toast("请先生成资产，再确认资产", "info");
+      } else if (id === "ui") {
+        const btn = pick("#alGenUi");
+        if (btn && !btn.disabled) btn.click();
+        else toast(canGenerateUi(assetLibraryState(path).data || {}).message, "info");
+      }
+      return;
+    }
+    const cat = ev.target.closest && ev.target.closest("[data-al-cat]");
+    if (cat) {
+      st.selectedCat = cat.dataset.alCat || "all";
+      if (alive()) renderAssets(container);
+      return;
+    }
+    const item = ev.target.closest && ev.target.closest("[data-al-pick]");
+    if (item) {
+      st.selected = item.dataset.alPick || "";
+      if (alive()) renderAssets(container);
+      return;
+    }
+    const regen = ev.target.closest && ev.target.closest("[data-al-regenerate]");
+    if (regen) {
+      const id = regen.dataset.alRegenerate || "";
+      void runAssetAction(
+        "regenerate",
+        () => invoke("asset_library_regenerate", { project: path, id }),
+        "已按当前风格重新生成该资产；确认后可继续生成 UI",
+        { select: id, checkpoint: `重新生成美术资产：${id}`, failPrefix: "重新生成资产失败" }
+      );
+      return;
+    }
+    const reveal = ev.target.closest && ev.target.closest("[data-al-reveal]");
+    if (reveal) {
+      const id = reveal.dataset.alReveal || "";
+      const asset = (assetLibraryState(path).data?.assets || []).find((a) => a.id === id);
+      const abs = asset?.absPath || "";
+      if (!abs) {
+        toast("该资产还没有可定位的本机文件；请先生成预览或登记项目内文件", "info");
+        return;
+      }
+      void (async () => {
+        try {
+          const res = await invoke("reveal_in_finder", { path: abs });
+          toast(res?.note || "已在 Finder 中显示资产文件", "success");
+        } catch (e) {
+          toast(`定位资产失败：${String(e).split("\n")[0]}`, "error");
+        }
+      })();
+      return;
+    }
+    const toggle = ev.target.closest && ev.target.closest("[data-al-toggle-confirm]");
+    if (toggle) {
+      const id = toggle.dataset.alToggleConfirm || "";
+      const confirmed = toggle.dataset.val === "1";
+      void runAssetAction(
+        "confirm",
+        () => invoke("asset_library_confirm", { project: path, ids: [id], confirmed }),
+        confirmed ? "已确认该资产" : "已取消确认该资产",
+        { select: id, checkpoint: confirmed ? `确认美术资产：${id}` : undefined, failPrefix: "更新资产确认状态失败" }
+      );
+      return;
+    }
+    const remove = ev.target.closest && ev.target.closest("[data-al-remove]");
+    if (remove) {
+      const id = remove.dataset.alRemove || "";
+      const asset = (assetLibraryState(path).data?.assets || []).find((a) => a.id === id);
+      void (async () => {
+        const ok = await confirmDialog({
+          title: "移除资产登记",
+          message: `从资产库移除「${asset?.name || id}」的登记记录？\n\n只改 .forge/game-asset-library.json，**不会删除任何文件**。`,
+          okText: "移除登记",
+          danger: true,
+        });
+        if (!ok) return;
+        void runAssetAction(
+          "remove",
+          () => invoke("asset_library_remove_asset", { project: path, id }),
+          "已从资产库移除登记（文件保留）",
+          { checkpoint: `移除美术资产登记：${asset?.name || id}`, failPrefix: "移除资产登记失败" }
+        );
+      })();
+      return;
+    }
+    const saveBtn = ev.target.closest && ev.target.closest("[data-al-save]");
+    if (saveBtn) {
+      const detail = root?.querySelector("[data-al-detail]");
+      if (!detail) return;
+      const val = (field) => {
+        const el = detail.querySelector(`[data-al-field="${field}"]`);
+        return el ? String(el.value ?? "") : "";
+      };
+      const id = saveBtn.dataset.alSave || "";
+      const payload = {
+        id,
+        category: val("category"),
+        name: val("name"),
+        source: val("source"),
+        usage: val("usage"),
+        linkedTo: val("linkedTo"),
+        file: val("file"),
+        note: val("note"),
+      };
+      if (!payload.name.trim()) {
+        toast("资产名称不能为空：请填一个能看出用途的名称", "error");
+        return;
+      }
+      void runAssetAction(
+        "save",
+        () => invoke("asset_library_save_asset", { project: path, asset: payload }),
+        () => (id ? "已保存资产信息" : "已登记美术资产并生成缩略图"),
+        {
+          selectByName: payload.name.trim(),
+          selectById: (a) => a.category === payload.category,
+          checkpoint: `保存美术资产：${payload.name.trim()}`,
+          failPrefix: "保存资产失败",
+        }
+      );
+    }
+  });
 }
 
 // ---------- 小游戏：专项检查、产物证据与类型玩法指南 ----------
@@ -7279,6 +7905,7 @@ async function runSkeletonTasks(path) {
   const tasks = s.tasks || [];
   const view = () => document.getElementById("viewContainer");
   const projectLabel = projectName(path);
+  const isRetry = tasks.some((t) => t.status === "failed" || t.status === "paused");
   // 重试时把上次失败的页和暂停的页重新排进队列
   for (const t of tasks) {
     if (t.status === "failed" || t.status === "paused") t.status = "queued";
@@ -7338,6 +7965,7 @@ async function runSkeletonTasks(path) {
             blocks: task.blocks,
             index: i,
             total: tasks.length,
+            allowUnchanged: isRetry,
             channel,
           });
       safeAssign(p, st, "P.state");
@@ -8245,7 +8873,9 @@ function renderProtoPreview(container) {
           </select>` : ""}
           <button class="btn-sm" id="protoRestore" title="把当前原型恢复成选中的历史版本" ${P.viewVersion ? "" : "hidden"}>恢复此版本</button>
           <button class="btn-sm" id="protoReupload">重新上传原型</button>
-          <button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">${icon("layout-template", 14)} 生成 UI 设计页</button>
+          ${S.active?.kind === "minigame"
+            ? `<button class="btn-sm" id="protoToUi" title="小游戏：先选风格、生成并确认美术资产，再基于同一套风格令牌生成界面 / HUD">${icon("image", 14)} 美术资产 → 生成 UI</button>`
+            : `<button class="btn-sm" id="protoToUi" title="把原型按页整理成 UI 设计页，之后可逐页复刻/修改">${icon("layout-template", 14)} 生成 UI 设计页</button>`}
           <button class="btn-sm btn-replicate" id="protoReplicate" title="按项目 UI 规范把原型落成源码，不照搬原型视觉">${icon("zap", 14)} 按 UI 规范生成代码</button>
           <button class="btn-sm" id="protoOpen">${icon("globe", 14)} 浏览器打开</button>
           <button class="btn-sm proto-add-tag" id="protoAddNote" title="在预览区添加说明（补充需求，便于后端理解功能）">${icon("message-square", 14)} 添加说明</button>
@@ -8307,6 +8937,11 @@ function renderProtoPreview(container) {
   };
   document.getElementById("protoToUi").onclick = () => {
     const path = S.active.path;
+    if (S.active?.kind === "minigame") {
+      // 小游戏不再一键跳 UI：先到「资产」页完成 风格 → 生成资产 → 确认资产。
+      switchTab("assets");
+      return;
+    }
     switchTab("ui");
     setTimeout(() => {
       if (S.active?.path === path && S.tab === "ui") {
@@ -10042,7 +10677,7 @@ function renderUIPicker(container) {
           <b>已有${isGame ? "玩法原型" : "原型"}？</b>
           <span>${isGame ? "把玩法原型里的开始 / 玩法 / 结算画面整理成界面清单，再按 HUD 与菜单样式逐页微调。" : "把原型里的页面整理成 UI 设计页，之后可以逐页预览、复刻、修改，不用重新分析设计稿。"}</span>
         </div>
-        <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>${icon("layout-template", 14)} 从原型生成</button>
+        <button class="btn-sm" id="uiFromPrototype" ${U.analyzing || U.replicating || U.pageWorking ? "disabled" : ""}>${icon("layout-template", 14)} ${isGame ? "下一步：生成 UI 设计稿" : "从原型生成"}</button>
       </div>
       ${U.analyzing ? uProgressHtml("Claude 正在整理原型页面…") : ""}
     </div>`;
@@ -10154,6 +10789,16 @@ async function doUIAnalyze(container) {
 async function doPrototypeToUI(container) {
   const path = S.active?.path;
   if (!path) return;
+  // 小游戏必须先在「资产」页完成 风格 → 生成资产 → 确认资产，避免界面与美术设定脱节。
+  if (S.active?.kind === "minigame") {
+    const lib = await loadAssetLibrary(path, true).catch(() => null);
+    const gate = canGenerateUi(lib || {});
+    if (!gate.ok) {
+      toast(`${gate.message} 已切到「资产」页，请先完成风格 → 资产 → 确认。`, "info");
+      switchTab("assets");
+      return;
+    }
+  }
   const projectLabel = projectName(path);
   const u = uiState(path);
   if (u.analyzing || u.replicating || u.pageWorking || u.designing) {
@@ -11437,6 +12082,15 @@ async function doUIRedesign(container, index = null) {
   if (u.analyzing || u.replicating || u.pageWorking || u.designing) {
     toast("当前有 UI 任务在跑，等它结束再试", "error");
     return;
+  }
+  if (S.active?.kind === "minigame") {
+    const lib = await loadAssetLibrary(path, true).catch(() => null);
+    const gate = canGenerateUi(lib || {});
+    if (!gate.ok) {
+      toast(`${gate.message} 已切到「资产」页，请先完成风格 → 资产 → 确认。`, "info");
+      switchTab("assets");
+      return;
+    }
   }
   const label = index === null ? "全部页面" : u.pages[index]?.name || "这一页";
   u.designing = true;

@@ -1,0 +1,314 @@
+// v2.33.143：小游戏美术资产库 + 「风格 → 资产 → 确认 → UI」分步流程回归（node tests/game-asset-library.test.js）。
+// 覆盖：分类 / 来源归一、状态与流程归一、分组汇总、UI 门槛、资产 / UI 提示词共享风格令牌、
+// 前后端源码守卫（命令注册 / 样式 / 冒烟桩 / 检查点快照路径）。
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import {
+  ASSET_CATEGORIES,
+  ASSET_SOURCES,
+  assetCategoryLabel,
+  assetFileLabel,
+  assetSourceLabel,
+  buildAssetPromptPreview,
+  buildUiPromptPreview,
+  canGenerateUi,
+  groupLibraryAssets,
+  normalizeAssetCategory,
+  normalizeAssetFlow,
+  normalizeAssetLibraryState,
+  normalizeLibraryAsset,
+  summarizeAssetLibrary,
+  tokenLine,
+} from "../src/game-asset-library.js";
+
+const root = new URL("../", import.meta.url);
+const main = readFileSync(new URL("src/main.js", root), "utf8");
+const css = readFileSync(new URL("src/styles.css", root), "utf8");
+const libRs = readFileSync(new URL("src-tauri/src/game_asset_library.rs", root), "utf8");
+const commands = readFileSync(new URL("src-tauri/src/commands.rs", root), "utf8");
+const lib = readFileSync(new URL("src-tauri/src/lib.rs", root), "utf8");
+const generator = readFileSync(new URL("src-tauri/src/generator.rs", root), "utf8");
+const balanceRs = readFileSync(new URL("src-tauri/src/game_balance.rs", root), "utf8");
+const checkpointRs = readFileSync(new URL("src-tauri/src/checkpoint.rs", root), "utf8");
+const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
+
+// 1) 分类 / 来源归一
+assert.deepEqual(ASSET_CATEGORIES.map((c) => c.id), ["character", "scene", "prop", "ui", "audio"]);
+assert.equal(normalizeAssetCategory("角色"), "character");
+assert.equal(normalizeAssetCategory("场景"), "scene");
+assert.equal(normalizeAssetCategory("道具"), "prop");
+assert.equal(normalizeAssetCategory("界面"), "ui");
+assert.equal(normalizeAssetCategory("音效"), "audio");
+assert.equal(normalizeAssetCategory("unknown"), "prop");
+assert.equal(assetCategoryLabel("character"), "角色");
+assert.equal(assetCategoryLabel("audio"), "音效");
+assert.equal(assetSourceLabel("generated"), "AI 生成");
+assert.equal(assetSourceLabel("imported"), "本机导入");
+assert.equal(assetSourceLabel("manual"), "手动登记");
+assert.equal(ASSET_SOURCES.length, 3);
+
+// 2) 资产归一：分类 / 标签 / 预览 / 状态
+const a = normalizeLibraryAsset({
+  id: "gen-character-hero",
+  category: "角色",
+  name: "主角（玩家角色）",
+  source: "ai",
+  usage: "待机 / 移动",
+  linkedTo: "数值卡：player.maxHp",
+  file: ".forge/game-asset-previews/gen-character-hero.svg",
+  previewDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+  absPath: "/Users/demo/shop/.forge/game-asset-previews/gen-character-hero.svg",
+  confirmed: true,
+  stale: false,
+  exists: true,
+  sizeBytes: 2048,
+});
+assert.equal(a.category, "character");
+assert.equal(a.categoryLabel, "角色");
+assert.equal(a.source, "generated");
+assert.equal(a.sourceLabel, "AI 生成");
+assert.equal(a.confirmed, true);
+assert.ok(a.previewDataUrl.startsWith("data:image/svg+xml;base64,"));
+assert.equal(assetFileLabel(a), "gen-character-hero.svg");
+
+// 3) 状态归一 + 流程归一（风格 / 资产 / 确认 / UI）
+const rawState = {
+  project: "/Users/demo/shop",
+  path: ".forge/game-asset-library.json",
+  previewDir: ".forge/game-asset-previews",
+  style: {
+    presetId: "editorial",
+    presetName: "编辑部极简",
+    prompt: "排版：1.25 字阶",
+    tokens: {
+      primary: "#1f5eff",
+      background: "#ffffff",
+      surface: "#f7f7f5",
+      text: "#1a1a1a",
+      muted: "#6b6b6b",
+      border: "#e3e3df",
+      fontFamily: "Inter, sans-serif",
+      sizesPx: [12, 14, 16, 20],
+      spacingPx: [0, 4, 8, 12],
+      radiusPx: [0, 6, 12],
+    },
+  },
+  styleName: "编辑部极简",
+  assets: [
+    {
+      id: "gen-character-hero",
+      category: "character",
+      name: "主角（玩家角色）",
+      source: "generated",
+      usage: "玩家操控角色",
+      linkedTo: "数值卡：player.maxHp",
+      file: ".forge/game-asset-previews/gen-character-hero.svg",
+      confirmed: true,
+      stale: false,
+    },
+    {
+      id: "gen-prop-collect",
+      category: "prop",
+      name: "可收集道具",
+      source: "generated",
+      usage: "关卡奖励",
+      linkedTo: "数值卡：drop.chance",
+      file: ".forge/game-asset-previews/gen-prop-collect.svg",
+      confirmed: false,
+      stale: true,
+    },
+    {
+      id: "asset-coin",
+      category: "道具",
+      name: "金币",
+      source: "manual",
+      usage: "拾取得分",
+      linkedTo: "角色配置：主角",
+      file: ".forge/game-asset-previews/asset-coin.svg",
+      confirmed: true,
+      stale: false,
+      previewDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    },
+  ],
+  total: 3,
+  confirmed: 2,
+  stale: 1,
+  unconfirmed: 1,
+  flow: {
+    steps: [
+      { id: "style", label: "风格预设", hint: "h", done: true },
+      { id: "assets", label: "生成资产", hint: "h", done: false },
+      { id: "confirm", label: "确认资产", hint: "h", done: false },
+      { id: "ui", label: "生成 UI", hint: "h", done: false },
+    ],
+    styleDone: true,
+    assetsDone: false,
+    confirmedDone: false,
+    uiDone: false,
+    uiAvailable: false,
+    staleCount: 1,
+    unconfirmedCount: 1,
+    nextStep: "assets",
+    nextLabel: "生成资产",
+    percent: 25,
+    conclusion: "已完成 1/4 步，下一步：生成资产。",
+    gateMessage: "风格已更换，还有 1 个资产未按新风格重新生成；请先重新生成并确认资产，再生成 UI 设计稿。",
+  },
+  assetPrompt: "【小游戏美术资产库】\n风格预设：编辑部极简\n主色 #1f5eff",
+  uiPrompt: "【小游戏 UI 生成令牌】\n风格预设：编辑部极简\n主色 #1f5eff\n已确认资产（2 个）",
+  uiIssues: [],
+  updatedAt: "2026-12-22 10:00:00",
+  localOnly: true,
+};
+const st = normalizeAssetLibraryState(rawState);
+assert.equal(st.path, ".forge/game-asset-library.json");
+assert.equal(st.style.presetId, "editorial");
+assert.equal(st.style.tokens.primary, "#1f5eff");
+assert.equal(st.assets.length, 3);
+assert.equal(st.assets[2].category, "prop");
+assert.equal(st.assets[2].sourceLabel, "手动登记");
+assert.equal(st.flow.uiAvailable, false);
+assert.equal(st.flow.nextStep, "assets");
+assert.equal(st.flow.staleCount, 1);
+
+// 4) 分组 + 汇总
+const groups = groupLibraryAssets(st.assets, "all");
+assert.deepEqual(groups.map((g) => g.id), ["character", "scene", "prop", "ui", "audio"]);
+assert.equal(groups[0].count, 1);
+assert.equal(groups[2].count, 2);
+assert.equal(groups[1].items.length, 0);
+const propOnly = groupLibraryAssets(st.assets, "prop");
+assert.equal(propOnly.length, 1);
+assert.equal(propOnly[0].items.length, 2);
+const sum = summarizeAssetLibrary(st);
+assert.equal(sum.total, 3);
+assert.equal(sum.confirmed, 2, "待重生成的资产不能算已确认");
+assert.equal(sum.stale, 1);
+assert.equal(sum.unconfirmed, 1);
+assert.equal(sum.byCategory.character, 1);
+assert.equal(sum.byCategory.prop, 2);
+assert.equal(sum.canUi, false);
+assert.equal(sum.allConfirmed, false);
+
+// 5) UI 门槛：资产未确认 / 待重生成 / 未选风格都不允许
+assert.equal(canGenerateUi(st).ok, false);
+assert.ok(canGenerateUi(st).message.includes("重新生成"));
+const ready = normalizeAssetLibraryState({
+  ...rawState,
+  assets: st.assets.map((x) => ({ ...x, confirmed: true, stale: false })),
+  flow: { ...rawState.flow, assetsDone: true, confirmedDone: true, uiAvailable: true, staleCount: 0, unconfirmedCount: 0, gateMessage: "资产已全部确认且与当前风格一致，可以生成 UI 设计稿。" },
+});
+assert.equal(canGenerateUi(ready).ok, true);
+assert.ok(canGenerateUi(ready).message.includes("可以生成 UI"));
+const noStyle = normalizeAssetLibraryState({ ...ready, style: null, flow: { ...ready.flow, styleDone: false, uiAvailable: false } });
+assert.equal(canGenerateUi(noStyle).ok, false);
+// 后端缺失 flow.steps 时本地回退归一
+const noFlow = normalizeAssetLibraryState({ style: rawState.style, assets: st.assets });
+assert.equal(noFlow.flow.steps.length, 4);
+assert.equal(noFlow.flow.uiAvailable, false);
+assert.equal(normalizeAssetFlow(null).steps.length, 0);
+
+// 6) 提示词预览兜底：资产与 UI 共享同一风格令牌；UI 只列已确认资产
+assert.ok(buildAssetPromptPreview(st).includes("小游戏美术资产库"));
+assert.ok(buildUiPromptPreview(st).includes("小游戏 UI 生成令牌"));
+const fallbackSt = { ...st, assetPrompt: "", uiPrompt: "" };
+const ap = buildAssetPromptPreview(fallbackSt);
+const up = buildUiPromptPreview(fallbackSt);
+for (const prompt of [ap, up]) {
+  assert.ok(prompt.includes("编辑部极简"), prompt);
+  assert.ok(prompt.includes("#1f5eff"), prompt);
+  assert.ok(prompt.includes("Inter, sans-serif"), prompt);
+  assert.ok(prompt.includes("12/14/16/20"), prompt);
+}
+assert.ok(ap.includes("主角（玩家角色）") && ap.includes("数值卡：player.maxHp"));
+assert.ok(up.includes("已确认资产（2 个）"), up);
+assert.ok(!up.includes("可收集道具"), "待重生成 / 未确认资产不应进入 UI 提示词");
+assert.ok(tokenLine(rawState.style.tokens).includes("主色 #1f5eff"));
+
+// 7) 源码守卫：命令注册 / async spawn_blocking / 页面流程 / 样式 / 检查点 / 冒烟桩
+for (const token of [
+  'from "./game-asset-library.js"',
+  'data-tab="assets"',
+  'S.tab === "assets"',
+  "function renderAssets",
+  "function assetFlowHtml",
+  "function loadAssetLibrary",
+  "function assetDetailHtml",
+  "function assetStyleTokensHtml",
+  'invoke("asset_library_state"',
+  'invoke("asset_library_set_style"',
+  'invoke("asset_library_generate"',
+  'invoke("asset_library_regenerate"',
+  'invoke("asset_library_save_asset"',
+  'invoke("asset_library_remove_asset"',
+  'invoke("asset_library_confirm"',
+  'invoke("reveal_in_finder"',
+  'data-al-save',
+  'data-al-reveal',
+  'data-al-regenerate',
+  'data-al-toggle-confirm',
+  "assetDetailHtml(lib, st)",
+  "buildAssetPromptPreview(lib)",
+  "buildUiPromptPreview(lib)",
+  "esc(a.name)",
+  "esc(a.usage)",
+  "esc(gate.message)",
+  "confirmDialog({",
+  "美术资产 → 生成 UI",
+  "小游戏美术资产库只用于小游戏项目",
+  'checkpointAutoCreate(path, "assets"',
+  "switchTab(\"assets\")",
+  "canGenerateUi(lib",
+]) {
+  assert.ok(main.includes(token), `main.js 缺少 ${token}`);
+}
+for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale"]) {
+  assert.ok(css.includes(token), `styles.css 缺少 ${token}`);
+}
+for (const token of [
+  "GAME_ASSET_LIBRARY_REL",
+  "ASSET_PREVIEW_DIR_REL",
+  "pub const ASSET_CATEGORIES",
+  "pub fn library_state",
+  "pub fn set_style",
+  "pub fn generate_assets",
+  "pub fn regenerate_asset",
+  "pub fn save_asset",
+  "pub fn remove_asset",
+  "pub fn confirm_assets",
+  "pub fn asset_prompt_block",
+  "pub fn ui_prompt_block",
+  "pub fn ui_generation_block",
+  "pub fn validate_asset_svg",
+  "pub fn validate_ui_html",
+  "pub fn asset_flow_summary",
+  "非空白 / 非占位校验",
+  "风格 → 资产 → 确认 → UI",
+  "commit_placeholder_not_here",
+].filter((t) => t !== "commit_placeholder_not_here")) {
+  assert.ok(libRs.includes(token), `game_asset_library.rs 缺少 ${token}`);
+}
+for (const token of [
+  "asset_library_state",
+  "asset_library_set_style",
+  "asset_library_generate",
+  "asset_library_regenerate",
+  "asset_library_save_asset",
+  "asset_library_remove_asset",
+  "asset_library_confirm",
+]) {
+  assert.ok(commands.includes(`pub async fn ${token}`), `commands.rs 缺少 ${token}`);
+  assert.ok(lib.includes(`commands::${token}`), `lib.rs 未注册 ${token}`);
+  assert.ok(smoke.includes(`case "${token}"`), `ui_smoke.py 缺少 ${token} 桩`);
+  assert.ok(libRs.includes(`pub fn`) && commands.includes("spawn_blocking"), "命令必须 async + spawn_blocking");
+}
+assert.ok(generator.includes("asset_prompt_block"), "game_design_prompt_block 应注入资产库提示词");
+assert.ok(balanceRs.includes("game_asset_library::asset_flow_summary"), "小游戏流程应包含美术资产步骤");
+assert.ok(balanceRs.includes('id: "assets"'), "流程条应包含美术资产步骤");
+assert.ok(checkpointRs.includes(".forge/game-asset-library.json"), "检查点快照应包含资产库文件");
+assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照应包含资产预览目录");
+assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
+assert.ok(commands.includes("ui_generation_block"), "UI 生成前应检查资产门槛");
+assert.ok(commands.includes("validate_ui_pages"), "UI 生成后应做非空白 / 非占位校验");
+assert.ok(smoke.includes("小游戏美术资产库") || smoke.includes("al-asset"), "冒烟脚本应包含资产库断言");
+console.log("game-asset-library: all assertions passed");

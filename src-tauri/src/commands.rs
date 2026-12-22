@@ -2220,6 +2220,8 @@ fn prototype_to_ui_blocking(
     // 没有原型就没有可整理的内容
     crate::prototype::read_html(&dir)
         .map_err(|e| format!("{}；请先在原型页导入原型，或用一句话生成一个原型", e))?;
+    // 小游戏：必须先完成「风格 → 资产 → 确认」，UI 提示词同时继承风格令牌与已确认资产。
+    let asset_block = crate::game_asset_library::ui_generation_block(&dir)?;
 
     // 转换可能失败：先备份现有 UI 产物，失败时原样恢复，不破坏已经做过的分析。
     // 同时清掉旧的 analysis / pages.json，确保这一轮拿到的是按新原型重新整理的结果。
@@ -2246,7 +2248,8 @@ fn prototype_to_ui_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(&dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
-    let base = crate::ui_design::build_prototype_ui_prompt(&logic);
+    let mut base = crate::ui_design::build_prototype_ui_prompt(&logic);
+    base.push_str(&asset_block);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2301,6 +2304,7 @@ fn prototype_to_ui_blocking(
 
     match outcome {
         Ok(state) => {
+            crate::game_asset_library::sync_progress(&dir);
             logger.log_for(
                 &dir,
                 "INFO",
@@ -2381,6 +2385,11 @@ fn generate_designs_blocking(
     let mut base = crate::ui_design::build_design_prompt(pages, &logic);
     base.push_str(&crate::generator::game_design_prompt_block(dir));
     base.push_str(&crate::generator::product_spec_prompt_block(dir));
+    let asset_ui_block = crate::game_asset_library::ui_prompt_block(dir);
+    if !asset_ui_block.is_empty() {
+        base.push_str("\n\n---\n");
+        base.push_str(&asset_ui_block);
+    }
     let mut prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
         &meta_hint,
@@ -2458,6 +2467,15 @@ fn generate_designs_blocking(
             detail
         ));
     }
+    // 非空白 / 非占位校验：空白页、空壳、残留占位符都不能当作成功交付。
+    let page_names: Vec<String> = pages.iter().map(|p| p.name.clone()).collect();
+    let ui_problems = crate::game_asset_library::validate_ui_pages(dir, &page_names);
+    if !ui_problems.is_empty() {
+        return Err(format!(
+            "UI 设计稿未通过非空白 / 非占位校验：{}。请重试生成，或检查页面是否留了占位符 / 空白页。",
+            ui_problems.join("；")
+        ));
+    }
 
     // 切图：把 Iconify 图标下载成本地 SVG 并内联，预览离线也能显示，
     // 复刻时也有 assets/icons/ 可用。网络失败只降级，不影响设计稿本身。
@@ -2503,6 +2521,8 @@ fn ui_redesign_blocking(
     let logger = app.state::<crate::logger::Logger>();
     let dir = project_dir(app, project)?;
     let _ = crate::ui_design::read_analysis(&dir)?;
+    // 小游戏必须先确认美术资产，再生成 / 重新生成 UI 设计稿。
+    crate::game_asset_library::ui_generation_block(&dir)?;
 
     let all = crate::ui_design::pages_with_status(&dir);
     if all.is_empty() {
@@ -2521,6 +2541,7 @@ fn ui_redesign_blocking(
     generate_designs_blocking(app, &dir, &pages, channel)?;
     // 设计稿变了，这些页面对应的旧代码不再算「已复刻」
     crate::ui_design::mark_designs_updated(&dir, &names);
+    crate::game_asset_library::sync_progress(&dir);
     logger.log_for(
         &dir,
         "INFO",
@@ -2858,12 +2879,13 @@ pub async fn prototype_page_task(
     blocks: Vec<String>,
     index: usize,
     total: usize,
+    allow_unchanged: Option<bool>,
     channel: Channel<StreamEvent>,
 ) -> Result<crate::prototype::PrototypeState, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         prototype_page_task_blocking(
-            &app2, &project, &brief, &page, &blocks, index, total, &channel,
+            &app2, &project, &brief, &page, &blocks, index, total, allow_unchanged.unwrap_or(false), &channel,
         )
     })
     .await
@@ -2890,6 +2912,7 @@ fn prototype_page_task_blocking(
     blocks: &[String],
     index: usize,
     total: usize,
+    allow_unchanged: bool,
     channel: &Channel<StreamEvent>,
 ) -> Result<crate::prototype::PrototypeState, String> {
     let page = page.trim();
@@ -2959,7 +2982,9 @@ fn prototype_page_task_blocking(
 
     let after = std::fs::read_to_string(crate::prototype::preview_path(&dir))
         .map_err(|e| format!("读取原型文件失败: {}", e))?;
-    if before.as_deref() == Some(after.as_str()) {
+    // 重试时页面可能已经包含上次写好的完整内容；只要结构和验收通过，允许沿用，
+    // 不因「没有再次改动文件」把已完成的页重新判失败。
+    if before.as_deref() == Some(after.as_str()) && !allow_unchanged {
         return Err(format!("Claude 没有对「{}」页做出修改", page));
     }
     if !after.contains(&format!("data-page=\"{}\"", page)) {
@@ -4505,6 +4530,159 @@ pub async fn game_special_set_genre(
     })
     .await
     .map_err(|e| format!("切换小游戏类型异常：{}；请重试。", e))?
+}
+
+/// 读取小游戏美术资产库状态（风格令牌 / 分类资产 / 预览 / 流程进度 / 提示词预览）。
+#[tauri::command]
+pub async fn asset_library_state(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_asset_library::library_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取小游戏美术资产库异常：{}；请重试。", e))?
+}
+
+/// 选择 / 切换美术风格预设（复用设计规范预设令牌；变更后已有资产标记为待重生成）。
+#[tauri::command]
+pub async fn asset_library_set_style(
+    app: tauri::AppHandle,
+    project: String,
+    preset_id: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let cfg = presets_config_dir(&app2).ok();
+        let state = crate::game_asset_library::set_style(&dir, &preset_id, cfg.as_deref())?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("切换美术风格：{}（待重生成 {} 个）", preset_id, state.stale),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存美术风格异常：{}；请重试。", e))?
+}
+
+/// 按当前风格生成资产清单与预览 SVG（产物写入 `.forge/game-asset-previews/` 并过非空白 / 非占位校验）。
+#[tauri::command]
+pub async fn asset_library_generate(
+    app: tauri::AppHandle,
+    project: String,
+    categories: Option<Vec<String>>,
+    preset_id: Option<String>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let cfg = presets_config_dir(&app2).ok();
+        let state = crate::game_asset_library::generate_assets(
+            &dir,
+            categories,
+            preset_id,
+            cfg.as_deref(),
+        )?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("生成小游戏美术资产：{} 个", state.total),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("生成美术资产异常：{}；请重试。", e))?
+}
+
+/// 单独重新生成某个资产（只更新该资产预览，不影响其它资产与已有 UI 产物）。
+#[tauri::command]
+pub async fn asset_library_regenerate(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_asset_library::regenerate_asset(&dir, &id)
+    })
+    .await
+    .map_err(|e| format!("重新生成美术资产异常：{}；请重试。", e))?
+}
+
+/// 登记或更新手动资产（名称 / 分类 / 来源 / 用途 / 关联数值卡或角色配置 / 项目内文件）。
+#[tauri::command]
+pub async fn asset_library_save_asset(
+    app: tauri::AppHandle,
+    project: String,
+    asset: crate::game_asset_library::AssetInput,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_asset_library::save_asset(&dir, asset)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("登记小游戏资产：{} 个", state.total),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("保存美术资产登记异常：{}；请重试。", e))?
+}
+
+/// 从资产登记表移除一个资产（不删除任何文件）。
+#[tauri::command]
+pub async fn asset_library_remove_asset(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_asset_library::remove_asset(&dir, &id)
+    })
+    .await
+    .map_err(|e| format!("移除美术资产登记异常：{}；请重试。", e))?
+}
+
+/// 确认 / 取消确认资产（`ids` 为空 = 全部）；确认后 UI 生成门槛才打开。
+#[tauri::command]
+pub async fn asset_library_confirm(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Option<Vec<String>>,
+    confirmed: bool,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_asset_library::confirm_assets(&dir, ids, confirmed)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!(
+                "{}美术资产：已确认 {}/{}",
+                if confirmed { "确认" } else { "取消确认" },
+                state.confirmed,
+                state.total
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("更新资产确认状态异常：{}；请重试。", e))?
 }
 
 /// 生成小游戏专项未完成项回填提示词（只预填对话输入框，不自动发送、不联网）。

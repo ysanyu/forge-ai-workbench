@@ -5,6 +5,23 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.144] - 2026-12-22
+
+### 新增
+- **小游戏美术资产库**：新增 `src-tauri/src/game_asset_library.rs` 与 7 个 `async + spawn_blocking` 命令（`asset_library_state` / `asset_library_set_style` / `asset_library_generate` / `asset_library_regenerate` / `asset_library_save_asset` / `asset_library_remove_asset` / `asset_library_confirm`），按角色 / 场景 / 道具 / 界面 / 音效 5 类登记资产，记录来源、用途与关联（数值卡 key / 角色配置），生成缩略图 SVG 预览（`.forge/game-asset-previews/`）并支持单独重新生成、手动登记、在 Finder 中单文件定位；登记表与进度写入 `.forge/game-asset-library.json`，移除登记不删除任何文件。
+- **「风格 → 资产 → 确认 → UI」分步流程**：复用 `design_presets` 设计规范预设作为风格令牌，资产提示词与 UI 提示词共享同一套主色 / 字体 / 字号 / 间距 / 圆角令牌；资产与 UI 产物独立落盘、可回退，换风格会把生成资产标记为待重生成，资产可单独重生成或全部重生成；UI 生成前强制要求已选风格、已生成资产并全部确认（前端按钮禁用 + 后端 `prototype_to_ui` / `ui_redesign` 门槛拒绝），未确认 / 待重生成时不能生成 UI。
+- **原型页改造与产物校验**：小游戏原型页不再一键跳 UI，改为进入「资产」页分步流程；UI 提示词注入同一风格令牌与已确认资产清单；资产预览 SVG 与 UI 设计稿均通过非空白 / 非占位校验（空壳、占位符、截断、缺正文会被拦下报错，不能当成功）。
+- **流程条、检查点与测试**：小游戏流程新增「美术资产」步骤（共 6 步），资产页显示 4 步「风格预设 → 生成资产 → 确认资产 → 生成 UI」进度条与提示词预览；`.forge/game-asset-library.json` 与 `.forge/game-asset-previews/` 纳入项目检查点快照与恢复（新增 `assets` 节点 / 产物类型）；新增 `src/game-asset-library.js`、`tests/game-asset-library.test.js`、Rust 单测与 `scripts/ui_smoke.py` 桩 / 断言，同步 `tests/entry-import.test.js` / `tests/flow-checkpoint.test.js`。
+
+### 修复
+- 无。
+
+## [2.33.143] - 2026-12-22
+
+### 修复
+- **原型页面因注释里的「占位」被误判失败**：`verify_preview` 原先对整份 HTML 裸查「占位」，CSS / JS 说明注释里的正常文字（例如「代码绘制角色占位，素材缺失兜底」）也会触发占位符失败，导致第 2 页生成完成却被标失败、第 3 页停在暂停、流程不继续。现在模板占位符仍按原文严格检查；「占位 / 待补充 / 待实现」等状态词先去掉 HTML / CSS 块注释再检查；新增回归单测。
+- **重试已完成页面不再要求再次改文件**：重试失败页 / 暂停页时，允许页面沿用上次已写好的完整内容（仍校验 `data-page` 容器与验收），避免「没有对页面做出修改」把已完成页面二次判失败，重试后可继续执行剩余页面。
+
 ## [2.33.142] - 2026-12-22
 
 ### 新增

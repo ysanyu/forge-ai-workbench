@@ -52,6 +52,7 @@ mod doctor;
 mod generator;
 mod game_balance;
 mod game_special;
+mod game_asset_library;
 mod hook_recipes;
 mod jobs;
 mod game_assets;
@@ -204,6 +205,13 @@ pub fn run() {
             commands::game_special_attach_evidence,
             commands::game_special_set_genre,
             commands::game_special_fail_prompt,
+            commands::asset_library_state,
+            commands::asset_library_set_style,
+            commands::asset_library_generate,
+            commands::asset_library_regenerate,
+            commands::asset_library_save_asset,
+            commands::asset_library_remove_asset,
+            commands::asset_library_confirm,
             commands::game_assets_state,
             commands::game_assets_import,
             commands::game_assets_save_meta,

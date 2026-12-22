@@ -1,0 +1,2042 @@
+//! 小游戏美术资产库 + 原型「风格 → 资产 → 确认 → UI」分步流程（全程本机）。
+//!
+//! 目标：
+//! 1. 用统一资产库按角色 / 场景 / 道具 / 界面 / 音效登记资产，记录来源、用途与关联（数值卡 / 角色配置），
+//!    支持缩略图预览与单文件定位；
+//! 2. 复用 `design_presets` 的设计规范预设作为风格令牌，资产提示词与 UI 提示词共享同一套令牌；
+//! 3. 资产与 UI 产物分步独立落盘（`.forge/game-asset-library.json` + `.forge/game-asset-previews/`），
+//!    可单独重新生成单个资产或切换风格；UI 生成前必须先生成并确认资产；
+//! 4. 产物必须通过非空白 / 非占位校验，否则明确报错拦截，不把空白页当成功；
+//! 5. 不删除用户文件、不联网，所有状态只写项目 `.forge/` 内。
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const GAME_ASSET_LIBRARY_REL: &str = ".forge/game-asset-library.json";
+pub const ASSET_PREVIEW_DIR_REL: &str = ".forge/game-asset-previews";
+const MAX_ASSETS: usize = 120;
+const MAX_NAME_CHARS: usize = 80;
+const MAX_USAGE_CHARS: usize = 300;
+const MAX_LINKED_CHARS: usize = 160;
+const MAX_NOTE_CHARS: usize = 400;
+const MAX_PROMPT_ASSETS: usize = 40;
+const MAX_PREVIEW_IMAGE_BYTES: u64 = 1_500_000;
+
+/// 资产分类：id + 中文标签（与前端 `ASSET_CATEGORIES` 一致）。
+pub const ASSET_CATEGORIES: [(&str, &str); 5] = [
+    ("character", "角色"),
+    ("scene", "场景"),
+    ("prop", "道具"),
+    ("ui", "界面"),
+    ("audio", "音效"),
+];
+
+fn now_iso() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+fn default_local_only() -> bool {
+    true
+}
+
+fn clip_chars(value: &str, max: usize) -> String {
+    let chars: Vec<char> = value.trim().chars().collect();
+    if chars.len() <= max {
+        return chars.into_iter().collect();
+    }
+    let mut out: String = chars.into_iter().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn char_len(value: &str) -> usize {
+    value.chars().count()
+}
+
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn has_placeholder(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    let markers = [
+        "todo",
+        "tbd",
+        "placeholder",
+        "__routes__",
+        "__pages__",
+        "__content__",
+        "lorem ipsum",
+        "待补充",
+        "待实现",
+        "占位",
+    ];
+    markers.iter().any(|m| lower.contains(m) || text.contains(*m))
+}
+
+/// 归一分类；未知值默认当道具（读取旧文件时兜底）。
+pub fn normalize_category(raw: &str) -> String {
+    parse_category(raw).unwrap_or("prop").to_string()
+}
+
+fn parse_category(raw: &str) -> Option<&'static str> {
+    let s = raw.trim().to_ascii_lowercase();
+    let id = match s.as_str() {
+        "character" | "char" | "actor" | "hero" | "角色" | "人物" | "主角" | "敌人" => "character",
+        "scene" | "background" | "bg" | "map" | "level" | "场景" | "背景" | "关卡" => "scene",
+        "prop" | "item" | "object" | "道具" | "物件" | "收集物" => "prop",
+        "ui" | "hud" | "interface" | "icon" | "界面" | "图标" | "hud界面" => "ui",
+        "audio" | "sfx" | "sound" | "music" | "bgm" | "音效" | "音乐" | "声音" => "audio",
+        _ => return None,
+    };
+    Some(id)
+}
+
+pub fn category_label(cat: &str) -> &'static str {
+    let id = normalize_category(cat);
+    ASSET_CATEGORIES
+        .iter()
+        .find(|(c, _)| *c == id)
+        .map(|(_, l)| *l)
+        .unwrap_or("道具")
+}
+
+fn normalize_source(raw: &str) -> &'static str {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "generated" | "ai" | "生成" | "ai生成" => "generated",
+        "imported" | "import" | "导入" | "本机导入" => "imported",
+        _ => "manual",
+    }
+}
+
+pub fn source_label(src: &str) -> &'static str {
+    match normalize_source(src) {
+        "generated" => "AI 生成",
+        "imported" => "本机导入",
+        _ => "手动登记",
+    }
+}
+
+/// 风格令牌（从 design_presets 预设提取，资产与 UI 共用）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleTokens {
+    #[serde(default)]
+    pub primary: String,
+    #[serde(default)]
+    pub background: String,
+    #[serde(default)]
+    pub surface: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub muted: String,
+    #[serde(default)]
+    pub border: String,
+    #[serde(default)]
+    pub success: String,
+    #[serde(default)]
+    pub warning: String,
+    #[serde(default)]
+    pub danger: String,
+    #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
+    pub sizes_px: Vec<u32>,
+    #[serde(default)]
+    pub spacing_px: Vec<u32>,
+    #[serde(default)]
+    pub radius_px: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetStyle {
+    #[serde(default)]
+    pub preset_id: String,
+    #[serde(default)]
+    pub preset_name: String,
+    /// design_presets 生成的提示词块（内含令牌说明）。
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub tokens: StyleTokens,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAsset {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub usage: String,
+    #[serde(default)]
+    pub linked_to: String,
+    /// 主文件（生成资产 = 预览 SVG；手动登记可指向项目内用户文件）。
+    #[serde(default)]
+    pub file: String,
+    /// Forge 生成的缩略图 SVG（`.forge/game-asset-previews/<id>.svg`）。
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub preset_id: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AssetProgress {
+    #[serde(default)]
+    style_done: bool,
+    #[serde(default)]
+    assets_done: bool,
+    #[serde(default)]
+    confirmed_done: bool,
+    #[serde(default)]
+    ui_done: bool,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LibraryFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    style: Option<AssetStyle>,
+    #[serde(default)]
+    assets: Vec<LibraryAsset>,
+    #[serde(default)]
+    progress: AssetProgress,
+}
+
+/// 前端编辑 / 手动登记资产的入参。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetInput {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub usage: String,
+    #[serde(default)]
+    pub linked_to: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetFlowStep {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetFlowState {
+    pub steps: Vec<AssetFlowStep>,
+    pub style_done: bool,
+    pub assets_done: bool,
+    pub confirmed_done: bool,
+    pub ui_done: bool,
+    /// 允许生成 UI 的唯一门槛：已选风格 + 资产生成 + 全部确认 + 无待重生成。
+    pub ui_available: bool,
+    pub stale_count: usize,
+    pub unconfirmed_count: usize,
+    pub next_step: String,
+    pub next_label: String,
+    pub percent: u32,
+    pub conclusion: String,
+    pub gate_message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAssetView {
+    pub id: String,
+    pub category: String,
+    pub category_label: String,
+    pub name: String,
+    pub source: String,
+    pub source_label: String,
+    pub usage: String,
+    pub linked_to: String,
+    pub file: String,
+    pub preview: String,
+    pub preset_id: String,
+    pub note: String,
+    pub confirmed: bool,
+    pub stale: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub abs_path: String,
+    pub exists: bool,
+    pub size_bytes: u64,
+    pub preview_data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetLibraryState {
+    pub project: String,
+    pub style: Option<AssetStyle>,
+    pub assets: Vec<LibraryAssetView>,
+    pub total: usize,
+    pub confirmed: usize,
+    pub stale: usize,
+    pub unconfirmed: usize,
+    pub style_name: String,
+    pub flow: AssetFlowState,
+    pub asset_prompt: String,
+    pub ui_prompt: String,
+    pub ui_issues: Vec<String>,
+    pub updated_at: String,
+    pub path: String,
+    pub preview_dir: String,
+    #[serde(default = "default_local_only")]
+    pub local_only: bool,
+}
+
+/// 给流程条 / 小游戏流程用的小结（不含大预览数据）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetFlowSummary {
+    pub style_done: bool,
+    pub assets_generated: bool,
+    pub assets_done: bool,
+    pub confirmed_done: bool,
+    pub ui_done: bool,
+    pub ready: bool,
+    pub stale_count: usize,
+    pub unconfirmed_count: usize,
+    pub hint: String,
+}
+
+fn library_path(project_dir: &Path) -> PathBuf {
+    project_dir.join(GAME_ASSET_LIBRARY_REL)
+}
+
+fn preview_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join(ASSET_PREVIEW_DIR_REL)
+}
+
+fn require_minigame(project_dir: &Path) -> Result<crate::generator::ProjectMeta, String> {
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return Err("小游戏美术资产库仅用于小游戏项目".to_string());
+    }
+    Ok(meta)
+}
+
+/// 归一相对路径：拒绝绝对路径、盘符、`..`、空字符与空路径。
+fn sanitize_rel(raw: &str) -> Option<String> {
+    let s = raw.trim().replace('\\', "/");
+    if s.is_empty() || s.contains('\0') || s.starts_with('/') {
+        return None;
+    }
+    if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in s.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn read_library_file(project_dir: &Path) -> Result<Option<LibraryFile>, String> {
+    let path = library_path(project_dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("读取美术资产库失败：{}；请检查项目目录权限后重试。", e))?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<LibraryFile>(&raw).map(Some).map_err(|e| {
+        format!(
+            "美术资产库文件 .forge/game-asset-library.json 无法解析：{}。请修复该文件内容，或从项目检查点恢复后重试（Forge 不会自动覆盖或删除你的文件）。",
+            e
+        )
+    })
+}
+
+fn write_library_file(project_dir: &Path, file: &mut LibraryFile) -> Result<(), String> {
+    crate::generator::ensure_forge_ignored(project_dir);
+    file.version = 1;
+    let now = now_iso();
+    file.updated_at = now.clone();
+    // 流程进度写入文件（`.forge/game-asset-library.json` 的 progress 字段）。
+    let flow = compute_flow(project_dir, file);
+    file.progress = AssetProgress {
+        style_done: flow.style_done,
+        assets_done: flow.assets_done,
+        confirmed_done: flow.confirmed_done,
+        ui_done: flow.ui_done,
+        updated_at: now,
+    };
+    let path = library_path(project_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建 .forge 目录失败：{}；请检查项目目录权限后重试。", e))?;
+    }
+    let text = serde_json::to_string_pretty(file)
+        .map_err(|e| format!("整理美术资产库失败：{}；请重试。", e))?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    fs::write(&tmp, format!("{}\n", text))
+        .map_err(|e| format!("写入美术资产库失败：{}；请检查项目目录权限后重试。", e))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存美术资产库失败：{}；请重试。", e)
+    })
+}
+
+// ---------------- 设计预设 → 风格令牌 ----------------
+
+fn value_str(v: &serde_json::Value, ptr: &str) -> String {
+    v.pointer(ptr)
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn value_nums(v: &serde_json::Value, ptr: &str) -> Vec<u32> {
+    v.pointer(ptr)
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| n.as_f64())
+                .filter(|n| n.is_finite() && *n >= 0.0 && *n <= 400.0)
+                .map(|n| n.round() as u32)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn safe_color(raw: &str, fallback: &str) -> String {
+    let s = raw.trim();
+    let ok = if let Some(hex) = s.strip_prefix('#') {
+        (hex.len() == 3 || hex.len() == 4 || hex.len() == 6 || hex.len() == 8)
+            && hex.chars().all(|c| c.is_ascii_hexdigit())
+    } else {
+        false
+    };
+    if ok {
+        s.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn tokens_from_preset(preset: &serde_json::Value) -> StyleTokens {
+    let font_family = value_str(preset, "/typography/fontFamily");
+    let mut sizes_px = value_nums(preset, "/typography/sizesPx");
+    let mut spacing_px = value_nums(preset, "/spacing/scalePx");
+    let mut radius_px = value_nums(preset, "/radiusShadow/radiusPx");
+    if sizes_px.is_empty() {
+        sizes_px = vec![12, 14, 16, 20, 25, 31];
+    }
+    if spacing_px.is_empty() {
+        spacing_px = vec![0, 4, 8, 12, 16, 24, 32];
+    }
+    if radius_px.is_empty() {
+        radius_px = vec![0, 6, 12];
+    }
+    StyleTokens {
+        primary: safe_color(&value_str(preset, "/colors/semantic/primary"), "#1f5eff"),
+        background: safe_color(&value_str(preset, "/colors/semantic/background"), "#ffffff"),
+        surface: safe_color(&value_str(preset, "/colors/semantic/surface"), "#f7f7f5"),
+        text: safe_color(&value_str(preset, "/colors/semantic/text"), "#1a1a1a"),
+        muted: safe_color(&value_str(preset, "/colors/semantic/muted"), "#6b6b6b"),
+        border: safe_color(&value_str(preset, "/colors/semantic/border"), "#e3e3df"),
+        success: safe_color(&value_str(preset, "/colors/semantic/success"), "#1f7a4d"),
+        warning: safe_color(&value_str(preset, "/colors/semantic/warning"), "#b26a00"),
+        danger: safe_color(&value_str(preset, "/colors/semantic/danger"), "#d33a2c"),
+        font_family: if font_family.is_empty() {
+            "system-ui, -apple-system, 'PingFang SC', sans-serif".to_string()
+        } else {
+            font_family
+        },
+        sizes_px,
+        spacing_px,
+        radius_px,
+    }
+}
+
+fn default_tokens() -> StyleTokens {
+    tokens_from_preset(&serde_json::json!({}))
+}
+
+fn resolve_style(preset_id: &str, config_dir: Option<&Path>) -> Result<AssetStyle, String> {
+    let id = preset_id.trim();
+    if id.is_empty() {
+        return Err("请先选择美术风格预设（复用设计规范预设令牌），再生成资产。".to_string());
+    }
+    let preset = crate::design_presets::find_preset_with(config_dir, id).ok_or_else(|| {
+        format!(
+            "未找到设计预设「{}」；请在风格下拉里重新选择，或在设置里新建自定义预设后重试。",
+            id
+        )
+    })?;
+    let prompt = crate::design_presets::preset_prompt_with(config_dir, id, None).unwrap_or_default();
+    let name = value_str(&preset, "/name");
+    Ok(AssetStyle {
+        preset_id: id.to_string(),
+        preset_name: if name.is_empty() {
+            id.to_string()
+        } else {
+            name
+        },
+        prompt,
+        tokens: tokens_from_preset(&preset),
+        updated_at: now_iso(),
+    })
+}
+
+fn nums_text(nums: &[u32]) -> String {
+    nums.iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// 资产与 UI 共用的风格令牌文本块。
+pub fn token_block(style: &AssetStyle) -> String {
+    let t = &style.tokens;
+    format!(
+        "风格预设：{}（{}）\n主色 {} · 背景 {} · 面板 {} · 正文 {} · 次要文字 {} · 描边 {} · 成功 {} · 警告 {} · 危险 {}\n字体 {} · 字号刻度 {} · 间距刻度 {} · 圆角刻度 {}",
+        style.preset_name,
+        style.preset_id,
+        t.primary,
+        t.background,
+        t.surface,
+        t.text,
+        t.muted,
+        t.border,
+        t.success,
+        t.warning,
+        t.danger,
+        t.font_family,
+        nums_text(&t.sizes_px),
+        nums_text(&t.spacing_px),
+        nums_text(&t.radius_px),
+    )
+}
+
+fn style_prompt_block(style: &AssetStyle) -> String {
+    let mut out = format!("【美术风格令牌：{}】\n", style.preset_name);
+    if !style.prompt.trim().is_empty() {
+        out.push_str(style.prompt.trim());
+        out.push('\n');
+    }
+    out.push_str(&token_block(style));
+    out.push('\n');
+    out
+}
+
+// ---------------- SVG 预览与校验 ----------------
+
+fn safe_id_part(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "asset".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+fn preview_rel_for(id: &str) -> String {
+    format!("{}/{}.svg", ASSET_PREVIEW_DIR_REL, safe_id_part(id))
+}
+
+fn category_shape(category: &str, t: &StyleTokens) -> String {
+    let primary = safe_color(&t.primary, "#1f5eff");
+    let surface = safe_color(&t.surface, "#f7f7f5");
+    let border = safe_color(&t.border, "#e3e3df");
+    let text = safe_color(&t.text, "#1a1a1a");
+    let muted = safe_color(&t.muted, "#6b6b6b");
+    let warning = safe_color(&t.warning, "#b26a00");
+    let success = safe_color(&t.success, "#1f7a4d");
+    let danger = safe_color(&t.danger, "#d33a2c");
+    match normalize_category(category).as_str() {
+        "character" => format!(
+            r##"<circle cx="160" cy="80" r="30" fill="{p}" opacity="0.92"/><rect x="122" y="112" width="76" height="58" rx="22" fill="{p}"/><rect x="136" y="170" width="18" height="22" rx="7" fill="{t}"/><rect x="166" y="170" width="18" height="22" rx="7" fill="{t}"/><circle cx="150" cy="78" r="4" fill="{bg}"/><circle cx="170" cy="78" r="4" fill="{bg}"/><path d="M150 94 Q160 102 170 94" stroke="{bg}" stroke-width="3" fill="none" stroke-linecap="round"/><rect x="104" y="118" width="14" height="36" rx="7" fill="{s}" stroke="{b}" stroke-width="2"/>"##,
+            p = primary,
+            t = text,
+            s = surface,
+            b = border,
+            bg = safe_color(&t.background, "#ffffff"),
+        ),
+        "scene" => format!(
+            r##"<circle cx="258" cy="56" r="24" fill="{w}" opacity="0.85"/><path d="M0 176 L92 84 L154 142 L214 78 L320 168 L320 200 L0 200 Z" fill="{p}" opacity="0.82"/><path d="M0 186 L74 132 L138 172 L210 128 L320 190 L320 200 L0 200 Z" fill="{s}" stroke="{b}" stroke-width="2"/><rect x="24" y="164" width="12" height="22" rx="4" fill="{su}"/><rect x="284" y="158" width="12" height="28" rx="4" fill="{su}"/>"##,
+            p = primary,
+            s = surface,
+            b = border,
+            w = warning,
+            su = success,
+        ),
+        "prop" => format!(
+            r##"<polygon points="160,62 214,100 214,154 160,186 106,154 106,100" fill="{p}" opacity="0.9"/><polygon points="160,62 214,100 160,130 106,100" fill="{bg}" opacity="0.35"/><path d="M160 62 L160 130" stroke="{bg}" stroke-width="3" opacity="0.6"/><circle cx="252" cy="70" r="10" fill="{w}"/><circle cx="72" cy="146" r="7" fill="{su}"/><circle cx="246" cy="158" r="6" fill="{d}"/>"##,
+            p = primary,
+            bg = safe_color(&t.background, "#ffffff"),
+            w = warning,
+            su = success,
+            d = danger,
+        ),
+        "ui" => format!(
+            r##"<rect x="108" y="42" width="104" height="150" rx="16" fill="{s}" stroke="{b}" stroke-width="3"/><rect x="120" y="54" width="80" height="12" rx="6" fill="{p}"/><rect x="120" y="78" width="80" height="38" rx="8" fill="{p}" opacity="0.18" stroke="{p}" stroke-width="2"/><rect x="130" y="90" width="34" height="8" rx="4" fill="{t}"/><rect x="130" y="102" width="52" height="6" rx="3" fill="{m}"/><rect x="120" y="124" width="80" height="26" rx="8" fill="{p}"/><rect x="138" y="133" width="44" height="8" rx="4" fill="{bg}"/><rect x="120" y="158" width="38" height="22" rx="6" fill="{s}" stroke="{b}" stroke-width="2"/><rect x="162" y="158" width="38" height="22" rx="6" fill="{s}" stroke="{b}" stroke-width="2"/>"##,
+            p = primary,
+            s = surface,
+            b = border,
+            t = text,
+            m = muted,
+            bg = safe_color(&t.background, "#ffffff"),
+        ),
+        _ => format!(
+            r##"<rect x="78" y="114" width="22" height="42" rx="8" fill="{p}" opacity="0.6"/><rect x="112" y="92" width="22" height="64" rx="8" fill="{p}" opacity="0.75"/><rect x="146" y="68" width="22" height="88" rx="8" fill="{p}"/><rect x="180" y="96" width="22" height="60" rx="8" fill="{p}" opacity="0.75"/><rect x="214" y="80" width="22" height="76" rx="8" fill="{p}" opacity="0.6"/><rect x="248" y="108" width="22" height="48" rx="8" fill="{w}"/><circle cx="236" cy="54" r="10" fill="{su}"/>"##,
+            p = primary,
+            w = warning,
+            su = success,
+        ),
+    }
+}
+
+fn render_asset_svg(name: &str, category: &str, style: &AssetStyle) -> String {
+    let t = &style.tokens;
+    let primary = safe_color(&t.primary, "#1f5eff");
+    let background = safe_color(&t.background, "#ffffff");
+    let surface = safe_color(&t.surface, "#f7f7f5");
+    let text = safe_color(&t.text, "#1a1a1a");
+    let muted = safe_color(&t.muted, "#6b6b6b");
+    let border = safe_color(&t.border, "#e3e3df");
+    let cat = normalize_category(category);
+    let cat_label = category_label(&cat);
+    let display = clip_chars(name, 16);
+    let escaped_name = xml_escape(name);
+    let escaped_display = xml_escape(&display);
+    let escaped_cat = xml_escape(cat_label);
+    let shape = category_shape(&cat, t);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200" role="img" aria-label="{name}">
+<title>{name}</title>
+<rect width="320" height="200" rx="14" fill="{bg}"/>
+<rect x="10" y="10" width="300" height="180" rx="12" fill="{surface}" stroke="{border}" stroke-width="2"/>
+<rect x="18" y="18" width="86" height="24" rx="12" fill="{primary}" opacity="0.16"/>
+<text x="61" y="34" text-anchor="middle" font-size="12" font-family="{font}" font-weight="700" fill="{primary}">{cat}</text>
+{shape}
+<text x="160" y="190" text-anchor="middle" font-size="13" font-family="{font}" font-weight="600" fill="{text}">{display}</text>
+</svg>"##,
+        name = escaped_name,
+        bg = background,
+        surface = surface,
+        border = border,
+        primary = primary,
+        font = xml_escape(&t.font_family),
+        cat = escaped_cat,
+        shape = shape,
+        text = text,
+        display = escaped_display,
+    )
+}
+
+/// 产物非空白 / 非占位校验：生成的资产预览 SVG 必须完整、有内容且包含当前风格令牌。
+pub fn validate_asset_svg(svg: &str, style: &AssetStyle, name: &str) -> Result<(), String> {
+    let trimmed = svg.trim();
+    if trimmed.len() < 180 {
+        return Err("资产预览内容过短（疑似空白页）".to_string());
+    }
+    if !trimmed.starts_with("<svg") || !trimmed.ends_with("</svg>") {
+        return Err("资产预览 SVG 结构不完整".to_string());
+    }
+    if !trimmed.contains("viewBox=\"0 0 320 200\"") {
+        return Err("资产预览缺少尺寸 / viewBox".to_string());
+    }
+    if !trimmed.contains(&xml_escape(name)) {
+        return Err("资产预览缺少资产名称".to_string());
+    }
+    if !trimmed.contains(&style.tokens.primary) {
+        return Err("资产预览未继承当前风格主色令牌".to_string());
+    }
+    if has_placeholder(trimmed) {
+        return Err("资产预览里还留着占位内容".to_string());
+    }
+    Ok(())
+}
+
+fn write_asset_preview(
+    project_dir: &Path,
+    id: &str,
+    name: &str,
+    category: &str,
+    style: &AssetStyle,
+) -> Result<String, String> {
+    let svg = render_asset_svg(name, category, style);
+    validate_asset_svg(&svg, style, name).map_err(|e| {
+        format!(
+            "资产生成未通过非空白 / 非占位校验：{}（{}）；请重试或更换风格预设。",
+            e, name
+        )
+    })?;
+    let rel = preview_rel_for(id);
+    let path = project_dir.join(&rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建资产预览目录失败：{}；请检查项目目录权限后重试。", e))?;
+    }
+    fs::write(&path, format!("{}\n", svg))
+        .map_err(|e| format!("写入资产预览失败：{}；请检查项目目录权限后重试。", e))?;
+    Ok(rel)
+}
+
+// ---------------- UI 产物校验 ----------------
+
+/// UI 设计稿 HTML 非空白 / 非占位校验（返回问题列表，空 = 通过）。
+pub fn validate_ui_html(html: &str) -> Vec<String> {
+    let mut issues = Vec::new();
+    if html.trim().is_empty() {
+        issues.push("内容为空".to_string());
+        return issues;
+    }
+    let lower = html.to_ascii_lowercase();
+    if html.len() < 500 {
+        issues.push("内容过短，可能是空白页".to_string());
+    }
+    if !lower.contains("<body") {
+        issues.push("缺少 <body>，页面结构不完整".to_string());
+    }
+    if !lower.contains("</html>") {
+        issues.push("没有 </html> 收尾，可能被截断".to_string());
+    }
+    let mut found: Vec<&str> = Vec::new();
+    for m in crate::prototype::PLACEHOLDER_MARKERS {
+        if html.contains(m) || lower.contains(&m.to_ascii_lowercase()) {
+            found.push(m);
+        }
+    }
+    if lower.contains("placeholder") && !found.iter().any(|m| m.eq_ignore_ascii_case("placeholder")) {
+        found.push("placeholder");
+    }
+    if !found.is_empty() {
+        issues.push(format!("还有占位符 {}", found.join(" / ")));
+    }
+    let visible = crate::prototype::visible_text_len(html);
+    if visible < 60 {
+        issues.push(format!("可见正文只有 {} 个字符，基本是空壳", visible));
+    }
+    issues
+}
+
+fn scan_ui_design_issues(project_dir: &Path) -> (usize, Vec<String>) {
+    let dir = project_dir.join(".forge/ui/designs");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return (0, Vec::new());
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("html"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    let mut issues = Vec::new();
+    for p in &files {
+        let label = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("design.html")
+            .to_string();
+        let html = fs::read_to_string(p).unwrap_or_default();
+        for it in validate_ui_html(&html) {
+            issues.push(format!("{}：{}", label, it));
+        }
+    }
+    (files.len(), issues)
+}
+
+/// 校验指定页面名的 UI 设计稿（生成完成后调用）。
+pub fn validate_ui_pages(project_dir: &Path, names: &[String]) -> Vec<String> {
+    let mut issues = Vec::new();
+    for name in names {
+        let rel = crate::ui_design::design_rel(name);
+        let path = project_dir.join(".forge/ui").join(&rel);
+        let html = match fs::read_to_string(&path) {
+            Ok(h) => h,
+            Err(_) => {
+                issues.push(format!("{}：设计稿文件不存在", name));
+                continue;
+            }
+        };
+        for it in validate_ui_html(&html) {
+            issues.push(format!("{}：{}", name, it));
+        }
+    }
+    issues
+}
+
+// ---------------- 流程计算 ----------------
+
+fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
+    let style_done = file
+        .style
+        .as_ref()
+        .map(|s| !s.preset_id.trim().is_empty())
+        .unwrap_or(false);
+    let total_assets = file.assets.len();
+    let stale_count = file.assets.iter().filter(|a| a.stale).count();
+    let unconfirmed_count = file.assets.iter().filter(|a| !a.confirmed).count();
+    let assets_generated = total_assets > 0;
+    let assets_done = assets_generated && stale_count == 0;
+    let confirmed_done = assets_done && unconfirmed_count == 0;
+    let (ui_total, ui_issues) = scan_ui_design_issues(project_dir);
+    let ui_done = ui_total > 0 && ui_issues.is_empty();
+    let ui_available = style_done && confirmed_done;
+
+    let style_hint = if style_done {
+        "已选择风格预设（资产与 UI 共用同一套令牌）".to_string()
+    } else {
+        "从设计规范预设里选择一种美术风格（主色 / 字体 / 字号 / 间距 / 圆角令牌）".to_string()
+    };
+    let assets_hint = if !assets_generated {
+        "按当前风格生成角色 / 场景 / 道具 / 界面 / 音效资产清单与预览".to_string()
+    } else if stale_count > 0 {
+        format!(
+            "风格已更换：还有 {} 个资产未按新风格重新生成（可单独重生成或全部重生成）",
+            stale_count
+        )
+    } else if assets_done {
+        format!("已生成 {} 个资产预览，可继续单资产重生成或调整登记信息", total_assets)
+    } else {
+        "先按当前风格生成资产清单与预览".to_string()
+    };
+    let confirm_hint = if confirmed_done {
+        format!("{} 个资产已全部确认，可生成 UI 设计稿", total_assets)
+    } else if !assets_generated {
+        "先生成资产，再逐个确认（也可一键确认全部）".to_string()
+    } else if stale_count > 0 {
+        format!("请先按新风格重新生成 {} 个资产，再重新确认", stale_count)
+    } else {
+        format!("还有 {} 个资产待确认；确认后才能生成 UI 设计稿", unconfirmed_count)
+    };
+    let ui_hint = if ui_done {
+        "UI 设计稿已生成并通过非空白 / 非占位校验".to_string()
+    } else if !ui_available {
+        "尚未满足资产门槛：先完成风格选择、生成并确认资产".to_string()
+    } else if !ui_issues.is_empty() {
+        format!("已有 UI 设计稿未通过校验：{}", clip_chars(&ui_issues[0], 80))
+    } else {
+        "基于已确认资产与同一套风格令牌，把原型整理成界面 / HUD 设计稿".to_string()
+    };
+
+    let steps = vec![
+        AssetFlowStep {
+            id: "style".into(),
+            label: "风格预设".into(),
+            hint: style_hint,
+            done: style_done,
+        },
+        AssetFlowStep {
+            id: "assets".into(),
+            label: "生成资产".into(),
+            hint: assets_hint,
+            done: assets_done,
+        },
+        AssetFlowStep {
+            id: "confirm".into(),
+            label: "确认资产".into(),
+            hint: confirm_hint,
+            done: confirmed_done,
+        },
+        AssetFlowStep {
+            id: "ui".into(),
+            label: "生成 UI".into(),
+            hint: ui_hint,
+            done: ui_done,
+        },
+    ];
+
+    let gate_message = if !style_done {
+        "请先选择美术风格预设（复用设计预设令牌），再生成资产。".to_string()
+    } else if !assets_generated {
+        "还没有生成美术资产：先点「生成资产清单与预览」，确认后再生成 UI 设计稿。".to_string()
+    } else if stale_count > 0 {
+        format!(
+            "风格已更换，还有 {} 个资产未按新风格重新生成；请先重新生成并确认资产，再生成 UI 设计稿。",
+            stale_count
+        )
+    } else if unconfirmed_count > 0 {
+        format!(
+            "还有 {} 个资产待确认；请逐个确认或点「确认全部资产」后再生成 UI 设计稿。",
+            unconfirmed_count
+        )
+    } else {
+        "资产已全部确认且与当前风格一致，可以生成 UI 设计稿。".to_string()
+    };
+
+    let next = steps.iter().find(|s| !s.done);
+    let next_step = next.map(|s| s.id.clone()).unwrap_or_default();
+    let next_label = next.map(|s| s.label.clone()).unwrap_or_default();
+    let done_count = steps.iter().filter(|s| s.done).count();
+    let percent = ((done_count as f64 / steps.len() as f64) * 100.0).round() as u32;
+    let conclusion = if steps.iter().all(|s| s.done) {
+        "「风格 → 资产 → 确认 → UI」流程已完成；可单独重生成资产或换风格后再生成 UI。".to_string()
+    } else if let Some(n) = next {
+        format!("已完成 {}/{} 步，下一步：{}。", done_count, steps.len(), n.label)
+    } else {
+        format!("已完成 {}/{} 步。", done_count, steps.len())
+    };
+
+    AssetFlowState {
+        steps,
+        style_done,
+        assets_done,
+        confirmed_done,
+        ui_done,
+        ui_available,
+        stale_count,
+        unconfirmed_count,
+        next_step,
+        next_label,
+        percent,
+        conclusion,
+        gate_message,
+    }
+}
+
+/// 给 `game_balance::game_flow_state` 用的资产流程小结（非小游戏返回 None）。
+pub fn asset_flow_summary(project_dir: &Path) -> Option<AssetFlowSummary> {
+    let meta = crate::generator::read_meta(project_dir)?;
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return None;
+    }
+    let file = read_library_file(project_dir).ok().flatten().unwrap_or_default();
+    let flow = compute_flow(project_dir, &file);
+    let assets_generated = !file.assets.is_empty();
+    let hint = if flow.confirmed_done {
+        "已选风格并确认美术资产，可生成界面 / HUD".to_string()
+    } else if !flow.style_done {
+        "先选风格 / 美术预设，生成角色、场景、道具、界面、音效资产并确认".to_string()
+    } else if !assets_generated {
+        "已选风格，生成资产清单与预览并确认".to_string()
+    } else if flow.stale_count > 0 {
+        format!(
+            "风格已更换：按新风格重新生成并确认 {} 个资产",
+            flow.stale_count
+        )
+    } else {
+        format!("还有 {} 个资产待确认", flow.unconfirmed_count)
+    };
+    Some(AssetFlowSummary {
+        style_done: flow.style_done,
+        assets_generated,
+        assets_done: flow.assets_done,
+        confirmed_done: flow.confirmed_done,
+        ui_done: flow.ui_done,
+        ready: flow.ui_available,
+        stale_count: flow.stale_count,
+        unconfirmed_count: flow.unconfirmed_count,
+        hint,
+    })
+}
+
+// ---------------- 提示词 ----------------
+
+fn balance_keys(project_dir: &Path) -> HashSet<String> {
+    crate::game_balance::game_balance_state(project_dir)
+        .map(|s| s.params.into_iter().map(|p| p.key).collect())
+        .unwrap_or_default()
+}
+
+fn link_line(keys: &HashSet<String>, want: &str, fallback: &str) -> String {
+    if keys.contains(want) {
+        format!("数值卡：{}", want)
+    } else {
+        fallback.to_string()
+    }
+}
+
+struct PlanDraft {
+    id: &'static str,
+    category: &'static str,
+    name: String,
+    usage: String,
+    linked: String,
+    note: String,
+}
+
+fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
+    vec![
+        PlanDraft {
+            id: "gen-character-hero",
+            category: "character",
+            name: "主角（玩家角色）".into(),
+            usage: "玩家操控角色的待机 / 移动 / 跳跃 / 攻击等状态外观".into(),
+            linked: link_line(keys, "player.maxHp", "角色配置：玩家状态机"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-character-enemy",
+            category: "character",
+            name: "敌人（关卡敌人）".into(),
+            usage: "关卡敌人 / Boss 的待机、移动与受击外观".into(),
+            linked: link_line(keys, "enemy.hp", "角色配置：敌人状态机"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-scene-main",
+            category: "scene",
+            name: "主场景（关卡背景）".into(),
+            usage: "核心玩法的关卡背景与可探索区域".into(),
+            linked: link_line(keys, "level.totalWaves", "玩法设计卡：关卡结构"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-scene-result",
+            category: "scene",
+            name: "开始 / 结算场景".into(),
+            usage: "开始界面、胜利与失败结算的背景".into(),
+            linked: "玩法设计卡：核心循环".into(),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-prop-collect",
+            category: "prop",
+            name: "可收集道具".into(),
+            usage: "关卡内可拾取的金币 / 能量 / 奖励物".into(),
+            linked: link_line(keys, "drop.chance", "玩法设计卡：奖励与掉落"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-prop-obstacle",
+            category: "prop",
+            name: "障碍 / 危险物".into(),
+            usage: "关卡内的障碍、陷阱或敌方弹道".into(),
+            linked: link_line(keys, "player.maxHp", "角色配置：受击与失败"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-prop-reward",
+            category: "prop",
+            name: "奖励 / 升级道具".into(),
+            usage: "结算奖励、宝箱或升级材料图标".into(),
+            linked: link_line(keys, "cost.upgradeGrowth", "数值卡：升级成本"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-ui-hud",
+            category: "ui",
+            name: "HUD（生命 / 得分 / 关卡）".into(),
+            usage: "游戏内顶部状态栏：生命、得分、波次 / 计时".into(),
+            linked: link_line(keys, "player.maxHp", "数值卡：玩家与得分"),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-ui-screens",
+            category: "ui",
+            name: "开始 / 结算界面".into(),
+            usage: "开始按钮、规则提示、胜利 / 失败与重开按钮".into(),
+            linked: "玩法设计卡：核心循环".into(),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-audio-bgm",
+            category: "audio",
+            name: "背景音乐（主循环）".into(),
+            usage: "开始界面与核心玩法的循环背景音乐".into(),
+            linked: "玩法设计卡：节奏与时长".into(),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+        PlanDraft {
+            id: "gen-audio-sfx",
+            category: "audio",
+            name: "音效（交互 / 得分 / 受伤）".into(),
+            usage: "按钮点击、拾取得分、受伤与失败重开的音效".into(),
+            linked: "角色配置：交互反馈".into(),
+            note: "由风格预设生成；可单独重新生成或换风格".into(),
+        },
+    ]
+}
+
+fn assets_prompt_lines(file: &LibraryFile) -> String {
+    let mut out = String::new();
+    if file.assets.is_empty() {
+        out.push_str("（资产库尚未生成任何资产）\n");
+        return out;
+    }
+    for a in file.assets.iter().take(MAX_PROMPT_ASSETS) {
+        let state = if a.stale {
+            "待重生成"
+        } else if a.confirmed {
+            "已确认"
+        } else {
+            "待确认"
+        };
+        out.push_str(&format!(
+            "- [{}] {}（{}）：用途 {}；关联 {}；文件 `{}`\n",
+            category_label(&a.category),
+            clip_chars(&a.name, 40),
+            state,
+            clip_chars(&a.usage, 80),
+            clip_chars(&a.linked_to, 60),
+            a.file
+        ));
+    }
+    if file.assets.len() > MAX_PROMPT_ASSETS {
+        out.push_str("- …（其余资产见 `.forge/game-asset-library.json`）\n");
+    }
+    out
+}
+
+fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> String {
+    let mut out = String::from(
+        "【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n",
+    );
+    out.push_str(&format!(
+        "项目：{}（{}）\n",
+        meta.name, meta.description
+    ));
+    match file.style.as_ref() {
+        Some(style) => out.push_str(&style_prompt_block(style)),
+        None => out.push_str("（尚未选择风格预设：请先在「资产」页选择风格，再生成资产与 UI）\n"),
+    }
+    out.push_str(&format!(
+        "资产数量：{}（已确认 {}）\n",
+        file.assets.len(),
+        file.assets.iter().filter(|a| a.confirmed && !a.stale).count()
+    ));
+    out.push_str(&assets_prompt_lines(file));
+    out.push_str(
+        "硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径，缺失时用同令牌的代码绘制图形回退；修改资产或新增素材后同步更新 `.forge/game-asset-library.json`。所有产物仅保存在本机项目内，不上传。\n",
+    );
+    out
+}
+
+fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> String {
+    let mut out = String::from(
+        "【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n",
+    );
+    out.push_str(&format!(
+        "项目：{}（{}）\n",
+        meta.name, meta.description
+    ));
+    match file.style.as_ref() {
+        Some(style) => out.push_str(&style_prompt_block(style)),
+        None => out.push_str("（尚未选择风格预设）\n"),
+    }
+    let confirmed: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| a.confirmed && !a.stale)
+        .collect();
+    if confirmed.is_empty() {
+        out.push_str("（还没有已确认资产：请先在「资产」页完成资产生成与确认，再生成 UI 设计稿）\n");
+    } else {
+        out.push_str(&format!(
+            "已确认资产（{} 个，UI 设计稿必须复用这些资产与同一套风格令牌）：\n",
+            confirmed.len()
+        ));
+        for a in confirmed.iter().take(MAX_PROMPT_ASSETS) {
+            out.push_str(&format!(
+                "- [{}] {}：用途 {}；关联 {}；文件 `{}`\n",
+                category_label(&a.category),
+                clip_chars(&a.name, 40),
+                clip_chars(&a.usage, 80),
+                clip_chars(&a.linked_to, 60),
+                a.file
+            ));
+        }
+        if confirmed.len() > MAX_PROMPT_ASSETS {
+            out.push_str("- …（其余已确认资产见 `.forge/game-asset-library.json`）\n");
+        }
+    }
+    out.push_str(
+        "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
+    );
+    out
+}
+
+/// 给对话 / 代码 / 原型提示词注入资产库摘要（非小游戏或尚未选择风格返回空串）。
+pub fn asset_prompt_block(project_dir: &Path) -> String {
+    let Some(meta) = crate::generator::read_meta(project_dir) else {
+        return String::new();
+    };
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return String::new();
+    }
+    let file = read_library_file(project_dir).ok().flatten().unwrap_or_default();
+    if file.style.is_none() && file.assets.is_empty() {
+        return String::new();
+    }
+    format!("\n\n---\n{}", build_asset_prompt(&file, &meta))
+}
+
+/// 给 UI 设计稿生成提示词注入风格 + 已确认资产（非小游戏 / 未选风格返回空串）。
+pub fn ui_prompt_block(project_dir: &Path) -> String {
+    let Some(meta) = crate::generator::read_meta(project_dir) else {
+        return String::new();
+    };
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return String::new();
+    }
+    let file = read_library_file(project_dir).ok().flatten().unwrap_or_default();
+    if file.style.is_none() && file.assets.is_empty() {
+        return String::new();
+    }
+    build_ui_prompt(&file, &meta)
+}
+
+/// 生成 UI 前的硬门槛：小游戏项目必须先完成「风格 → 资产 → 全部确认」。
+/// 通过时返回要注入 UI 提示词的风格 + 已确认资产块；非小游戏返回空串。
+pub fn ui_generation_block(project_dir: &Path) -> Result<String, String> {
+    let Some(meta) = crate::generator::read_meta(project_dir) else {
+        return Ok(String::new());
+    };
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return Ok(String::new());
+    }
+    let file = read_library_file(project_dir)?.unwrap_or_default();
+    let flow = compute_flow(project_dir, &file);
+    if !flow.ui_available {
+        return Err(format!(
+            "还不能生成 UI 设计稿：{} 请先到「资产」页完成「风格 → 资产 → 确认」后再生成（现有原型与其它文件不会被改动）。",
+            flow.gate_message
+        ));
+    }
+    Ok(format!("\n\n---\n{}", build_ui_prompt(&file, &meta)))
+}
+
+// ---------------- 状态与操作 ----------------
+
+fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
+    let rel = sanitize_rel(&a.file).unwrap_or_default();
+    let primary = if rel.is_empty() {
+        None
+    } else {
+        Some(project_dir.join(&rel))
+    };
+    let preview_rel = sanitize_rel(&a.preview)
+        .or_else(|| Some(preview_rel_for(&a.id)))
+        .unwrap_or_default();
+    let preview_path = project_dir.join(&preview_rel);
+    let (abs_path, exists, size_bytes) = match primary.as_ref() {
+        Some(p) if p.is_file() => (
+            p.to_string_lossy().to_string(),
+            true,
+            fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+        ),
+        _ => {
+            let p = preview_path.clone();
+            let exists = p.is_file();
+            (
+                if exists {
+                    p.to_string_lossy().to_string()
+                } else {
+                    String::new()
+                },
+                exists,
+                fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+            )
+        }
+    };
+    let preview_data_url = if exists {
+        let p = PathBuf::from(&abs_path);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+            if size_bytes <= MAX_PREVIEW_IMAGE_BYTES {
+                fs::read(&p)
+                    .map(|bytes| {
+                        let mime = match ext.as_str() {
+                            "jpg" | "jpeg" => "image/jpeg",
+                            "webp" => "image/webp",
+                            "gif" => "image/gif",
+                            _ => "image/png",
+                        };
+                        format!("data:{};base64,{}", mime, STANDARD.encode(bytes))
+                    })
+                    .unwrap_or_default()
+            } else {
+                svg_data_url(project_dir, &preview_path)
+            }
+        } else if ext == "svg" {
+            fs::read_to_string(&p)
+                .map(|s| format!("data:image/svg+xml;base64,{}", STANDARD.encode(s.as_bytes())))
+                .or_else(|_| Ok::<_, ()>(svg_data_url(project_dir, &preview_path)))
+                .unwrap_or_default()
+        } else {
+            svg_data_url(project_dir, &preview_path)
+        }
+    } else {
+        String::new()
+    };
+    LibraryAssetView {
+        id: a.id.clone(),
+        category: normalize_category(&a.category),
+        category_label: category_label(&a.category).to_string(),
+        name: a.name.clone(),
+        source: normalize_source(&a.source).to_string(),
+        source_label: source_label(&a.source).to_string(),
+        usage: a.usage.clone(),
+        linked_to: a.linked_to.clone(),
+        file: a.file.clone(),
+        preview: a.preview.clone(),
+        preset_id: a.preset_id.clone(),
+        note: a.note.clone(),
+        confirmed: a.confirmed,
+        stale: a.stale,
+        created_at: a.created_at.clone(),
+        updated_at: a.updated_at.clone(),
+        abs_path,
+        exists,
+        size_bytes,
+        preview_data_url,
+    }
+}
+
+fn svg_data_url(_project_dir: &Path, preview_path: &Path) -> String {
+    fs::read_to_string(preview_path)
+        .map(|s| format!("data:image/svg+xml;base64,{}", STANDARD.encode(s.as_bytes())))
+        .unwrap_or_else(|_| String::new())
+}
+
+fn preview_style(file: &LibraryFile) -> AssetStyle {
+    file.style.clone().unwrap_or_else(|| AssetStyle {
+        preset_id: String::new(),
+        preset_name: "默认中性风格".to_string(),
+        prompt: String::new(),
+        tokens: default_tokens(),
+        updated_at: now_iso(),
+    })
+}
+
+fn build_state(
+    project_dir: &Path,
+    meta: &crate::generator::ProjectMeta,
+    file: &LibraryFile,
+) -> AssetLibraryState {
+    let flow = compute_flow(project_dir, file);
+    let (_, ui_issues) = scan_ui_design_issues(project_dir);
+    let assets: Vec<LibraryAssetView> = file.assets.iter().map(|a| view_asset(project_dir, a)).collect();
+    let confirmed = assets.iter().filter(|a| a.confirmed && !a.stale).count();
+    let stale = assets.iter().filter(|a| a.stale).count();
+    let unconfirmed = assets.iter().filter(|a| !a.confirmed).count();
+    AssetLibraryState {
+        project: project_dir.to_string_lossy().to_string(),
+        style_name: file
+            .style
+            .as_ref()
+            .map(|s| s.preset_name.clone())
+            .unwrap_or_default(),
+        style: file.style.clone(),
+        assets,
+        total: file.assets.len(),
+        confirmed,
+        stale,
+        unconfirmed,
+        flow,
+        asset_prompt: build_asset_prompt(file, meta),
+        ui_prompt: build_ui_prompt(file, meta),
+        ui_issues,
+        updated_at: file.updated_at.clone(),
+        path: GAME_ASSET_LIBRARY_REL.to_string(),
+        preview_dir: ASSET_PREVIEW_DIR_REL.to_string(),
+        local_only: true,
+    }
+}
+
+/// 读取美术资产库状态（不存在时返回空库 + 默认令牌提示，不落盘）。
+pub fn library_state(project_dir: &Path) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let file = read_library_file(project_dir)?.unwrap_or_default();
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+fn apply_style_to_file(file: &mut LibraryFile, style: AssetStyle) -> bool {
+    let changed = file
+        .style
+        .as_ref()
+        .map(|s| s.preset_id != style.preset_id)
+        .unwrap_or(true);
+    if changed {
+        let now = now_iso();
+        for a in file.assets.iter_mut() {
+            // 只有按风格生成 / 重生成的资产会随风格过期；手动登记 / 导入的外部资产保留文件与确认状态。
+            if normalize_source(&a.source) == "generated" && a.preset_id != style.preset_id {
+                a.stale = true;
+                a.confirmed = false;
+                a.updated_at = now.clone();
+            }
+        }
+    }
+    file.style = Some(style);
+    changed
+}
+
+/// 选择 / 切换美术风格预设（复用 design_presets 令牌；已有资产会在风格变化后标记待重生成）。
+pub fn set_style(
+    project_dir: &Path,
+    preset_id: &str,
+    config_dir: Option<&Path>,
+) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let style = resolve_style(preset_id, config_dir)?;
+    apply_style_to_file(&mut file, style);
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 生成资产清单与预览。`categories` 为空 = 全部分类；只替换所选分类下的生成资产，
+/// 手动登记资产保留不动。`preset_id` 非空时同时切换风格。
+pub fn generate_assets(
+    project_dir: &Path,
+    categories: Option<Vec<String>>,
+    preset_id: Option<String>,
+    config_dir: Option<&Path>,
+) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+
+    if let Some(pid) = preset_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let style = resolve_style(pid, config_dir)?;
+        apply_style_to_file(&mut file, style);
+    }
+    let Some(style) = file.style.clone() else {
+        return Err("还没有选择美术风格预设：请先选择风格（复用设计预设令牌），再生成资产。".to_string());
+    };
+
+    let wanted_cats: Vec<&'static str> = match categories {
+        Some(list) if !list.is_empty() => {
+            let mut out = Vec::new();
+            for raw in list {
+                let Some(cat) = parse_category(&raw) else {
+                    return Err(format!(
+                        "不认识的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 音效。",
+                        raw
+                    ));
+                };
+                if !out.contains(&cat) {
+                    out.push(cat);
+                }
+            }
+            out
+        }
+        _ => ASSET_CATEGORIES.iter().map(|(c, _)| *c).collect(),
+    };
+
+    let keys = balance_keys(project_dir);
+    let drafts: Vec<PlanDraft> = plan_assets(&keys)
+        .into_iter()
+        .filter(|d| wanted_cats.contains(&d.category))
+        .collect();
+    if drafts.is_empty() {
+        return Err("所选分类没有可生成的资产；请至少选择一个分类（角色 / 场景 / 道具 / 界面 / 音效）。".to_string());
+    }
+
+    // 保留未选中分类的资产和所有手动登记资产。
+    let now = now_iso();
+    let old_created: std::collections::HashMap<String, String> = file
+        .assets
+        .iter()
+        .map(|a| (a.id.clone(), a.created_at.clone()))
+        .collect();
+    let mut kept: Vec<LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| {
+            let generated = normalize_source(&a.source) == "generated";
+            !(generated && wanted_cats.contains(&normalize_category(&a.category).as_str()))
+        })
+        .cloned()
+        .collect();
+
+    let mut generated: Vec<LibraryAsset> = Vec::new();
+    for d in drafts {
+        if let Some(style_check) = Some(&style) {
+            let preview = write_asset_preview(project_dir, d.id, &d.name, d.category, style_check)?;
+            let now2 = now.clone();
+            generated.push(LibraryAsset {
+                id: d.id.to_string(),
+                category: d.category.to_string(),
+                name: d.name,
+                source: "generated".to_string(),
+                usage: d.usage,
+                linked_to: d.linked,
+                file: preview.clone(),
+                preview,
+                preset_id: style.preset_id.clone(),
+                note: d.note,
+                confirmed: false,
+                stale: false,
+                created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
+                updated_at: now2,
+            });
+        }
+    }
+    let total_after = kept.len() + generated.len();
+    if total_after > MAX_ASSETS {
+        return Err(format!(
+            "资产数量超过上限（{} 个，最多 {} 个）；请先移除一些手动登记资产后重试。",
+            total_after, MAX_ASSETS
+        ));
+    }
+    generated.extend(kept);
+    file.assets = generated;
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 单独重新生成某个资产（只更新它的预览与风格版本，不影响其它资产与已有 UI 产物）。
+pub fn regenerate_asset(project_dir: &Path, id: &str) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let Some(style) = file.style.clone() else {
+        return Err("还没有选择美术风格预设：请先选择风格后再重新生成资产。".to_string());
+    };
+    let target_id = id.trim();
+    let Some(pos) = file.assets.iter().position(|a| a.id == target_id) else {
+        return Err(format!(
+            "找不到要重新生成的资产「{}」；请刷新资产库后重试。",
+            target_id
+        ));
+    };
+    let (asset_name, category) = {
+        let a = &file.assets[pos];
+        (a.name.clone(), a.category.clone())
+    };
+    let preview = write_asset_preview(project_dir, target_id, &asset_name, &category, &style)?;
+    {
+        let a = &mut file.assets[pos];
+        let is_generated = normalize_source(&a.source) == "generated";
+        a.preview = preview.clone();
+        if is_generated {
+            a.file = preview;
+        }
+        a.preset_id = style.preset_id.clone();
+        a.stale = false;
+        a.confirmed = false;
+        a.updated_at = now_iso();
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 登记或更新一个手动资产（可关联数值卡 / 角色配置，缩略图自动生成或读取项目内图片）。
+pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+
+    let Some(category) = parse_category(&input.category) else {
+        return Err(format!(
+            "不支持的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 音效。",
+            input.category.trim()
+        ));
+    };
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("资产名称不能为空：请填一个能看出用途的名称（如「主角 - 跳跃帧」）。".to_string());
+    }
+    if char_len(&name) > MAX_NAME_CHARS {
+        return Err(format!(
+            "资产名称太长（{} 字，最多 {} 字）；请精简后再保存。",
+            char_len(&name),
+            MAX_NAME_CHARS
+        ));
+    }
+    if has_placeholder(&name) {
+        return Err("资产名称含占位 / 待补充字样，请改成真实资产名称后再保存。".to_string());
+    }
+    let usage = clip_chars(input.usage.trim(), MAX_USAGE_CHARS);
+    let linked = clip_chars(input.linked_to.trim(), MAX_LINKED_CHARS);
+    let note = clip_chars(input.note.trim(), MAX_NOTE_CHARS);
+    if has_placeholder(&usage) && !input.usage.trim().is_empty() {
+        return Err("资产用途含占位 / 待补充字样，请写清真实用途后再保存。".to_string());
+    }
+
+    let style = preview_style(&file);
+    let preset_id = file
+        .style
+        .as_ref()
+        .map(|s| s.preset_id.clone())
+        .unwrap_or_default();
+
+    let provided_file = input.file.trim();
+    let existing_pos = if input.id.trim().is_empty() {
+        None
+    } else {
+        let pos = file.assets.iter().position(|a| a.id == input.id.trim());
+        if pos.is_none() {
+            return Err(format!(
+                "找不到要更新的资产「{}」；请刷新资产库后重试。",
+                input.id.trim()
+            ));
+        }
+        pos
+    };
+
+    let id = match existing_pos {
+        Some(pos) => file.assets[pos].id.clone(),
+        None => {
+            let base = format!("asset-{}", safe_id_part(&name));
+            let mut candidate = base.clone();
+            let mut i = 2usize;
+            while file.assets.iter().any(|a| a.id == candidate) {
+                candidate = format!("{}-{}", base, i);
+                i += 1;
+            }
+            candidate
+        }
+    };
+
+    let primary_file = if !provided_file.is_empty() {
+        let Some(rel) = sanitize_rel(provided_file) else {
+            return Err(format!(
+                "资产文件路径不合法「{}」：请填当前项目目录内的相对路径（不能是绝对路径或包含 ..）。",
+                provided_file
+            ));
+        };
+        let abs = project_dir.join(&rel);
+        if !abs.is_file() {
+            return Err(format!(
+                "登记的资产文件不存在：{}；请确认文件在当前项目目录内，或留空由 Forge 生成缩略图。",
+                rel
+            ));
+        }
+        rel
+    } else if let Some(pos) = existing_pos {
+        file.assets[pos].file.clone()
+    } else {
+        String::new()
+    };
+
+    let preview = write_asset_preview(project_dir, &id, &name, category, &style)?;
+    let now = now_iso();
+
+    let source = if normalize_source(&input.source) != "manual" {
+        normalize_source(&input.source).to_string()
+    } else if let Some(pos) = existing_pos {
+        normalize_source(&file.assets[pos].source).to_string()
+    } else {
+        "manual".to_string()
+    };
+
+    let asset = LibraryAsset {
+        id: id.clone(),
+        category: category.to_string(),
+        name,
+        source,
+        usage,
+        linked_to: linked,
+        file: if primary_file.is_empty() {
+            preview.clone()
+        } else {
+            primary_file
+        },
+        preview,
+        preset_id,
+        note,
+        confirmed: existing_pos
+            .map(|pos| file.assets[pos].confirmed && !file.assets[pos].stale)
+            .unwrap_or(false),
+        stale: false,
+        created_at: existing_pos
+            .map(|pos| file.assets[pos].created_at.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| now.clone()),
+        updated_at: now,
+    };
+
+    match existing_pos {
+        Some(pos) => file.assets[pos] = asset,
+        None => {
+            if file.assets.len() >= MAX_ASSETS {
+                return Err(format!(
+                    "资产数量已达上限（最多 {} 个）；请先移除一些资产后重试。",
+                    MAX_ASSETS
+                ));
+            }
+            file.assets.push(asset);
+        }
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 从登记表移除一个资产（只改 `.forge/game-asset-library.json`，**不删除任何文件**）。
+pub fn remove_asset(project_dir: &Path, id: &str) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let before = file.assets.len();
+    file.assets.retain(|a| a.id != id.trim());
+    if file.assets.len() == before {
+        return Err(format!(
+            "找不到要移除的资产「{}」；请刷新资产库后重试。",
+            id.trim()
+        ));
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 确认 / 取消确认资产（`ids` 为空 = 全部）；待重生成资产不允许确认。
+pub fn confirm_assets(
+    project_dir: &Path,
+    ids: Option<Vec<String>>,
+    confirmed: bool,
+) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    if file.assets.is_empty() {
+        return Err("资产库还没有资产：请先生成或登记资产，再确认。".to_string());
+    }
+    if confirmed && file.style.is_none() {
+        return Err("还没有选择美术风格预设：请先选择风格并生成资产，再确认。".to_string());
+    }
+    let targets: Vec<String> = match ids {
+        Some(list) if !list.is_empty() => list,
+        _ => file.assets.iter().map(|a| a.id.clone()).collect(),
+    };
+    let mut matched = 0usize;
+    let mut stale_targets = 0usize;
+    let now = now_iso();
+    for a in file.assets.iter_mut() {
+        if targets.iter().any(|t| t == &a.id) {
+            if confirmed && a.stale {
+                stale_targets += 1;
+                continue;
+            }
+            matched += 1;
+            a.confirmed = confirmed;
+            a.updated_at = now.clone();
+        }
+    }
+    if matched == 0 && stale_targets == 0 {
+        return Err("没有找到要确认的资产；请刷新资产库后重试。".to_string());
+    }
+    if confirmed && stale_targets > 0 {
+        return Err(format!(
+            "有 {} 个资产还没按当前风格重新生成，不能确认；请先点「重新生成」后再确认。",
+            stale_targets
+        ));
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 同步资产库 progress（UI 生成完成后调用，把 uiDone 写回 `.forge/game-asset-library.json`）。
+pub fn sync_progress(project_dir: &Path) {
+    let Ok(_meta) = require_minigame(project_dir) else {
+        return;
+    };
+    let Ok(Some(mut file)) = read_library_file(project_dir) else {
+        return;
+    };
+    let _ = write_library_file(project_dir, &mut file);
+}
+
+// ---------------- 单元测试 ----------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn tmp_root() -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!(
+            "forge-asset-lib-test-{}-{}",
+            std::process::id(),
+            n
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn make_game_dir(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        let meta = serde_json::json!({
+            "name": name,
+            "kind": "minigame",
+            "frontend": "phaser",
+            "orientation": "landscape",
+            "description": "小游戏美术资产库测试",
+        });
+        fs::write(
+            dir.join(".forge/project.json"),
+            serde_json::to_string_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn make_pc_dir(root: &Path) -> PathBuf {
+        let dir = root.join("pc-app");
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        fs::write(
+            dir.join(".forge/project.json"),
+            r#"{"name":"pc-app","kind":"pc","frontend":"react","description":"普通网页"}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn style_then_generate_confirm_unlocks_ui_and_shares_tokens() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "asset-game");
+        let st0 = library_state(&dir).unwrap();
+        assert_eq!(st0.total, 0);
+        assert!(!st0.flow.ui_available);
+        assert!(st0.flow.gate_message.contains("选择美术风格预设"), "{}", st0.flow.gate_message);
+
+        let styled = set_style(&dir, "editorial", None).unwrap();
+        assert_eq!(styled.style.as_ref().unwrap().preset_id, "editorial");
+        assert_eq!(styled.style.as_ref().unwrap().tokens.primary, "#1f5eff");
+        assert!(styled.flow.style_done);
+
+        let generated = generate_assets(&dir, None, None, None).unwrap();
+        assert!(generated.total >= 10, "应生成多分类资产: {}", generated.total);
+        assert!(generated.total <= MAX_ASSETS);
+        for cat in ["character", "scene", "prop", "ui", "audio"] {
+            assert!(generated.assets.iter().any(|a| a.category == cat), "缺少分类 {}", cat);
+        }
+        assert!(generated.assets.iter().all(|a| !a.confirmed && !a.stale));
+        assert!(generated.assets.iter().all(|a| a.exists && !a.preview_data_url.is_empty()));
+        assert!(generated.assets.iter().all(|a| a.preview_data_url.starts_with("data:image/svg+xml;base64,")));
+        assert!(generated.flow.assets_done && !generated.flow.confirmed_done && !generated.flow.ui_available);
+        assert!(generated.flow.gate_message.contains("待确认"), "{}", generated.flow.gate_message);
+        // 资产提示词与 UI 提示词共享同一风格令牌
+        for prompt in [&generated.asset_prompt, &generated.ui_prompt] {
+            assert!(prompt.contains("编辑部极简"), "{}", prompt);
+            assert!(prompt.contains("#1f5eff"), "{}", prompt);
+            assert!(prompt.contains("Inter"), "{}", prompt);
+        }
+        assert!(generated.asset_prompt.contains("主角（玩家角色）"));
+        assert!(generated.asset_prompt.contains("数值卡："));
+        // 文件与 progress 落盘
+        let raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join(GAME_ASSET_LIBRARY_REL)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["progress"]["styleDone"], true);
+        assert_eq!(raw["progress"]["assetsDone"], true);
+        assert_eq!(raw["progress"]["confirmedDone"], false);
+
+        // 未确认时门槛拦截
+        let err = ui_generation_block(&dir).unwrap_err();
+        assert!(err.contains("还不能生成 UI 设计稿") && err.contains("待确认"), "{}", err);
+
+        let confirmed = confirm_assets(&dir, None, true).unwrap();
+        assert_eq!(confirmed.confirmed, confirmed.total);
+        assert!(confirmed.flow.confirmed_done && confirmed.flow.ui_available);
+        assert!(confirmed.flow.gate_message.contains("可以生成 UI 设计稿"));
+        assert!(confirmed.ui_prompt.contains("已确认资产"));
+        let block = ui_generation_block(&dir).unwrap();
+        assert!(block.contains("编辑部极简") && block.contains("#1f5eff"), "{}", block);
+
+        // 非小游戏拒绝
+        let pc = make_pc_dir(&root);
+        assert!(library_state(&pc).unwrap_err().contains("仅用于小游戏"));
+        assert_eq!(ui_generation_block(&pc).unwrap(), "");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn style_change_marks_stale_and_single_regenerate_keeps_others() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "stale-game");
+        set_style(&dir, "editorial", None).unwrap();
+        generate_assets(&dir, None, None, None).unwrap();
+        confirm_assets(&dir, None, true).unwrap();
+        assert!(library_state(&dir).unwrap().flow.ui_available);
+
+        // 换风格：资产全部标记待重生成，UI 门槛关闭；确认待重生成资产会被拒绝
+        let changed = set_style(&dir, "soft-product", None).unwrap();
+        assert_eq!(changed.style.as_ref().unwrap().preset_id, "soft-product");
+        assert!(changed.stale > 0 && changed.stale == changed.total);
+        assert!(!changed.flow.ui_available);
+        assert!(changed.flow.gate_message.contains("风格已更换"), "{}", changed.flow.gate_message);
+        let err = confirm_assets(&dir, None, true).unwrap_err();
+        assert!(err.contains("重新生成"), "{}", err);
+
+        // 单独重生成一个资产：只更新它，其它仍待重生成
+        let target = changed.assets[0].id.clone();
+        let one = regenerate_asset(&dir, &target).unwrap();
+        let t = one.assets.iter().find(|a| a.id == target).unwrap();
+        assert!(!t.stale && !t.confirmed);
+        assert_eq!(t.preset_id, "soft-product");
+        assert_eq!(t.preview_data_url.starts_with("data:image/svg+xml;base64,"), true);
+        assert!(one.stale == one.total - 1);
+
+        // 按分类重生成：保留手动登记资产不覆盖
+        let manual = save_asset(
+            &dir,
+            AssetInput {
+                category: "prop".into(),
+                name: "自定义钥匙".into(),
+                source: "manual".into(),
+                usage: "关卡宝箱钥匙".into(),
+                linked_to: "数值卡：player.maxHp".into(),
+                file: String::new(),
+                note: "手动登记".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(manual.assets.iter().any(|a| a.name == "自定义钥匙" && a.source_label == "手动登记"));
+        let regen = generate_assets(&dir, Some(vec!["prop".into()]), None, None).unwrap();
+        assert!(regen.assets.iter().any(|a| a.name == "自定义钥匙"), "按分类重生成不应删除手动资产");
+        assert!(regen.assets.iter().filter(|a| a.category == "prop").all(|a| !a.stale));
+        // 生成其它分类并确认全部 → UI 门槛恢复
+        generate_assets(&dir, None, None, None).unwrap();
+        let ready = confirm_assets(&dir, None, true).unwrap();
+        assert!(ready.flow.ui_available);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asset_registration_validates_and_ui_html_rejects_blank_placeholder() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "validate-game");
+        // 手动登记：非法分类 / 空名称 / 占位 / 缺失文件 / 越界路径
+        assert!(save_asset(&dir, AssetInput { category: "vehicle".into(), name: "车".into(), ..Default::default() })
+            .unwrap_err()
+            .contains("不支持的美术资产分类"));
+        assert!(save_asset(&dir, AssetInput { category: "prop".into(), name: " ".into(), ..Default::default() })
+            .unwrap_err()
+            .contains("名称不能为空"));
+        assert!(save_asset(&dir, AssetInput { category: "prop".into(), name: "TODO 占位".into(), ..Default::default() })
+            .unwrap_err()
+            .contains("占位"));
+        assert!(save_asset(&dir, AssetInput { category: "prop".into(), name: "金币".into(), file: "../secret.png".into(), ..Default::default() })
+            .unwrap_err()
+            .contains("路径不合法"));
+        assert!(save_asset(&dir, AssetInput { category: "prop".into(), name: "金币".into(), file: "assets/missing.png".into(), ..Default::default() })
+            .unwrap_err()
+            .contains("不存在"));
+        // 正常手动登记（无文件 → 自动生成缩略图）
+        let saved = save_asset(&dir, AssetInput { category: "道具".into(), name: "金币".into(), source: "manual".into(), usage: "拾取得分".into(), ..Default::default() })
+            .unwrap();
+        assert_eq!(saved.total, 1);
+        let coin = &saved.assets[0];
+        assert_eq!(coin.category, "prop");
+        assert!(coin.exists && coin.preview_data_url.starts_with("data:image/svg+xml;base64,"));
+        // 移除只改登记表，不删预览文件
+        let preview_abs = PathBuf::from(&coin.abs_path);
+        assert!(preview_abs.is_file());
+        let removed = remove_asset(&dir, &coin.id).unwrap();
+        assert_eq!(removed.total, 0);
+        assert!(preview_abs.is_file(), "移除登记不应删除用户 / 预览文件");
+
+        // UI HTML 非空白 / 非占位校验
+        assert!(!validate_ui_html("<html><body>短</body></html>").is_empty());
+        let placeholder_html = format!(
+            "<!doctype html><html><body><p>TODO: 待补充</p>{}</body></html>",
+            "真实内容 ".repeat(80)
+        );
+        assert!(validate_ui_html(&placeholder_html).iter().any(|s| s.contains("占位符")));
+        let good_html = format!(
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div>{}</body></html>",
+            "真实玩法内容 ".repeat(60)
+        );
+        assert!(validate_ui_html(&good_html).is_empty(), "{:?}", validate_ui_html(&good_html));
+
+        // 存在不合格设计稿时 flow.uiDone=false 且有 uiIssues
+        fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
+        fs::write(dir.join(".forge/ui/designs/home.html"), "<html><body>占位</body></html>").unwrap();
+        set_style(&dir, "editorial", None).unwrap();
+        generate_assets(&dir, None, None, None).unwrap();
+        confirm_assets(&dir, None, true).unwrap();
+        let bad = library_state(&dir).unwrap();
+        assert!(!bad.flow.ui_done);
+        assert!(!bad.ui_issues.is_empty());
+        fs::write(dir.join(".forge/ui/designs/home.html"), &good_html).unwrap();
+        let synced = library_state(&dir).unwrap();
+        assert!(synced.flow.ui_done);
+        assert!(synced.flow.steps.iter().all(|s| s.done));
+        // sync_progress 把 uiDone 写回文件
+        sync_progress(&dir);
+        let raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join(GAME_ASSET_LIBRARY_REL)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["progress"]["uiDone"], true);
+        let summary = asset_flow_summary(&dir).unwrap();
+        assert!(summary.ready && summary.ui_done);
+        assert!(asset_flow_summary(&make_pc_dir(&root)).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+}

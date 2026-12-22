@@ -786,6 +786,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_balance::game_balance_prompt_block(project_dir));
     // 小游戏专项检查状态 + 类型玩法检查清单 / 常见坑提示词模板
     out.push_str(&crate::game_special::game_special_prompt_block(project_dir));
+    // 小游戏美术资产库 + 风格令牌（资产与 UI 共用；尚未选风格 / 无资产时为空）
+    out.push_str(&crate::game_asset_library::asset_prompt_block(project_dir));
     out
 }
 

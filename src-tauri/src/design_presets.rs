@@ -125,12 +125,19 @@ pub fn find_preset(id: &str) -> Option<serde_json::Value> {
         .cloned()
 }
 
-/// 把预设内容拼成给 Claude 的提示词块。
-pub fn preset_prompt(preset_id: &str, custom_note: Option<&str>) -> Result<String, String> {
+/// 在指定配置目录（可空）里查找预设：内置优先，其次自定义预设。
+pub fn find_preset_with(dir: Option<&Path>, id: &str) -> Option<serde_json::Value> {
+    find_preset(id).or_else(|| load_custom_from_anywhere(dir, id))
+}
+
+/// 把预设内容拼成给 Claude 的提示词块（可指定自定义预设所在配置目录）。
+pub fn preset_prompt_with(
+    dir: Option<&Path>,
+    preset_id: &str,
+    custom_note: Option<&str>,
+) -> Result<String, String> {
     let note = custom_note.map(str::trim).filter(|s| !s.is_empty());
-    let Some(p) = find_preset(preset_id).or_else(|| {
-        load_custom_from_anywhere(preset_id)
-    }) else {
+    let Some(p) = find_preset_with(dir, preset_id) else {
         if let Some(n) = note {
             return Ok(format!("【设计规范预设】\n{}\n", n));
         }
@@ -171,8 +178,21 @@ pub fn preset_prompt(preset_id: &str, custom_note: Option<&str>) -> Result<Strin
     Ok(out)
 }
 
-/// 没有 AppHandle 时尝试从当前配置目录读取自定义预设（仅用于命令层之外的兜底）。
-fn load_custom_from_anywhere(id: &str) -> Option<serde_json::Value> {
+/// 把预设内容拼成给 Claude 的提示词块（旧调用入口，不指定配置目录）。
+pub fn preset_prompt(preset_id: &str, custom_note: Option<&str>) -> Result<String, String> {
+    preset_prompt_with(None, preset_id, custom_note)
+}
+
+/// 优先读取指定配置目录，没有时再回退到系统默认配置目录（仅用于命令层之外的兜底）。
+fn load_custom_from_anywhere(dir: Option<&Path>, id: &str) -> Option<serde_json::Value> {
+    if let Some(d) = dir {
+        if let Some(p) = load_custom(d)
+            .into_iter()
+            .find(|p| p.get("id").and_then(|x| x.as_str()) == Some(id))
+        {
+            return Some(p);
+        }
+    }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let candidates = [
         PathBuf::from(&home).join("Library/Application Support/com.forge.workbench"),
@@ -376,7 +396,7 @@ pub fn check_design(html: &str, css: Option<&str>, preset_id: Option<&str>) -> D
     let base = builtin();
     let preset = preset_id
         .and_then(find_preset)
-        .or_else(|| preset_id.and_then(load_custom_from_anywhere));
+        .or_else(|| preset_id.and_then(|id| load_custom_from_anywhere(None, id)));
     let rules = base.get("rules").cloned().unwrap_or(serde_json::json!({}));
     let preset_rules = preset.as_ref().and_then(|p| p.get("rules"));
     let rule_num = |key: &str, default: f64| -> f64 {

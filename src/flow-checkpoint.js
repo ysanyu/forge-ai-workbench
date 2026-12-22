@@ -7,6 +7,7 @@ export const CHECKPOINT_KINDS = {
   import: { label: "导入完成", tone: "import" },
   chat: { label: "对话里程碑", tone: "chat" },
   prototype: { label: "原型版本", tone: "prototype" },
+  assets: { label: "美术资产", tone: "assets" },
   ui: { label: "UI 版本", tone: "ui" },
   acceptance: { label: "验收完成", tone: "acceptance" },
   "pre-restore": { label: "恢复前保护", tone: "protect" },
@@ -15,6 +16,7 @@ export const CHECKPOINT_KINDS = {
 
 export const CHECKPOINT_ARTIFACT_KINDS = {
   prototype: "原型",
+  assets: "美术资产",
   ui: "UI 设计稿",
   screenshot: "截图",
   report: "报告",
@@ -39,6 +41,7 @@ export function normalizeCheckpointKind(kind) {
   if (["imported", "import_done", "import-done"].includes(key)) return "import";
   if (["chat_milestone", "chat-milestone", "milestone"].includes(key)) return "chat";
   if (["proto", "prototype_version"].includes(key)) return "prototype";
+  if (["asset", "asset-library", "asset_library"].includes(key)) return "assets";
   if (["ui_design", "ui-design", "ui_version"].includes(key)) return "ui";
   if (["accept", "verify", "verification"].includes(key)) return "acceptance";
   if (["pre_restore", "restore-protect", "restore_protect"].includes(key)) return "pre-restore";
@@ -62,12 +65,14 @@ function normalizeArtifactKind(kind, path) {
   const key = text(kind).trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(CHECKPOINT_ARTIFACT_KINDS, key)) return key;
   if (["proto"].includes(key)) return "prototype";
+  if (["asset", "asset_library", "asset-library"].includes(key)) return "assets";
   if (["design"].includes(key)) return "ui";
   if (["image", "shot"].includes(key)) return "screenshot";
   if (["acceptance", "verify"].includes(key)) return "report";
   if (["artifact", "tool-artifact"].includes(key)) return "tool";
   const p = text(path).toLowerCase();
   if (p.startsWith("prototype/")) return "prototype";
+  if (p.startsWith(".forge/game-asset")) return "assets";
   if (p.startsWith(".forge/ui/designs/")) return "ui";
   if (p.startsWith(".forge/verify/") || p.startsWith(".forge/design-review/")) return "report";
   if (/\.(png|jpe?g|webp|gif)$/.test(p)) return "screenshot";

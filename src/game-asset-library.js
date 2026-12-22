@@ -1,0 +1,326 @@
+// 小游戏美术资产库 + 「风格 → 资产 → 确认 → UI」流程纯逻辑模块（无顶层 import，供 main.js / 单测共用）。
+// 与 src-tauri/src/game_asset_library.rs 的字段口径保持一致。
+
+export const ASSET_CATEGORIES = [
+  { id: "character", label: "角色", icon: "user" },
+  { id: "scene", label: "场景", icon: "image" },
+  { id: "prop", label: "道具", icon: "tag" },
+  { id: "ui", label: "界面", icon: "layout-template" },
+  { id: "audio", label: "音效", icon: "play" },
+];
+
+export const ASSET_SOURCES = [
+  { id: "generated", label: "AI 生成" },
+  { id: "imported", label: "本机导入" },
+  { id: "manual", label: "手动登记" },
+];
+
+export function normalizeAssetCategory(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (["character", "char", "actor", "hero", "角色", "人物", "主角", "敌人"].includes(s)) return "character";
+  if (["scene", "background", "bg", "map", "level", "场景", "背景", "关卡"].includes(s)) return "scene";
+  if (["ui", "hud", "interface", "icon", "界面", "图标", "hud界面"].includes(s)) return "ui";
+  if (["audio", "sfx", "sound", "music", "bgm", "音效", "音乐", "声音"].includes(s)) return "audio";
+  if (["prop", "item", "object", "道具", "物件", "收集物"].includes(s)) return "prop";
+  return "prop";
+}
+
+export function assetCategoryLabel(raw) {
+  const id = normalizeAssetCategory(raw);
+  return (ASSET_CATEGORIES.find((c) => c.id === id) || ASSET_CATEGORIES[2]).label;
+}
+
+export function normalizeAssetSource(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (["generated", "ai", "生成", "ai生成"].includes(s)) return "generated";
+  if (["imported", "import", "导入", "本机导入"].includes(s)) return "imported";
+  return "manual";
+}
+
+export function assetSourceLabel(raw) {
+  const id = normalizeAssetSource(raw);
+  return (ASSET_SOURCES.find((s) => s.id === id) || ASSET_SOURCES[2]).label;
+}
+
+export function normalizeAssetTokens(raw) {
+  const t = raw && typeof raw === "object" ? raw : {};
+  const nums = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isFinite(n)) : []);
+  return {
+    primary: String(t.primary ?? ""),
+    background: String(t.background ?? ""),
+    surface: String(t.surface ?? ""),
+    text: String(t.text ?? ""),
+    muted: String(t.muted ?? ""),
+    border: String(t.border ?? ""),
+    success: String(t.success ?? ""),
+    warning: String(t.warning ?? ""),
+    danger: String(t.danger ?? ""),
+    fontFamily: String(t.fontFamily ?? ""),
+    sizesPx: nums(t.sizesPx),
+    spacingPx: nums(t.spacingPx),
+    radiusPx: nums(t.radiusPx),
+  };
+}
+
+export function normalizeAssetStyle(raw) {
+  const r = raw && typeof raw === "object" ? raw : null;
+  if (!r || !String(r.presetId ?? "").trim()) return null;
+  return {
+    presetId: String(r.presetId ?? "").trim(),
+    presetName: String(r.presetName ?? r.presetId ?? "").trim(),
+    prompt: String(r.prompt ?? ""),
+    tokens: normalizeAssetTokens(r.tokens),
+    updatedAt: String(r.updatedAt ?? ""),
+  };
+}
+
+export function normalizeLibraryAsset(raw, index = 0) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const category = normalizeAssetCategory(r.category);
+  const source = normalizeAssetSource(r.source);
+  return {
+    key: String(r.id || `asset-${index}`),
+    id: String(r.id ?? ""),
+    category,
+    categoryLabel: String(r.categoryLabel || assetCategoryLabel(category)),
+    name: String(r.name ?? ""),
+    source,
+    sourceLabel: String(r.sourceLabel || assetSourceLabel(source)),
+    usage: String(r.usage ?? ""),
+    linkedTo: String(r.linkedTo ?? ""),
+    file: String(r.file ?? ""),
+    preview: String(r.preview ?? ""),
+    presetId: String(r.presetId ?? ""),
+    note: String(r.note ?? ""),
+    confirmed: !!r.confirmed,
+    stale: !!r.stale,
+    createdAt: String(r.createdAt ?? ""),
+    updatedAt: String(r.updatedAt ?? ""),
+    absPath: String(r.absPath ?? ""),
+    exists: r.exists !== false,
+    sizeBytes: Math.max(0, Number(r.sizeBytes) || 0),
+    previewDataUrl: String(r.previewDataUrl ?? ""),
+  };
+}
+
+export function normalizeAssetFlowStep(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  return {
+    id: String(r.id ?? ""),
+    label: String(r.label ?? ""),
+    hint: String(r.hint ?? ""),
+    done: !!r.done,
+  };
+}
+
+export function normalizeAssetFlow(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const steps = (Array.isArray(r.steps) ? r.steps : []).map(normalizeAssetFlowStep).filter((s) => s.id);
+  const styleDone = r.styleDone === true;
+  const assetsDone = r.assetsDone === true;
+  const confirmedDone = r.confirmedDone === true;
+  const uiDone = r.uiDone === true;
+  const uiAvailable = typeof r.uiAvailable === "boolean" ? r.uiAvailable : styleDone && confirmedDone;
+  return {
+    steps,
+    styleDone,
+    assetsDone,
+    confirmedDone,
+    uiDone,
+    uiAvailable,
+    staleCount: Math.max(0, Number(r.staleCount) || 0),
+    unconfirmedCount: Math.max(0, Number(r.unconfirmedCount) || 0),
+    nextStep: String(r.nextStep ?? ""),
+    nextLabel: String(r.nextLabel ?? ""),
+    percent: Math.max(0, Math.min(100, Math.round(Number(r.percent) || 0))),
+    conclusion: String(r.conclusion ?? ""),
+    gateMessage: String(r.gateMessage ?? ""),
+  };
+}
+
+function computeFlowFallback(state) {
+  const styleDone = !!state.style;
+  const assets = state.assets || [];
+  const staleCount = assets.filter((a) => a.stale).length;
+  const unconfirmed = assets.filter((a) => !a.confirmed).length;
+  const assetsGenerated = assets.length > 0;
+  const assetsDone = assetsGenerated && staleCount === 0;
+  const confirmedDone = assetsDone && unconfirmed === 0;
+  const uiAvailable = styleDone && confirmedDone;
+  return { styleDone, assetsGenerated, assetsDone, confirmedDone, uiDone: false, uiAvailable, staleCount, unconfirmed };
+}
+
+export function normalizeAssetLibraryState(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const style = normalizeAssetStyle(r.style);
+  const assets = (Array.isArray(r.assets) ? r.assets : []).map(normalizeLibraryAsset);
+  const hasFlow = r.flow && typeof r.flow === "object" && Array.isArray(r.flow.steps) && r.flow.steps.length;
+  let flow = hasFlow ? normalizeAssetFlow(r.flow) : null;
+  if (!flow) {
+    const f = computeFlowFallback({ style, assets });
+    const steps = [
+      { id: "style", label: "风格预设", hint: "", done: f.styleDone },
+      { id: "assets", label: "生成资产", hint: "", done: f.assetsDone },
+      { id: "confirm", label: "确认资产", hint: "", done: f.confirmedDone },
+      { id: "ui", label: "生成 UI", hint: "", done: f.uiDone },
+    ];
+    const next = steps.find((s) => !s.done) || null;
+    flow = normalizeAssetFlow({
+      steps,
+      styleDone: f.styleDone,
+      assetsDone: f.assetsDone,
+      confirmedDone: f.confirmedDone,
+      uiDone: f.uiDone,
+      uiAvailable: f.uiAvailable,
+      staleCount: f.staleCount,
+      unconfirmedCount: f.unconfirmed,
+      nextStep: next ? next.id : "",
+      nextLabel: next ? next.label : "",
+      percent: Math.round((steps.filter((s) => s.done).length / steps.length) * 100),
+      conclusion: "",
+      gateMessage: f.uiAvailable ? "资产已全部确认，可以生成 UI 设计稿。" : "请先选择风格 → 生成资产 → 确认资产，再生成 UI 设计稿。",
+    });
+  }
+  const total = typeof r.total === "number" ? r.total : assets.length;
+  const confirmed =
+    typeof r.confirmed === "number" ? r.confirmed : assets.filter((a) => a.confirmed && !a.stale).length;
+  const stale = typeof r.stale === "number" ? r.stale : assets.filter((a) => a.stale).length;
+  const unconfirmed =
+    typeof r.unconfirmed === "number" ? r.unconfirmed : assets.filter((a) => !a.confirmed).length;
+  return {
+    project: String(r.project ?? ""),
+    path: String(r.path ?? ".forge/game-asset-library.json"),
+    previewDir: String(r.previewDir ?? ".forge/game-asset-previews"),
+    style,
+    styleName: String(r.styleName || style?.presetName || ""),
+    assets,
+    total,
+    confirmed,
+    stale,
+    unconfirmed,
+    flow,
+    assetPrompt: String(r.assetPrompt ?? ""),
+    uiPrompt: String(r.uiPrompt ?? ""),
+    uiIssues: (Array.isArray(r.uiIssues) ? r.uiIssues : []).map((s) => String(s)),
+    updatedAt: String(r.updatedAt ?? ""),
+    localOnly: r.localOnly !== false,
+  };
+}
+
+/** 按角色 / 场景 / 道具 / 界面 / 音效分组，保留分类顺序与数量为 0 的分类。 */
+export function groupLibraryAssets(assets, filter = "all") {
+  const list = Array.isArray(assets) ? assets : [];
+  const want = String(filter || "all");
+  return ASSET_CATEGORIES.map((cat) => {
+    const items = list.filter((a) => a.category === cat.id);
+    return {
+      ...cat,
+      count: items.length,
+      items: want === "all" || want === cat.id ? items : [],
+    };
+  }).filter((g) => want !== "all" ? g.id === want : true);
+}
+
+export function summarizeAssetLibrary(state) {
+  const s = state || {};
+  const assets = Array.isArray(s.assets) ? s.assets : [];
+  const byCategory = {};
+  ASSET_CATEGORIES.forEach((c) => {
+    byCategory[c.id] = assets.filter((a) => a.category === c.id).length;
+  });
+  const total = Number.isFinite(s.total) ? s.total : assets.length;
+  const confirmed = assets.filter((a) => a.confirmed && !a.stale).length;
+  const stale = assets.filter((a) => a.stale).length;
+  const unconfirmed = assets.filter((a) => !a.confirmed).length;
+  return {
+    total,
+    confirmed,
+    stale,
+    unconfirmed,
+    byCategory,
+    styleDone: !!s.style,
+    allConfirmed: total > 0 && stale === 0 && unconfirmed === 0,
+    canUi: !!(s.flow && s.flow.uiAvailable),
+  };
+}
+
+export function tokenLine(tokens) {
+  const t = tokens || {};
+  const nums = (arr) => (Array.isArray(arr) && arr.length ? arr.join("/") : "—");
+  return [
+    `主色 ${t.primary || "—"} · 背景 ${t.background || "—"} · 面板 ${t.surface || "—"} · 正文 ${t.text || "—"}`,
+    `描边 ${t.border || "—"} · 字体 ${t.fontFamily || "—"}`,
+    `字号 ${nums(t.sizesPx)} · 间距 ${nums(t.spacingPx)} · 圆角 ${nums(t.radiusPx)}`,
+  ].join("\n");
+}
+
+/** 资产提示词预览兜底（后端未返回 assetPrompt 时按同一口径拼出）。 */
+export function buildAssetPromptPreview(state) {
+  const s = state || {};
+  if (s.assetPrompt && String(s.assetPrompt).trim()) return String(s.assetPrompt);
+  const style = s.style;
+  const assets = Array.isArray(s.assets) ? s.assets : [];
+  const lines = ["【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】"];
+  if (style) {
+    lines.push(`风格预设：${style.presetName}（${style.presetId}）`);
+    if (String(style.prompt || "").trim()) lines.push(String(style.prompt).trim());
+    lines.push(tokenLine(style.tokens));
+  } else {
+    lines.push("（尚未选择风格预设：请先在「资产」页选择风格，再生成资产与 UI）");
+  }
+  lines.push(`资产数量：${assets.length}（已确认 ${assets.filter((a) => a.confirmed && !a.stale).length}）`);
+  assets.slice(0, 40).forEach((a) => {
+    const stateText = a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认";
+    lines.push(
+      `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}；文件 \`${a.file || "—"}\``
+    );
+  });
+  lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；所有产物仅保存在本机项目内，不上传。");
+  return lines.join("\n");
+}
+
+/** UI 提示词预览兜底：只读取已确认资产并继承同一风格令牌。 */
+export function buildUiPromptPreview(state) {
+  const s = state || {};
+  if (s.uiPrompt && String(s.uiPrompt).trim()) return String(s.uiPrompt);
+  const style = s.style;
+  const assets = Array.isArray(s.assets) ? s.assets : [];
+  const confirmed = assets.filter((a) => a.confirmed && !a.stale);
+  const lines = ["【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】"];
+  if (style) {
+    lines.push(`风格预设：${style.presetName}（${style.presetId}）`);
+    if (String(style.prompt || "").trim()) lines.push(String(style.prompt).trim());
+    lines.push(tokenLine(style.tokens));
+  } else {
+    lines.push("（尚未选择风格预设）");
+  }
+  if (!confirmed.length) {
+    lines.push("（还没有已确认资产：请先在「资产」页完成资产生成与确认，再生成 UI 设计稿）");
+  } else {
+    lines.push(`已确认资产（${confirmed.length} 个，UI 设计稿必须复用这些资产与同一套风格令牌）：`);
+    confirmed.slice(0, 40).forEach((a) => {
+      lines.push(`- [${assetCategoryLabel(a.category)}] ${a.name}：用途 ${a.usage || "—"}；文件 \`${a.file || "—"}\``);
+    });
+  }
+  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；禁止空白页、无正文空壳与占位符。");
+  return lines.join("\n");
+}
+
+/** UI 生成门槛：风格已选 + 资产生成 + 全部确认 + 无待重生成。 */
+export function canGenerateUi(state) {
+  const s = state || {};
+  const flow = s.flow || {};
+  const ok = typeof flow.uiAvailable === "boolean"
+    ? flow.uiAvailable
+    : !!(s.style && Array.isArray(s.assets) && s.assets.length && s.assets.every((a) => a.confirmed && !a.stale));
+  const message = ok
+    ? (flow.gateMessage || "资产已全部确认且与当前风格一致，可以生成 UI 设计稿。")
+    : (flow.gateMessage || "还不能生成 UI 设计稿：请先完成「风格 → 生成资产 → 确认资产」。");
+  return { ok, message };
+}
+
+export function assetFileLabel(asset) {
+  const raw = String(asset?.absPath || asset?.file || "");
+  const parts = raw.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "—";
+}

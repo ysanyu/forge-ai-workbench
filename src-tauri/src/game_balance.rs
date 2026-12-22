@@ -807,16 +807,23 @@ fn has_ui_designs(project_dir: &Path) -> bool {
     };
     entries.flatten().any(|e| {
         let p = e.path();
-        p.is_file()
-            && p.extension()
+        if !p.is_file()
+            || !p
+                .extension()
                 .and_then(|x| x.to_str())
                 .map(|x| x.eq_ignore_ascii_case("html"))
                 .unwrap_or(false)
-            && fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false)
+        {
+            return false;
+        }
+        let Ok(html) = fs::read_to_string(&p) else {
+            return false;
+        };
+        crate::game_asset_library::validate_ui_html(&html).is_empty()
     })
 }
 
-/// 小游戏 5 步流程：玩法设计卡 → 数值卡 → 玩法原型 → 界面/HUD（可选）→ 验收清单。
+/// 小游戏 6 步流程：玩法设计卡 → 数值卡 → 玩法原型 → 美术资产（风格 → 资产 → 确认）→ 界面/HUD（可选）→ 验收清单。
 pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
     let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
     if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
@@ -890,6 +897,10 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
         "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查".to_string()
     };
 
+    let asset_summary =
+        crate::game_asset_library::asset_flow_summary(project_dir).unwrap_or_default();
+    let asset_hint = asset_summary.hint.clone();
+
     let mut steps = vec![
         GameFlowStep {
             id: "design".into(),
@@ -931,10 +942,21 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
             action: "去玩法原型".into(),
         },
         GameFlowStep {
+            id: "assets".into(),
+            label: "美术资产".into(),
+            hint: asset_hint,
+            done: asset_summary.ready,
+            optional: false,
+            tab: "assets".into(),
+            action: "去美术资产".into(),
+        },
+        GameFlowStep {
             id: "ui".into(),
             label: "界面 / HUD".into(),
             hint: if ui_done {
                 "已有界面 / HUD 设计稿".into()
+            } else if !asset_summary.ready {
+                "可选：先完成「风格 → 资产 → 确认」，再把玩法原型整理成界面 / HUD 设计稿".into()
             } else {
                 "可选：把玩法原型整理成界面 / HUD 设计稿再复刻进代码".into()
             },
@@ -1175,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn flow_tracks_five_steps_and_next_action() {
+    fn flow_tracks_six_steps_and_next_action() {
         let root = tmp_root();
         let dir = make_game_dir(&root, "flow-game");
         // 写入默认设计卡 → 设计卡未完善（仍是模板）
@@ -1190,7 +1212,7 @@ mod tests {
         write_default_balance(&dir).unwrap();
 
         let flow = game_flow_state(&dir).unwrap();
-        assert_eq!(flow.total, 5);
+        assert_eq!(flow.total, 6);
         assert_eq!(flow.done_count, 0);
         assert_eq!(flow.next_step, "design");
         assert_eq!(flow.next_tab, "design");
@@ -1198,6 +1220,9 @@ mod tests {
         assert!(flow.conclusion.contains("下一步：玩法设计卡"), "{}", flow.conclusion);
         let ui_step = flow.steps.iter().find(|s| s.id == "ui").unwrap();
         assert!(ui_step.optional);
+        let assets_step = flow.steps.iter().find(|s| s.id == "assets").unwrap();
+        assert!(!assets_step.optional);
+        assert_eq!(assets_step.tab, "assets");
 
         // 完善设计卡 + 保存数值卡
         fs::write(
@@ -1212,15 +1237,19 @@ mod tests {
         assert!(flow.steps.iter().find(|s| s.id == "design").unwrap().done);
         assert!(flow.steps.iter().find(|s| s.id == "balance").unwrap().done);
 
-        // 原型存在 → 下一步进入验收清单（界面可选）
+        // 原型存在 → 下一步进入美术资产（未生成 / 未确认资产不允许跳 UI）
         fs::create_dir_all(dir.join("prototype")).unwrap();
         fs::write(dir.join("prototype/index.html"), "<html><body>game</body></html>").unwrap();
         let flow = game_flow_state(&dir).unwrap();
         assert_eq!(flow.done_count, 3);
-        assert_eq!(flow.next_step, "checklist");
+        assert_eq!(flow.next_step, "assets");
+        assert_eq!(flow.next_tab, "assets");
         assert!(!flow.required_done);
+        let assets_step = flow.steps.iter().find(|s| s.id == "assets").unwrap();
+        assert!(!assets_step.done);
+        assert!(assets_step.hint.contains("风格"), "{}", assets_step.hint);
 
-        // 验收清单仍有待验收 → 不通过；全部通过后 required_done，但可选 UI 未做
+        // 验收清单仍有待验收 → 不通过；全部通过后也还要等资产确认
         crate::checklist::save_checklist(
             &dir,
             "flow-game",
@@ -1237,9 +1266,9 @@ mod tests {
         .unwrap();
         let flow = game_flow_state(&dir).unwrap();
         assert!(!flow.required_done);
-        assert_eq!(flow.next_step, "checklist");
+        assert_eq!(flow.next_step, "assets");
         crate::checklist::mark_item(&dir, "flow-game", "cl-1", Some(true), Some("pass".into())).unwrap();
-        // 验收清单通过但 5 项小游戏专项检查未完成 → 验收步骤仍未完成，提示去「专项」页
+        // 验收清单通过但 5 项小游戏专项检查未完成 → 验收步骤仍未完成
         let flow = game_flow_state(&dir).unwrap();
         assert!(!flow.required_done);
         assert_eq!(flow.checks_total, 5);
@@ -1252,16 +1281,36 @@ mod tests {
         }
         let flow = game_flow_state(&dir).unwrap();
         assert_eq!(flow.checks_done, 5);
+        assert!(flow.steps.iter().find(|s| s.id == "checklist").unwrap().done);
+        // 资产还没生成 / 确认 → 仍不算必选完成
+        assert!(!flow.required_done);
+        assert_eq!(flow.next_step, "assets");
+
+        // 选风格 → 生成资产 → 确认资产后，资产步骤完成，下一步指向可选 UI
+        crate::game_asset_library::set_style(&dir, "editorial", None).unwrap();
+        crate::game_asset_library::generate_assets(&dir, None, None, None).unwrap();
+        let flow = game_flow_state(&dir).unwrap();
+        assert!(!flow.required_done, "已生成但未确认时资产步骤不应完成");
+        crate::game_asset_library::confirm_assets(&dir, None, true).unwrap();
+        let flow = game_flow_state(&dir).unwrap();
         assert!(flow.required_done);
         assert!(!flow.all_done);
         assert_eq!(flow.next_step, "ui", "核心完成后下一步指向可选 UI");
         assert!(flow.conclusion.contains("核心流程已完成"), "{}", flow.conclusion);
 
+        // UI 设计稿需通过非空白 / 非占位校验：空白片段不算完成
         fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
         fs::write(dir.join(".forge/ui/designs/home.html"), "<html></html>").unwrap();
         let flow = game_flow_state(&dir).unwrap();
+        assert!(!flow.all_done, "空白 UI 设计稿不能算完成");
+        let good_ui = format!(
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p>{}</body></html>",
+            "真实玩法内容 ".repeat(60)
+        );
+        fs::write(dir.join(".forge/ui/designs/home.html"), good_ui).unwrap();
+        let flow = game_flow_state(&dir).unwrap();
         assert!(flow.all_done);
-        assert_eq!(flow.done_count, 5);
+        assert_eq!(flow.done_count, 6);
         assert_eq!(flow.percent, 100);
         assert!(flow.next_step.is_empty());
 

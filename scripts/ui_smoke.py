@@ -294,6 +294,142 @@ export default function StatusBar() {
       updatedAt: st.updatedAt || "", path: ".forge/game-special.json", localOnly: true,
     };
   }
+  // v2.33.143：小游戏美术资产库 + 「风格 → 资产 → 确认 → UI」流程桩
+  function alNormalizeCat(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (["character", "角色", "主角"].includes(s)) return "character";
+    if (["scene", "场景", "背景"].includes(s)) return "scene";
+    if (["ui", "界面"].includes(s)) return "ui";
+    if (["audio", "音效"].includes(s)) return "audio";
+    return "prop";
+  }
+  function assetLibRebuild() {
+    const st = window.__alState;
+    if (!st) return null;
+    const styleDone = !!(st.style && st.style.presetId);
+    const staleCount = st.assets.filter((a) => a.stale).length;
+    const unconfirmed = st.assets.filter((a) => !a.confirmed).length;
+    const assetsGenerated = st.assets.length > 0;
+    const assetsDone = assetsGenerated && staleCount === 0;
+    const confirmedDone = assetsDone && unconfirmed === 0;
+    const uiAvailable = styleDone && confirmedDone;
+    const uiDone = !!st._uiDone;
+    st.total = st.assets.length;
+    st.confirmed = st.assets.filter((a) => a.confirmed && !a.stale).length;
+    st.stale = staleCount;
+    st.unconfirmed = unconfirmed;
+    st.styleName = st.style ? st.style.presetName : "";
+    st.flow = {
+      steps: [
+        { id: "style", label: "风格预设", hint: "选风格", done: styleDone },
+        { id: "assets", label: "生成资产", hint: "生成", done: assetsDone },
+        { id: "confirm", label: "确认资产", hint: "确认", done: confirmedDone },
+        { id: "ui", label: "生成 UI", hint: "UI", done: uiDone },
+      ],
+      styleDone, assetsDone, confirmedDone, uiDone, uiAvailable, staleCount, unconfirmedCount: unconfirmed,
+      nextStep: !styleDone ? "style" : !assetsDone ? "assets" : !confirmedDone ? "confirm" : !uiDone ? "ui" : "",
+      nextLabel: !styleDone ? "风格预设" : !assetsDone ? "生成资产" : !confirmedDone ? "确认资产" : !uiDone ? "生成 UI" : "",
+      percent: [styleDone, assetsDone, confirmedDone, uiDone].filter(Boolean).length * 25,
+      conclusion: `已完成 ${[styleDone, assetsDone, confirmedDone, uiDone].filter(Boolean).length}/4 步。`,
+      gateMessage: !styleDone
+        ? "请先选择美术风格预设（复用设计预设令牌），再生成资产。"
+        : !assetsGenerated
+          ? "还没有生成美术资产：先点「生成资产清单与预览」，确认后再生成 UI 设计稿。"
+          : staleCount > 0
+            ? `风格已更换，还有 ${staleCount} 个资产未按新风格重新生成；请先重新生成并确认资产，再生成 UI 设计稿。`
+            : unconfirmed > 0
+              ? `还有 ${unconfirmed} 个资产待确认；请逐个确认或点「确认全部资产」后再生成 UI 设计稿。`
+              : "资产已全部确认且与当前风格一致，可以生成 UI 设计稿。",
+    };
+    const stylePrompt = st.style ? `风格预设：${st.style.presetName}（${st.style.presetId}）\n主色 ${st.style.tokens.primary}` : "（尚未选择风格预设）";
+    st.assetPrompt = `【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n${stylePrompt}\n资产数量：${st.assets.length}（已确认 ${st.confirmed}）`;
+    const confirmedAssets = st.assets.filter((a) => a.confirmed && !a.stale);
+    st.uiPrompt = `【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n${stylePrompt}\n已确认资产（${confirmedAssets.length} 个）\n${confirmedAssets.map((a) => `- ${a.name}`).join("\n")}\n硬性要求：UI 设计稿只能引用已确认资产。`;
+    return st;
+  }
+  function assetLibStatePayload(project) {
+    if (!window.__alState) {
+      window.__alState = {
+        project: project || "/Users/demo/Projects/shop",
+        path: ".forge/game-asset-library.json",
+        previewDir: ".forge/game-asset-previews",
+        style: null,
+        styleName: "",
+        assets: [],
+        total: 0, confirmed: 0, stale: 0, unconfirmed: 0,
+        flow: null,
+        assetPrompt: "", uiPrompt: "", uiIssues: [],
+        updatedAt: "", localOnly: true, _uiDone: false,
+      };
+      assetLibRebuild();
+    }
+    return JSON.parse(JSON.stringify(window.__alState));
+  }
+  function assetLibStyleFor(presetId) {
+    const names = { editorial: "编辑部极简", "data-dense": "高密度工作台" };
+    const colors = { editorial: "#1f5eff", "data-dense": "#2563eb" };
+    if (!names[presetId]) throw new Error(`未找到设计预设「${presetId}」；请在风格下拉里重新选择，或在设置里新建自定义预设后重试。`);
+    return {
+      presetId,
+      presetName: names[presetId],
+      prompt: `【设计规范预设：${names[presetId]}】\n主色 ${colors[presetId]}，字号 12/14/16/20/25/31px，间距 4/8/12/16/24/32px。`,
+      tokens: {
+        primary: colors[presetId], background: "#ffffff", surface: "#f7f7f5",
+        text: "#1a1a1a", muted: "#6b6b6b", border: "#e3e3df",
+        success: "#1f7a4d", warning: "#b26a00", danger: "#d33a2c",
+        fontFamily: "Inter, sans-serif", sizesPx: [12, 14, 16, 20, 25, 31],
+        spacingPx: [0, 4, 8, 12, 16, 24, 32], radiusPx: [0, 6, 12],
+      },
+      updatedAt: "2026-12-22 10:00:00",
+    };
+  }
+  function assetLibPreviewSvg(name) {
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#f7f7f5"/><text x="160" y="110" text-anchor="middle">' + name + "</text></svg>"
+    );
+  }
+  function assetLibApplyStyle(presetId) {
+    const st = assetLibStatePayload();
+    const style = assetLibStyleFor(presetId);
+    const changed = !st.style || st.style.presetId !== presetId;
+    if (changed) {
+      st.assets.forEach((a) => {
+        if (a.source === "generated" && a.presetId !== presetId) {
+          a.stale = true;
+          a.confirmed = false;
+        }
+      });
+    }
+    st.style = style;
+    st._uiDone = false;
+    assetLibRebuild();
+    return st;
+  }
+  function assetLibPlan() {
+    const rows = [
+      ["gen-character-hero", "character", "主角（玩家角色）", "玩家操控角色", "数值卡：player.maxHp"],
+      ["gen-character-enemy", "character", "敌人（关卡敌人）", "关卡敌人外观", "数值卡：enemy.hp"],
+      ["gen-scene-main", "scene", "主场景（关卡背景）", "核心玩法关卡背景", "数值卡：level.totalWaves"],
+      ["gen-scene-result", "scene", "开始 / 结算场景", "开始与结算背景", "玩法设计卡：核心循环"],
+      ["gen-prop-collect", "prop", "可收集道具", "关卡拾取物", "数值卡：drop.chance"],
+      ["gen-prop-obstacle", "prop", "障碍 / 危险物", "关卡障碍", "数值卡：player.maxHp"],
+      ["gen-prop-reward", "prop", "奖励 / 升级道具", "结算奖励", "数值卡：cost.upgradeGrowth"],
+      ["gen-ui-hud", "ui", "HUD（生命 / 得分 / 关卡）", "游戏内 HUD", "数值卡：player.maxHp"],
+      ["gen-ui-screens", "ui", "开始 / 结算界面", "开始与结算界面", "玩法设计卡：核心循环"],
+      ["gen-audio-bgm", "audio", "背景音乐（主循环）", "循环背景音乐", "玩法设计卡：节奏与时长"],
+      ["gen-audio-sfx", "audio", "音效（交互 / 得分 / 受伤）", "交互与反馈音效", "角色配置：交互反馈"],
+    ];
+    return rows.map(([id, category, name, usage, linkedTo]) => ({
+      id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", audio: "音效" })[category],
+      name, source: "generated", sourceLabel: "AI 生成", usage, linkedTo,
+      file: `.forge/game-asset-previews/${id}.svg`,
+      preview: `.forge/game-asset-previews/${id}.svg`,
+      presetId: "", note: "", confirmed: false, stale: false,
+      createdAt: "2026-12-22 10:00:00", updatedAt: "2026-12-22 10:00:00",
+      absPath: `/Users/demo/Projects/shop/.forge/game-asset-previews/${id}.svg`,
+      exists: true, sizeBytes: 2048, previewDataUrl: assetLibPreviewSvg(name),
+    }));
+  }
   function gameFlowStatePayload(project) {
     const balDone = !!(window.__gbState && !window.__gbState.fromTemplate);
     const designContent = window.__gameDesignContent || "";
@@ -305,11 +441,19 @@ export default function StatusBar() {
       done: c.status === "pass", status: c.status || "pending",
     }));
     const specialOk = checks.length > 0 && checks.every((c) => c.done);
+    const alFlow = window.__alState && window.__alState.flow;
+    const assetReady = !!(alFlow && alFlow.uiAvailable);
+    const assetHint = assetReady
+      ? "已选风格并确认美术资产，可生成界面 / HUD"
+      : alFlow && alFlow.styleDone
+        ? (alFlow.staleCount > 0 ? `风格已更换：按新风格重新生成并确认 ${alFlow.staleCount} 个资产` : `还有 ${alFlow.unconfirmedCount} 个资产待确认`)
+        : "先选风格 / 美术预设，生成角色、场景、道具、界面、音效资产并确认";
     const steps = [
       { id: "design", label: "玩法设计卡", hint: "写清核心循环、操作方式、胜负条件与验收清单", done: designDone, optional: false, tab: "design", action: "去写玩法设计卡" },
       { id: "balance", label: "数值卡", hint: "确认玩家 / 敌人 / 关卡 / 得分与经济数值并通过校验", done: balDone, optional: false, tab: "balance", action: "去填数值卡" },
       { id: "proto", label: "玩法原型", hint: "用一句话生成可点击的玩法原型", done: protoDone, optional: false, tab: "proto", action: "去玩法原型" },
-      { id: "ui", label: "界面 / HUD", hint: "可选：整理界面 / HUD 设计稿", done: false, optional: true, tab: "ui", action: "去界面 / HUD" },
+      { id: "assets", label: "美术资产", hint: assetHint, done: assetReady, optional: false, tab: "assets", action: "去美术资产" },
+      { id: "ui", label: "界面 / HUD", hint: assetReady ? "可选：把玩法原型整理成界面 / HUD 设计稿再复刻进代码" : "可选：先完成「风格 → 资产 → 确认」，再把玩法原型整理成界面 / HUD 设计稿", done: false, optional: true, tab: "ui", action: "去界面 / HUD" },
       { id: "checklist", label: "验收清单", hint: specialOk ? "验收清单全部通过，5 项小游戏专项检查已通过" : "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查", done: false, optional: false, tab: "checklist", action: "去验收清单" },
     ];
     const doneCount = steps.filter((s) => s.done).length;
@@ -317,13 +461,13 @@ export default function StatusBar() {
     return {
       project: project || "/Users/demo/Projects/shop", steps,
       checks, checksDone: checks.filter((c) => c.done).length, checksTotal: checks.length,
-      doneCount, total: 5,
-      percent: Math.round((doneCount / 5) * 100),
+      doneCount, total: 6,
+      percent: Math.round((doneCount / 6) * 100),
       nextStep: next ? next.id : "", nextLabel: next ? next.label : "",
       nextTab: next ? next.tab : "", nextAction: next ? next.action : "",
-      allDone: doneCount === 5, requiredDone: steps.filter((s) => !s.optional).every((s) => s.done),
+      allDone: doneCount === 6, requiredDone: steps.filter((s) => !s.optional).every((s) => s.done),
       conclusion: next
-        ? `已完成 ${doneCount}/5 步，下一步：${next.label}。点任意步骤可跳转。`
+        ? `已完成 ${doneCount}/6 步，下一步：${next.label}。点任意步骤可跳转。`
         : "小游戏流程已全部完成；可以继续对话迭代玩法并复跑验收清单。",
       localOnly: true,
     };
@@ -687,6 +831,111 @@ export default function StatusBar() {
         return lines.join("\\n");
       }
 
+      // ---- 小游戏美术资产库（v2.33.143） ----
+      case "asset_library_state": {
+        (window.__alReadCalls ||= []).push(args.project);
+        if (window.__alReadFail) throw new Error(window.__alReadFail);
+        return assetLibStatePayload(args.project);
+      }
+      case "asset_library_set_style": {
+        (window.__alStyleArgs ||= []).push({ project: args.project, presetId: args.presetId });
+        if (window.__alStyleFail) throw new Error(window.__alStyleFail);
+        const st = assetLibApplyStyle(args.presetId);
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_generate": {
+        (window.__alGenerateArgs ||= []).push({ project: args.project, categories: args.categories, presetId: args.presetId });
+        if (window.__alGenerateFail) throw new Error(window.__alGenerateFail);
+        if (args.presetId) assetLibApplyStyle(args.presetId);
+        const st = assetLibStatePayload();
+        if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格（复用设计预设令牌），再生成资产。");
+        const wanted = Array.isArray(args.categories) && args.categories.length
+          ? args.categories.map(alNormalizeCat)
+          : ["character", "scene", "prop", "ui", "audio"];
+        const kept = st.assets.filter((a) => a.source !== "generated" || !wanted.includes(alNormalizeCat(a.category)));
+        const generated = assetLibPlan().filter((a) => wanted.includes(a.category)).map((a) => ({
+          ...a,
+          presetId: st.style.presetId,
+          confirmed: false,
+          stale: false,
+          previewDataUrl: assetLibPreviewSvg(a.name),
+        }));
+        st.assets = generated.concat(kept);
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_regenerate": {
+        (window.__alRegenerateArgs ||= []).push({ project: args.project, id: args.id });
+        const st = assetLibStatePayload();
+        if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格后再重新生成资产。");
+        const hit = st.assets.find((a) => a.id === args.id);
+        if (!hit) throw new Error(`找不到要重新生成的资产「${args.id}」；请刷新资产库后重试。`);
+        hit.stale = false; hit.confirmed = false; hit.presetId = st.style.presetId;
+        hit.updatedAt = "2026-12-22 10:05:00";
+        if (hit.source === "generated") hit.previewDataUrl = assetLibPreviewSvg(hit.name);
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_save_asset": {
+        const asset = args.asset || {};
+        (window.__alSaveArgs ||= []).push({ project: args.project, asset: JSON.parse(JSON.stringify(asset)) });
+        const st = assetLibStatePayload();
+        const name = String(asset.name || "").trim();
+        if (!name) throw new Error("资产名称不能为空：请填一个能看出用途的名称");
+        if (name.includes("占位")) throw new Error("资产名称含占位 / 待补充字样，请改成真实资产名称后再保存。");
+        if (asset.file && (asset.file.includes("..") || asset.file.startsWith("/"))) throw new Error(`资产文件路径不合法「${asset.file}」`);
+        const category = alNormalizeCat(asset.category);
+        if (asset.id) {
+          const hit = st.assets.find((a) => a.id === asset.id);
+          if (!hit) throw new Error(`找不到要更新的资产「${asset.id}」`);
+          hit.name = name; hit.category = category; hit.source = asset.source || hit.source;
+          hit.sourceLabel = hit.source === "generated" ? "AI 生成" : hit.source === "imported" ? "本机导入" : "手动登记";
+          hit.usage = asset.usage || ""; hit.linkedTo = asset.linkedTo || ""; hit.note = asset.note || "";
+          hit.updatedAt = "2026-12-22 10:06:00";
+        } else {
+          const id = `asset-manual-${st.assets.length + 1}`;
+          st.assets.push({
+            id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", audio: "音效" })[category],
+            name, source: asset.source || "manual", sourceLabel: asset.source === "imported" ? "本机导入" : "手动登记",
+            usage: asset.usage || "", linkedTo: asset.linkedTo || "", note: asset.note || "",
+            file: asset.file || `.forge/game-asset-previews/${id}.svg`,
+            preview: `.forge/game-asset-previews/${id}.svg`, presetId: st.style ? st.style.presetId : "",
+            confirmed: false, stale: false,
+            createdAt: "2026-12-22 10:06:00", updatedAt: "2026-12-22 10:06:00",
+            absPath: `/Users/demo/Projects/shop/${asset.file || `.forge/game-asset-previews/${id}.svg`}`,
+            exists: true, sizeBytes: 1024, previewDataUrl: assetLibPreviewSvg(name),
+          });
+        }
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_remove_asset": {
+        (window.__alRemoveArgs ||= []).push({ project: args.project, id: args.id });
+        const st = assetLibStatePayload();
+        const before = st.assets.length;
+        st.assets = st.assets.filter((a) => a.id !== args.id);
+        if (st.assets.length === before) throw new Error(`找不到要移除的资产「${args.id}」`);
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_confirm": {
+        (window.__alConfirmArgs ||= []).push({ project: args.project, ids: args.ids || null, confirmed: args.confirmed });
+        const st = assetLibStatePayload();
+        if (args.confirmed && !st.style) throw new Error("还没有选择美术风格预设：请先选择风格并生成资产，再确认。");
+        const ids = Array.isArray(args.ids) && args.ids.length ? args.ids : null;
+        let staleBlocked = 0;
+        st.assets.forEach((a) => {
+          if (!ids || ids.includes(a.id)) {
+            if (args.confirmed && a.stale) { staleBlocked += 1; return; }
+            a.confirmed = !!args.confirmed;
+          }
+        });
+        if (args.confirmed && staleBlocked > 0) {
+          throw new Error(`有 ${staleBlocked} 个资产还没按当前风格重新生成，不能确认；请先点「重新生成」后再确认。`);
+        }
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
       // ---- 小游戏素材 / 动画 ----
       case "game_assets_state": {
         window.__gameAssetsProject = args.project;
@@ -1128,6 +1377,7 @@ export default function StatusBar() {
       case "ui_state":
         return uiStateStub;
       case "prototype_to_ui": {
+        if (window.__alState) { window.__alState._uiDone = true; assetLibRebuild(); }
         uiStateStub = {
           hasAnalysis: true, hasReplica: false, kind: "prototype", kindLabel: "原型",
           link: "prototype/index.html", updatedAt: "12/11 15:00",
@@ -6975,14 +7225,14 @@ def main():
         )
         assert game_tabs == [
             ["chat", "对话"], ["design", "玩法"], ["balance", "数值"], ["special", "专项"], ["proto", "玩法原型"],
-            ["ui", "界面/HUD"], ["checklist", "验收清单"], ["checkpoints", "检查点"],
+            ["assets", "资产"], ["ui", "界面/HUD"], ["checklist", "验收清单"], ["checkpoints", "检查点"],
             ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"], ["hooks", "Hooks 配方"],
         ], f"小游戏页签不对: {game_tabs}"
         game_page.click('.tab[data-tab="design"]')
         game_page.wait_for_selector("#gdContent", timeout=5000)
         assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"
         assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
-        assert game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-step", "els => els.length") == 5, "玩法页应显示 5 步小游戏流程"
+        assert game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-step", "els => els.length") == 6, "玩法页应显示 6 步小游戏流程"
         flow_check_labels = game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-check", "els => els.map(e => e.textContent.trim())")
         assert len(flow_check_labels) == 5, f"流程条应显示 5 项小游戏专项检查: {flow_check_labels}"
         for want_label in ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复"]:
@@ -7025,7 +7275,7 @@ def main():
         gb_right = game_page.eval_on_selector(".gb-pane-check", "el => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height }; }")
         assert gb_right["x"] > gb_left["x"] + 100, f"校验区应在参数编辑区右侧: {gb_left} / {gb_right}"
         assert abs(gb_right["h"] - gb_left["h"]) <= 2, f"数值卡左右分屏高度应一致: {gb_left} / {gb_right}"
-        assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step", "els => els.length") == 5
+        assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step", "els => els.length") == 6
         assert "去填数值卡" in game_page.inner_text("#gbFlowSlot .gb-flow-next")
         gb_preview = game_page.inner_text("#gbPreview")
         assert "小游戏数值卡" in gb_preview and "player.maxHp" in gb_preview and "初始生命" in gb_preview, "提示词预览应包含数值卡内容"
@@ -7084,7 +7334,7 @@ def main():
         gs_preview = game_page.inner_text("#gsPreview")
         for gs_want in ["小游戏专项检查", "失败与重开", "常见坑", "硬性要求"]:
             assert gs_want in gs_preview, f"专项提示词预览缺少「{gs_want}」: {gs_preview}"
-        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-step", "els => els.length") == 5
+        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-step", "els => els.length") == 6
         assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-check", "els => els.length") == 5
         gs_layout = game_page.evaluate("""() => {
           const left = document.querySelector('.gs-pane-checks').getBoundingClientRect();
@@ -7136,16 +7386,107 @@ def main():
         game_page.wait_for_selector("#clView", timeout=5000)
         game_page.click('#clView [data-cl-act="generate"]')
         game_page.wait_for_function("() => (window.__clSaveArgs || []).length > 0", timeout=5000)
-        cl_game_items = game_page.evaluate("() => {
+        cl_game_items = game_page.evaluate("""() => {
           const args = window.__clSaveArgs[window.__clSaveArgs.length - 1];
           return (args.items || []).map((it) => [it.category, it.title]);
-        }")
+        }""")
         for cl_cat in ["gameplay", "controls", "adapt", "performance", "save"]:
             assert any(c == cl_cat for c, _ in cl_game_items), f"小游戏验收清单缺少专项分类 {cl_cat}: {cl_game_items}"
         game_page.wait_for_function("() => (document.querySelector('#clList')?.textContent || '').includes('核心玩法可玩性达标')", timeout=4000)
         cl_filters_text = game_page.inner_text("#clView .cl-filters")
         assert "可玩性" in cl_filters_text and "帧率与加载时长" in cl_filters_text, f"小游戏验收筛选应出现专项分类: {cl_filters_text}"
         shot(game_page, "29d-小游戏-验收清单专项项")
+
+        # 美术资产库（v2.33.143）：风格 → 资产 → 确认 → UI 门槛、缩略图预览、单文件定位、单资产重生成与手动登记
+        game_page.click('.tab[data-tab="assets"]')
+        game_page.wait_for_selector("#alPreset", timeout=5000)
+        assert game_page.evaluate("(window.__alReadCalls || []).length > 0"), "资产页应调用 asset_library_state"
+        al_flow_labels = game_page.eval_on_selector_all("#alFlow .al-flow-step", "els => els.map(e => e.textContent.trim())")
+        assert len(al_flow_labels) == 4, f"资产流程条应有 4 步: {al_flow_labels}"
+        for al_want in ["风格预设", "生成资产", "确认资产", "生成 UI"]:
+            assert any(al_want in x for x in al_flow_labels), f"资产流程条缺少「{al_want}」: {al_flow_labels}"
+        assert game_page.eval_on_selector("#alGenUi", "el => el.disabled"), "未生成 / 未确认资产时生成 UI 必须禁用"
+        al_layout = game_page.evaluate("""() => {
+          const left = document.querySelector('.al-pane-left').getBoundingClientRect();
+          const right = document.querySelector('.al-pane-right').getBoundingClientRect();
+          const ls = document.querySelector('.al-left-scroll');
+          const rs = document.querySelector('.al-right-scroll');
+          const heights = Array.from(document.querySelectorAll('.al-style-row .btn-sm, .al-style-row select')).map((el) => el.getBoundingClientRect().height);
+          return { left, right, lsOverflow: getComputedStyle(ls).overflowY, rsOverflow: getComputedStyle(rs).overflowY, heights };
+        }""")
+        assert al_layout["right"]["x"] > al_layout["left"]["x"] + 100, f"资产页应左右分屏: {al_layout}"
+        assert abs(al_layout["right"]["height"] - al_layout["left"]["height"]) <= 2, f"资产页左右面板高度应一致: {al_layout}"
+        assert al_layout["lsOverflow"] == "auto" and al_layout["rsOverflow"] == "auto", f"资产页两侧应独立滚动: {al_layout}"
+        assert len(set(round(h) for h in al_layout["heights"])) == 1, f"风格行按钮 / 下拉高度应一致: {al_layout['heights']}"
+        # 选风格（复用 design_presets 令牌）
+        game_page.select_option("#alPreset", "editorial")
+        game_page.click("#alApplyStyle")
+        game_page.wait_for_function("() => (window.__alStyleArgs || []).some(a => a.presetId === 'editorial')", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#alTokens')?.textContent || '').includes('#1f5eff')", timeout=4000)
+        assert "编辑部极简" in game_page.inner_text(".al-view .gd-meta")
+        assert "主色 #1f5eff" in game_page.inner_text("#alTokens")
+        # 生成资产清单与预览（按角色 / 场景 / 道具 / 界面 / 音效分类）
+        game_page.click("#alGenerate")
+        game_page.wait_for_function("() => (window.__alGenerateArgs || []).length > 0 && document.querySelectorAll('#alGroups .al-item').length >= 10", timeout=5000)
+        assert game_page.eval_on_selector_all("#alCats .al-cat-chip", "els => els.length") == 6, "应有全部 + 5 个资产分类"
+        al_thumbs = game_page.eval_on_selector_all("#alGroups .al-thumb-img", "els => els.map(e => e.getAttribute('src') || '')")
+        assert len(al_thumbs) >= 10 and all(s.startswith("data:image/svg+xml") for s in al_thumbs[:5]), "资产应显示缩略图预览"
+        assert game_page.query_selector('#alGroups .al-group[data-al-group="character"] .al-item') is not None, "应按角色分类展示资产"
+        assert "资产 11 个" in game_page.inner_text("#alStatus"), game_page.inner_text("#alStatus")
+        # 资产提示词与 UI 提示词共享同一风格令牌；UI 提示词只列已确认资产
+        al_asset_prompt = game_page.inner_text("#alAssetPrompt")
+        al_ui_prompt = game_page.inner_text("#alUiPrompt")
+        assert "小游戏美术资产库" in al_asset_prompt and "#1f5eff" in al_asset_prompt and "主角" in al_asset_prompt, al_asset_prompt
+        assert "小游戏 UI 生成令牌" in al_ui_prompt and "#1f5eff" in al_ui_prompt and "已确认资产（0 个）" in al_ui_prompt, al_ui_prompt
+        # 未确认资产 → 门槛拦住，生成 UI 按钮保持禁用
+        assert game_page.eval_on_selector("#alGenUi", "el => el.disabled"), "未确认资产时生成 UI 必须禁用"
+        assert "待确认" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
+        # 选中资产 → 详情 / 字段 / 单文件定位 / 单独重新生成
+        game_page.click('#alGroups [data-al-pick="gen-prop-collect"]')
+        game_page.wait_for_selector('#alDetail [data-al-detail="gen-prop-collect"]', timeout=3000)
+        assert game_page.eval_on_selector('#alDetail input[data-al-field="name"]', "el => el.value") == "可收集道具"
+        al_linked = game_page.eval_on_selector('#alDetail input[data-al-field="linkedTo"]', "el => el.value")
+        assert "drop.chance" in al_linked, al_linked
+        game_page.click('#alDetail [data-al-reveal="gen-prop-collect"]')
+        game_page.wait_for_function("() => (window.__forge.artifactRevealCalls || []).some(c => String(c).includes('gen-prop-collect'))", timeout=4000)
+        game_page.click('#alDetail [data-al-regenerate="gen-prop-collect"]')
+        game_page.wait_for_function("() => (window.__alRegenerateArgs || []).some(a => a.id === 'gen-prop-collect')", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#alGate')?.textContent || '').includes('待确认')", timeout=4000)
+        # 手动登记资产：记录分类 / 来源 / 用途 / 关联
+        game_page.click("#alAddManual")
+        game_page.wait_for_selector('#alDetail input[data-al-field="name"]', timeout=3000)
+        game_page.fill('#alDetail input[data-al-field="name"]', "钥匙道具")
+        game_page.select_option('#alDetail select[data-al-field="category"]', "prop")
+        game_page.fill('#alDetail input[data-al-field="usage"]', "开启关卡宝箱")
+        game_page.fill('#alDetail input[data-al-field="linkedTo"]', "数值卡：drop.chance")
+        game_page.click('#alDetail [data-al-save=""]')
+        game_page.wait_for_function("() => (window.__alSaveArgs || []).some(a => a.asset.name === '钥匙道具')", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#alGroups')?.textContent || '').includes('钥匙道具')", timeout=4000)
+        # 换风格 → 生成资产标记待重生成、UI 门槛关闭、确认被拦
+        game_page.select_option("#alPreset", "data-dense")
+        game_page.click("#alApplyStyle")
+        game_page.wait_for_function("() => (window.__alStyleArgs || []).some(a => a.presetId === 'data-dense')", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#alGate')?.textContent || '').includes('重新生成')", timeout=4000)
+        assert game_page.eval_on_selector("#alGenUi", "el => el.disabled"), "换风格后未重生成确认时生成 UI 必须禁用"
+        game_page.click("#alConfirmAll")
+        game_page.wait_for_function("() => document.body.textContent.includes('不能确认')", timeout=3000)
+        # 按当前风格全部重生成 + 确认全部 → 门槛打开
+        game_page.click("#alGenerate")
+        game_page.wait_for_function("() => (window.__alGenerateArgs || []).length >= 2", timeout=5000)
+        game_page.wait_for_function("() => !document.querySelector('#alConfirmAll')?.disabled", timeout=4000)
+        game_page.click("#alConfirmAll")
+        game_page.wait_for_function("() => (window.__alConfirmArgs || []).some(a => a.confirmed === true)", timeout=4000)
+        game_page.wait_for_function("() => !document.querySelector('#alGenUi')?.disabled", timeout=4000)
+        assert "可以生成" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
+        # 原型页不再一键跳 UI：改为进入「风格 → 资产 → 确认 → UI」分步流程
+        game_page.click('.tab[data-tab="proto"]')
+        game_page.wait_for_selector("#protoToUi", timeout=4000)
+        proto_btn_text = game_page.inner_text("#protoToUi")
+        assert "美术资产" in proto_btn_text, f"小游戏原型页按钮应改为分步流程入口: {proto_btn_text}"
+        game_page.click("#protoToUi")
+        game_page.wait_for_selector("#alFlow", timeout=4000)
+        assert game_page.evaluate("(window.__alReadCalls || []).length > 0")
+        shot(game_page, "29f-小游戏-美术资产库与分步流程")
 
         # 素材 / 动画：仅小游戏顶栏有入口，可导入本机文件、看到校验问题与提醒、登记角色动作帧规格并保存
         assert game_page.query_selector("#openGameAssetsBtn") is not None, "小游戏顶栏应有「素材/动画」入口"
@@ -7252,6 +7593,7 @@ def main():
         assert page.query_selector('.tab[data-tab="design"]') is None, "非小游戏项目不应有玩法设计页签"
         assert page.query_selector('.tab[data-tab="balance"]') is None, "非小游戏项目不应有数值卡页签"
         assert page.query_selector('.tab[data-tab="special"]') is None, "非小游戏项目不应有专项页签"
+        assert page.query_selector('.tab[data-tab="assets"]') is None, "非小游戏项目不应有资产页签"
         assert page.query_selector("#openGameAssetsBtn") is None, "非小游戏项目不应有素材 / 动画入口"
         print("  · 小游戏专属流程: 「玩法」设计卡 / 「数值」数值卡 / 「专项」专项检查与证据 / 流程条 / 玩法原型 / 界面HUD 改名，设计卡、数值卡、专项检查与验收清单专项项正常；其它类型不受影响")
 

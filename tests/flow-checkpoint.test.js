@@ -33,14 +33,18 @@ assert.equal(normalizeCheckpointKind("create"), "create");
 assert.equal(normalizeCheckpointKind("imported"), "import");
 assert.equal(normalizeCheckpointKind("milestone"), "chat");
 assert.equal(normalizeCheckpointKind("proto"), "prototype");
+assert.equal(normalizeCheckpointKind("assets"), "assets");
+assert.equal(normalizeCheckpointKind("asset_library"), "assets");
 assert.equal(normalizeCheckpointKind("ui_design"), "ui");
 assert.equal(normalizeCheckpointKind("verify"), "acceptance");
 assert.equal(normalizeCheckpointKind("pre_restore"), "pre-restore");
 assert.equal(normalizeCheckpointKind("unknown-kind"), "manual");
 assert.equal(checkpointKindLabel("chat"), "对话里程碑");
+assert.equal(checkpointKindLabel("assets"), "美术资产");
 assert.equal(checkpointKindLabel("pre-restore"), "恢复前保护");
 assert.equal(checkpointKindTone("prototype"), "prototype");
 assert.equal(checkpointArtifactKindLabel("tool"), "工具产物");
+assert.equal(checkpointArtifactKindLabel("assets"), "美术资产");
 assert.equal(checkpointArtifactKindLabel("weird"), "文件");
 assert.ok(Object.keys(CHECKPOINT_KINDS).includes("acceptance"));
 

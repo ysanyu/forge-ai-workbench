@@ -40,6 +40,7 @@ const SNAPSHOT_DIRS: &[&str] = &[
     ".forge/verify",
     ".forge/design-review",
     ".forge/recipes",
+    ".forge/game-asset-previews",
 ];
 
 /// 纳入快照的受管单文件。
@@ -48,6 +49,7 @@ const SNAPSHOT_FILES: &[&str] = &[
     ".forge/product-spec.md",
     ".forge/game-design.md",
     ".forge/game-assets.json",
+    ".forge/game-asset-library.json",
     ".forge/import-preflight.md",
     ".forge/import-preflight.json",
 ];
@@ -321,6 +323,9 @@ fn normalize_kind(raw: &str) -> (String, String) {
         "import" | "imported" | "import_done" | "import-done" => ("import", "导入完成"),
         "chat" | "chat_milestone" | "chat-milestone" | "milestone" => ("chat", "对话里程碑"),
         "prototype" | "proto" | "prototype_version" => ("prototype", "原型版本"),
+        "assets" | "asset" | "asset_library" | "asset-library" | "asset_library_saved" => {
+            ("assets", "美术资产")
+        }
         "ui" | "ui_design" | "ui-design" | "ui_version" => ("ui", "UI 版本"),
         "acceptance" | "accept" | "verify" | "verification" => ("acceptance", "验收完成"),
         "pre-restore" | "pre_restore" | "restore-protect" | "restore_protect" => {
@@ -342,6 +347,8 @@ fn derive_artifact_kind(path: &str) -> &'static str {
         || (lower.starts_with(".forge/checklist/") && lower.ends_with(".json"))
     {
         "report"
+    } else if lower.starts_with(".forge/game-asset") {
+        "asset"
     } else if lower.ends_with(".png")
         || lower.ends_with(".jpg")
         || lower.ends_with(".jpeg")
@@ -363,6 +370,7 @@ fn derive_artifact_kind(path: &str) -> &'static str {
 fn normalize_artifact_kind(raw: &str, path: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "prototype" | "proto" => "prototype".to_string(),
+        "asset" | "assets" | "asset-library" => "asset".to_string(),
         "ui" | "design" => "ui".to_string(),
         "screenshot" | "image" | "shot" => "screenshot".to_string(),
         "report" | "acceptance" | "verify" => "report".to_string(),
@@ -602,6 +610,19 @@ fn collect_artifacts(dir: &Path, extra: Option<Vec<CheckpointArtifact>>) -> Vec<
                 exists: true,
             });
         }
+    }
+    let asset_lib = dir.join(".forge/game-asset-library.json");
+    if asset_lib.is_file()
+        && out.len() < MAX_ARTIFACTS
+        && !out.iter().any(|x| x.path == ".forge/game-asset-library.json")
+    {
+        out.push(CheckpointArtifact {
+            path: ".forge/game-asset-library.json".to_string(),
+            abs_path: asset_lib.to_string_lossy().to_string(),
+            kind: "asset".to_string(),
+            label: "小游戏美术资产库".to_string(),
+            exists: true,
+        });
     }
     if let Some(extra) = extra {
         for raw in extra.into_iter().take(MAX_ARTIFACTS * 2) {
@@ -1343,4 +1364,57 @@ mod tests {
         let _ = fs::remove_file(&outside);
         fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn create_checkpoint_snapshots_and_restores_asset_library_and_previews() {
+        let dir = temp_project("assets");
+        fs::create_dir_all(dir.join(".forge/game-asset-previews")).unwrap();
+        fs::write(
+            dir.join(".forge/game-asset-library.json"),
+            r#"{"version":1,"style":{"presetId":"editorial"},"assets":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".forge/game-asset-previews/gen-character-hero.svg"),
+            "<svg viewBox=\"0 0 320 200\"><title>主角</title></svg>",
+        )
+        .unwrap();
+        let cp = create_checkpoint(&dir, "demo", "assets", Some("资产确认"), None, None).unwrap();
+        let entry = &cp.checkpoints[0];
+        assert_eq!(entry.kind, "assets");
+        assert_eq!(entry.kind_label, "美术资产");
+        assert!(entry
+            .files
+            .iter()
+            .any(|f| f.path == ".forge/game-asset-library.json"));
+        assert!(entry
+            .files
+            .iter()
+            .any(|f| f.path == ".forge/game-asset-previews/gen-character-hero.svg"));
+        assert!(entry.artifacts.iter().any(|a| a.path == ".forge/game-asset-library.json"
+            && a.kind == "asset"));
+
+        // 误改资产库后恢复：文件内容回到检查点，且不删除额外用户文件
+        fs::write(
+            dir.join(".forge/game-asset-library.json"),
+            r#"{"version":1,"style":null,"assets":[]}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("user-note.txt"), "保留").unwrap();
+        let restored = restore_checkpoint(&dir, "demo", &entry.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(".forge/game-asset-library.json")).unwrap(),
+            r#"{"version":1,"style":{"presetId":"editorial"},"assets":[]}"#
+        );
+        assert!(dir
+            .join(".forge/game-asset-previews/gen-character-hero.svg")
+            .is_file());
+        assert_eq!(
+            fs::read_to_string(dir.join("user-note.txt")).unwrap(),
+            "保留"
+        );
+        assert!(!restored.pre_restore_id.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }
