@@ -7240,6 +7240,48 @@ def main():
             ["assets", "资产"], ["ui", "界面/HUD"], ["checklist", "验收清单"], ["checkpoints", "检查点"],
             ["code", "代码"], ["bugs", "缺陷"], ["logs", "日志"], ["hooks", "Hooks 配方"],
         ], f"小游戏页签不对: {game_tabs}"
+        # 窄屏页签栏必须可横向滚动，不能把后面的页签裁掉（13 个页签一排排不下）
+        game_page.set_viewport_size({"width": 900, "height": 760})
+        game_page.wait_for_timeout(200)
+        tabs_narrow = game_page.evaluate("""() => {
+          const box = document.querySelector('#projectTabs');
+          const cs = getComputedStyle(box);
+          const last = box.querySelector('.tab[data-tab="hooks"]');
+          box.scrollLeft = 0;
+          const before = last.getBoundingClientRect().right;
+          const boxRight = box.getBoundingClientRect().right;
+          box.scrollLeft = box.scrollWidth;
+          const after = last.getBoundingClientRect().right;
+          return {
+            overflowX: cs.overflowX,
+            scrollable: box.scrollWidth > box.clientWidth + 1,
+            hasClass: box.classList.contains('is-scrollable'),
+            beforeOutside: before > boxRight + 1,
+            afterInside: after <= box.getBoundingClientRect().right + 1,
+            topbarScrollH: document.querySelector('.topbar').scrollHeight,
+            topbarClientH: document.querySelector('.topbar').clientHeight,
+          };
+        }""")
+        assert tabs_narrow["overflowX"] == "auto", f"页签栏应可横向滚动: {tabs_narrow}"
+        assert tabs_narrow["scrollable"] and tabs_narrow["hasClass"], f"窄屏页签超出时应出现可滚动状态: {tabs_narrow}"
+        assert tabs_narrow["beforeOutside"] and tabs_narrow["afterInside"], f"滚动后最右页签应可见: {tabs_narrow}"
+        assert tabs_narrow["topbarScrollH"] <= tabs_narrow["topbarClientH"] + 1, f"页签栏滚动不应撑坏顶栏高度: {tabs_narrow}"
+        # 切到靠后页签时自动滚入可视区
+        game_page.evaluate("() => { document.querySelector('#projectTabs').scrollLeft = 0; }")
+        game_page.wait_for_timeout(100)
+        game_page.evaluate("() => document.querySelector('.tab[data-tab=\"hooks\"]').click()")
+        game_page.wait_for_selector('.tab[data-tab="hooks"].active', timeout=2000)
+        game_page.wait_for_timeout(250)
+        assert game_page.evaluate("""() => {
+          const box = document.querySelector('#projectTabs');
+          const t = box.querySelector('.tab.active');
+          if (!t) return false;
+          const r = t.getBoundingClientRect(), b = box.getBoundingClientRect();
+          return r.left >= b.left - 1 && r.right <= b.right + 1;
+        }"""), "切换页签后当前页签应滚入可视区"
+        game_page.click('.tab[data-tab="chat"]')
+        game_page.set_viewport_size({"width": 1360, "height": 860})
+        game_page.wait_for_timeout(200)
         game_page.click('.tab[data-tab="design"]')
         game_page.wait_for_selector("#gdContent", timeout=5000)
         assert "核心循环" in game_page.eval_on_selector("#gdContent", "el => el.value"), "应加载默认玩法设计卡"

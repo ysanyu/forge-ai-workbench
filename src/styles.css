@@ -262,9 +262,33 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden;
 }
 .topbar > div:first-child { min-width: 0; flex: 1 1 170px; }
-/* 顶栏的按钮和页签一律不收缩：窗口窄的时候只让标题省略，
-   否则按钮文字会被压成竖排（"预览原型"竖着摞四行）。 */
-.topbar > .btn-sm, .topbar .tabs { flex: 0 0 auto; }
+/* 顶栏的按钮不收缩：窗口窄的时候只让标题省略，
+   否则按钮文字会被压成竖排（"预览原型"竖着摞四行）。
+   页签栏允许收缩到剩余宽度并横向滚动（页签多 / 小屏幕时不裁切）。 */
+.topbar > .btn-sm { flex: 0 0 auto; }
+.topbar .tabs {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; -ms-overflow-style: none;
+  overscroll-behavior-x: contain;
+}
+.topbar .tabs::-webkit-scrollbar { display: none; }
+.topbar .tabs .tab { flex: 0 0 auto; }
+.topbar .tabs.is-scrollable { cursor: grab; }
+.topbar .tabs.is-scrollable:active { cursor: grabbing; }
+/* 可横向滚动时左右边缘淡出，提示还有被隐藏的页签 */
+.topbar .tabs.is-scrollable:not(.at-end) {
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+.topbar .tabs.is-scrollable:not(.at-start) {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 100%);
+}
+.topbar .tabs.is-scrollable:not(.at-start):not(.at-end) {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
 .topbar > .btn-sm { white-space: nowrap; }
 .topbar .btn-label { margin-left: 5px; }
 /* 窗口偏窄时先收按钮文字、保留图标，别把页签挤出去 */

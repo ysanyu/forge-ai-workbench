@@ -3328,6 +3328,81 @@ async function toggleRecording() {
   else await beginRecordingStart();
 }
 
+/** 项目页签栏：窗口窄 / 页签多时横向滚动（滚轮转横向、切换后当前页签滚入可视区）。 */
+function bindProjectTabs() {
+  const box = document.getElementById("projectTabs");
+  if (!box) return;
+  const sync = () => {
+    const over = box.scrollWidth > box.clientWidth + 1;
+    box.classList.toggle("is-scrollable", over);
+    box.classList.toggle("at-start", box.scrollLeft <= 1);
+    box.classList.toggle("at-end", box.scrollLeft + box.clientWidth >= box.scrollWidth - 1);
+  };
+  box.addEventListener("scroll", sync, { passive: true });
+  box.addEventListener("wheel", (e) => {
+    if (box.scrollWidth <= box.clientWidth + 1) return;
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    box.scrollLeft += e.deltaY;
+  }, { passive: false });
+  // 鼠标按住拖拽横向滚动（滚动条已隐藏）
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    if (box.scrollWidth <= box.clientWidth + 1) return;
+    drag = { x: e.clientX, left: box.scrollLeft, moved: false, id: e.pointerId };
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) > 4) drag.moved = true;
+    if (drag.moved) box.scrollLeft = drag.left - dx;
+  });
+  const endDrag = (e) => {
+    if (!drag || (e && drag.id !== e.pointerId)) return;
+    if (drag.moved) box.dataset.dragged = "1";
+    drag = null;
+  };
+  box.addEventListener("pointerup", endDrag);
+  box.addEventListener("pointercancel", endDrag);
+  // 拖拽结束后吞掉这次 click，避免拖动时误切页签
+  box.addEventListener("click", (e) => {
+    if (box.dataset.dragged === "1") {
+      box.dataset.dragged = "";
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  if (!window.__forgeTabsResizeBound) {
+    window.__forgeTabsResizeBound = true;
+    window.addEventListener("resize", () => {
+      const cur = document.getElementById("projectTabs");
+      if (cur) cur.dispatchEvent(new Event("scroll"));
+    });
+  }
+  ensureActiveProjectTabVisible(false);
+  sync();
+}
+
+/** 把当前页签滚进页签栏可视区（不滚动页面本身）。 */
+function ensureActiveProjectTabVisible(smooth) {
+  const box = document.getElementById("projectTabs");
+  if (!box) return;
+  const active = box.querySelector(".tab.active");
+  if (!active) return;
+  if (box.scrollWidth <= box.clientWidth + 1) return;
+  const pad = 12;
+  const left = active.offsetLeft;
+  const right = left + active.offsetWidth;
+  const viewL = box.scrollLeft;
+  const viewR = viewL + box.clientWidth;
+  if (left < viewL + pad) {
+    box.scrollTo({ left: Math.max(0, left - pad), behavior: smooth ? "smooth" : "auto" });
+  } else if (right > viewR - pad) {
+    box.scrollTo({ left: right - box.clientWidth + pad, behavior: smooth ? "smooth" : "auto" });
+  }
+}
+
 function renderApp() {
   const s = safeState(renderGuard({ state: S }, EMPTY_STATE, "renderApp.S"), EMPTY_STATE, "renderApp.state");
   const active = safeState(s.active, null, "S.active");
@@ -3395,7 +3470,7 @@ function renderApp() {
           <div class="t-spacer"></div>
           ${isGame ? `<button class="btn-sm topbar-link" id="openGameAssetsBtn" title="导入小游戏素材、登记角色动作 / 精灵图帧规格，并检查加载问题">${icon("image", 15)}<span class="btn-label">素材/动画</span></button>` : ""}
           ${active ? `<button class="btn-sm topbar-link" id="openBriefBtn" title="项目速览卡：技术栈 / 入口文件 / 运行构建命令 / 目录地图">${icon("file-text", 15)}<span class="btn-label">速览卡</span></button><button class="btn-sm topbar-link" id="openSnapshotsBtn" title="本地快照管理：查看导入前快照，一键回滚（不删用户文件）">${icon("history", 15)}<span class="btn-label">快照</span></button><button class="btn-sm topbar-link" id="openProtoBtn" title="在浏览器打开原型">${icon("globe", 15)}<span class="btn-label">预览原型</span></button><button class="btn-sm topbar-link" id="openDirBtn" title="打开项目目录">${icon("folder-open", 15)}<span class="btn-label">目录</span></button>` : ""}
-          <div class="tabs">
+          <div class="tabs" id="projectTabs" role="tablist" aria-label="项目页签">
             <button class="tab ${S.tab === "chat" ? "active" : ""}" data-tab="chat">${icon("message-square", 15)}<span>对话</span></button>
             ${active && !isGame ? `<button class="tab ${S.tab === "spec" ? "active" : ""}" data-tab="spec" title="需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span>需求/验收</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
@@ -3440,6 +3515,7 @@ function renderApp() {
   document.querySelectorAll(".tab").forEach((t) => {
     t.onclick = () => switchTab(t.dataset.tab);
   });
+  bindProjectTabs();
   document.getElementById("openBriefBtn")?.addEventListener("click", () => {
     if (S.active?.path) void openBriefModal(S.active.path);
   });
