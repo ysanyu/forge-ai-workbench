@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.158] - 2026-12-24
+
+### 新增
+- **UI 设计稿强制引用动画资产**：已确认的非视频动画资产（精灵图 / 骨骼 / 特效序列）必须至少被一页设计稿引用，缺失会写入 `uiIssues` 并阻断 `uiDone`（不再允许攻击 / 技能 / 受击 / 技能特效状态只画静态站姿或纯 CSS 手绘而不用动作库）；UI 提示词同步写明「每个已确认动画资产都必须在设计稿里真实出现」。
+- **最终代码动作落地硬要求**：`game_skill` 新增 `RUNTIME_CODE_REQUIREMENTS`，随技能机制提示词注入对话 / 复刻 / 原型生成代码：技能释放 = 英雄技能动作（网格逐帧 / 骨骼 clip）+ 独立技能特效 + 音效；普攻劈砍 = 攻击动作 + 刀光 + 命中音效；怪物受击 = 受击动作 + 闪白 / 火花 / 击退 + 受击音效；命中帧同帧触发伤害、hitstop、震屏、飘字；动画 / 音效资产复制到运行目录真实加载，不能只在注释里写名字。
+- **代码动作落地核对工作台（专项页）**：新增 `game_skill::code_action_report`（只读扫描前端源码）与命令 `game_action_code_check` / `game_action_code_fix_prompt`（`async + spawn_blocking`）；逐项核对 6 项——动画资产已接入源码、英雄技能 / 攻击动作、技能 / 命中特效层、怪物受击动作与特效、音效、命中反馈；专项页右侧新增「代码动作落地核对」区块（通过 / 缺失 + 修复建议 + 重新核对 + 缺失项一键回填对话输入框）。
+
+### 修复
+- `game_skill::spritesheet_fullbleed_issues` 截取 180 字节窗口时按字符边界收口，修复中文 alt / 注释导致的 UTF-8 切片 panic；已存在的整张精灵图铺满检测保持不变。
+
+### 测试
+- Rust 新增 `code_action_report_flags_missing_and_passes_complete_code` 与 `runtime_requirements_are_injected_into_skill_prompt_block` 单测，更新设计稿夹具补动画资产引用；`cargo test --lib` 899 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js`、`scripts/ui_smoke.py`（代码动作核对 6 项 / 缺失项回填 / 命令桩）同步；Playwright 实测专项页 6 项核对、缺 1 项提示与回填提示词正常，无页面错误。
+
 ## [2.33.157] - 2026-12-23
 
 ### 新增

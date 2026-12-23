@@ -4848,6 +4848,41 @@ pub async fn asset_library_set_video(
     .map_err(|e| format!("更新资产视频异常：{}；请重试。", e))?
 }
 
+/// 核对最终代码是否体现动作与反馈：扫描前端源码，检查动画资产引用、英雄技能 / 攻击动作、
+/// 独立特效层、怪物受击动作与特效、音效、命中反馈（只读本机项目源码，不联网、不改文件）。
+#[tauri::command]
+pub async fn game_action_code_check(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_skill::CodeActionReport, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        Ok(crate::game_skill::code_action_report(&dir))
+    })
+    .await
+    .map_err(|e| format!("核对代码动作落地异常：{}；请重试。", e))?
+}
+
+/// 代码动作核对缺失项回填提示词（只生成本地文本，不自动发送）。
+#[tauri::command]
+pub fn game_action_code_fix_prompt(report: crate::game_skill::CodeActionReport) -> Result<String, String> {
+    if report.missing.is_empty() {
+        return Err("代码动作核对已全部通过，没有需要回填的缺失项。".to_string());
+    }
+    let mut lines = vec![
+        "【小游戏代码动作落地 · 缺失项回填】".to_string(),
+        format!("以下 {} 项未在最终代码中体现，请逐项补齐：", report.missing.len()),
+    ];
+    for (i, c) in report.checks.iter().filter(|c| !c.ok).enumerate() {
+        lines.push(format!("{}. {}：{}", i + 1, c.label, c.detail));
+        lines.push(format!("   修复建议：{}", c.hint));
+    }
+    lines.push(String::new());
+    lines.push("硬性要求：技能释放 = 英雄技能动作（精灵图固定网格逐帧 / 骨骼 clip）+ 独立特效层 + 音效；普攻劈砍 = 攻击动作 + 刀光 + 命中音效；怪物受击 = 受击动作 + 闪白 / 火花 / 击退 + 受击音效；命中帧触发 hitstop / 震屏 / 飘字；动画 / 音效资产从资产库已确认文件复制到运行目录并真实加载（加载失败回退代码占位），不要整张精灵图铺满当特效，也不要只在注释里写资产名。".to_string());
+    Ok(lines.join("\n"))
+}
+
 /// 生成小游戏专项未完成项回填提示词（只预填对话输入框，不自动发送、不联网）。
 #[tauri::command]
 pub async fn game_special_fail_prompt(

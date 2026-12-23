@@ -1298,6 +1298,16 @@ pub fn validate_ui_asset_refs(html: &str, file: &LibraryFile, page_label: &str) 
 pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFile) -> Vec<String> {
     let mut issues = Vec::new();
     let confirmed_ui = confirmed_ui_assets(file);
+    let confirmed_anim: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| {
+            a.confirmed
+                && !a.stale
+                && normalize_category(&a.category) == "animation"
+                && normalize_anim_type(&a.anim_type) != "video"
+        })
+        .collect();
     let has_anim = file.assets.iter().any(|a| {
         a.confirmed && !a.stale && normalize_category(&a.category) == "animation"
     });
@@ -1341,6 +1351,21 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
                 "界面 / HUD 类已确认资产「{}」（{}）没有出现在任何 UI 设计稿里：请在战斗 HUD / 开始结算页引用它（`<img>` 或 CSS 背景）。",
                 clip_chars(&a.name, 40),
                 a.file
+            ));
+        }
+    }
+    // 已确认的动画资产（精灵图 / 骨骼 / 特效序列）必须在设计稿里出现：界面 / HUD 要按规范引入动作库动作，
+    // 攻击 / 技能 / 受击 / 技能特效状态不能只画静态站姿或纯 CSS 手绘而不用动作资产。
+    for a in &confirmed_anim {
+        let hit = htmls
+            .iter()
+            .any(|(_, h)| html_references_asset(h, &a.file, &a.name));
+        if !hit {
+            issues.push(format!(
+                "动画类已确认资产「{}」（{}，{}）没有出现在任何 UI 设计稿里：请在对应的攻击 / 技能 / 受击 / 技能特效状态里引用它（按固定网格单帧裁切），不能只画静态站姿或纯 CSS 手绘。",
+                clip_chars(&a.name, 40),
+                a.file,
+                anim_type_label(&a.anim_type)
             ));
         }
     }
@@ -2382,6 +2407,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
                 ));
             }
             out.push_str("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格把精灵图切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。也支持额外导入 mp4 / webm / mov 全过程视频作参考（可选）。精灵图要按网格排帧（单格等尺寸、无文字水印），不要整张铺满或只有静态站姿。\n");
+            out.push_str("【最终代码必须体现（落地硬性要求）】把已确认动画资产与该资产的处理逻辑复制 / 引入前端运行目录（优先 `frontend/public/assets/`），源码里真实加载并播放：技能释放 = 英雄技能动作 + 独立技能特效 + 音效；普攻劈砍 = 攻击动作 + 刀光 + 命中音效；怪物受击 = 受击动作 + 闪白 / 火花 / 击退 + 受击音效；命中帧同步触发伤害判定、hitstop、震屏与飘字；不能只在注释里写资产名而代码里没用。\n");
         }
     }
     out
@@ -2453,7 +2479,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
                 ));
             }
             out.push_str("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。也支持额外导入 mp4 / webm / mov 全过程视频作参考（可选）。精灵图要按网格排帧（单格等尺寸、无文字水印），不要整张铺满或只有静态站姿。\n");
-            out.push_str("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（`background-position` + `background-size: 300%` 之类的帧网格，或 `<img>` 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 `background-size: 100% / cover / ≥90%` 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。\n");
+            out.push_str("动画资产用法（硬性）：上面列出的每个已确认动画资产都必须在设计稿里真实出现（按文件名引用，缺失会被校验拦下）：角色动作类（精灵图 / 骨骼）用于角色立绘 / 战斗 / 技能状态，特效序列用于命中 / 劈砍 / 技能特效层；精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（`background-position` + `background-size: 300%` 之类的帧网格，或 `<img>` 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 `background-size: 100% / cover / ≥90%` 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。\n");
         }
         let ui_assets: Vec<&LibraryAsset> = confirmed
             .iter()
@@ -3805,7 +3831,7 @@ mod tests {
             validate_ui_html(&attr_html)
         );
         let good_html = format!(
-            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\">{}</body></html>",
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\">{}</body></html>",
             "真实玩法内容 ".repeat(60)
         );
         assert!(validate_ui_html(&good_html).is_empty(), "{:?}", validate_ui_html(&good_html));
@@ -3877,7 +3903,7 @@ mod tests {
         // 补上界面 / HUD 引用（相对路径 / 文件名 / 换扩展名均可）后通过
         let html_with_hud = html_no_hud.replace(
             "</body>",
-            "<img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"gen-ui-screens.svg\" alt=\"开始界面\"></body>",
+            "<img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"gen-ui-screens.svg\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\"></body>",
         );
         fs::write(dir.join(".forge/ui/designs/battle.html"), &html_with_hud).unwrap();
         assert!(validate_ui_design_assets(&dir).is_empty(), "{:?}", validate_ui_design_assets(&dir));

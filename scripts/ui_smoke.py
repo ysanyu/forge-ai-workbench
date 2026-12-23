@@ -795,6 +795,30 @@ export default function StatusBar() {
         return gameFlowStatePayload(args.project);
 
       // ---- 小游戏专项检查 / 产物证据 / 类型玩法指南 ----
+      case "game_action_code_check": {
+        (window.__gsCodeCheckCalls ||= []).push(args.project);
+        const ok = !!window.__gsCodeOk;
+        const base = [
+          ["assetRef", "动画资产已接入源码", "已确认的 4 个动画资产都在前端源码里被引用了", "把动画资产复制到运行目录并真实加载"],
+          ["heroAction", "英雄技能 / 攻击动作", ok ? "源码里有技能 / 攻击动作的播放逻辑" : "源码里没有找到技能动作的播放逻辑", "按精灵图网格逐帧播放英雄技能动作"],
+          ["skillFx", "技能 / 命中特效层", "源码里有技能 / 命中特效逻辑", "命中帧生成独立特效层"],
+          ["monsterHurt", "怪物受击动作与特效", "源码里有怪物受击处理", "怪物受击播放受击动作帧"],
+          ["sfx", "音效", "源码里有音效播放逻辑", "技能 / 命中 / 受击都要有音效"],
+          ["hitFeedback", "命中反馈", "源码里有命中反馈", "命中帧触发 hitstop / 震屏 / 飘字"],
+        ];
+        const checks = base.map(([id, label, detail, hint]) => ({ id, label, ok: id === "heroAction" ? ok : true, detail, hint }));
+        return {
+          ok, checks,
+          missing: ok ? [] : ["英雄技能 / 攻击动作"],
+          scannedFiles: 3,
+          summary: ok ? "代码动作落地核对通过（扫描 3 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击与音效都已体现" : "代码动作落地核对发现 1 项缺失（英雄技能 / 攻击动作）：请按建议补齐并重新核对",
+          checkedAt: "2026-12-24 10:00:00",
+        };
+      }
+      case "game_action_code_fix_prompt": {
+        (window.__gsCodeFixArgs ||= []).push({ missing: (args.report && args.report.missing) || [] });
+        return "【小游戏代码动作落地 · 缺失项回填】\n1. 英雄技能 / 攻击动作：源码里没有找到技能动作的播放逻辑\n   修复建议：按精灵图网格逐帧播放英雄技能动作";
+      }
       case "game_special_read": {
         (window.__gsReadCalls ||= []).push(args.project);
         if (window.__gsReadFail) throw new Error(window.__gsReadFail);
@@ -7484,6 +7508,19 @@ def main():
         gs_preview = game_page.inner_text("#gsPreview")
         for gs_want in ["小游戏专项检查", "失败与重开", "常见坑", "硬性要求"]:
             assert gs_want in gs_preview, f"专项提示词预览缺少「{gs_want}」: {gs_preview}"
+        # 代码动作落地核对：列出 6 项检查；缺失项可回填对话
+        game_page.wait_for_selector("#gsCode .gs-code-item", timeout=4000)
+        assert game_page.evaluate("(window.__gsCodeCheckCalls || []).length > 0"), "专项页应调用 game_action_code_check"
+        gs_code_labels = game_page.eval_on_selector_all("#gsCode .gs-code-item .gs-code-head b", "els => els.map(e => e.textContent.trim())")
+        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈"], f"代码动作核对项不对: {gs_code_labels}"
+        gs_code_text = game_page.inner_text("#gsCode")
+        assert "缺 1 项" in gs_code_text and "英雄技能 / 攻击动作" in gs_code_text, gs_code_text
+        game_page.click("#gsCodeBackfill")
+        game_page.wait_for_function("() => (document.querySelector('#promptInput')?.value || '').includes('代码动作落地')", timeout=4000)
+        assert game_page.evaluate("() => (window.__gsCodeFixArgs || []).length > 0"), "缺失项回填应走 game_action_code_fix_prompt"
+        # 回到专项页继续后续断言
+        game_page.click('.tab[data-tab="special"]')
+        game_page.wait_for_selector("#gsCode .gs-code-item", timeout=4000)
         assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-step", "els => els.length") == 6
         assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-check", "els => els.length") == 7
         gs_layout = game_page.evaluate("""() => {

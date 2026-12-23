@@ -8844,6 +8844,27 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .al-video-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
 .al-video-path code { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; overflow-wrap: anywhere; }
 .al-video-path .btn-sm { height: 26px; padding: 0 8px; font-size: 11px; margin-left: auto; }
+/* 小游戏专项：代码动作落地核对 */
+.gs-code-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.gs-code-actions .btn-sm { height: 28px; box-sizing: border-box; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; }
+.gs-code { display: flex; flex-direction: column; gap: 8px; }
+.gs-code-empty { font-size: 11.5px; color: var(--muted); line-height: 1.6; padding: 4px 0; }
+.gs-code-sum { display: flex; align-items: flex-start; gap: 8px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.gs-code-sum > span:last-child { flex: 1; min-width: 0; }
+.gs-code-list { display: flex; flex-direction: column; gap: 6px; }
+.gs-code-item {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel);
+}
+.gs-code-item.bad { border-color: color-mix(in srgb, var(--yellow) 55%, var(--border)); background: color-mix(in srgb, var(--yellow) 7%, transparent); }
+.gs-code-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+.gs-code-head b { flex: 1; min-width: 0; font-weight: 600; }
+.gs-code-dot { display: inline-flex; flex-shrink: 0; }
+.gs-code-item.ok .gs-code-dot { color: var(--success-text); }
+.gs-code-item.bad .gs-code-dot { color: var(--warning-text, var(--yellow)); }
+.gs-code-detail { font-size: 11px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.gs-code-hint { font-size: 11px; color: var(--muted-2); line-height: 1.55; display: flex; align-items: flex-start; gap: 4px; }
+.gs-code-hint svg { flex-shrink: 0; margin-top: 2px; }
 /* 动画资产：全过程演示动图（从精灵图自动切帧的循环 APNG） */
 .al-demo-box {
   display: flex; flex-direction: column; gap: 8px;

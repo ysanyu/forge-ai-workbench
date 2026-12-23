@@ -6100,6 +6100,7 @@ function gameSpecialCache(path) {
   if (!gameSpecialByPath.has(path)) {
     gameSpecialByPath.set(path, {
       data: null, loaded: false, loading: false, saving: false, error: "", seq: 0, promise: null,
+      codeReport: null, codeLoading: false, codeError: "",
     });
   }
   return gameSpecialByPath.get(path);
@@ -6210,6 +6211,51 @@ function gsApplyState(path, raw) {
   return cache.data;
 }
 
+/** 代码动作落地核对：读取报告并渲染（动画资产接入 / 英雄技能或攻击动作 / 技能特效层 / 怪物受击 / 音效 / 命中反馈）。 */
+async function loadGameActionCode(path, force = false) {
+  if (!path) return null;
+  const cache = gameSpecialCache(path);
+  if (cache.codeLoading) return cache.codeReport;
+  if (cache.codeReport && !force) return cache.codeReport;
+  cache.codeLoading = true;
+  cache.codeError = "";
+  try {
+    cache.codeReport = await invoke("game_action_code_check", { project: path });
+  } catch (e) {
+    cache.codeReport = null;
+    cache.codeError = `核对代码动作落地失败：${String(e).split("\n")[0]}；请点「重新核对」。`;
+  } finally {
+    cache.codeLoading = false;
+  }
+  return cache.codeReport;
+}
+
+function gsCodeReportHtml(path) {
+  const cache = gameSpecialCache(path);
+  const r = cache.codeReport;
+  if (!r) {
+    return `<div class="gs-code-empty">${cache.codeLoading ? '<span class="spinner"></span> 正在只读扫描前端源码…' : esc(cache.codeError || "还没有核对：点「核对代码」扫描最终代码是否体现技能动作 / 特效 / 受击 / 音效。")}</div>`;
+  }
+  const missing = Array.isArray(r.missing) ? r.missing : [];
+  const checks = Array.isArray(r.checks) ? r.checks : [];
+  const rows = checks
+    .map((c) => `<article class="gs-code-item ${c.ok ? "ok" : "bad"}">
+        <div class="gs-code-head">
+          <span class="gs-code-dot">${c.ok ? icon("circle-check", 13) : icon("triangle-alert", 13)}</span>
+          <b>${esc(c.label)}</b>
+          <span class="gb-badge ${c.ok ? "ok" : "error"}">${c.ok ? "已体现" : "缺失"}</span>
+        </div>
+        <div class="gs-code-detail">${esc(c.detail || "")}</div>
+        ${c.ok ? "" : `<div class="gs-code-hint">${icon("info", 11)} ${esc(c.hint || "")}</div>`}
+      </article>`)
+    .join("");
+  return `<div class="gs-code-sum" data-gs-code-ok="${r.ok ? "1" : "0"}">
+      <span class="gb-badge ${r.ok ? "ok" : "warn"}">${r.ok ? "全部体现" : `缺 ${missing.length} 项`}</span>
+      <span>${esc(r.summary || "")}</span>
+    </div>
+    <div class="gs-code-list">${rows}</div>`;
+}
+
 async function renderGameSpecial(container) {
   container = ensureViewContainer(container);
   if (!S.active || S.active.kind !== "minigame") {
@@ -6219,7 +6265,9 @@ async function renderGameSpecial(container) {
   const path = S.active.path;
   const cache = gameSpecialCache(path);
   if (!cache.loaded && !cache.loading) {
-    const p = loadGameSpecial(path).then(() => loadGameFlow(path).catch(() => null));
+    const p = loadGameSpecial(path)
+      .then(() => loadGameFlow(path).catch(() => null))
+      .then(() => loadGameActionCode(path).catch(() => null));
     container.innerHTML = `<div class="gd-view gs-view"><div class="gd-loading"><span class="spinner"></span> 正在读取小游戏专项检查与证据…</div></div>`;
     await p;
     if (S.active?.path === path && S.tab === "special") renderGameSpecial(container);
@@ -6298,6 +6346,16 @@ async function renderGameSpecial(container) {
                   <select class="gs-genre-select" id="gsGenre" title="切换小游戏类型，匹配对应的检查清单与常见坑">${genreOptions}</select>
                 </div>
                 <div class="gs-guide" id="gsGuide">${gsGuideHtml(st)}</div>
+              </section>
+              <section class="gs-section">
+                <div class="gs-section-head">
+                  <span>${icon("code-2", 13)} 代码动作落地核对</span>
+                  <span class="gs-code-actions">
+                    <button class="btn-sm" id="gsCodeCheck" type="button" ${cache.codeLoading ? "disabled" : ""}>${icon("refresh-cw", 12)} 重新核对</button>
+                    <button class="btn-sm" id="gsCodeBackfill" type="button" ${cache.codeReport && (cache.codeReport.missing || []).length && !cache.codeLoading ? "" : "disabled"} title="把代码缺失项回填到对话输入框">${icon("message-square", 12)} 缺失项回填对话</button>
+                  </span>
+                </div>
+                <div class="gs-code" id="gsCode">${gsCodeReportHtml(path)}</div>
               </section>
               <section class="gs-section">
                 <div class="gs-section-head"><span>${icon("message-square", 13)} 注入对话 / 原型 / 代码的专项提示词</span></div>
@@ -6398,13 +6456,46 @@ async function renderGameSpecial(container) {
     }
     if (ev.target.closest && ev.target.closest("#gsRefresh")) {
       cache.loaded = false;
+      cache.codeReport = null;
       const next = await loadGameSpecial(path, true);
-      if (next && alive()) toast("已重新扫描小游戏专项证据", "success");
+      await loadGameActionCode(path, true).catch(() => null);
+      if (next && alive()) toast("已重新扫描小游戏专项证据与代码动作核对", "success");
       if (alive()) renderGameSpecial(container);
       return;
     }
     if (ev.target.closest && ev.target.closest("#gsBackfill")) {
       void gameSpecialBackfill(path);
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("#gsCodeCheck")) {
+      const box = document.getElementById("gsCode");
+      if (box) box.innerHTML = gsCodeReportHtml(path);
+      await loadGameActionCode(path, true);
+      if (alive()) {
+        const liveBox = document.getElementById("gsCode");
+        if (liveBox) liveBox.innerHTML = gsCodeReportHtml(path);
+        const btn = document.getElementById("gsCodeBackfill");
+        if (btn) btn.disabled = !(cache.codeReport && (cache.codeReport.missing || []).length);
+        const r = cache.codeReport;
+        if (r) toast(r.ok ? "代码动作落地核对通过" : `代码动作落地核对发现 ${r.missing?.length || 0} 项缺失`, r.ok ? "success" : "info");
+      }
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("#gsCodeBackfill")) {
+      const r = cache.codeReport;
+      if (!r || !(r.missing || []).length) {
+        toast("代码动作核对已全部通过，无需回填", "info");
+        return;
+      }
+      try {
+        const prompt = await invoke("game_action_code_fix_prompt", { report: r });
+        if (prompt && String(prompt).trim()) {
+          checklistFillChatPrompt(String(prompt));
+          toast("已把代码动作缺失项回填到对话输入框（不会自动发送）", "success");
+        }
+      } catch (e) {
+        toast(`生成回填提示词失败：${String(e).split("\n")[0]}`, "error");
+      }
       return;
     }
   });

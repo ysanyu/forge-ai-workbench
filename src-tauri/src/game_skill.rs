@@ -9,7 +9,7 @@
 //!   VFX 归属拆分（贴身的火花 / 发光可烘焙进角色帧；大面积冲击波 / 剑气 / 地面波用独立 VFX 精灵由代码控制位置 / 缩放 / 淡出）；
 //! - twglhk skill-design / fx-craft：技能是「停止普攻、做一件标志性的事」，前摇 → 命中 → 收招分段，画面与音效同帧命中。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 技能机制通用说明（供提示词与设计卡复用）。
 pub const SKILL_MECHANISM_PROMPT: &str = "技能不是一张铺满屏幕的贴图，而是「英雄动作关键帧 + 独立特效层 + 命中反馈」的组合：角色切到技能动作（精灵图逐帧或骨骼 clip，按时间轴分 前摇 → 命中 → 收招 三段，命中帧单独标出），命中瞬间在命中点生成独立特效（刀光弧线 / 冲击波 / 粒子 / 屏幕震动 / 命中停顿 hitstop / 伤害飘字），并锁定该帧触发伤害判定、特效与音效；技能期间锁定移动输入，收招后可衔接取消 / 连招。精灵图必须按固定网格（行列 × 帧）单帧裁切使用，严禁把整张精灵图放大当技能底图或全屏特效。";
@@ -44,9 +44,10 @@ pub fn skill_mechanism_prompt_block(project_dir: &Path) -> String {
     let engine = crate::generator::normalize_game_engine(&meta.frontend);
     let (_, label, _, _) = SKILL_CHECK_DEF;
     format!(
-        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n",
+        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n{}",
         SKILL_MECHANISM_PROMPT,
         engine_note(engine),
+        RUNTIME_CODE_REQUIREMENTS,
         label = label,
     )
 }
@@ -79,7 +80,12 @@ pub fn spritesheet_fullbleed_issues(html: &str, anim_file_names: &[String]) -> V
             let abs = from + pos;
             from = abs + n.len();
             let line_start = lower[..abs].rfind(';').map(|i| i + 1).unwrap_or(0);
-            let snippet = &lower[line_start..(abs + 180).min(lower.len())];
+            // 截取 180 字节窗口时按字符边界收口，避免中文 alt / 注释把切片落在多字节字符中间崩溃
+            let mut end = (abs + 180).min(lower.len());
+            while end < lower.len() && !lower.is_char_boundary(end) {
+                end += 1;
+            }
+            let snippet = &lower[line_start..end];
             let is_bg_url = snippet.contains("url(") || snippet.contains("background");
             if !is_bg_url {
                 continue;
@@ -122,6 +128,251 @@ pub fn spritesheet_fullbleed_issues(html: &str, anim_file_names: &[String]) -> V
         }
     }
     issues
+}
+
+/// 最终生成代码的硬性落地要求（注入对话 / 复刻 / 原型转代码）。
+pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作与反馈（逐条做到，缺一不可）】
+1. 技能释放（大招 / 主动技能）：英雄切到技能动作（从动画资产精灵图按固定网格逐帧播放，或骨骼 clip），按 前摇 → 命中 → 收招 分段；命中帧同时触发：技能特效层（独立刀光弧线 / 冲击波 / 粒子 / 径向光效，可叠加全屏闪白或震屏）、伤害判定、技能音效；技能期间锁定移动输入，收招后回到待机并可取消 / 连招。
+2. 普攻 / 劈砍：英雄播放攻击动作帧（attack / slash 精灵图网格逐帧或骨骼 clip），命中帧在命中点生成刀光 / 斩击特效并播放命中音效，配 hitstop 与伤害飘字。
+3. 怪物受击：怪物播放受击动作（hurt / 受击帧或骨骼 clip），叠加受击闪白（tint / 透明度闪一下）、受击火花特效与受击音效；被击杀时播放死亡动作与消散特效。
+4. 音效：技能 / 攻击 / 命中 / 受击 / 死亡 / UI 点击都要有音效（优先用资产库已确认的音效文件，缺失时用 WebAudio 合成短音兜底，加载失败静音不报错）。
+5. 命中反馈：命中帧触发 hitstop（60~120ms 冻结或减速）、受击方击退 / 抖动、相机震动（大招才用大震动）、伤害飘字与分数 / 怒气变化。
+6. 资源落地：把资产库已确认的动画 / 特效 / 界面 / 音效图片复制到游戏运行目录（如 frontend/public/assets/），源码里真实加载（TextureLoader / Image / Audio / 帧矩形），加载失败回退代码绘制占位，不能只在注释或代码里写名字而没有实际播放。
+代码里必须出现：加载精灵图并按网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放与 hitstop / 闪白 / 震动反馈；不能只有静态站姿或纯 CSS 贴图。"#;
+
+/// 代码动作落地核对：逐项检查前端源码是否真实加载动画资产并在代码里体现技能动作 / 特效 / 受击 / 音效。
+/// 只读本机项目源码，不联网、不改文件。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeActionCheck {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeActionReport {
+    pub ok: bool,
+    pub checks: Vec<CodeActionCheck>,
+    pub missing: Vec<String>,
+    pub scanned_files: usize,
+    pub summary: String,
+    pub checked_at: String,
+}
+
+fn collect_code_text(project_dir: &Path) -> (String, usize) {
+    let mut out = String::new();
+    let mut files = 0usize;
+    let roots = ["frontend/src", "src", "frontend/public/assets", "frontend"];
+    let mut seen = std::collections::HashSet::new();
+    let exts = ["ts", "tsx", "js", "jsx", "mjs", "vue", "svelte", "gd", "cs", "lua", "json"];
+    fn walk(dir: &Path, depth: usize, exts: &[&str], seen: &mut std::collections::HashSet<PathBuf>, out: &mut String, files: &mut usize) {
+        if depth > 4 || *files >= 120 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.') || name == "node_modules" || name == "dist" || name == "build" || name == "target" {
+                continue;
+            }
+            if p.is_dir() {
+                walk(&p, depth + 1, exts, seen, out, files);
+                continue;
+            }
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !exts.contains(&ext.as_str()) {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                let clipped: String = text.chars().take(80_000).collect();
+                out.push_str(&clipped);
+                out.push('\n');
+                *files += 1;
+            }
+        }
+    }
+    for r in roots {
+        walk(&project_dir.join(r), 0, &exts, &mut seen, &mut out, &mut files);
+    }
+    (out, files)
+}
+
+fn code_mentions(text: &str, keys: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    keys.iter().any(|k| lower.contains(&k.to_lowercase()))
+}
+
+/// 扫描前端源码，核对技能动作 / 特效 / 受击 / 音效是否真正落到代码里。
+pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
+    let (code, files) = collect_code_text(project_dir);
+    let lower = code.to_lowercase();
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    let engine = crate::generator::normalize_game_engine(&meta.frontend);
+    let lib = crate::game_asset_library::library_state(project_dir).ok();
+    let assets = lib.as_ref().map(|s| s.assets.clone()).unwrap_or_default();
+    let anims: Vec<_> = assets.iter().filter(|a| a.category == "animation" && a.confirmed && !a.stale).collect();
+    let audio_assets: Vec<_> = assets.iter().filter(|a| a.category == "audio" && a.confirmed && !a.stale).collect();
+
+    // 1) 动画资产是否在源码里被真实引用（按文件主名或扩展名路径，允许被复制到 assets/ 下后改名）
+    let anim_names: Vec<String> = anims
+        .iter()
+        .map(|a| {
+            a.file
+                .replace('\\', "/")
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+        .filter(|n| !n.is_empty())
+        .collect();
+    let mut missing_anim_names: Vec<String> = Vec::new();
+    for a in &anims {
+        let name = a.file.replace('\\', "/").rsplit('/').next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+        let hit = lower.contains(&name.to_lowercase()) || lower.contains(&format!("{}.", stem.to_lowercase()));
+        if !hit {
+            missing_anim_names.push(name);
+        }
+    }
+    let asset_ref_ok = anims.is_empty() || missing_anim_names.is_empty();
+    let asset_ref_detail = if anims.is_empty() {
+        "资产库里没有已确认的动画资产（可跳过；未确认动画时建议先到「资产」页确认动作资产）".to_string()
+    } else if asset_ref_ok {
+        format!("已确认的 {} 个动画资产都在前端源码里被引用了", anims.len())
+    } else {
+        format!("以下已确认动画资产没有出现在前端源码里：{}", missing_anim_names.join("、"))
+    };
+
+    // 2) 英雄技能 / 攻击动作：网格切帧 / 帧矩形 / mixin / AnimatedSprite / AnimationMixer / 骨骼
+    let hero_action_keys: &[&str] = match engine {
+        "three" => &["animatedmixer", "clipaction", "gltf", "animationclip", "mixer", "play('", "play(\"", "skill", "attack", "slash"],
+        "pixi" => &["animatedsprite", "rectangle(", "texture(", "spritesheet", "setframe", "frame", "skill", "attack"],
+        "godot" => &["animatedsprite2d", "spriteframes", "animationplayer", "play(", "frame", "anim"],
+        "laya" => &["laya.animation", "animation", "play(", "frame", "loaded"],
+        _ => &["anims.create", "playsprite", "spriteframes", "generateframenumbers", "spritesheet", "frame", "skill", "attack"],
+    };
+    let hero_action_ok = code_mentions(&code, &["skill", "ult", "大招", "技能"])
+        && code_mentions(&code, hero_action_keys);
+    let hero_action_detail = if hero_action_ok {
+        "源码里有技能 / 攻击动作的播放逻辑（帧序列 / 切帧 / 动画播放 / 骨骼 clip）".to_string()
+    } else {
+        "源码里没有找到技能动作的播放逻辑：需要按精灵图网格逐帧（帧矩形 / AnimatedSprite / setFrame）或骨骼 clip / AnimationMixer 播放英雄技能 / 攻击动作".to_string()
+    };
+
+    // 3) 技能 / 攻击特效层
+    let fx_ok = code_mentions(&code, &["fx", "effect", "特效", "slash", "trail", "particle", "粒子", "flash", "slashfx", "bloom", "shockwave", "impact"]);
+    let fx_detail = if fx_ok {
+        "源码里有技能 / 命中特效逻辑（独立特效层：刀光 / 粒子 / 冲击波 / 闪白等）".to_string()
+    } else {
+        "源码里没有找到独立特效层：命中帧应在命中点生成刀光弧线 / 冲击波 / 粒子 / 闪白等特效".to_string()
+    };
+
+    // 4) 怪物受击动作 / 特效
+    let hurt_keys = &["hurt", "hit", "受击", "damage", "hitflash", "flash", "knockback", "受击动作", "stun"];
+    let hurt_ok = code_mentions(&code, hurt_keys);
+    let hurt_detail = if hurt_ok {
+        "源码里有怪物受击处理（受击动作 / 闪白 / 击退 / 扣血）".to_string()
+    } else {
+        "源码里没有找到受击反馈：怪物被命中时要播放受击动作帧并叠加闪白 / 火花 / 击退".to_string()
+    };
+
+    // 5) 音效
+    let sound_ok = code_mentions(&code, &["audio", "sound", "sfx", "new audiocontext", "oscillator", "playsound", "playsfx", "音效", ".mp3", ".ogg", ".wav"])
+        || audio_assets.iter().any(|a| {
+            let n = a.file.rsplit('/').next().unwrap_or("").to_lowercase();
+            !n.is_empty() && lower.contains(&n)
+        });
+    let sound_detail = if sound_ok {
+        "源码里有音效播放逻辑（资产库音效文件或 WebAudio 合成兜底）".to_string()
+    } else {
+        "源码里没有找到音效播放：技能 / 攻击命中 / 受击 / 死亡 / 界面点击都需要音效（资产库音效或 WebAudio 合成）".to_string()
+    };
+
+    // 6) 命中反馈（hitstop / 震屏 / 飘字）
+    let feedback_ok = code_mentions(&code, &["hitstop", "hit_stop", "freeze", "shake", "震动", "震屏", "floating", "popup", "damage", "飘字", "flash"]);
+    let feedback_detail = if feedback_ok {
+        "源码里有命中反馈（hitstop / 震屏 / 受击闪白 / 伤害飘字 等）".to_string()
+    } else {
+        "源码里没有找到命中反馈：命中帧需要 hitstop、受击闪烁、屏幕震动或伤害飘字".to_string()
+    };
+
+    let checks = vec![
+        CodeActionCheck {
+            id: "assetRef".into(),
+            label: "动画资产已接入源码".into(),
+            ok: asset_ref_ok,
+            detail: asset_ref_detail.clone(),
+            hint: "把已确认的动画资产复制到运行目录（如 frontend/public/assets/），并在源码里真实加载；不要只在注释里写资产名。".into(),
+        },
+        CodeActionCheck {
+            id: "heroAction".into(),
+            label: "英雄技能 / 攻击动作".into(),
+            ok: hero_action_ok,
+            detail: hero_action_detail.clone(),
+            hint: "技能释放时按精灵图网格逐帧（帧矩形 / AnimatedSprite / setFrame）或骨骼 clip / AnimationMixer 播放英雄技能动作，不能静态站姿。".into(),
+        },
+        CodeActionCheck {
+            id: "skillFx".into(),
+            label: "技能 / 命中特效层".into(),
+            ok: fx_ok,
+            detail: fx_detail.clone(),
+            hint: "命中帧在命中点生成独立特效层：刀光弧线 / 冲击波 / 粒子 / 闪白，不要整张精灵图铺满。".into(),
+        },
+        CodeActionCheck {
+            id: "monsterHurt".into(),
+            label: "怪物受击动作与特效".into(),
+            ok: hurt_ok,
+            detail: hurt_detail.clone(),
+            hint: "怪物被命中时播放受击动作帧并叠加闪白 / 火花 / 击退。".into(),
+        },
+        CodeActionCheck {
+            id: "sfx".into(),
+            label: "音效".into(),
+            ok: sound_ok,
+            detail: sound_detail.clone(),
+            hint: "技能 / 攻击命中 / 受击 / 死亡 / 界面点击都要有音效（优先资产库音效文件，缺失用 WebAudio 合成短音兜底）。".into(),
+        },
+        CodeActionCheck {
+            id: "hitFeedback".into(),
+            label: "命中反馈".into(),
+            ok: feedback_ok,
+            detail: feedback_detail.clone(),
+            hint: "命中帧触发 hitstop（60~120ms）、受击闪烁、屏幕震动与伤害飘字。".into(),
+        },
+    ];
+    let missing: Vec<String> = checks.iter().filter(|c| !c.ok).map(|c| c.label.clone()).collect();
+    let ok = missing.is_empty();
+    let summary = if files == 0 {
+        "还没有找到前端源码文件（frontend/src 或 src 下为空）：先完成一轮对话 / 复刻生成代码后再核对".to_string()
+    } else if ok {
+        format!(
+            "代码动作落地核对通过（扫描 {} 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击与音效都已体现",
+            files
+        )
+    } else {
+        format!("代码动作落地核对发现 {} 项缺失（{}）：请按建议补齐并重新核对", missing.len(), missing.join(" / "))
+    };
+    CodeActionReport {
+        ok,
+        checks,
+        missing,
+        scanned_files: files,
+        summary,
+        checked_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +424,84 @@ mod tests {
         assert_eq!(id, "skillMechanism");
         assert_eq!(label, "技能机制与英雄动作");
         assert!(expected.contains("前摇") && hint.contains("命中帧"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_action_report_flags_missing_and_passes_complete_code() {
+        let root = std::env::temp_dir().join(format!("forge-codeact-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("frontend/src")).unwrap();
+        fs::create_dir_all(root.join(".forge")).unwrap();
+        fs::write(
+            root.join(".forge/project.json"),
+            r#"{"name":"act","kind":"minigame","frontend":"phaser","orientation":"landscape","description":"动作核对"}"#,
+        )
+        .unwrap();
+        // 资产库：1 个已确认动画 + 1 个已确认音效
+        let assets = serde_json::json!([
+            {"file":".forge/game-asset-previews/gen-action-skill.png","name":"技能 / 大招动作","category":"animation","animType":"spritesheet","actions":"skill, ult","confirmed":true},
+            {"file":".forge/game-asset-previews/gen-action-enemy-attack.png","name":"敌人攻击 / 受击动作","category":"animation","animType":"spritesheet","actions":"attack, hurt","confirmed":true},
+            {"file":".forge/game-asset-previews/gen-fx-slash.png","name":"劈砍刀光","category":"animation","animType":"effect","actions":"slash, hit","confirmed":true},
+            {"file":".forge/game-asset-previews/gen-audio-sfx.mp3","name":"音效","category":"audio","confirmed":true}
+        ]);
+        fs::write(
+            root.join(".forge/game-asset-library.json"),
+            serde_json::json!({"version":1,"style":null,"assets":assets}).to_string(),
+        )
+        .unwrap();
+
+        // 1) 只有静态站姿 + 没用资产：核对报缺失
+        fs::write(
+            root.join("frontend/src/main.ts"),
+            "const player = { x: 0, y: 0 };\nfunction update() { player.x += 1; }\n",
+        )
+        .unwrap();
+        let r1 = code_action_report(&root);
+        assert!(!r1.ok, "{:?}", r1);
+        assert!(r1.missing.iter().any(|m| m.contains("动画资产已接入源码")), "{:?}", r1.missing);
+        assert!(r1.missing.iter().any(|m| m.contains("英雄技能 / 攻击动作")), "{:?}", r1.missing);
+        assert!(r1.missing.iter().any(|m| m.contains("怪物受击")), "{:?}", r1.missing);
+        assert!(r1.missing.iter().any(|m| m.contains("音效")), "{:?}", r1.missing);
+        assert!(r1.scanned_files >= 1);
+
+        // 2) 完整实现：技能动作帧 + 特效 + 受击动作 + 音效 + hitstop
+        fs::write(
+            root.join("frontend/src/main.ts"),
+            r#"
+const SFX = 'assets/gen-audio-sfx.mp3'; const SKILL_SHEET = 'assets/gen-action-skill.png';
+const FX_SLASH = 'assets/gen-fx-slash.png'; const ENEMY_HURT = 'assets/gen-action-enemy-attack.png';
+const audio = new Audio(SFX);
+function playSkill() {
+  playSkillFrame(SKILL_SHEET, 3);          // 英雄技能动作帧（网格单帧）
+  spawnSkillFx(FX_SLASH);                  // 独立技能特效层
+  hitstop(90); cameraShake(8);
+  for (const e of enemiesInRange()) { e.playFrame(ENEMY_HURT); e.flash(); e.knockback(); e.hp -= 40; showFloatingText('-40'); }
+  audio.play();                            // 技能音效
+}
+function onEnemyHurt(e) { e.hurt = true; e.flash(); playSfx('hurt'); }
+"#,
+        )
+        .unwrap();
+        let r2 = code_action_report(&root);
+        assert!(r2.ok, "完整实现应全部通过: {:?}", r2.missing);
+        assert!(r2.checks.iter().all(|c| c.ok), "{:?}", r2.checks);
+    }
+
+    #[test]
+    fn runtime_requirements_are_injected_into_skill_prompt_block() {
+        let root = std::env::temp_dir().join(format!("forge-skillreq-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".forge")).unwrap();
+        fs::write(
+            root.join(".forge/project.json"),
+            r#"{"name":"req","kind":"minigame","frontend":"phaser","orientation":"landscape"}"#,
+        )
+        .unwrap();
+        let block = skill_mechanism_prompt_block(&root);
+        for want in ["最终代码必须体现动作与反馈", "技能释放", "怪物受击", "音效", "hitstop", "不能只有静态站姿"] {
+            assert!(block.contains(want), "提示词缺少「{}」: {}", want, block);
+        }
+        assert!(RUNTIME_CODE_REQUIREMENTS.contains("怪物受击"));
+        assert!(RUNTIME_CODE_REQUIREMENTS.contains("独立特效"));
         let _ = fs::remove_dir_all(root);
     }
 

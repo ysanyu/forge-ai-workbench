@@ -347,7 +347,7 @@ for (const token of [
 ]) {
   assert.ok(main.includes(token), `main.js 缺少 ${token}`);
 }
-for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale", ".al-video", ".al-video-box", ".al-zoomable", ".al-lightbox", ".al-lb-media", ".al-lb-bar", ".al-demo-box", ".al-demo-img", ".al-demo-meta", ".al-demo-form"]) {
+for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale", ".al-video", ".al-video-box", ".al-zoomable", ".al-lightbox", ".al-lb-media", ".al-lb-bar", ".al-demo-box", ".al-demo-img", ".al-demo-meta", ".al-demo-form", ".gs-code-item", ".gs-code-sum"]) {
   assert.ok(css.includes(token), `styles.css 缺少 ${token}`);
 }
 for (const token of [
@@ -420,6 +420,14 @@ assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照�
 assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
 assert.ok(commands.includes("asset_library_build_demo"), "应提供从精灵图生成演示动图命令");
 assert.ok(lib.includes("commands::asset_library_build_demo"), "lib.rs 应注册演示动图命令");
+assert.ok(commands.includes("game_action_code_check") && commands.includes("game_action_code_fix_prompt"), "应提供代码动作核对与回填提示词命令");
+assert.ok(lib.includes("commands::game_action_code_check") && lib.includes("commands::game_action_code_fix_prompt"), "lib.rs 应注册代码动作核对命令");
+assert.ok(main.includes("loadGameActionCode") && main.includes("gsCodeReportHtml") && main.includes("gsCodeBackfill"), "专项页应有代码动作落地核对面板");
+assert.ok(smoke.includes("game_action_code_check") && smoke.includes("gs-code-item"), "冒烟应覆盖代码动作核对");
+const skillRs = readFileSync(new URL("src-tauri/src/game_skill.rs", root), "utf8");
+for (const token of ["RUNTIME_CODE_REQUIREMENTS", "最终代码必须体现动作与反馈", "怪物受击", "独立特效", "pub fn code_action_report"]) {
+  assert.ok(skillRs.includes(token), `game_skill.rs 缺少 ${token}`);
+}
 assert.ok(main.includes("assetDemoBlockHtml") && main.includes("data-al-build-demo"), "资产详情应有全过程演示动图区块");
 assert.ok(main.includes("data-al-demo-rows") && main.includes("data-al-demo-fps"), "演示动图应支持手动网格 / fps");
 assert.ok(smoke.includes("asset_library_build_demo") && smoke.includes("al-demo-box"), "冒烟应覆盖演示动图与命令桩");
