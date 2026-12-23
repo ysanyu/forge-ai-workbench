@@ -5468,7 +5468,7 @@ function assetDetailHtml(lib, st) {
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
             ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
           </div>
-          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""}${a.cutout && a.cutout !== a.file ? ` · 透明底 ${esc(a.cutout)}` : a.cutout ? " · 透明底已处理" : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
           ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
@@ -5610,6 +5610,7 @@ async function renderAssets(container) {
               <div class="al-token-slot">${assetStyleTokensHtml(lib.style)}</div>
               <div class="al-toolbar">
                 <button type="button" class="btn-sm btn-primary" id="alGenerate" ${busy ? "disabled" : ""}>${genBtnLabel}</button>
+                <button type="button" class="btn-sm" id="alCutoutAll" ${summary.total && !busy ? "" : "disabled"} title="把角色 / 怪物 / 道具 / 动作 / 特效素材自动抠成透明底 PNG（生成资产原地透明化并备份 -raw，手动素材另存 -cut 不覆盖原图）">${icon("scissors", 13)} 透明底抠图</button>
                 <button type="button" class="btn-sm" id="alDoubaoSettings">${icon("settings", 13)} 豆包生图设置</button>
                 <button type="button" class="btn-sm" id="alAddManual" ${busy ? "disabled" : ""}>${icon("plus", 13)} 登记资产</button>
                 <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
@@ -5853,6 +5854,15 @@ async function renderAssets(container) {
 
   pick("#alApplyStyle")?.addEventListener("click", applyStyle);
   pick("#alGenerate")?.addEventListener("click", generate);
+  pick("#alCutoutAll")?.addEventListener("click", () => {
+    if (st.busy || !summary.total) return;
+    void runAssetAction(
+      "cutout",
+      () => invoke("asset_library_cutout_all", { project: path }),
+      (data) => `已完成透明底抠图（${data.total} 个资产已检查；已透明的自动跳过）；角色 / 怪物 / 道具 / 动作 / 特效可正常与场景融合`,
+      { checkpoint: "资产透明底抠图", failPrefix: "透明底抠图失败" }
+    );
+  });
   pick("#alDoubaoSettings")?.addEventListener("click", openDoubaoSettings);
   pick("#alRefresh")?.addEventListener("click", async () => {
     st.loaded = false;

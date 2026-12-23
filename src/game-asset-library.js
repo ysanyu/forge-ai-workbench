@@ -126,6 +126,7 @@ export function normalizeLibraryAsset(raw, index = 0) {
     animType: normalizeAnimType(r.animType),
     animTypeLabel: animTypeLabel(r.animType),
     actions: String(r.actions ?? ""),
+    cutout: String(r.cutout ?? ""),
     video: String(r.video ?? ""),
     videoExists: !!r.videoExists,
     videoTooLarge: !!r.videoTooLarge,
@@ -331,7 +332,7 @@ export function buildAssetPromptPreview(state) {
       `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
   });
-  lines.push("画面清晰度（硬性）：素材按原图原分辨率加载（1024 源图显示 ≤ 60%），不要先缩进 ≤256px canvas 再放大；2D 立绘画面不套 HDRI / PBR / ACESFilmic / Bloom / 景深；背景单张 16:9 等比 cover 不拉伸不重复；角色抠图透明底 + 脚底接触阴影 + 状态帧动画，主角 / 劈砍 / 技能帧是同一角色，普通怪与精英怪都有可见立绘；HUD 头像用头肩特写裁切或独立图标。");
+  lines.push("画面清晰度（硬性）：素材按原图原分辨率加载（1024 源图显示 ≤ 60%），不要先缩进 ≤256px canvas 再放大；2D 立绘画面不套 HDRI / PBR / ACESFilmic / Bloom / 景深；背景单张 16:9 等比 cover 不拉伸不重复；角色 / 怪物 / 道具 / 特效用透明底 PNG（自动抠图）按正常 alpha 叠加，不用 multiply / screen 盖白底；每个角色 / 怪物脚底半透明椭圆接触阴影 + 柔和投影融入环境；状态帧动画覆盖待机 / 走路 / 奔跑 / 跳跃 / 攻击 / 技能 / 受击 / 死亡，同一角色 / 武器手 / 脚底基线不变；HUD 头像用头肩特写裁切或独立图标。");
   lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产；技能 / 劈砍 = 英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字），精灵图按固定网格单帧裁切，严禁整张精灵图铺满当技能底图；所有产物仅保存在本机项目内，不上传。");
   return lines.join("\n");
 }

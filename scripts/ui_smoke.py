@@ -812,6 +812,8 @@ export default function StatusBar() {
           ["characterCutout", "角色立绘不融边", "角色立绘未使用径向遮罩 / screen 叠加融边", "用透明底抠图素材直接叠加"],
           ["characterGrounded", "角色贴地与层次", "源码里有角色 / 怪物的脚底接触阴影或椭圆投影", "脚底加椭圆接触阴影"],
           ["spriteGrid", "精灵图按实测网格切帧", "未发现与资产库实测网格冲突的硬编码切帧", "按 demoRows × demoCols 切帧"],
+          ["transparentAssets", "角色素材透明底抠图", "已确认的角色 / 动作素材都是透明底 PNG", "运行透明底抠图或重新生成"],
+          ["actionPoses", "角色动作状态机与姿态", "源码里有角色动作状态（idle / walk / run / jump / attack / skill / hurt / death）与命中帧绑定", "按姿态规范实现动作状态机"],
         ];
         const checks = base.map(([id, label, detail, hint]) => ({ id, label, ok: id === "heroAction" ? ok : true, detail, hint }));
         return {
@@ -1095,6 +1097,18 @@ export default function StatusBar() {
           codeReport: { ok: true, checks: [], missing: [], scannedFiles: 3, summary: "通过", checkedAt: "" },
           summary: "一条龙全自动生成完成",
         };
+      }
+      case "asset_library_cutout_all": {
+        (window.__alCutoutCalls ||= []).push(args.project);
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        st.assets.forEach((a) => {
+          if (["character", "prop", "animation"].includes(alNormalizeCat(a.category)) && !a.isVideo) {
+            a.cutout = a.file;
+          }
+        });
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
       }
       case "asset_library_confirm_ready": {
         (window.__alConfirmReadyCalls ||= []).push(args.project);
@@ -7557,7 +7571,7 @@ def main():
         game_page.wait_for_selector("#gsCode .gs-code-item", timeout=4000)
         assert game_page.evaluate("(window.__gsCodeCheckCalls || []).length > 0"), "专项页应调用 game_action_code_check"
         gs_code_labels = game_page.eval_on_selector_all("#gsCode .gs-code-item .gs-code-head b", "els => els.map(e => e.textContent.trim())")
-        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈", "素材清晰度（原图加载）", "2D 画面不套 3D 后处理", "背景不变形不重复", "角色立绘不融边", "角色贴地与层次", "精灵图按实测网格切帧"], f"代码动作核对项不对: {gs_code_labels}"
+        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈", "素材清晰度（原图加载）", "2D 画面不套 3D 后处理", "背景不变形不重复", "角色立绘不融边", "角色贴地与层次", "精灵图按实测网格切帧", "角色素材透明底抠图", "角色动作状态机与姿态"], f"代码动作核对项不对: {gs_code_labels}"
         gs_code_text = game_page.inner_text("#gsCode")
         assert "缺 1 项" in gs_code_text and "英雄技能 / 攻击动作" in gs_code_text, gs_code_text
         game_page.click("#gsCodeBackfill")
@@ -7660,6 +7674,9 @@ def main():
         # 生成资产清单与预览（按角色 / 场景 / 道具 / 界面 / 音效分类）
         game_page.click("#alGenerate")
         game_page.wait_for_function("() => (window.__alGenerateArgs || []).length > 0 && document.querySelectorAll('#alGroups .al-item').length >= 10", timeout=5000)
+        # 透明底抠图：一键给角色 / 道具 / 动作素材补齐透明版本
+        game_page.click("#alCutoutAll")
+        game_page.wait_for_function("() => (window.__alCutoutCalls || []).length > 0", timeout=4000)
         assert game_page.eval_on_selector_all("#alCats .al-cat-chip", "els => els.length") == 7, "应有全部 + 6 个资产分类（角色 / 场景 / 道具 / 界面 / 动画 / 音效）"
         assert game_page.query_selector('#alGroups .al-group[data-al-group="animation"] .al-item') is not None, "应有动画类资产（精灵图 / 骨骼 / 劈砍动作）"
         al_thumbs = game_page.eval_on_selector_all("#alGroups .al-thumb-img", "els => els.map(e => e.getAttribute('src') || '')")

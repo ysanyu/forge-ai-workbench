@@ -383,6 +383,9 @@ pub struct LibraryAsset {
     /// 动画类资产覆盖的动作名（如 idle, run, attack, slash, skill, ult）。
     #[serde(default)]
     pub actions: String,
+    /// 自动透明抠图后的 PNG 路径（生成资产会原地透明化并指向自身；手动素材另存 `<id>-cut.png`）。
+    #[serde(default)]
+    pub cutout: String,
     /// 生成后自动画面质检提醒（分辨率 / 模糊 / 透明底 / 精灵图实测网格）。
     #[serde(default)]
     pub visual_issues: Vec<String>,
@@ -560,6 +563,9 @@ pub struct LibraryAssetView {
     pub visual_issues: Vec<String>,
     #[serde(default)]
     pub visual_blocking: bool,
+    /// 透明背景抠图版本（生成资产 = 自身 file；手动素材 = `<id>-cut.png`）。
+    #[serde(default)]
+    pub cutout: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -994,10 +1000,10 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
     let primary = safe_color(&style.tokens.primary, "#1f5eff");
     let is_ui = normalize_category(category) == "ui";
     let category_hint = match normalize_category(category).as_str() {
-        "character" => "角色立绘，全身完整、居中构图、主体占画面 70~80%、轮廓锐利边缘清晰，透明底或单一纯色干净背景（无烟雾 / 无渐变 / 无光晕外溢 / 无暗角），不要景深 / 柔焦 / 模糊，适合 2D 横版游戏使用",
+        "character" => "单一角色、单一姿势的全身立绘（不要多姿势 / 多角度 / 分格 / 设定集），居中构图、主体占画面 70~80%、轮廓锐利边缘清晰，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无烟雾 / 无光晕外溢 / 无暗角），不要景深 / 柔焦 / 模糊，适合自动抠成透明底用于 2D 横版游戏",
         "scene" => "单张完整的横向 16:9 宽幅场景原画 / 关卡背景（不要分格、不要多联画、不要重复排列同一建筑），远近层次清晰、主体对比度高、不要整幅景深模糊，适合 2D 横版游戏 cover 铺满",
         "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）按等距网格整齐排在一张图上，每个部件等大、四周留 8% 空隙、不跨格不粘连、边缘锐利、无光晕溢出、无透视变形、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
-        "animation" => "游戏动作帧精灵图：严格固定网格 4 列 × 2 行（共 8 帧），每格等大、每格只放一个完整动作帧、角色大小与位置一致、不跨格不多画少画；背景为统一纯色或透明底（无烟雾无渐变）；动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲），不要换成另一个角色；不要水印 / 文字 / 模糊；特效序列帧同样按 4 列 × 2 行排列刀光 / 斩击弧线 / 冲击波逐帧变化，适合按网格切分播放",
+        "animation" => "游戏动作帧精灵图：严格固定网格 4 列 × 2 行（共 8 帧），每格等大、每格只放一个完整动作帧、角色大小与位置一致、脚底基线固定、不跨格不裁切武器披风尾巴、不多画少画；纯白或单一纯色干净背景（无地面投影 / 无场景 / 无渐变 / 无烟雾，生成后自动抠成透明 PNG）；动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲 / 武器），不要换成另一个角色；不要水印 / 文字 / 模糊；特效序列帧同样按 4 列 × 2 行排列刀光 / 斩击弧线 / 冲击波逐帧变化，适合按网格切分播放",
         "audio" => "音效 / 音乐封面图标，主体明确、轮廓清晰，适合游戏内提示与资产列表展示",
         _ => "道具图标，单一主体居中占画面 70%，透明底或纯色干净背景，轮廓锐利、无光晕溢出，适合 2D 游戏拾取与装备展示",
     };
@@ -1020,6 +1026,26 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         out.push_str("高质量游戏美术，细节精致、边缘锐利、主体清晰、构图完整，避免景深柔焦与大面积泛光；画面中不要出现任何文字、水印、logo、边框或界面文字。");
     }
     out
+}
+
+/// 资产生图完整提示词：基础风格提示词 + 动作姿态规范（动画类按动作名追加对应节拍）。
+fn doubao_prompt_with_actions(
+    style: &AssetStyle,
+    name: &str,
+    category: &str,
+    usage: &str,
+    anim_type: &str,
+    actions: &str,
+) -> String {
+    let mut base = doubao_prompt(style, name, category, usage);
+    let cat = normalize_category(category);
+    if cat == "animation" && normalize_anim_type(anim_type) != "video" {
+        base.push('\n');
+        base.push_str(&crate::game_pose::pose_spec_for_actions(actions, name, usage));
+    } else if matches!(cat.as_str(), "character" | "prop") {
+        base.push_str("\n构图：单一主体、单一姿势完整居中，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无文字 / 无水印），生成后自动抠成透明 PNG。");
+    }
+    base
 }
 
 fn image_ext_from_bytes(bytes: &[u8], content_type: Option<&str>) -> &'static str {
@@ -1143,6 +1169,16 @@ struct ArtifactOutcome {
     attempts: u32,
     passed: bool,
     issues: Vec<String>,
+    cutout: String,
+}
+
+/// 是否是需要透明底抠图的位图分类（角色 / 道具 / 动作 / 特效；场景 / UI 拼图 / 音效封面不抠）。
+fn category_needs_cutout(category: &str, anim_type: &str) -> bool {
+    let cat = normalize_category(category);
+    if normalize_anim_type(anim_type) == "video" {
+        return false;
+    }
+    matches!(cat.as_str(), "character" | "prop" | "animation")
 }
 
 /// 画面质检不合格时拼给图像模型的打回重出提示。
@@ -1168,12 +1204,13 @@ fn generate_checked_asset<F>(
     usage: &str,
     style: &AssetStyle,
     anim_type: &str,
+    actions: &str,
     mut generate: F,
 ) -> Result<ArtifactOutcome, String>
 where
     F: FnMut(&str) -> Result<Vec<u8>, String>,
 {
-    let base = doubao_prompt(style, name, category, usage);
+    let base = doubao_prompt_with_actions(style, name, category, usage, anim_type, actions);
     let mut feedback = String::new();
     let mut last: Option<ArtifactOutcome> = None;
     for attempt in 1..=MAX_VISUAL_ATTEMPTS {
@@ -1200,12 +1237,23 @@ where
         }
         fs::write(&path, &bytes)
             .map_err(|e| format!("保存图像模型生成图片失败：{}；请检查项目目录权限后重试。", e))?;
+        // 透明底自动抠图：角色 / 怪物 / 道具 / 动作 / 特效生成后立刻把白 / 灰底抠成透明 PNG
+        // （原图备份 `<id>-raw.png`，透明版写回原路径，UI 设计稿与代码立刻可正常 alpha 叠加）。
+        let mut cutout = String::new();
+        if category_needs_cutout(category, anim_type) {
+            if let Ok(c) = crate::game_cutout::cutout_asset_file(project_dir, id, &rel, true) {
+                if !c.skipped {
+                    cutout = c.output_rel;
+                }
+            }
+        }
         let ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
         let outcome = ArtifactOutcome {
             rel,
             attempts: attempt,
             passed: !ins.blocking,
             issues: ins.issues.clone(),
+            cutout,
         };
         if outcome.passed {
             return Ok(outcome);
@@ -1225,6 +1273,7 @@ fn write_doubao_asset(
     style: &AssetStyle,
     cfg: &DoubaoConfig,
     anim_type: &str,
+    actions: &str,
 ) -> Result<ArtifactOutcome, String> {
     generate_checked_asset(
         project_dir,
@@ -1234,6 +1283,7 @@ fn write_doubao_asset(
         usage,
         style,
         anim_type,
+        actions,
         |prompt| doubao_generate_image(cfg, prompt),
     )
 }
@@ -1247,6 +1297,7 @@ fn write_asset_artifact(
     usage: &str,
     style: &AssetStyle,
     anim_type: &str,
+    actions: &str,
 ) -> Result<ArtifactOutcome, String> {
     // 视频形态的动画资产：缩略图用 SVG 占位（真正内容由用户导入 mp4 / webm / mov），
     // 不走图像模型生成，也不覆盖已导入的 video 字段。
@@ -1257,10 +1308,11 @@ fn write_asset_artifact(
             attempts: 0,
             passed: true,
             issues: Vec::new(),
+            cutout: String::new(),
         });
     }
     if let Some(cfg) = doubao {
-        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg, anim_type)
+        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg, anim_type, actions)
             .map_err(|e| format!("「{}」资产生成未完成：{}", name, e));
     }
     let rel = write_asset_preview(project_dir, id, name, category, style)?;
@@ -1269,6 +1321,7 @@ fn write_asset_artifact(
         attempts: 0,
         passed: true,
         issues: Vec::new(),
+        cutout: String::new(),
     })
 }
 
@@ -1403,6 +1456,22 @@ fn html_references_asset(html: &str, asset_rel: &str, _asset_name: &str) -> bool
     false
 }
 
+/// 资产可能被引用的文件名：主 file + 透明抠图 cutout（手动素材另存 `-cut.png`）。
+fn asset_ref_names(a: &LibraryAsset) -> Vec<String> {
+    let mut names = vec![a.file.clone()];
+    if !a.cutout.trim().is_empty() && a.cutout != a.file {
+        names.push(a.cutout.clone());
+    }
+    names
+}
+
+/// 设计稿是否引用了该资产的主文件或透明抠图文件。
+fn html_refs_asset(html: &str, a: &LibraryAsset) -> bool {
+    asset_ref_names(a)
+        .iter()
+        .any(|rel| html_references_asset(html, rel, &a.name))
+}
+
 /// 设计稿 HTML 对已确认资产（尤其界面 / HUD 类）的引用校验。
 /// 返回问题列表；空 = 通过。`file` 为资产库登记表，界面类已确认资产至少要被一页设计稿引用，
 /// 单页内引用了未确认 / 待重生成 / 项目外资产也算问题。
@@ -1410,7 +1479,7 @@ pub fn validate_ui_asset_refs(html: &str, file: &LibraryFile, page_label: &str) 
     let mut issues = Vec::new();
     let confirmed_ui = confirmed_ui_assets(file);
     for a in &confirmed_ui {
-        if !html_references_asset(html, &a.file, &a.name) {
+        if !html_refs_asset(html, a) {
             issues.push(format!(
                 "{}：未使用已确认的界面 / HUD 资产「{}」（{}）；UI 设计稿的 HUD / 开始结算界面必须引用它，不要只列在清单里不用。",
                 page_label,
@@ -1440,7 +1509,10 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
     let has_anim = file.assets.iter().any(|a| {
         a.confirmed && !a.stale && normalize_category(&a.category) == "animation"
     });
-    if confirmed_ui.is_empty() && !has_anim {
+    let has_char = file.assets.iter().any(|a| {
+        a.confirmed && !a.stale && normalize_category(&a.category) == "character"
+    });
+    if confirmed_ui.is_empty() && !has_anim && !has_char {
         return issues;
     }
     let dir = project_dir.join(".forge/ui/designs");
@@ -1472,9 +1544,7 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
         return issues;
     }
     for a in &confirmed_ui {
-        let hit = htmls
-            .iter()
-            .any(|(_, h)| html_references_asset(h, &a.file, &a.name));
+        let hit = htmls.iter().any(|(_, h)| html_refs_asset(h, a));
         if !hit {
             issues.push(format!(
                 "界面 / HUD 类已确认资产「{}」（{}）没有出现在任何 UI 设计稿里：请在战斗 HUD / 开始结算页引用它（`<img>` 或 CSS 背景）。",
@@ -1486,9 +1556,7 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
     // 已确认的动画资产（精灵图 / 骨骼 / 特效序列）必须在设计稿里出现：界面 / HUD 要按规范引入动作库动作，
     // 攻击 / 技能 / 受击 / 技能特效状态不能只画静态站姿或纯 CSS 手绘而不用动作资产。
     for a in &confirmed_anim {
-        let hit = htmls
-            .iter()
-            .any(|(_, h)| html_references_asset(h, &a.file, &a.name));
+        let hit = htmls.iter().any(|(_, h)| html_refs_asset(h, a));
         if !hit {
             issues.push(format!(
                 "动画类已确认资产「{}」（{}，{}）没有出现在任何 UI 设计稿里：请在对应的攻击 / 技能 / 受击 / 技能特效状态里引用它（按固定网格单帧裁切），不能只画静态站姿或纯 CSS 手绘。",
@@ -1503,7 +1571,8 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
         .assets
         .iter()
         .filter(|a| a.confirmed && !a.stale && normalize_category(&a.category) == "animation")
-        .map(|a| asset_file_name(&a.file))
+        .flat_map(asset_ref_names)
+        .map(|r| asset_file_name(&r))
         .filter(|n| !n.is_empty())
         .collect();
     if !anim_names.is_empty() {
@@ -1511,6 +1580,61 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
             for it in crate::game_skill::spritesheet_fullbleed_issues(html, &anim_names) {
                 issues.push(format!("{}：{}", label, it));
             }
+        }
+    }
+    // 透明底与环境融合校验：角色 / 怪物素材必须已透明抠图（否则 UI 露白 / 灰矩形块），
+    // 且引用角色的设计稿必须有脚底接触阴影 / 投影，不能拿 mix-blend-mode 硬盖不透明底。
+    let char_assets: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| {
+            a.confirmed
+                && !a.stale
+                && matches!(normalize_category(&a.category).as_str(), "character" | "animation")
+                && normalize_anim_type(&a.anim_type) != "video"
+        })
+        .collect();
+    for a in &char_assets {
+        let effective = if a.cutout.trim().is_empty() { a.file.as_str() } else { a.cutout.as_str() };
+        if crate::game_visual::image_is_opaque(project_dir, effective) == Some(true) {
+            issues.push(format!(
+                "角色 / 动作资产「{}」（{}）还没有透明底：UI 设计稿或游戏里会露出白 / 灰矩形贴图块；请到「资产」页点「透明底抠图」或重新生成后再用。",
+                clip_chars(&a.name, 40),
+                effective
+            ));
+        }
+    }
+    for (label, html) in &htmls {
+        let lower = html.to_lowercase();
+        let referenced: Vec<&LibraryAsset> = char_assets
+            .iter()
+            .copied()
+            .filter(|a| html_refs_asset(html, a))
+            .collect();
+        if referenced.is_empty() {
+            continue;
+        }
+        let names: Vec<String> = referenced
+            .iter()
+            .map(|a| clip_chars(&a.name, 24))
+            .collect();
+        let has_shadow = lower.contains("shadow")
+            || lower.contains("投影")
+            || lower.contains("影子")
+            || lower.contains("radial-gradient(ellipse")
+            || lower.contains("radial-gradient(ellipse");
+        if !has_shadow {
+            issues.push(format!(
+                "{}：设计稿引用了角色 / 怪物「{}」但没有任何脚底接触阴影 / 投影（.unit-shadow / radial-gradient ellipse / drop-shadow）：角色会像浮在背景上的贴纸，请给每个角色 / 怪物补半透明椭圆接触阴影并落在同一地面。",
+                label,
+                names.join("、")
+            ));
+        }
+        if lower.contains("mix-blend-mode") && (lower.contains("multiply") || lower.contains("screen")) {
+            issues.push(format!(
+                "{}：设计稿对角色 / 怪物用了 mix-blend-mode（multiply / screen）硬盖底色，会露白框 / 发灰；改用透明底 PNG（file / cutout）正常 alpha 叠加 + 脚底接触阴影 / 柔和投影融入环境。",
+                label
+            ));
         }
     }
     // 设计稿引用了资产文件名但没有登记 / 已失效时，提示不要把资产换成纯色块或远程图
@@ -2496,8 +2620,13 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
         } else {
             format!("；画面质检：{}", clip_chars(&a.visual_issues.join(" "), 160))
         };
+        let cut = if a.cutout.trim().is_empty() || a.cutout == a.file {
+            String::new()
+        } else {
+            format!("；透明底抠图 `{}`（优先使用）", a.cutout)
+        };
         out.push_str(&format!(
-            "- [{}] {}（{}）：用途 {}；关联 {}{}；文件 `{}`{}\n",
+            "- [{}] {}（{}）：用途 {}；关联 {}{}；文件 `{}`{}{}\n",
             category_label(&a.category),
             clip_chars(&a.name, 40),
             state,
@@ -2505,6 +2634,7 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
             clip_chars(&a.linked_to, 60),
             anim,
             a.file,
+            cut,
             check
         ));
     }
@@ -2536,6 +2666,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     out.push('\n');
     out.push_str(crate::game_visual::CHARACTER_DEPTH_PROMPT);
     out.push('\n');
+    out.push_str("【透明底与环境融合（硬性）】角色 / 怪物 / 动作 / 特效 / 道具使用透明底 PNG（生成后 Forge 自动抠图并写回 file / cutout；手动素材优先引用 `cutout` 透明版本）；禁止把白 / 灰 / 黑底整图直接贴进界面或游戏；按正常 alpha 叠加，不要用 mix-blend-mode multiply / screen 硬盖；每个角色 / 怪物脚底要有半透明椭圆接触阴影 + 柔和投影（drop-shadow 或阴影节点）落在同一地面，背景与环境光向一致，让角色融入场景。精灵图一个动作一张表（4×2 = 8 帧约定），姿态按动作名覆盖待机 / 走路 / 奔跑 / 跳跃 / 普攻 / 技能 / 受击 / 死亡，写清前摇 → 命中 → 收招与命中帧，脚底基线 / 角色身份 / 武器手固定。\n");
     out.push_str("【资产库专属硬性要求】普通怪与精英怪都要有可见立绘（敌人立绘不能被普通怪只剩血条；精英怪可放大 / 变色调区分）；主角立绘 / 劈砍 / 技能精灵图必须是同一角色设计；精灵图请用固定网格（推荐 4 列 × 2 行 = 8 帧），资产生成后自动质检会记录实测网格，代码切帧以实测网格（demoRows × demoCols）为准。\n");
     out.push_str(
         "硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼（骨架动画），主角与敌人的每次劈砍 / 攻击都要有对应的动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），并同步登记形态与动作名到 `.forge/game-asset-library.json`；技能 / 劈砍必须做成「英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字）」，精灵图按固定网格单帧裁切，严禁把整张精灵图放大铺满当技能底图或全屏特效；修改资产或新增素材后同步更新该文件。所有产物仅保存在本机项目内，不上传。\n",
@@ -2600,13 +2731,19 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
             confirmed.len()
         ));
         for a in confirmed.iter().take(MAX_PROMPT_ASSETS) {
+            let cut = if a.cutout.trim().is_empty() || a.cutout == a.file {
+                String::new()
+            } else {
+                format!("；透明底抠图 `{}`（优先使用）", a.cutout)
+            };
             out.push_str(&format!(
-                "- [{}] {}：用途 {}；关联 {}；文件 `{}`\n",
+                "- [{}] {}：用途 {}；关联 {}；文件 `{}`{}\n",
                 category_label(&a.category),
                 clip_chars(&a.name, 40),
                 clip_chars(&a.usage, 80),
                 clip_chars(&a.linked_to, 60),
-                a.file
+                a.file,
+                cut
             ));
         }
         if confirmed.len() > MAX_PROMPT_ASSETS {
@@ -2674,7 +2811,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
     out.push_str(crate::game_visual::CHARACTER_DEPTH_PROMPT);
     out.push('\n');
     out.push_str(
-        "UI 设计稿落地：战斗页背景单张 16:9 等比 cover 铺满（不重复 / 不拉伸）；角色 / 怪物层不要用 radial-gradient 遮罩、mix-blend-mode: screen 或 AdditiveBlending 把整张立绘叠亮；普通怪与精英怪状态都要画出可见立绘 + 脚底椭圆接触阴影；HUD 头像用头肩特写裁切或独立图标（不要把整身立绘缩进 44px 小圆），HUD 图标优先内联 SVG，小元素上不叠 blur / 大发光；技能 / 命中特效做成短时锐利的小范围层（不要常驻大圆环 + blur + screen）；素材写清实测网格（例如 `background-size: 400% 200%` 对应 4 列 × 2 行），不要写死 5×5。\n",
+        "UI 设计稿落地：战斗页背景单张 16:9 等比 cover 铺满（不重复 / 不拉伸）；角色 / 怪物 / 道具 / 动作 / 特效只引用透明底 PNG（`file` 或 `cutout` 透明版本），按正常 alpha 叠加，不要再画白 / 灰底方块，也不要用 radial-gradient 遮罩、mix-blend-mode: multiply / screen 或 AdditiveBlending 去盖底 / 叠亮；每个角色 / 怪物脚底必须有半透明椭圆接触阴影（`radial-gradient(ellipse at center, rgba(0,0,0,.35), transparent 72%)`，z-index 在角色下方、紧贴脚底并落在同一地面线），可叠加柔和 drop-shadow（如 `filter: drop-shadow(0 8px 14px rgba(0,0,0,.32))`）与环境色统一，让角色融进环境；普通怪与精英怪状态都要画出可见立绘；HUD 头像用头肩特写裁切或独立图标（不要把整身立绘缩进 44px 小圆），HUD 图标优先内联 SVG，小元素上不叠 blur / 大发光；技能 / 命中特效做成短时锐利的小范围层（不要常驻大圆环 + blur + screen）；素材写清实测网格（例如 `background-size: 400% 200%` 对应 4 列 × 2 行），不要写死 5×5；角色 / 敌人的待机 / 移动 / 跳跃 / 攻击 / 技能 / 受击 / 死亡等状态要按姿态规范画出对应剪影（前摇 → 命中 → 收招）。\n",
     );
     out.push_str(
         "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍刀光帧、技能 → 技能动作帧），不能只有静态站姿；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
@@ -2948,6 +3085,7 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         demo_cols: a.demo_cols,
         visual_issues: a.visual_issues.clone(),
         visual_blocking: a.visual_blocking,
+        cutout: if a.cutout.trim().is_empty() { a.file.clone() } else { a.cutout.clone() },
     }
 }
 
@@ -3160,6 +3298,7 @@ pub fn generate_assets_with_doubao(
                 &d.usage,
                 style_check,
                 d.anim_type,
+                &d.actions,
             )?;
             let preview = outcome.rel.clone();
             let now2 = now.clone();
@@ -3192,6 +3331,7 @@ pub fn generate_assets_with_doubao(
                 video: video_rel,
                 anim_type: normalize_anim_type(d.anim_type),
                 actions: d.actions.to_string(),
+                cutout: outcome.cutout.clone(),
                 demo: demo.as_ref().map(|x| x.rel_path.clone()).unwrap_or_default(),
                 demo_frames: demo.as_ref().map(|x| x.frames as u32).unwrap_or(0),
                 demo_fps: demo.as_ref().map(|x| x.fps).unwrap_or(0),
@@ -3242,13 +3382,14 @@ pub fn regenerate_asset_with_doubao(
             target_id
         ));
     };
-    let (asset_name, category, usage, anim_type) = {
+    let (asset_name, category, usage, anim_type, actions) = {
         let a = &file.assets[pos];
         (
             a.name.clone(),
             a.category.clone(),
             a.usage.clone(),
             normalize_anim_type(&a.anim_type),
+            a.actions.clone(),
         )
     };
     let outcome = write_asset_artifact(
@@ -3260,6 +3401,7 @@ pub fn regenerate_asset_with_doubao(
         &usage,
         &style,
         &anim_type,
+        &actions,
     )?;
     let preview = outcome.rel.clone();
     // 动画资产重新生成后，按当前登记的 grid / fps 重新切帧生成演示动图
@@ -3301,6 +3443,7 @@ pub fn regenerate_asset_with_doubao(
         a.preset_id = style.preset_id.clone();
         a.stale = false;
         a.confirmed = false;
+        a.cutout = outcome.cutout.clone();
         a.updated_at = now_iso();
         if doubao.is_some() {
             a.note = note_with_attempts("由豆包图像模型生成；可单独重新生成或换风格", &outcome);
@@ -3720,6 +3863,18 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         updated_at: now,
         ..Default::default()
     };
+    // 手动登记 / 导入的角色 / 道具 / 动作素材：不覆盖用户原图，另存 `<id>-cut.png` 作为透明版本；
+    // 生成资产且文件在资产预览目录内则原地透明化（保留 `-raw` 备份）。
+    if category_needs_cutout(&asset.category, &asset.anim_type) {
+        let in_place = normalize_source(&asset.source) == "generated"
+            && asset.file.to_ascii_lowercase().ends_with(".png")
+            && asset.file.replace('\\', "/").starts_with(&format!("{}/", ASSET_PREVIEW_DIR_REL));
+        if let Ok(out) = crate::game_cutout::cutout_asset_file(project_dir, &id, &asset.file, in_place) {
+            if !out.skipped {
+                asset.cutout = out.output_rel;
+            }
+        }
+    }
     refresh_visual_check(project_dir, &mut asset);
 
     match existing_pos {
@@ -3848,6 +4003,52 @@ pub fn confirm_ready_assets(project_dir: &Path) -> Result<AssetLibraryState, Str
             "有 {} 个资产画面质检未通过（分辨率过低 / 过糊 / 没有可用动作帧），没有可自动确认的合格资产；请先重新生成这些资产，或到资产详情逐个确认。",
             skipped_blocking
         ));
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 一键给现有资产补做透明底抠图：角色 / 怪物 / 道具 / 动作 / 特效位图逐个处理；
+/// 生成资产原地透明化（原图备份 `<id>-raw.png`），手动 / 导入素材另存 `<id>-cut.png` 不覆盖用户文件。
+pub fn cutout_all_assets(project_dir: &Path) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    if file.assets.is_empty() {
+        return Err("资产库还没有资产：请先生成或登记资产，再做透明底抠图。".to_string());
+    }
+    for i in 0..file.assets.len() {
+        let (id, category, anim_type, file_rel, source, is_video_file) = {
+            let a = &file.assets[i];
+            let ext = Path::new(a.file.trim())
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (a.id.clone(), a.category.clone(), a.anim_type.clone(), a.file.clone(), a.source.clone(), is_video_ext(&ext))
+        };
+        if is_video_file || !category_needs_cutout(&category, &anim_type) {
+            continue;
+        }
+        let rel_lower = file_rel.replace('\\', "/").to_ascii_lowercase();
+        let ext = Path::new(&file_rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            continue;
+        }
+        let in_place = normalize_source(&source) == "generated"
+            && rel_lower.ends_with(".png")
+            && rel_lower.starts_with(&format!("{}/", ASSET_PREVIEW_DIR_REL).to_ascii_lowercase());
+        if let Ok(out) = crate::game_cutout::cutout_asset_file(project_dir, &id, &file_rel, in_place) {
+            if !out.skipped {
+                file.assets[i].cutout = out.output_rel;
+            }
+        }
+    }
+    for a in file.assets.iter_mut() {
+        refresh_visual_check(project_dir, a);
     }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
@@ -4120,7 +4321,7 @@ mod tests {
             validate_ui_html(&attr_html)
         );
         let good_html = format!(
-            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\">{}</body></html>",
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div><span class=\"unit-shadow\"></span><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\">{}</body></html>",
             "真实玩法内容 ".repeat(60)
         );
         assert!(validate_ui_html(&good_html).is_empty(), "{:?}", validate_ui_html(&good_html));
@@ -4177,7 +4378,7 @@ mod tests {
         // 设计稿只引用角色 / 场景，不用界面 / HUD 资产 → 校验必须报出来
         fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
         let html_no_hud = format!(
-            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>战斗</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><img src=\"../../game-asset-previews/gen-character-hero.png\" alt=\"主角\">{}</body></html>",
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>战斗</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><span class=\"unit-shadow\"></span><img src=\"../../game-asset-previews/gen-character-hero.png\" alt=\"主角\">{}</body></html>",
             "真实玩法内容 ".repeat(60)
         );
         fs::write(dir.join(".forge/ui/designs/battle.html"), &html_no_hud).unwrap();
@@ -4192,7 +4393,7 @@ mod tests {
         // 补上界面 / HUD 引用（相对路径 / 文件名 / 换扩展名均可）后通过
         let html_with_hud = html_no_hud.replace(
             "</body>",
-            "<img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"gen-ui-screens.svg\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\"></body>",
+            "<span class=\"unit-shadow\"></span><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"gen-ui-screens.svg\" alt=\"开始界面\"><img src=\"../../game-asset-previews/gen-action-hero-attack.svg\" alt=\"劈砍动作\"><img src=\"../../game-asset-previews/gen-action-skill.svg\" alt=\"技能动作\"><img src=\"../../game-asset-previews/gen-fx-slash.svg\" alt=\"刀光\"><img src=\"../../game-asset-previews/gen-action-enemy-attack.svg\" alt=\"受击动作\"></body>",
         );
         fs::write(dir.join(".forge/ui/designs/battle.html"), &html_with_hud).unwrap();
         assert!(validate_ui_design_assets(&dir).is_empty(), "{:?}", validate_ui_design_assets(&dir));
@@ -4628,6 +4829,86 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+
+    #[test]
+    fn manual_character_cutout_and_ui_shadow_blend_validation() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "cutout-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let previews = dir.join(ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        // 不透明白底角色图（手动登记）→ save_asset 自动另存 -cut.png 透明版本，不覆盖原图
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 64, 64);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            let mut px = vec![255u8; 64 * 64 * 4];
+            for y in 20..44 {
+                for x in 20..44 {
+                    let i = (y * 64 + x) * 4;
+                    px[i] = 30;
+                    px[i + 1] = 60;
+                    px[i + 2] = 180;
+                }
+            }
+            w.write_image_data(&px).unwrap();
+        }
+        let raw_rel = ".forge/game-asset-previews/manual-hero.png";
+        fs::write(dir.join(raw_rel), &png).unwrap();
+        let st = save_asset(
+            &dir,
+            AssetInput {
+                category: "character".into(),
+                name: "主角".into(),
+                source: "manual".into(),
+                file: raw_rel.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let hero = st.assets.iter().find(|a| a.name == "主角").unwrap();
+        assert!(hero.cutout.ends_with("-cut.png"), "手动素材应另存透明版本: {}", hero.cutout);
+        assert_eq!(fs::read(dir.join(raw_rel)).unwrap(), png, "用户原图不能覆盖");
+        assert!(
+            crate::game_visual::image_is_opaque(&dir, &hero.cutout) == Some(false),
+            "抠图版本应含透明通道"
+        );
+        let hero_id = hero.id.clone();
+        let cut_name = hero.cutout.rsplit('/').next().unwrap_or("").to_string();
+        assert!(!cut_name.is_empty(), "抠图文件名不能为空");
+        confirm_assets(&dir, Some(vec![hero_id]), true).unwrap();
+
+        // UI 设计稿校验：引用角色但无阴影 + 用 multiply 盖底 → 两条问题
+        fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
+        let design_dir = dir.join(".forge/ui/designs");
+        let base = "<!doctype html><html><body><h1>战斗</h1><p>点击开始进入关卡并战斗，收集金币后结算。</p>";
+        let blend = format!(
+            "{}{}{}",
+            base,
+            format!("<style>.sprite{{mix-blend-mode:multiply}}</style><img src=\"../../game-asset-previews/{}\" alt=\"主角\"></body></html>", cut_name),
+            "真实玩法内容 ".repeat(40)
+        );
+        fs::write(design_dir.join("battle.html"), &blend).unwrap();
+        // 找到已登记的库文件（包含这个手动角色）
+        let lib_file = read_library_file(&dir).unwrap().unwrap();
+        let issues = validate_ui_design_assets_with_file(&dir, &lib_file);
+        assert!(issues.iter().any(|s| s.contains("脚底接触阴影")), "{:?}", issues);
+        assert!(issues.iter().any(|s| s.contains("mix-blend-mode")), "{:?}", issues);
+        // 补上阴影、去掉 multiply，并引用透明版本 → 通过
+        let fixed = format!(
+            "{}{}{}",
+            base,
+            format!("<style>.unit-shadow{{background:radial-gradient(ellipse at center, rgba(0,0,0,.35), transparent 72%)}}.sprite{{filter:drop-shadow(0 8px 14px rgba(0,0,0,.32))}}</style><span class=\"unit-shadow\"></span><img src=\"../../game-asset-previews/{}\" alt=\"主角\"></body></html>", cut_name),
+            "真实玩法内容 ".repeat(40)
+        );
+        fs::write(design_dir.join("battle.html"), &fixed).unwrap();
+        let issues2 = validate_ui_design_assets_with_file(&dir, &lib_file);
+        assert!(issues2.is_empty(), "{:?}", issues2);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn visual_quality_prompt_and_confirm_ready_skip_blocking() {
         let root = tmp_root();
@@ -4755,7 +5036,8 @@ mod tests {
             "劈砍动作",
             &style,
             "spritesheet",
-            |prompt| {
+            "attack, slash",
+            |prompt: &str| {
                 prompts.push(prompt.to_string());
                 calls += 1;
                 Ok(if calls == 1 { bad.clone() } else { good.clone() })
@@ -4783,7 +5065,8 @@ mod tests {
             "劈砍动作",
             &style,
             "spritesheet",
-            |_prompt| {
+            "attack, slash",
+            |_prompt: &str| {
                 calls2 += 1;
                 Ok(bad.clone())
             },

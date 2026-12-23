@@ -30,8 +30,8 @@ pub fn skill_markdown_block(engine: &str) -> String {
         _ => "2D 引擎（Phaser / PixiJS / 原生 Canvas）落地要点：角色用精灵图帧序列或骨骼（Spine / DragonBones / 代码骨骼）；技能分 前摇 → 命中 → 收招 三帧区间（`frames: attack 4-7` 等），命中帧回调里生成独立特效（Additive 精灵 / 粒子 / 刀光弧线 / 冲击波），加 `hitstop` 冻结 60~120ms、目标闪烁、相机震动、伤害飘字；角色精灵用 `setFrame` / 帧矩形从固定网格里取单帧，禁止用整张精灵图当背景或全屏特效。",
     };
     format!(
-        "## 9. 技能机制与英雄动作（自动注入）\n{}\n### 落地要点（按当前引擎）\n{}\n### 专项检查：{}\n- 期望：{}\n- 验证：{}\n",
-        SKILL_MECHANISM_PROMPT, engine_note, label, expected, hint
+        "## 9. 技能机制与英雄动作（自动注入）\n{}\n### 落地要点（按当前引擎）\n{}\n### 专项检查：{}\n- 期望：{}\n- 验证：{}\n\n## 10. 角色 / 怪物动作姿态规范（自动注入）\n{}\n",
+        SKILL_MECHANISM_PROMPT, engine_note, label, expected, hint, crate::game_pose::CHARACTER_ACTION_POSES_PROMPT
     )
 }
 
@@ -44,10 +44,11 @@ pub fn skill_mechanism_prompt_block(project_dir: &Path) -> String {
     let engine = crate::generator::normalize_game_engine(&meta.frontend);
     let (_, label, _, _) = SKILL_CHECK_DEF;
     format!(
-        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n原型 / 设计稿硬性要求：必须写清人物设定（主角与敌人的外观、体型、配色、武器）、每个英雄技能的运动轨迹（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与时长）以及对应的特效提示词（形状、颜色、层数、时长、是否发光），并展示命中与受击反馈；原型与最终代码要共用同一套人物 / 技能 / 特效设定。\n{}",
+        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n原型 / 设计稿硬性要求：必须写清人物设定（主角与敌人的外观、体型、配色、武器）、每个英雄技能的运动轨迹（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与时长）以及对应的特效提示词（形状、颜色、层数、时长、是否发光），并展示命中与受击反馈；原型与最终代码要共用同一套人物 / 技能 / 特效设定。\n{}\n{}\n\n{}",
         SKILL_MECHANISM_PROMPT,
         engine_note(engine),
         RUNTIME_CODE_REQUIREMENTS,
+        crate::game_pose::CHARACTER_ACTION_POSES_PROMPT,
         label = label,
     )
 }
@@ -141,8 +142,10 @@ pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作
 7. 画面清晰度：素材按原图 / 原分辨率加载（1024 源图显示 ≤ 420 CSS px），禁止先把立绘 / 帧缩到 ≤256px 离屏 canvas 再放大；Canvas / WebGL 按 devicePixelRatio 建画布（封顶 2），drawImage 用原图 + imageSmoothingQuality='high'，WebGL 贴图开 mipmap 与 anisotropy 4~8；CSS 不放大位图。
 8. 2D 画面不套 3D 电影后处理：2D 立绘 / 精灵 / HUD 用原色直出（MeshBasicMaterial / Sprite / Canvas2D / Phaser Sprite），不要 HDRI / PBR 法线材质 / ACESFilmic 色调映射 / 全屏 UnrealBloomPass / 景深 / 雾；用 Three.js 画 2D 时 renderer.toneMapping = NoToneMapping、不开 EffectComposer；辉光只做命中帧短时小范围粒子。
 9. 背景整张清晰：场景图按 16:9 单张等比 cover 铺满战斗区（可以有 1~2 层远景视差），不要拉伸成宽幅平面、不要 background-repeat / repeat-x 平铺、不要用 3D 柱子把同一张场景切成重复面板；背景适度压暗降饱和，保证角色与特效对比清楚。
-10. 角色去贴纸感：角色 / 怪物用抠图后的透明底素材（或按纯色底运行时 key 抠图）直接叠加，禁止用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode: screen 把带黑底的整张立绘叠亮；主角立绘 / 劈砍 / 技能帧必须是同一角色；每个普通怪与精英怪都要真实绘制可见立绘（不能只剩名字和血条）；脚底加半透明椭圆接触阴影并站在同一地面线；待机有轻微呼吸 / 浮动，动作状态切帧。
+10. 角色去贴纸感：角色 / 怪物 / 道具 / 特效用透明底 PNG 素材（资产 `file` 或 `cutout` 透明版本）按正常 alpha 直接叠加；禁止用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode: screen / multiply 把带白 / 灰 / 黑底的整张立绘叠亮或硬盖；主角立绘 / 劈砍 / 技能帧必须是同一角色；每个普通怪与精英怪都要真实绘制可见立绘（不能只剩名字和血条）；脚底加半透明椭圆接触阴影并站在同一地面线；待机有轻微呼吸 / 浮动，动作状态切帧。
 11. 精灵图切帧按资产库实测网格：读取每个动画资产的 demoRows × demoCols（测得的行列数，如 2×6 / 1×9）或 frameWidth / frameHeight 建立帧矩形，每个动作独立帧表；禁止所有动作硬编码 5×5 猜测，否则会错格 / 空帧 / 敌人立绘消失。
+12. 透明底与环境融合：角色 / 怪物 / 道具 / 特效只加载透明底 PNG（不要整张带白 / 灰底的贴图进画面）；每个角色 / 怪物脚底加半透明椭圆接触阴影（落在同一地面线、z-index 在角色下方）+ 柔和投影（drop-shadow / 阴影节点），角色受光方向与环境一致，不能出现白色 / 灰色矩形块。
+13. 动作状态机与姿态：角色 / 怪物至少具备 待机 idle / 移动 walk・run / 跳跃 jump / 攻击 attack・slash / 技能 skill・ult / 受击 hurt / 死亡 death / 闪避 dodge 中的核心状态（按玩法取舍，至少覆盖待机、移动、攻击、受击、死亡）；按姿态规范切帧（待机小幅呼吸；走路接触→下沉→过渡→上升；奔跑前倾 + 腾空帧；攻击前摇 → 命中帧 → 收招；技能起手蓄力 → 释放 → 收招；受击后仰回弹；死亡倒下停留）；攻击 / 技能期间锁定移动输入、可缓冲下一输入 / 收招后可取消连招；命中 / 发射事件绑定命中帧（hitframe / eventframe），不按动画起始时间硬算；角色按脚底锚点定位、朝目标水平翻转围绕锚点。
 代码里必须出现：加载精灵图并按实测网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放、hitstop / 闪白 / 震动反馈、角色脚底接触阴影与原图分辨率加载；不能只有静态站姿、纯 CSS 贴图或 3D 电影后处理洗糊的 2D 画面。"#;
 
 /// 代码动作落地核对：逐项检查前端源码是否真实加载动画资产并在代码里体现技能动作 / 特效 / 受击 / 音效。
@@ -359,25 +362,33 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
         },
     ];
     // 7~12) 画面清晰度与去贴纸感（2D 不套 3D 后处理、原图分辨率、背景不拉伸不重复、角色不融边、贴地阴影、按实测网格切帧）
-    let grids: Vec<(u32, u32)> = {
-        let mut out = Vec::new();
-        if let Ok(raw) = std::fs::read_to_string(project_dir.join(crate::game_asset_library::GAME_ASSET_LIBRARY_REL)) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(list) = v.get("assets").and_then(|a| a.as_array()) {
-                    for a in list {
-                        let cat = a.get("category").and_then(|x| x.as_str()).unwrap_or("");
-                        let at = a.get("animType").and_then(|x| x.as_str()).unwrap_or("");
-                        let rows = a.get("demoRows").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                        let cols = a.get("demoCols").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                        if cat == "animation" && at != "video" && rows > 0 && cols > 0 {
-                            out.push((rows, cols));
+    let mut grids: Vec<(u32, u32)> = Vec::new();
+    let mut opaque_assets: Vec<String> = Vec::new();
+    if let Ok(raw) = std::fs::read_to_string(project_dir.join(crate::game_asset_library::GAME_ASSET_LIBRARY_REL)) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(list) = v.get("assets").and_then(|a| a.as_array()) {
+                for a in list {
+                    let cat = a.get("category").and_then(|x| x.as_str()).unwrap_or("");
+                    let at = a.get("animType").and_then(|x| x.as_str()).unwrap_or("");
+                    let rows = a.get("demoRows").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    let cols = a.get("demoCols").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                    if cat == "animation" && at != "video" && rows > 0 && cols > 0 {
+                        grids.push((rows, cols));
+                    }
+                    let confirmed = a.get("confirmed").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let stale = a.get("stale").and_then(|x| x.as_bool()).unwrap_or(false);
+                    if confirmed && !stale && matches!(cat, "character" | "animation") && at != "video" {
+                        let cut = a.get("cutout").and_then(|x| x.as_str()).unwrap_or("");
+                        let file = a.get("file").and_then(|x| x.as_str()).unwrap_or("");
+                        let effective = if !cut.trim().is_empty() { cut } else { file };
+                        if crate::game_visual::image_is_opaque(project_dir, effective) == Some(true) {
+                            opaque_assets.push(a.get("name").and_then(|x| x.as_str()).unwrap_or(effective).to_string());
                         }
                     }
                 }
             }
         }
-        out
-    };
+    }
     let mode = crate::game_visual::visual_mode(project_dir);
     for vc in crate::game_visual::visual_code_checks(&code, mode, &grids) {
         checks.push(CodeActionCheck {
@@ -388,6 +399,65 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
             hint: vc.hint,
         });
     }
+    // 13) 角色 / 动作素材透明底（没有透明通道会露出白 / 灰贴图块）
+    let transparent_ok = opaque_assets.is_empty();
+    checks.push(CodeActionCheck {
+        id: "transparentAssets".into(),
+        label: "角色素材透明底抠图".into(),
+        ok: transparent_ok,
+        detail: if transparent_ok {
+            "已确认的角色 / 动作素材都是透明底 PNG（或没有可检查的位图）".to_string()
+        } else {
+            format!(
+                "这些角色 / 动作素材没有透明通道（不透明底）：{}；贴进画面会露白 / 灰矩形块，运行「透明底抠图」或重生成",
+                opaque_assets.join("、")
+            )
+        },
+        hint: "到「资产」页点「透明底抠图」（或重新生成），角色 / 怪物 / 道具 / 特效统一用透明 PNG；代码里按正常 alpha 叠加并加脚底接触阴影 + 柔和投影。".into(),
+    });
+    // 14) 角色 / 怪物动作状态机与姿态
+    let state_groups: [(&str, &[&str]); 9] = [
+        ("idle", &["idle", "待机"]),
+        ("move", &["walk", "run", "move", "行走", "奔跑", "移动"]),
+        ("jump", &["jump", "跳跃", "起跳"]),
+        ("attack", &["attack", "slash", "劈砍", "普攻", "挥砍"]),
+        ("skill", &["skill", "ult", "大招", "技能"]),
+        ("hurt", &["hurt", "受击", "hitstun", "damage"]),
+        ("death", &["dead", "death", "死亡", "倒下"]),
+        ("dodge", &["dodge", "闪避", "冲刺", "dash"]),
+        ("block", &["block", "格挡", "防御"]),
+    ];
+    let states_found: Vec<&str> = state_groups
+        .iter()
+        .filter(|(_, keys)| keys.iter().any(|k| lower.contains(k)))
+        .map(|(name, _)| *name)
+        .collect();
+    let event_bound = code_mentions(
+        &code,
+        &[
+            "hitframe", "hit_frame", "hit delay", "hit_delay", "hitdelay", "eventframe", "event_frame",
+            "impactframe", "impact_frame", "onhit", "on hit", "attackframe", "frameindex", "frame_index",
+            "命中帧", "事件帧",
+        ],
+    );
+    let pose_ok = states_found.len() >= 4 && event_bound;
+    checks.push(CodeActionCheck {
+        id: "actionPoses".into(),
+        label: "角色动作状态机与姿态".into(),
+        ok: pose_ok,
+        detail: if pose_ok {
+            format!("源码里有角色动作状态（{}）与命中 / 事件帧绑定", states_found.join(" / "))
+        } else if states_found.len() < 4 {
+            format!(
+                "源码里只找到 {} 个动作状态（{}）：角色 / 怪物至少覆盖待机 / 移动 / 跳跃或闪避 / 攻击 / 技能 / 受击 / 死亡中的核心状态并按姿态规范切帧",
+                states_found.len(),
+                if states_found.is_empty() { "无".to_string() } else { states_found.join(" / ") }
+            )
+        } else {
+            "源码里没有把命中 / 发射事件绑定到命中帧（hitframe / eventframe / hitDelay 等），按动画起始时间硬算会与动作不同步".to_string()
+        },
+        hint: "按姿态规范实现状态机：待机呼吸 / 走路交替 / 奔跑前倾腾空 / 跳跃起落 / 攻击前摇→命中→收招 / 技能蓄力→释放→收招 / 受击后仰回弹 / 死亡倒下停留；攻击与技能锁定输入并绑定命中帧事件；角色按脚底锚点定位。".into(),
+    });
     let missing: Vec<String> = checks.iter().filter(|c| !c.ok).map(|c| c.label.clone()).collect();
     let ok = missing.is_empty();
     let summary = if files == 0 {
@@ -515,6 +585,8 @@ function playSkill() {
 }
 function onEnemyHurt(e) { e.hurt = true; e.flash(); playSfx('hurt'); }
 function drawShadow(ctx, x, y) { ctx.ellipse(x, y + 96, 48, 9, 0, 0, Math.PI * 2); } // contact shadow
+const states = ['idle', 'walk', 'run', 'jump', 'attack', 'slash', 'skill', 'ult', 'hurt', 'dead', 'dodge'];
+const HIT_FRAME = 3; // hitframe event binding
 "#,
         )
         .unwrap();

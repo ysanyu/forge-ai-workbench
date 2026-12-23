@@ -4802,6 +4802,33 @@ pub async fn asset_library_confirm_ready(
     .map_err(|e| format!("自动确认合格资产异常：{}；请重试。", e))?
 }
 
+/// 一键透明底抠图：把现有角色 / 怪物 / 道具 / 动作 / 特效资产抠成透明 PNG（生成资产原地透明化并备份 -raw，手动素材另存 -cut 不覆盖原图）。
+#[tauri::command]
+pub async fn asset_library_cutout_all(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_asset_library::cutout_all_assets(&dir)?;
+        let transparent = state
+            .assets
+            .iter()
+            .filter(|a| matches!(a.category.as_str(), "character" | "prop" | "animation") && !a.is_video)
+            .count();
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("透明底抠图完成（{} 个角色 / 道具 / 动作 / 特效资产已检查）", transparent),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("透明底抠图异常：{}；请重试。", e))?
+}
+
 /// 给资产导入本机动画全过程视频（mp4 / webm / mov / m4v）：复制到项目 `.forge/game-asset-previews/`，
 /// 同名自动另存，不覆盖、不删除源文件；绑定到已有资产（不动图片与确认状态）或新建视频资产。
 #[tauri::command]
@@ -12806,6 +12833,9 @@ fn onestop_assets_blocking(
         }
         state = crate::game_asset_library::library_state(dir)?;
     }
+    // 统一补做透明底抠图（包括此前已存在的资产），确保角色 / 道具 / 动作 / 特效都以透明 PNG 进入 UI / 代码
+    let _ = crate::game_asset_library::cutout_all_assets(dir);
+    state = crate::game_asset_library::library_state(dir)?;
     let still: Vec<String> = state
         .assets
         .iter()

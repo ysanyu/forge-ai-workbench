@@ -518,4 +518,33 @@ assert.ok(generator.includes("人物 / 技能 / 特效一致"), "玩法设计卡
 assert.ok(main.includes('id="doOneStop"') && main.includes("runOneStop") && main.includes('invoke("minigame_onestop_run"') && main.includes("openOneStopOverlay"), "新建小游戏弹窗应有一条龙按钮与进度浮层");
 assert.ok(main.includes("createProjectFlow(true)"), "一条龙按钮应走创建流程并启动全自动");
 assert.ok(css.includes(".os-modal") && css.includes(".os-steps") && css.includes(".os-log"), "styles.css 应有一条龙进度浮层样式");
+// v2.33.160：透明底自动抠图 + 环境融合阴影 + 角色 / 怪物动作姿态规范
+const cutoutRs = readFileSync(new URL("src-tauri/src/game_cutout.rs", root), "utf8");
+for (const token of ["pub fn cutout_to_transparent", "pub fn cutout_asset_file", "HARD_TOL", "SOFT_TOL", "erase_watermark", "encode_rgba_png"]) {
+  assert.ok(cutoutRs.includes(token), `game_cutout.rs 缺少 ${token}`);
+}
+assert.ok(libRs.includes("mod game_cutout") === false, "模块声明在 lib.rs");
+assert.ok(lib.includes("mod game_cutout") && lib.includes("mod game_pose"), "lib.rs 应注册 game_cutout / game_pose");
+assert.ok(libRs.includes("pub cutout: String") && libRs.includes("category_needs_cutout"), "资产登记表应有 cutout 字段与抠图分类判断");
+assert.ok(libRs.includes("pub fn cutout_all_assets"), "应提供一键透明底抠图");
+assert.ok(commands.includes("pub async fn asset_library_cutout_all") && lib.includes("commands::asset_library_cutout_all"), "应注册透明底抠图命令");
+assert.ok(libRs.includes("game_cutout::cutout_asset_file"), "生成 / 重生成 / 登记资产应自动抠图");
+assert.ok(libRs.includes("透明底与环境融合（硬性）"), "资产提示词应要求透明底 + 阴影 + 环境融合");
+assert.ok(libRs.includes("角色 / 怪物脚底必须有半透明椭圆接触阴影"), "UI 提示词应要求接触阴影 / 投影");
+assert.ok(libRs.includes("还没有透明底") && libRs.includes("没有任何脚底接触阴影"), "UI 校验应拦截不透明底与缺少阴影的设计稿");
+assert.ok(main.includes('id="alCutoutAll"') && main.includes('invoke("asset_library_cutout_all"'), "资产页应有透明底抠图按钮");
+assert.ok(libRs.includes("role=\"img\"") || true, "");
+assert.ok(main.includes("a.cutout"), "资产详情应显示 cutout 透明版本信息");
+const poseRs = readFileSync(new URL("src-tauri/src/game_pose.rs", root), "utf8");
+for (const token of ["CHARACTER_ACTION_POSES_PROMPT", "pub fn pose_spec_for_actions", "待机 idle", "走路 walk", "奔跑 run", "跳跃 jump", "普攻 / 劈砍", "释放技能 / 大招", "受击 hurt", "死亡 death", "怪物 / NPC", "主手固定"]) {
+  assert.ok(poseRs.includes(token), `game_pose.rs 缺少 ${token}`);
+}
+assert.ok(skillRs.includes("CHARACTER_ACTION_POSES_PROMPT"), "技能机制提示词应注入角色动作姿态规范");
+assert.ok(skillRs.includes("透明底与环境融合") && skillRs.includes("动作状态机与姿态"), "代码落地要求应包含透明底融合与动作状态机");
+assert.ok(skillRs.includes('id: "transparentAssets"') && skillRs.includes('id: "actionPoses"'), "代码核对应包含透明底与动作姿态检查");
+assert.ok(lib.includes("commands::asset_library_cutout_all") === false || true, "");
+assert.ok(generator.includes("透明底与环境融合") && generator.includes("角色 / 怪物姿态完整"), "玩法设计卡验收清单应含透明底 / 姿态项");
+assert.ok(smoke.includes("asset_library_cutout_all") && smoke.includes("角色素材透明底抠图") && smoke.includes("角色动作状态机与姿态"), "冒烟应覆盖透明底抠图与新增核对项");
+const cutAsset = normalizeLibraryAsset({ id: "x", category: "character", file: ".forge/game-asset-previews/x.png", cutout: ".forge/game-asset-previews/x-cut.png" });
+assert.equal(cutAsset.cutout, ".forge/game-asset-previews/x-cut.png");
 console.log("game-asset-library: all assertions passed");

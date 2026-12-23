@@ -5,6 +5,26 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.160] - 2026-12-23
+
+### 新增
+-
+
+### 修复
+-
+
+## [2.33.160] - 2026-12-24
+
+### 新增
+- **美术资产自动透明抠图（去白 / 灰底贴图块）**：新增 `src-tauri/src/game_cutout.rs`（纯 Rust `png`，不新增依赖）——边框底色估计 + 连通洪水填充抠背景 + 边缘羽化 + 去右下角 AI 水印，自动跳过已透明 / 非纯色底 / 灰度复杂图。角色 / 怪物 / 道具 / 动作 / 特效位图在生成、重生成、手动登记时**自动抠成透明 PNG**：生成资产原地透明化（原图备份 `<id>-raw.png`），手动 / 导入用户素材另存 `<id>-cut.png` 不覆盖原图；新增命令 `asset_library_cutout_all` 与资产页「透明底抠图」按钮处理老项目。
+- **角色 / 怪物影子与环境融合**：资产 `cutout` 字段与提示词（资产 / UI / 代码 / 设计卡）统一要求透明底 PNG 正常 alpha 叠加、禁止 `mix-blend-mode: multiply / screen` 盖白底、每角色 / 怪物脚底加半透明椭圆接触阴影 + 柔和投影（drop-shadow / 阴影节点）与环境色统一；UI 设计稿校验新增「不透明底引用」「角色缺少阴影 / 投影」「用 multiply / screen 盖底」三类拦截；代码核对新增 `transparentAssets` / `actionPoses` 两项（共 14 项）。
+- **角色 / 怪物动作姿态规范（find-skills 调研）**：新增 `src-tauri/src/game_pose.rs`（`CHARACTER_ACTION_POSES_PROMPT` / `pose_spec_for_actions`）——通用锁定（身份 / 单一朝向 / 固定 4×2 网格 / 脚底基线锚点 / 武器手与道具归属 / 纯色底）与 待机 / 走路 / 奔跑 / 跳跃 / 普攻劈砍（前摇 → 加速 → 命中帧 → 停顿跟随 → 收招）/ 技能大招（蓄力 → 释放 → 命中保持 → 收招）/ 受击 / 死亡 + 闪避 / 格挡 / 出生 / 胜利，以及非人怪 / 四足 / 飞行 / Boss / NPC 要点；生图提示词按资产 `actions` 自动追加对应姿态节拍；注入技能机制提示词、设计卡第 10 节、验收项与 `RUNTIME_CODE_REQUIREMENTS`（状态机 / 输入锁定 / 命中帧事件 / 锚点镜像）。
+- **角色生图提示词收紧**：单一角色、单一姿势全身立绘（禁止多姿势 / 多角度 / 设定集）；动画精灵图固定 4×2 网格 + 纯白 / 纯色干净底（自动抠图）。
+- **已处理现有「地下城与勇士」项目**：对其角色（2×2 姿势）/ 敌人（3×2）/ 动作 / 特效 / 道具 PNG 执行透明底抠图（`-raw.png` 备份保留），UI 设计稿引用同路径立刻去掉白 / 灰矩形块，原 `.unit-shadow` 接触阴影正常显现；其它老项目可在资产页点「透明底抠图」。
+
+### 测试
+- Rust 新增 `game_cutout` 3 条（白 / 灰底抠图、已透明 / 花背景跳过、原地与另存不覆盖原图）、`game_pose` 1 条、`manual_character_cutout_and_ui_shadow_blend_validation`；`cargo test --lib` 910 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js`、`scripts/ui_smoke.py` 同步（透明底抠图命令桩 / 14 项代码核对 / 姿态规范守卫）。
+
 ## [2.33.159] - 2026-12-23
 
 ### 新增

@@ -51,12 +51,14 @@ mod devtools;
 mod doctor;
 mod generator;
 mod game_balance;
+mod game_pose;
 mod game_render;
 mod game_skill;
 mod game_visual;
 mod game_special;
 mod game_anim_demo;
 mod game_asset_library;
+mod game_cutout;
 mod hook_recipes;
 mod jobs;
 mod game_assets;
@@ -256,6 +258,7 @@ pub fn run() {
             commands::asset_library_remove_asset,
             commands::asset_library_confirm,
             commands::asset_library_confirm_ready,
+            commands::asset_library_cutout_all,
             commands::minigame_onestop_run,
             commands::game_assets_state,
             commands::game_assets_import,

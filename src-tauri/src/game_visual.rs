@@ -27,10 +27,10 @@ pub const VISUAL_CLARITY_PROMPT: &str = "\
 /// 角色 / 怪物立体感（去贴纸感）规范。
 pub const CHARACTER_DEPTH_PROMPT: &str = "\
 【角色与怪物立体感（去贴纸感，硬性）】
-1. 角色素材要抠图：立绘 / 动作精灵图应是透明底或单一纯色干净背景（无渐变、无烟雾、无暗角、无光晕外溢）；代码里先按纯色 key 去底 / 使用透明 PNG，再把干净的角色叠到场景上。禁止把带黑底的整张立绘直接用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode:screen 叠亮——那会把整块深色底一起贴上去并糊掉轮廓。
+1. 角色素材必须透明底：立绘 / 动作精灵图 / 怪物 / 道具 / 特效统一使用**透明背景 PNG**（Forge 生成后会自动抠图；纯白或单一纯色干净背景，无渐变、无烟雾、无暗角、无光晕外溢），直接按正常 alpha 叠到场景上。禁止把带白 / 灰 / 黑底的整张图贴进界面或代码（会露出矩形贴图块）：不要用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode: screen / multiply 去硬盖不透明底；手动素材也要先抠图再用 `cutout` 透明版本。
 2. 同一角色一套素材：主角立绘、劈砍 / 攻击精灵图、技能精灵图必须是同一个角色（同发型、同配色、同盔甲 / 服装、同比例），不能立绘是蓝甲剑士、动作帧换成另一个重甲骑士；每个敌人的攻击 / 受击精灵图也必须是该敌人的形象。
 3. 普通怪与精英怪都要有可见立绘：每个刷出的敌人必须真实绘制立绘（普通怪用敌人立绘，精英怪可用同立绘放大 + 色调 / 光环区分）；不允许普通怪只剩名字和血条，也不允许把 Boss 图缩小冒充普通怪。
-4. 接触阴影与地面：角色 / 怪物脚底必须有半透明椭圆接触阴影，锚点落在同一地面线 / 地板高度；受击闪白、击退、粒子都围绕角色本体，不要漂浮。
+4. 接触阴影、投影与环境融合：角色 / 怪物脚底必须有半透明椭圆接触阴影（radial-gradient ellipse，紧贴脚底、z-index 在角色下方、落在同一地面线 / 地板高度），并可叠加柔和投影（如 `filter: drop-shadow(0 8px 14px rgba(0,0,0,.35))` 或 Godot CanvasItem shader / Sprite2D 下方影子节点）；角色受光方向、色温与场景一致，必要时叠 5~12% 环境色统一；阴影不能被不透明贴图块挡住；受击闪白、击退、粒子都围绕角色本体，不要漂浮。
 5. 有状态动画：待机有轻微呼吸 / 浮动（2~4 帧或正弦摆动），移动 / 攻击 / 技能 / 受击都要切帧或骨骼 clip 播放；不允许只有一张静态站姿图充当全部动作。命中帧同时触发闪白、受击帧、独立锐利特效与飘字。
 6. 网格按资产库实测值：精灵图按固定网格排帧（约定 4 列 × 2 行 = 8 帧、每格等大、单格一个完整动作帧、不跨格不空帧）；代码切帧必须读资产库记录的实测网格（demoRows × demoCols）或使用 frameWidth / frameHeight，禁止所有动作硬编码 5×5 猜测。";
 
@@ -197,6 +197,21 @@ pub fn detect_sprite_grid(img: &crate::game_anim_demo::ImageRgba) -> (u32, u32, 
         frames += cols;
     }
     (rows, cols_max, frames.max(1))
+}
+
+/// 位图是否完全不透明（没有可用 alpha 通道 / 透明像素不到 1%）。
+pub fn image_is_opaque(project_dir: &Path, rel: &str) -> Option<bool> {
+    if !is_bitmap(rel) {
+        return None;
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return None;
+    }
+    let img = crate::game_anim_demo::decode_any(&path).ok()?;
+    let total = (img.w as usize * img.h as usize).max(1);
+    let transparent = img.px.chunks_exact(4).filter(|p| p[3] < 24).count();
+    Some(transparent * 100 < total)
 }
 
 /// 对生成的位图做一次只读自动质检（分辨率 / 清晰度 / 透明底 / 精灵图网格）。
@@ -411,8 +426,8 @@ fn character_cutout_issues(lower: &str, lines: &[&str]) -> Vec<String> {
         if (l.contains("mask-image") || l.contains("mask-image")) && l.contains("radial-gradient") {
             hits.push(format!("角色层用径向渐变遮罩融边（`{}`）", line.trim().chars().take(90).collect::<String>()));
         }
-        if l.contains("mix-blend-mode") && l.contains("screen") {
-            hits.push(format!("角色层用 mix-blend-mode: screen 叠加（`{}`）", line.trim().chars().take(90).collect::<String>()));
+        if l.contains("mix-blend-mode") && (l.contains("screen") || l.contains("multiply")) {
+            hits.push(format!("角色层用 mix-blend-mode: {} 硬盖底色 / 叠加（`{}`）", if l.contains("multiply") { "multiply" } else { "screen" }, line.trim().chars().take(90).collect::<String>()));
         }
     }
     // Three.js：主角 / 敌人材质用 AdditiveBlending 或把整张立绘当 emissive
@@ -654,7 +669,7 @@ pub fn visual_code_checks(code: &str, mode: &str, asset_grids: &[(u32, u32)]) ->
             label: "角色立绘不融边".into(),
             ok: cut_ok,
             detail: cut_detail,
-            hint: "角色用透明底 / 纯色底抠图后的干净素材直接叠加，去掉 radial-gradient 遮罩、mix-blend-mode: screen 与 AdditiveBlending；不要给角色整圈叠发光（边缘一糊就成贴纸）。".into(),
+            hint: "角色 / 怪物 / 道具用透明底 PNG（自动抠图版本）按正常 alpha 叠加，去掉 radial-gradient 遮罩、mix-blend-mode: screen / multiply 与 AdditiveBlending；不要给角色整圈叠发光（边缘一糊就成贴纸）；脚底配接触阴影 + 柔和投影融入环境。".into(),
         },
         VisualCheck {
             id: "characterGrounded".into(),
