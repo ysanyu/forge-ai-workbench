@@ -2424,6 +2424,7 @@ fn generate_designs_blocking(
         ),
     );
 
+    let page_names: Vec<String> = pages.iter().map(|p| p.name.clone()).collect();
     let mut observation = crate::agent_gate::Observation::pass("ui-design");
     for round in 0..=crate::agent_gate::MAX_REPAIR_ROUNDS {
         if round > 0 {
@@ -2445,14 +2446,28 @@ fn generate_designs_blocking(
         )?;
 
         let issues = crate::ui_design::design_issues(dir, pages);
-        if issues.is_empty() {
+        // 设计稿结构 / 空白检查通过后，再走「非空白 / 非占位 / 已确认资产引用 / 清晰度」页面校验；
+        // 不过关同样进入下一轮自动修正，直到通过或耗尽自动修正次数。
+        let ui_problems = if issues.is_empty() {
+            crate::game_asset_library::validate_ui_pages(dir, &page_names)
+        } else {
+            Vec::new()
+        };
+        if issues.is_empty() && ui_problems.is_empty() {
             observation = crate::agent_gate::Observation::pass("ui-design");
             break;
         }
-        let gates: Vec<crate::agent_gate::GateIssue> = issues
+        let mut gates: Vec<crate::agent_gate::GateIssue> = issues
             .iter()
             .map(|(name, why)| crate::agent_gate::design_issue(name, why))
             .collect();
+        for problem in &ui_problems {
+            gates.push(crate::agent_gate::GateIssue {
+                code: "UI_PAGE_QA".to_string(),
+                target: "ui-design".to_string(),
+                fix: problem.clone(),
+            });
+        }
         observation = crate::agent_gate::Observation::fail("ui-design", gates);
         let summary = observation.summary();
         let _ = channel.send(StreamEvent::Notice { message: summary.clone() });
@@ -2476,7 +2491,6 @@ fn generate_designs_blocking(
         ));
     }
     // 非空白 / 非占位校验：空白页、空壳、残留占位符都不能当作成功交付。
-    let page_names: Vec<String> = pages.iter().map(|p| p.name.clone()).collect();
     let ui_problems = crate::game_asset_library::validate_ui_pages(dir, &page_names);
     if !ui_problems.is_empty() {
         return Err(format!(
@@ -4761,6 +4775,31 @@ pub async fn asset_library_confirm(
     })
     .await
     .map_err(|e| format!("更新资产确认状态异常：{}；请重试。", e))?
+}
+
+/// 自动确认画面质检合格的资产（跳过待重生成与有阻断项：分辨率过低 / 过糊 / 没有可用动作帧）。
+#[tauri::command]
+pub async fn asset_library_confirm_ready(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let state = crate::game_asset_library::confirm_ready_assets(&dir)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!(
+                "自动确认合格美术资产：已确认 {}/{}（{} 个仍待确认）",
+                state.confirmed, state.total, state.unconfirmed
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("自动确认合格资产异常：{}；请重试。", e))?
 }
 
 /// 给资产导入本机动画全过程视频（mp4 / webm / mov / m4v）：复制到项目 `.forge/game-asset-previews/`，
@@ -12438,4 +12477,641 @@ pub async fn disk_delete_items(paths: Vec<String>) -> Result<crate::disk_scan::D
     tauri::async_runtime::spawn_blocking(move || crate::disk_scan::delete_items(&paths))
         .await
         .map_err(|e| format!("删除文件异常：{}", e))?
+}
+
+// ---------- 小游戏：一条龙全自动生成（自查玩法 / 数值 → 原型 + 质检 → 资产 + 质检 → UI + 质检 → 代码 + 质检） ----------
+
+#[derive(Debug, Clone, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OneStopStep {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OneStopResult {
+    pub project: String,
+    pub style_preset: String,
+    pub steps: Vec<OneStopStep>,
+    pub code_report: Option<crate::game_skill::CodeActionReport>,
+    pub summary: String,
+}
+
+fn onestop_emit(
+    channel: &Channel<StreamEvent>,
+    logger: &crate::logger::Logger,
+    dir: &std::path::Path,
+    project: &str,
+    msg: &str,
+) {
+    let line = format!("【一条龙】{}", msg);
+    let _ = channel.send(StreamEvent::Notice {
+        message: line.clone(),
+    });
+    logger.log_for(dir, "INFO", "onestop", &line);
+    let _ = project;
+}
+
+/// 选一条龙使用的风格预设：优先调用方指定 → editorial → 列表第一个可用预设。
+fn onestop_pick_style(app: &tauri::AppHandle, requested: Option<&str>) -> Result<String, String> {
+    let cfg_dir = presets_config_dir(app)?;
+    let list = crate::design_presets::list_all(&cfg_dir);
+    let ids: Vec<String> = list
+        .get("presets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("id").and_then(|x| x.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if ids.iter().any(|id| id == req) {
+            return Ok(req.to_string());
+        }
+        return Err(format!(
+            "指定的美术风格预设「{}」不存在；请换一个已安装的预设，或留空使用默认风格。",
+            req
+        ));
+    }
+    if ids.iter().any(|id| id == "editorial") {
+        return Ok("editorial".to_string());
+    }
+    ids.into_iter()
+        .next()
+        .ok_or_else(|| "没有可用的设计风格预设：请先在设置 / 资产页添加风格预设。".to_string())
+}
+
+/// 自查玩法设计卡 / 数值卡是否已补全并通过校验。
+fn onestop_design_balance_issues(dir: &std::path::Path) -> Vec<String> {
+    let mut issues = Vec::new();
+    let meta = crate::generator::read_meta(dir).unwrap_or_default();
+    let pages = crate::generator::design_page_names(dir);
+    let template = crate::generator::game_design_template(
+        &meta.name,
+        &meta.description,
+        &meta.frontend,
+        &meta.orientation,
+        &pages,
+    );
+    match crate::generator::game_design_state(dir) {
+        Ok(s) => {
+            let text = s.content.trim();
+            if s.from_template
+                || text == template.trim()
+                || text.contains("（必填）")
+                || text.contains("（待补充")
+                || text.contains("（玩家反复做什么动作")
+            {
+                issues.push("玩法设计卡还是默认模板 / 留有占位说明（未写入真实玩法设定）".to_string());
+            }
+            for key in ["核心循环", "主角", "敌人", "技能", "运动轨迹", "特效"] {
+                if !s.content.contains(key) {
+                    issues.push(format!("玩法设计卡缺少「{}」相关内容", key));
+                }
+            }
+        }
+        Err(e) => issues.push(format!("读取玩法设计卡失败：{}", e)),
+    }
+    match crate::game_balance::game_balance_state(dir) {
+        Ok(b) => {
+            if b.from_template {
+                issues.push("数值卡还是默认模板（未按玩法调整并保存）".to_string());
+            }
+            if b.params.is_empty() {
+                issues.push("数值卡没有任何参数".to_string());
+            }
+            if b.error_count > 0 {
+                let msgs: Vec<String> = b
+                    .issues
+                    .iter()
+                    .filter(|i| i.level == "error")
+                    .take(3)
+                    .map(|i| i.message.clone())
+                    .collect();
+                issues.push(format!("数值卡有 {} 项校验错误：{}", b.error_count, msgs.join("；")));
+            }
+        }
+        Err(e) => issues.push(format!("读取数值卡失败：{}", e)),
+    }
+    issues
+}
+
+/// 一条龙第 1 步：Claude 自查玩法并补全玩法设计卡 + 数值卡；不过关把失败原因打回重写，直到通过。
+fn onestop_design_balance_blocking(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    brief: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    let meta = crate::generator::read_meta(dir).unwrap_or_default();
+    let style_note = crate::game_asset_library::library_state(dir)
+        .ok()
+        .and_then(|s| s.style.map(|st| crate::game_asset_library::token_block(&st)))
+        .unwrap_or_default();
+    let mut feedback = String::new();
+    let mut last_issues: Vec<String> = Vec::new();
+    for round in 1..=3u32 {
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            "",
+            &format!("1/5 自查玩法与数值（第 {} 轮）…", round),
+        );
+        let prompt = format!(
+            "【一条龙 · 玩法与数值自查（第 {round} 轮）】\n项目：{}（{}，{}）\n一句话玩法：{}\n{}\n{}\n\n请在当前项目目录内直接改写以下两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 人物设定：主角与敌人（外观、体型、配色、武器、普通怪与精英怪区别）；\n   - 英雄技能：名称 / 按键 / 冷却 / 怒气或消耗 / 伤害 / 前摇·命中·收招时长；每个技能必须写明**运动轨迹**（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与秒数）；\n   - **特效提示词**：每个技能 / 命中 / 受击给一条可直接用于 AI 生成特效序列帧的提示词（形状、颜色、层数、时长、是否发光）；\n   - 角色 / 动作 / 精灵图规格：固定 4 列 × 2 行 = 8 帧、同一角色一套素材、普通怪与精英怪都要有可见立绘、脚底接触阴影。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；按玩法调整全部关键数值（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本），保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n完成后只回复一句简短说明。\n{}",
+            meta.name,
+            crate::generator::game_engine_label(&meta.frontend),
+            crate::generator::orientation_label(&meta.orientation),
+            brief.trim(),
+            style_note,
+            if feedback.is_empty() {
+                String::new()
+            } else {
+                format!("【上一轮自查未通过，请逐项修正】\n{}", feedback)
+            },
+            round = round,
+        );
+        let _ = claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("game", &dir.to_string_lossy())),
+            channel,
+        )?;
+        // 数值卡：若 JSON 合法且无错误，用统一保存入口落盘（template 置 false、按当前时间更新）
+        if let Ok(st) = crate::game_balance::game_balance_state(dir) {
+            if st.error_count == 0 && !st.params.is_empty() {
+                let _ = crate::game_balance::save_game_balance(dir, &st.notes, st.params);
+            }
+        }
+        last_issues = onestop_design_balance_issues(dir);
+        if last_issues.is_empty() {
+            return Ok(format!("玩法设计卡与数值卡已补全并通过校验（第 {} 轮）", round));
+        }
+        feedback = last_issues
+            .iter()
+            .map(|s| format!("- {}", s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            "",
+            &format!("玩法 / 数值自查未通过，打回重写：{}", last_issues.join("；")),
+        );
+    }
+    Err(format!(
+        "一条龙自查玩法 / 数值未通过（{} 轮）：{}。请检查玩法描述后重试。",
+        last_issues.len(),
+        last_issues.join("；")
+    ))
+}
+
+/// 一条龙第 2 步：生成可点击玩法原型并质检（原型必须写清人物与技能运动轨迹 / 特效提示词）。
+fn onestop_prototype_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    dir: &std::path::Path,
+    brief: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<String, String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let proto_brief = format!(
+        "{}\n（全自动一条龙要求：原型里必须写清人物设定（主角 / 敌人）、每个英雄技能的运动轨迹（起手 → 位移 / 弧线 / 弹道 → 命中判定 → 收招）与对应特效提示词（形状 / 颜色 / 时长 / 层级），并展示技能命中特效与受击反馈；同时要有完整 HUD 与开始 / 结算流程。）",
+        brief.trim()
+    );
+    let mut last_issues: Vec<String> = Vec::new();
+    for round in 1..=2u32 {
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            project,
+            &format!("2/5 生成玩法原型并质检（第 {} 轮）…", round),
+        );
+        prototype_create_brief_blocking(app, project, &proto_brief, channel, false)?;
+        let html = crate::prototype::read_html(dir).unwrap_or_default();
+        let mut issues: Vec<String> = Vec::new();
+        let check = crate::prototype::verify_preview(dir);
+        if !check.ok {
+            issues.extend(check.issues.clone());
+        }
+        if !html.contains("技能") {
+            issues.push("原型里没有写「技能」相关内容".to_string());
+        }
+        if !(html.contains("特效") || html.contains("轨迹")) {
+            issues.push("原型里没有写技能运动轨迹 / 特效提示词相关内容".to_string());
+        }
+        if !(html.contains("主角") || html.contains("英雄")) {
+            issues.push("原型里没有写主角 / 英雄人物设定".to_string());
+        }
+        if issues.is_empty() {
+            return Ok(format!("玩法原型已生成并通过质检（第 {} 轮）", round));
+        }
+        last_issues = issues.clone();
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            project,
+            &format!("原型质检未通过，打回补齐：{}", issues.join("；")),
+        );
+        if round < 2 {
+            let _ = prototype_edit_blocking(
+                app,
+                project,
+                &format!(
+                    "补齐原型（只改 prototype/index.html）：{}. 必须写清人物设定、每个英雄技能的运动轨迹（起手 → 位移 / 弧线 / 弹道 → 命中判定 → 收招）与对应特效提示词，并保持可点击可运行。",
+                    issues.join("；")
+                ),
+                channel,
+            );
+        }
+    }
+    Err(format!(
+        "一条龙原型质检未通过：{}。请检查玩法描述后重试。",
+        last_issues.join("；")
+    ))
+}
+
+/// 一条龙第 3 步：按风格生成美术资产 → 自动质检（不过关的单个资产打回重出）→ 自动确认合格资产。
+fn onestop_assets_blocking(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    style_preset: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<(usize, usize), String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let cfg_dir = presets_config_dir(app).ok();
+    let app_cfg = crate::config::load(app);
+    let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+    crate::game_asset_library::set_style(dir, style_preset, cfg_dir.as_deref())?;
+    onestop_emit(
+        channel,
+        &logger,
+        dir,
+        "",
+        &format!(
+            "3/5 按风格「{}」生成美术资产{}…",
+            style_preset,
+            if doubao.is_some() {
+                "（真实生图 + 自动质检，不过关打回重出）"
+            } else {
+                "（未配置图像生成：使用同风格令牌 SVG 占位）"
+            }
+        ),
+    );
+    let mut state = crate::game_asset_library::generate_assets_with_doubao(
+        dir,
+        None,
+        None,
+        cfg_dir.as_deref(),
+        doubao.as_ref(),
+    )?;
+    let mut rounds = 0usize;
+    for round in 1..=3usize {
+        let blocked: Vec<(String, String)> = state
+            .assets
+            .iter()
+            .filter(|a| a.visual_blocking && !a.stale)
+            .map(|a| (a.id.clone(), a.name.clone()))
+            .collect();
+        if blocked.is_empty() {
+            break;
+        }
+        rounds = round;
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            "",
+            &format!(
+                "画面质检未通过的资产单独重出（第 {} 轮）：{}",
+                round,
+                blocked.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join("、")
+            ),
+        );
+        for (id, _) in &blocked {
+            let _ = crate::game_asset_library::regenerate_asset_with_doubao(dir, id, doubao.as_ref());
+        }
+        state = crate::game_asset_library::library_state(dir)?;
+    }
+    let still: Vec<String> = state
+        .assets
+        .iter()
+        .filter(|a| a.visual_blocking && !a.stale)
+        .map(|a| format!("{}（{}）", a.name, a.visual_issues.first().cloned().unwrap_or_default()))
+        .collect();
+    if !still.is_empty() {
+        return Err(format!(
+            "一条龙资产质检未通过：{} 个资产生成 / 重出 {} 轮后仍不合格：{}。请检查图像生成通道，或到「资产」页手动重新生成后再试。",
+            still.len(),
+            rounds,
+            still.join("；")
+        ));
+    }
+    let confirmed = crate::game_asset_library::confirm_ready_assets(dir)?;
+    if confirmed.stale > 0 || confirmed.unconfirmed > 0 || confirmed.confirmed != confirmed.total {
+        return Err(format!(
+            "一条龙资产确认未完成：已确认 {}/{}，仍有 {} 个待确认 / {} 个待重生成；请到「资产」页检查画面质检提示。",
+            confirmed.confirmed, confirmed.total, confirmed.unconfirmed, confirmed.stale
+        ));
+    }
+    // 严格把关风格一致性：所有生成资产必须属于当前风格预设
+    let mismatched: Vec<String> = confirmed
+        .assets
+        .iter()
+        .filter(|a| a.source == "generated" && a.preset_id != style_preset)
+        .map(|a| a.name.clone())
+        .collect();
+    if !mismatched.is_empty() {
+        return Err(format!(
+            "一条龙风格一致性未通过：这些生成资产不属于当前风格「{}」：{}",
+            style_preset,
+            mismatched.join("、")
+        ));
+    }
+    Ok((confirmed.total, rounds))
+}
+
+/// 一条龙第 4 步：按已确认资产生成 UI 设计稿 + 质检（空白 / 占位 / 资产引用 / 清晰度），不过关打回重绘。
+fn onestop_ui_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    dir: &std::path::Path,
+    channel: &Channel<StreamEvent>,
+) -> Result<(usize, usize), String> {
+    let logger = app.state::<crate::logger::Logger>();
+    onestop_emit(channel, &logger, dir, project, "4/5 生成 UI / HUD 设计稿并质检…");
+    prototype_to_ui_blocking(app, project, channel)?;
+    for round in 0..=2u32 {
+        let pages = crate::ui_design::pages_with_status(dir);
+        let names: Vec<String> = pages.iter().map(|p| p.name.clone()).collect();
+        let issues = if names.is_empty() {
+            vec!["UI 页面清单为空".to_string()]
+        } else {
+            crate::game_asset_library::validate_ui_pages(dir, &names)
+        };
+        if issues.is_empty() {
+            return Ok((names.len(), round as usize));
+        }
+        if round >= 2 {
+            return Err(format!(
+                "一条龙 UI 质检未通过：{}。请到「界面 / HUD」页检查设计稿后重试。",
+                issues.join("；")
+            ));
+        }
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            project,
+            &format!(
+                "UI 设计稿质检未通过，打回重绘（第 {} 轮）：{}",
+                round + 1,
+                issues.join("；")
+            ),
+        );
+        if names.is_empty() {
+            prototype_to_ui_blocking(app, project, channel)?;
+        } else {
+            ui_redesign_blocking(app, project, None, channel)?;
+        }
+    }
+    unreachable!()
+}
+
+/// 一条龙第 5 步：生成最终代码 + 代码动作 / 清晰度质检，不过关把缺失项打回 Claude 修复。
+fn onestop_code_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    dir: &std::path::Path,
+    channel: &Channel<StreamEvent>,
+) -> Result<crate::game_skill::CodeActionReport, String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref())?;
+    onestop_emit(channel, &logger, dir, project, "5/5 生成最终代码并质检…");
+    prototype_replicate_blocking(app, project, channel)?;
+    let mut report = crate::game_skill::code_action_report(dir);
+    let mut round = 0u32;
+    while !report.ok {
+        if report.scanned_files == 0 {
+            return Err(
+                "一条龙代码质检未通过：生成后没有找到前端源码文件（frontend/src 或 src），请检查引擎 / 原型后重试。"
+                    .to_string(),
+            );
+        }
+        if round >= 2 {
+            return Err(format!(
+                "一条龙代码质检未通过：还缺 {} 项（{}）。已自动修复 {} 轮仍未通过，请到「专项」页查看代码落地核对并手动补齐后重试。",
+                report.missing.len(),
+                report.missing.join(" / "),
+                round
+            ));
+        }
+        round += 1;
+        onestop_emit(
+            channel,
+            &logger,
+            dir,
+            project,
+            &format!(
+                "代码质检发现 {} 项缺失，打回 Claude 修复（第 {} 轮）：{}",
+                report.missing.len(),
+                round,
+                report.missing.join(" / ")
+            ),
+        );
+        let fix = game_action_code_fix_prompt(report.clone())?;
+        let prompt = format!(
+            "{fix}\n\n请直接在项目内修改 / 补齐前端源码与运行目录资源，直到以上全部缺失项通过核对；不要改无关文件，不要改动数值卡里的定义。完成后回复简要改动说明。"
+        );
+        let _ = claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("code", &dir.to_string_lossy())),
+            channel,
+        )?;
+        report = crate::game_skill::code_action_report(dir);
+    }
+    Ok(report)
+}
+
+/// 一条龙全自动生成入口（仅小游戏）：自查玩法 / 数值 → 原型 + 质检 → 资产 + 质检 → UI + 质检 → 代码 + 质检。
+/// 后台阻塞跑完整流程，通过 `channel` 持续推送 Notice 进度；无需用户逐步跟进。
+#[tauri::command]
+pub async fn minigame_onestop_run(
+    app: tauri::AppHandle,
+    project: String,
+    brief: String,
+    style_preset: Option<String>,
+    channel: Channel<StreamEvent>,
+) -> Result<OneStopResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        minigame_onestop_blocking(&app2, &project, &brief, style_preset.as_deref(), &channel)
+    })
+    .await
+    .map_err(|e| format!("一条龙生成异常：{}；请重试。", e))?
+}
+
+fn minigame_onestop_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    brief: &str,
+    style_preset: Option<&str>,
+    channel: &Channel<StreamEvent>,
+) -> Result<OneStopResult, String> {
+    let _busy = crate::busy::BusyGuard::new("generate", "一条龙全自动生成", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let dir = project_dir(app, project)?;
+    let meta = crate::generator::read_meta(&dir).unwrap_or_default();
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return Err("一条龙生成仅用于小游戏项目".to_string());
+    }
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return Err(
+            "一条龙生成需要一句话玩法描述：请先在「原型骨架 / 一句话玩法」里写清玩法（核心循环 / 操作 / 胜负）后再试。"
+                .to_string(),
+        );
+    }
+    // 预检：必须能调用 Claude CLI
+    let _ = claude_runner::find_claude(cfg(app).claude_bin.as_deref())?;
+    let style_preset = onestop_pick_style(app, style_preset)?;
+    let cfg_dir = presets_config_dir(app).ok();
+    crate::game_asset_library::set_style(&dir, &style_preset, cfg_dir.as_deref())?;
+    logger.log_for(&dir, "INFO", "onestop", &format!("一条龙开始：{}（风格 {}）", project, style_preset));
+    onestop_emit(
+        channel,
+        &logger,
+        &dir,
+        project,
+        &format!("开始一条龙全自动生成：{}（风格 {}，{}）", meta.name, style_preset, brief),
+    );
+
+    let mut steps: Vec<OneStopStep> = Vec::new();
+    let design_detail = onestop_design_balance_blocking(app, &dir, brief, channel)?;
+    steps.push(OneStopStep {
+        id: "design".into(),
+        label: "玩法 / 数值自查".into(),
+        ok: true,
+        detail: design_detail,
+    });
+
+    let proto_detail = onestop_prototype_blocking(app, project, &dir, brief, channel)?;
+    steps.push(OneStopStep {
+        id: "proto".into(),
+        label: "玩法原型 + 质检".into(),
+        ok: true,
+        detail: proto_detail,
+    });
+
+    let (asset_total, asset_rounds) = onestop_assets_blocking(app, &dir, &style_preset, channel)?;
+    steps.push(OneStopStep {
+        id: "assets".into(),
+        label: "美术资产 + 质检".into(),
+        ok: true,
+        detail: format!(
+            "{} 个资产已生成、通过画面质检并自动确认（不过关资产单独重出 {} 轮）；风格：{}",
+            asset_total, asset_rounds, style_preset
+        ),
+    });
+
+    let (ui_pages, ui_rounds) = onestop_ui_blocking(app, project, &dir, channel)?;
+    steps.push(OneStopStep {
+        id: "ui".into(),
+        label: "界面 / HUD + 质检".into(),
+        ok: true,
+        detail: format!("{} 页设计稿通过空白 / 占位 / 资产引用质检（打回重绘 {} 轮）", ui_pages, ui_rounds),
+    });
+
+    let code_report = onestop_code_blocking(app, project, &dir, channel)?;
+    steps.push(OneStopStep {
+        id: "code".into(),
+        label: "代码生成 + 质检".into(),
+        ok: true,
+        detail: code_report.summary.clone(),
+    });
+
+    let summary = format!(
+        "一条龙全自动生成完成：玩法 / 数值自查 → 原型 + 质检 → {} 个资产生成 + 质检 / 自动确认（风格 {}）→ {} 页 UI 设计稿 + 质检 → 代码生成 + 全项核对通过",
+        asset_total, style_preset, ui_pages
+    );
+    onestop_emit(channel, &logger, &dir, project, &summary);
+    Ok(OneStopResult {
+        project: project.to_string(),
+        style_preset,
+        steps,
+        code_report: Some(code_report),
+        summary,
+    })
+}
+
+
+#[cfg(test)]
+mod onestop_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn onestop_design_balance_issues_flag_template_and_pass_filled() {
+        let root = std::env::temp_dir().join(format!("forge-onestop-test-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("game");
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        fs::write(
+            dir.join(".forge/project.json"),
+            r#"{"name":"一条龙测试","kind":"minigame","frontend":"phaser","orientation":"landscape","description":"横版打斗"}"#,
+        )
+        .unwrap();
+        // 默认模板 → 必须报「还是默认模板」
+        let template = crate::generator::game_design_template(
+            "一条龙测试",
+            "横版打斗",
+            "phaser",
+            "landscape",
+            &[],
+        );
+        fs::write(dir.join(".forge/game-design.md"), &template).unwrap();
+        crate::game_balance::write_default_balance(&dir).unwrap();
+        let issues = onestop_design_balance_issues(&dir);
+        assert!(issues.iter().any(|s| s.contains("玩法设计卡还是默认模板")), "{:?}", issues);
+        assert!(issues.iter().any(|s| s.contains("数值卡还是默认模板")), "{:?}", issues);
+
+        // 补全玩法（含人物 / 技能 / 运动轨迹 / 特效）并保存合法数值 → 通过
+        fs::write(
+            dir.join(".forge/game-design.md"),
+            "# 一条龙测试 · 玩法设计卡
+## 核心循环
+主角挥砍敌人得分。
+## 人物
+主角蓝甲剑士；敌人哥布林 / 精英守卫。
+## 英雄技能
+裂空斩：起手蓄力 0.12s，向前往前突进 180px，扇形弧线 240° 命中判定，收招 0.08s。
+## 运动轨迹
+起手 → 位移弧线 → 命中判定 → 收招。
+## 特效提示词
+蓝白色弧形刀光，中心爆闪，持续 0.18s，两层叠加发光。
+",
+        )
+        .unwrap();
+        let params = crate::game_balance::default_balance_params();
+        crate::game_balance::save_game_balance(&dir, "成长公式：每波 ×1.2；得分 = 命中 × 连击加成。", params).unwrap();
+        let issues2 = onestop_design_balance_issues(&dir);
+        assert!(issues2.is_empty(), "{:?}", issues2);
+        let _ = fs::remove_dir_all(root);
+    }
 }

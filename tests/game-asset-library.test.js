@@ -458,4 +458,64 @@ assert.ok(!libRs.includes('lower.contains("placeholder")'), "合法的 placehold
 assert.ok(smoke.includes("allAssetLines") && smoke.includes("st.assets.map"), "冒烟桩的资产提示词应包含资产清单");
 assert.ok(smoke.includes("#alFlow"), "冒烟应校验资产流程条 #alFlow");
 assert.ok(smoke.includes("小游戏美术资产库") || smoke.includes("al-asset"), "冒烟脚本应包含资产库断言");
+// v2.33.159：画面清晰度与去贴纸感（2D/3D 分流、实测网格、自动质检与自动确认）
+const visualRs = readFileSync(new URL("src-tauri/src/game_visual.rs", root), "utf8");
+for (const token of [
+  "VISUAL_CLARITY_PROMPT",
+  "CHARACTER_DEPTH_PROMPT",
+  "pub fn visual_mode",
+  "pub fn visual_quality_prompt_block",
+  "pub fn inspect_asset_image",
+  "pub fn visual_code_checks",
+  "禁止套 3D 电影后处理",
+  "4 列 × 2 行",
+  "去贴纸感",
+]) {
+  assert.ok(visualRs.includes(token), `game_visual.rs 缺少 ${token}`);
+}
+const renderRs = readFileSync(new URL("src-tauri/src/game_render.rs", root), "utf8");
+assert.ok(renderRs.includes("game_visual::visual_mode") && renderRs.includes("game_visual::VISUAL_CLARITY_PROMPT"), "渲染画质应按 2D / 3D 画面形态分流注入清晰度规范");
+assert.ok(renderRs.includes("NoToneMapping"), "2D Three.js 应要求 NoToneMapping");
+assert.ok(skillRs.includes("角色去贴纸感") && skillRs.includes("精灵图切帧按资产库实测网格"), "代码落地要求应包含清晰度与去贴纸感");
+assert.ok(skillRs.includes("game_visual::visual_code_checks"), "代码动作核对应并入清晰度检查");
+assert.ok(libRs.includes("visual_blocking") && libRs.includes("refresh_visual_check"), "资产库应自动记录画面质检结果与阻断项");
+assert.ok(libRs.includes("pub fn confirm_ready_assets"), "应提供自动确认合格资产");
+assert.ok(libRs.includes("画面质检未通过"), "门槛提示应写出画面质检未通过的资产");
+assert.ok(libRs.includes("4 列 × 2 行"), "资产生图提示词应约定固定 4×2 网格");
+assert.ok(libRs.includes("同一角色设计"), "资产生图提示词应要求动作帧与立绘同一角色");
+assert.ok(libRs.includes("实测网格"), "资产 / UI 提示词应带实测网格");
+assert.ok(commands.includes("pub async fn asset_library_confirm_ready") && lib.includes("commands::asset_library_confirm_ready"), "应注册自动确认合格资产命令");
+assert.ok(balanceRs.includes("game_visual") || generator.includes("game_visual") || renderRs.includes("game_visual"), "流程提示词应接入清晰度规范");
+assert.ok(generator.includes("画面清晰、角色不像贴纸") && generator.includes("demoRows × demoCols"), "玩法设计卡应写入清晰度验收与实测网格约定");
+assert.ok(main.includes('invoke("asset_library_confirm_ready"') && main.includes('id="alConfirmReady"') && main.includes('id="alVisualIssues"'), "资产页应有自动确认合格资产入口与画面质检提醒");
+assert.ok(css.includes(".al-visual-issues"), "styles.css 应有画面质检提醒样式");
+assert.ok(smoke.includes("asset_library_confirm_ready") && smoke.includes("素材清晰度（原图加载）"), "冒烟应覆盖自动确认与清晰度检查项");
+const na = normalizeLibraryAsset({ id: "x", visualIssues: ["分辨率偏低"], visualBlocking: true });
+assert.deepEqual(na.visualIssues, ["分辨率偏低"]);
+assert.equal(na.visualBlocking, true);
+const ns = normalizeAssetLibraryState({ assets: [], visualIssues: ["主角：画面整体偏糊"] });
+assert.deepEqual(ns.visualIssues, ["主角：画面整体偏糊"]);
+const animGridState = {
+  style: { presetId: "editorial", presetName: "编辑部极简", tokens: {} },
+  assets: [{ id: "a1", category: "animation", name: "主角劈砍", animType: "spritesheet", actions: "attack", confirmed: true, demoRows: 2, demoCols: 4, demoFrames: 8, file: ".forge/game-asset-previews/a1.png" }],
+  assetPrompt: "",
+  uiPrompt: "",
+};
+assert.ok(buildAssetPromptPreview(animGridState).includes("实测网格 2 行 × 4 列"), "资产提示词兜底应带实测网格");
+assert.ok(buildAssetPromptPreview(animGridState).includes("画面清晰度"), "资产提示词兜底应带清晰度要求");
+assert.ok(buildUiPromptPreview(animGridState).includes("实测网格 2 行 × 4 列"), "UI 提示词兜底应带实测网格");
+assert.ok(main.includes("al-visual-issues") || main.includes("alVisualIssues"), "资产详情应展示画面质检问题");
+assert.ok(main.includes("a.visualIssues"), "资产详情应渲染 visualIssues");
+// v2.33.159：新建小游戏「一条龙全自动生成」+ 全流程质检打回重出
+assert.ok(commands.includes("pub async fn minigame_onestop_run"), "应提供一条龙生成命令");
+assert.ok(lib.includes("commands::minigame_onestop_run"), "lib.rs 应注册一条龙生成命令");
+for (const token of ["onestop_design_balance_blocking", "onestop_prototype_blocking", "onestop_assets_blocking", "onestop_ui_blocking", "onestop_code_blocking", "生成美术资产", "单独重出", "打回重绘", "打回 Claude 修复"]) {
+  assert.ok(commands.includes(token), `commands.rs 一条龙缺少 ${token}`);
+}
+assert.ok(skillRs.includes("运动轨迹") && skillRs.includes("特效提示词"), "技能 / 原型提示词应要求写清人物与技能运动轨迹 / 特效提示词");
+assert.ok(generator.includes("人物设定与技能运动轨迹") && generator.includes("特效提示词"), "玩法设计卡模板应包含人物设定与技能运动轨迹 / 特效提示词");
+assert.ok(generator.includes("人物 / 技能 / 特效一致"), "玩法设计卡验收清单应含人物 / 技能 / 特效一致性");
+assert.ok(main.includes('id="doOneStop"') && main.includes("runOneStop") && main.includes('invoke("minigame_onestop_run"') && main.includes("openOneStopOverlay"), "新建小游戏弹窗应有一条龙按钮与进度浮层");
+assert.ok(main.includes("createProjectFlow(true)"), "一条龙按钮应走创建流程并启动全自动");
+assert.ok(css.includes(".os-modal") && css.includes(".os-steps") && css.includes(".os-log"), "styles.css 应有一条龙进度浮层样式");
 console.log("game-asset-library: all assertions passed");

@@ -44,7 +44,7 @@ pub fn skill_mechanism_prompt_block(project_dir: &Path) -> String {
     let engine = crate::generator::normalize_game_engine(&meta.frontend);
     let (_, label, _, _) = SKILL_CHECK_DEF;
     format!(
-        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n{}",
+        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n原型 / 设计稿硬性要求：必须写清人物设定（主角与敌人的外观、体型、配色、武器）、每个英雄技能的运动轨迹（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与时长）以及对应的特效提示词（形状、颜色、层数、时长、是否发光），并展示命中与受击反馈；原型与最终代码要共用同一套人物 / 技能 / 特效设定。\n{}",
         SKILL_MECHANISM_PROMPT,
         engine_note(engine),
         RUNTIME_CODE_REQUIREMENTS,
@@ -138,7 +138,12 @@ pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作
 4. 音效：技能 / 攻击 / 命中 / 受击 / 死亡 / UI 点击都要有音效（优先用资产库已确认的音效文件，缺失时用 WebAudio 合成短音兜底，加载失败静音不报错）。
 5. 命中反馈：命中帧触发 hitstop（60~120ms 冻结或减速）、受击方击退 / 抖动、相机震动（大招才用大震动）、伤害飘字与分数 / 怒气变化。
 6. 资源落地：把资产库已确认的动画 / 特效 / 界面 / 音效图片复制到游戏运行目录（如 frontend/public/assets/），源码里真实加载（TextureLoader / Image / Audio / 帧矩形），加载失败回退代码绘制占位，不能只在注释或代码里写名字而没有实际播放。
-代码里必须出现：加载精灵图并按网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放与 hitstop / 闪白 / 震动反馈；不能只有静态站姿或纯 CSS 贴图。"#;
+7. 画面清晰度：素材按原图 / 原分辨率加载（1024 源图显示 ≤ 420 CSS px），禁止先把立绘 / 帧缩到 ≤256px 离屏 canvas 再放大；Canvas / WebGL 按 devicePixelRatio 建画布（封顶 2），drawImage 用原图 + imageSmoothingQuality='high'，WebGL 贴图开 mipmap 与 anisotropy 4~8；CSS 不放大位图。
+8. 2D 画面不套 3D 电影后处理：2D 立绘 / 精灵 / HUD 用原色直出（MeshBasicMaterial / Sprite / Canvas2D / Phaser Sprite），不要 HDRI / PBR 法线材质 / ACESFilmic 色调映射 / 全屏 UnrealBloomPass / 景深 / 雾；用 Three.js 画 2D 时 renderer.toneMapping = NoToneMapping、不开 EffectComposer；辉光只做命中帧短时小范围粒子。
+9. 背景整张清晰：场景图按 16:9 单张等比 cover 铺满战斗区（可以有 1~2 层远景视差），不要拉伸成宽幅平面、不要 background-repeat / repeat-x 平铺、不要用 3D 柱子把同一张场景切成重复面板；背景适度压暗降饱和，保证角色与特效对比清楚。
+10. 角色去贴纸感：角色 / 怪物用抠图后的透明底素材（或按纯色底运行时 key 抠图）直接叠加，禁止用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode: screen 把带黑底的整张立绘叠亮；主角立绘 / 劈砍 / 技能帧必须是同一角色；每个普通怪与精英怪都要真实绘制可见立绘（不能只剩名字和血条）；脚底加半透明椭圆接触阴影并站在同一地面线；待机有轻微呼吸 / 浮动，动作状态切帧。
+11. 精灵图切帧按资产库实测网格：读取每个动画资产的 demoRows × demoCols（测得的行列数，如 2×6 / 1×9）或 frameWidth / frameHeight 建立帧矩形，每个动作独立帧表；禁止所有动作硬编码 5×5 猜测，否则会错格 / 空帧 / 敌人立绘消失。
+代码里必须出现：加载精灵图并按实测网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放、hitstop / 闪白 / 震动反馈、角色脚底接触阴影与原图分辨率加载；不能只有静态站姿、纯 CSS 贴图或 3D 电影后处理洗糊的 2D 画面。"#;
 
 /// 代码动作落地核对：逐项检查前端源码是否真实加载动画资产并在代码里体现技能动作 / 特效 / 受击 / 音效。
 /// 只读本机项目源码，不联网、不改文件。
@@ -309,7 +314,7 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
         "源码里没有找到命中反馈：命中帧需要 hitstop、受击闪烁、屏幕震动或伤害飘字".to_string()
     };
 
-    let checks = vec![
+    let mut checks = vec![
         CodeActionCheck {
             id: "assetRef".into(),
             label: "动画资产已接入源码".into(),
@@ -353,17 +358,47 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
             hint: "命中帧触发 hitstop（60~120ms）、受击闪烁、屏幕震动与伤害飘字。".into(),
         },
     ];
+    // 7~12) 画面清晰度与去贴纸感（2D 不套 3D 后处理、原图分辨率、背景不拉伸不重复、角色不融边、贴地阴影、按实测网格切帧）
+    let grids: Vec<(u32, u32)> = {
+        let mut out = Vec::new();
+        if let Ok(raw) = std::fs::read_to_string(project_dir.join(crate::game_asset_library::GAME_ASSET_LIBRARY_REL)) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(list) = v.get("assets").and_then(|a| a.as_array()) {
+                    for a in list {
+                        let cat = a.get("category").and_then(|x| x.as_str()).unwrap_or("");
+                        let at = a.get("animType").and_then(|x| x.as_str()).unwrap_or("");
+                        let rows = a.get("demoRows").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                        let cols = a.get("demoCols").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                        if cat == "animation" && at != "video" && rows > 0 && cols > 0 {
+                            out.push((rows, cols));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mode = crate::game_visual::visual_mode(project_dir);
+    for vc in crate::game_visual::visual_code_checks(&code, mode, &grids) {
+        checks.push(CodeActionCheck {
+            id: vc.id,
+            label: vc.label,
+            ok: vc.ok,
+            detail: vc.detail,
+            hint: vc.hint,
+        });
+    }
     let missing: Vec<String> = checks.iter().filter(|c| !c.ok).map(|c| c.label.clone()).collect();
     let ok = missing.is_empty();
     let summary = if files == 0 {
         "还没有找到前端源码文件（frontend/src 或 src 下为空）：先完成一轮对话 / 复刻生成代码后再核对".to_string()
     } else if ok {
         format!(
-            "代码动作落地核对通过（扫描 {} 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击与音效都已体现",
+            "代码落地核对通过（扫描 {} 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击、音效与命中反馈都已体现，画面清晰度与角色贴地感也通过检查",
             files
         )
     } else {
-        format!("代码动作落地核对发现 {} 项缺失（{}）：请按建议补齐并重新核对", missing.len(), missing.join(" / "))
+        format!("代码落地核对发现 {} 项缺失（{}）：请按建议补齐并重新核对", missing.len(), missing.join(" / "))
     };
     CodeActionReport {
         ok,
@@ -479,6 +514,7 @@ function playSkill() {
   audio.play();                            // 技能音效
 }
 function onEnemyHurt(e) { e.hurt = true; e.flash(); playSfx('hurt'); }
+function drawShadow(ctx, x, y) { ctx.ellipse(x, y + 96, 48, 9, 0, 0, Math.PI * 2); } // contact shadow
 "#,
         )
         .unwrap();

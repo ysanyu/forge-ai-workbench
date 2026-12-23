@@ -455,6 +455,7 @@ export default function StatusBar() {
       presetId: "", note: "", confirmed: false, stale: false,
       createdAt: "2026-12-22 10:00:00", updatedAt: "2026-12-22 10:00:00",
       absPath: `/Users/demo/Projects/shop/.forge/game-asset-previews/${id}.svg`,
+      visualIssues: [], visualBlocking: false,
       exists: true, sizeBytes: 2048, previewDataUrl: assetLibPreviewSvg(name),
     }));
   }
@@ -805,6 +806,12 @@ export default function StatusBar() {
           ["monsterHurt", "怪物受击动作与特效", "源码里有怪物受击处理", "怪物受击播放受击动作帧"],
           ["sfx", "音效", "源码里有音效播放逻辑", "技能 / 命中 / 受击都要有音效"],
           ["hitFeedback", "命中反馈", "源码里有命中反馈", "命中帧触发 hitstop / 震屏 / 飘字"],
+          ["crispTexture", "素材清晰度（原图加载）", "未发现把立绘 / 精灵图先缩到 ≤256px 缓存再放大的写法", "按原图原分辨率加载"],
+          ["noCinematicPost", "2D 画面不套 3D 后处理", "2D 画面未使用 3D 电影后处理", "用原色直出，关闭 toneMapping 与 Bloom"],
+          ["backgroundCrisp", "背景不变形不重复", "背景按单张等比铺满", "场景图单张 16:9 等比 cover"],
+          ["characterCutout", "角色立绘不融边", "角色立绘未使用径向遮罩 / screen 叠加融边", "用透明底抠图素材直接叠加"],
+          ["characterGrounded", "角色贴地与层次", "源码里有角色 / 怪物的脚底接触阴影或椭圆投影", "脚底加椭圆接触阴影"],
+          ["spriteGrid", "精灵图按实测网格切帧", "未发现与资产库实测网格冲突的硬编码切帧", "按 demoRows × demoCols 切帧"],
         ];
         const checks = base.map(([id, label, detail, hint]) => ({ id, label, ok: id === "heroAction" ? ok : true, detail, hint }));
         return {
@@ -1064,6 +1071,44 @@ export default function StatusBar() {
         });
         if (args.confirmed && staleBlocked > 0) {
           throw new Error(`有 ${staleBlocked} 个资产还没按当前风格重新生成，不能确认；请先点「重新生成」后再确认。`);
+        }
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "minigame_onestop_run": {
+        (window.__onestopArgs ||= []).push({ project: args.project, brief: args.brief, stylePreset: args.stylePreset || null });
+        const ch = args.channel;
+        if (ch && ch.onmessage) {
+          ch.onmessage({ type: "notice", message: "【一条龙】1/5 自查玩法与数值（第 1 轮）…" });
+          ch.onmessage({ type: "notice", message: "【一条龙】3/5 按风格「editorial」生成美术资产…" });
+        }
+        return {
+          project: args.project,
+          stylePreset: "editorial",
+          steps: [
+            { id: "design", label: "玩法 / 数值自查", ok: true, detail: "通过" },
+            { id: "proto", label: "玩法原型 + 质检", ok: true, detail: "通过" },
+            { id: "assets", label: "美术资产 + 质检", ok: true, detail: "17 个资产已确认" },
+            { id: "ui", label: "界面 / HUD + 质检", ok: true, detail: "4 页通过" },
+            { id: "code", label: "代码生成 + 质检", ok: true, detail: "全部通过" },
+          ],
+          codeReport: { ok: true, checks: [], missing: [], scannedFiles: 3, summary: "通过", checkedAt: "" },
+          summary: "一条龙全自动生成完成",
+        };
+      }
+      case "asset_library_confirm_ready": {
+        (window.__alConfirmReadyCalls ||= []).push(args.project);
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格并生成资产，再自动确认。");
+        let blocked = 0;
+        st.assets.forEach((a) => {
+          if (a.stale) return;
+          if (a.visualBlocking) { blocked += 1; return; }
+          a.confirmed = true;
+        });
+        if (blocked && st.assets.every((a) => a.stale || a.visualBlocking)) {
+          throw new Error(`有 ${blocked} 个资产画面质检未通过，没有可自动确认的合格资产。`);
         }
         assetLibRebuild();
         return JSON.parse(JSON.stringify(st));
@@ -7512,7 +7557,7 @@ def main():
         game_page.wait_for_selector("#gsCode .gs-code-item", timeout=4000)
         assert game_page.evaluate("(window.__gsCodeCheckCalls || []).length > 0"), "专项页应调用 game_action_code_check"
         gs_code_labels = game_page.eval_on_selector_all("#gsCode .gs-code-item .gs-code-head b", "els => els.map(e => e.textContent.trim())")
-        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈"], f"代码动作核对项不对: {gs_code_labels}"
+        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈", "素材清晰度（原图加载）", "2D 画面不套 3D 后处理", "背景不变形不重复", "角色立绘不融边", "角色贴地与层次", "精灵图按实测网格切帧"], f"代码动作核对项不对: {gs_code_labels}"
         gs_code_text = game_page.inner_text("#gsCode")
         assert "缺 1 项" in gs_code_text and "英雄技能 / 攻击动作" in gs_code_text, gs_code_text
         game_page.click("#gsCodeBackfill")
@@ -7664,8 +7709,8 @@ def main():
         game_page.click("#alGenerate")
         game_page.wait_for_function("() => (window.__alGenerateArgs || []).length >= 2", timeout=5000)
         game_page.wait_for_function("() => !document.querySelector('#alConfirmAll')?.disabled", timeout=4000)
-        game_page.click("#alConfirmAll")
-        game_page.wait_for_function("() => (window.__alConfirmArgs || []).some(a => a.confirmed === true)", timeout=4000)
+        game_page.click("#alConfirmReady")
+        game_page.wait_for_function("() => (window.__alConfirmReadyCalls || []).length > 0", timeout=4000)
         game_page.wait_for_function("() => !document.querySelector('#alGenUi')?.disabled", timeout=4000)
         assert "可以生成" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
         # 资产图片 / 视频可放大：点击缩略图打开灯箱（图片可缩放）；视频资产详情有内联 <video> 与放大播放

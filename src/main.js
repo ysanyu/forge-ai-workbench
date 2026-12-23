@@ -5454,6 +5454,10 @@ function assetDetailHtml(lib, st) {
        <button type="button" class="btn-sm" data-al-remove="${esc(a.id)}" title="只从登记表移除，不删除文件">${icon("trash-2", 13)} 移除登记</button>`;
   const demoBlock = isNew ? "" : assetDemoBlockHtml(a);
   const videoBlock = isNew ? "" : assetVideoBlockHtml(a);
+  const visualIssues = isNew ? [] : (Array.isArray(a.visualIssues) ? a.visualIssues : []);
+  const visualBlock = visualIssues.length
+    ? `<div class="al-ui-issues al-visual-issues" data-al-visual-issues>${icon("triangle-alert", 13)} 画面质检（自动）：${visualIssues.map((it) => `<span>${esc(it)}</span>`).join("；")}</div>`
+    : "";
   const thumbVideo = assetHasVideo(a) && assetVideoSrc(a) && a.animType === "video" ? "has-video" : "";
   return `
     <div class="al-detail" data-al-detail="${esc(a.id || "__new__")}">
@@ -5464,13 +5468,14 @@ function assetDetailHtml(lib, st) {
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
             ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
           </div>
-          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
           ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
       </div>
       ${demoBlock}
       ${videoBlock}
+      ${visualBlock}
       <div class="al-form">
         <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
         <label class="al-field"><span>分类</span><select data-al-field="category">${catOpts}</select></label>
@@ -5608,6 +5613,7 @@ async function renderAssets(container) {
                 <button type="button" class="btn-sm" id="alDoubaoSettings">${icon("settings", 13)} 豆包生图设置</button>
                 <button type="button" class="btn-sm" id="alAddManual" ${busy ? "disabled" : ""}>${icon("plus", 13)} 登记资产</button>
                 <button type="button" class="btn-sm" id="alRefresh" ${busy ? "disabled" : ""}>${icon("refresh-cw", 13)} 刷新</button>
+                <button type="button" class="btn-sm" id="alConfirmReadyTop" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"} title="自动确认画面质检合格的资产（跳过分辨率过低 / 过糊 / 没有可用动作帧的资产）">${icon("check", 13)} 自动确认合格</button>
                 <button type="button" class="btn-sm" id="alConfirmAllTop" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"} title="确认全部资产后才能生成 UI 设计稿">${confirmAllLabel}</button>
                 <button type="button" class="btn-sm btn-primary" id="alGenUiTop" ${gate.ok && !busy ? "" : "disabled"} title="${esc(gate.message)}">${icon("sparkles", 13)} 生成 UI 设计稿</button>
               </div>
@@ -5616,6 +5622,7 @@ async function renderAssets(container) {
                 : `<div class="al-doubao-hint">${icon("sparkles", 13)} 资产由 ${esc(providerLabel)} 生成（<code>${esc(doubao.model || "")}</code>）；提示词会带上当前风格令牌与用途，生成后可逐张确认。</div>`}
               ${lib.uiIssues.length ? `<div class="al-ui-issues">${icon("triangle-alert", 13)} UI 设计稿校验：${esc(lib.uiIssues.join("；"))}</div>` : ""}
               ${(lib.actionIssues || []).length ? `<div class="al-ui-issues al-action-issues" id="alActionIssues">${icon("triangle-alert", 13)} 动作资产提醒：${esc(lib.actionIssues.join("；"))}</div>` : ""}
+              ${(lib.visualIssues || []).length ? `<div class="al-ui-issues al-visual-issues" id="alVisualIssues">${icon("triangle-alert", 13)} 画面质检提醒（自动扫描）：${esc(lib.visualIssues.join("；"))}</div>` : ""}
               ${assetListHtml(lib, st)}
             </div>
           </div>
@@ -5633,6 +5640,7 @@ async function renderAssets(container) {
                 <div class="al-section-head"><span>${icon("layout-template", 13)} 下一步：生成 UI 设计稿</span><span class="al-badge ${gate.ok ? "ok" : "warn"}" id="alGateBadge">${gate.ok ? "可以生成" : "等待资产确认"}</span></div>
                 <div class="al-gate ${gate.ok ? "ok" : "warn"}" id="alGate">${icon(gate.ok ? "circle-check" : "circle-alert", 14)}<span>${esc(gate.message)}</span></div>
                 <div class="al-actions-row">
+                  <button type="button" class="btn-sm" id="alConfirmReady" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"} title="自动确认画面质检合格的资产，跳过有阻断问题的资产">${icon("check", 13)} 自动确认合格资产</button>
                   <button type="button" class="btn-sm" id="alConfirmAll" ${summary.total && !summary.allConfirmed && !busy ? "" : "disabled"}>${confirmAllLabel}</button>
                   <button type="button" class="btn-sm" id="alGoProto">${icon("layout-template", 13)} 去玩法原型</button>
                   <button type="button" class="btn-sm btn-primary" id="alGenUi" ${gate.ok && !busy ? "" : "disabled"} title="${esc(gate.message)}">${icon("sparkles", 13)} 生成 UI 设计稿</button>
@@ -5891,8 +5899,24 @@ async function renderAssets(container) {
       }
     }, 80);
   };
+  const confirmReadyAssets = () => {
+    if (st.busy || !summary.total || summary.allConfirmed) return;
+    void runAssetAction(
+      "confirm-ready",
+      () => invoke("asset_library_confirm_ready", { project: path }),
+      (data) => {
+        const left = Number(data.unconfirmed) || 0;
+        return left
+          ? `已自动确认合格资产（已确认 ${data.confirmed}/${data.total}）；还有 ${left} 个资产画面质检未通过 / 待确认，可重新生成或逐个确认`
+          : `已自动确认合格资产（${data.confirmed}/${data.total}），可以生成 UI 设计稿`;
+      },
+      { checkpoint: "自动确认合格美术资产", failPrefix: "自动确认合格资产失败" }
+    );
+  };
   pick("#alConfirmAll")?.addEventListener("click", confirmAllAssets);
   pick("#alConfirmAllTop")?.addEventListener("click", confirmAllAssets);
+  pick("#alConfirmReady")?.addEventListener("click", confirmReadyAssets);
+  pick("#alConfirmReadyTop")?.addEventListener("click", confirmReadyAssets);
   pick("#alGenUi")?.addEventListener("click", generateUiFromAssets);
   pick("#alGenUiTop")?.addEventListener("click", generateUiFromAssets);
 
@@ -24961,6 +24985,114 @@ function devtoolsFieldFor(kind) {
   return null;
 }
 
+// ---------- 小游戏：一条龙全自动生成（进度浮层 + 命令调用） ----------
+const oneStopRuns = new Map();
+const ONE_STOP_STEPS = [
+  { id: "design", label: "自查玩法与数值", re: /自查玩法与数值|玩法 \/ 数值自查/ },
+  { id: "proto", label: "玩法原型 + 质检", re: /生成玩法原型并质检|玩原型/ },
+  { id: "assets", label: "美术资产 + 质检（不过关单独重出）", re: /生成美术资产|美术资产/ },
+  { id: "ui", label: "界面 / HUD + 质检", re: /生成 UI \/ HUD/ },
+  { id: "code", label: "代码生成 + 质检 / 修复", re: /生成最终代码/ },
+];
+
+function refreshOneStopOverlay(run) {
+  const overlay = document.getElementById("oneStopOverlay");
+  if (!overlay || run.overlay !== overlay) return;
+  const notices = run.notices || [];
+  const resultSteps = run.result && Array.isArray(run.result.steps) ? run.result.steps : [];
+  const lastIdx = notices.reduce((acc, line) => {
+    let idx = acc;
+    ONE_STOP_STEPS.forEach((st, i) => { if (st.re.test(line) && i > idx) idx = i; });
+    return idx;
+  }, -1);
+  const stepsEl = overlay.querySelector("#osSteps");
+  if (stepsEl) {
+    stepsEl.innerHTML = ONE_STOP_STEPS.map((st, i) => {
+      const done = !!resultSteps[i]?.ok || (!run.running && run.result && resultSteps.length > i) || i < lastIdx;
+      const active = run.running && i === lastIdx + 1 && !done;
+      const cls = done ? "done" : active ? "active" : (!run.running && run.result ? "done" : "");
+      return `<li class="os-step ${cls}"><span class="os-step-idx">${done ? icon("check", 12) : active ? '<span class="spinner"></span>' : i + 1}</span><span>${esc(st.label)}</span></li>`;
+    }).join("");
+  }
+  const logEl = overlay.querySelector("#osLog");
+  if (logEl) {
+    const trailing = run.running ? '<div class="os-log-line os-log-wait"><span class="spinner"></span> 自动运行中（质检不过关会自动打回重出，无需操作）…</div>' : "";
+    logEl.innerHTML = `${notices.slice(-120).map((n) => `<div class="os-log-line">${esc(n)}</div>`).join("")}${trailing}`;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  const hint = overlay.querySelector("#osHint");
+  if (hint) {
+    hint.textContent = run.running ? "可关闭窗口后台运行，完成后会弹出提示" : run.error ? `已失败：${run.error}` : "全部完成";
+  }
+}
+
+function openOneStopOverlay(run) {
+  let overlay = document.getElementById("oneStopOverlay");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.id = "oneStopOverlay";
+    overlay.innerHTML = `
+      <div class="modal os-modal">
+        <div class="modal-head"><h2>${icon("zap", 16)} 一条龙全自动生成</h2><button class="icon-btn" id="osClose" title="关闭窗口（后台继续运行）">${icon("x", 16)}</button></div>
+        <div class="modal-body">
+          <p class="os-desc">全自动执行：自查玩法 / 数值 → 原型 + 质检 → 风格与资产生成 + 逐资产质检（不过关单独重出）→ UI / HUD + 质检 → 代码生成 + 质检修复；严格把关风格与人物 / 技能一致性，无需逐步跟进。</p>
+          <ol class="os-steps" id="osSteps"></ol>
+          <div class="os-log" id="osLog"></div>
+        </div>
+        <div class="modal-foot">
+          <span class="os-hint" id="osHint"></span>
+          <button class="btn btn-ghost" id="osCloseBtn">后台运行 / 关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector("#osClose").onclick = () => overlay.remove();
+    overlay.querySelector("#osCloseBtn").onclick = () => overlay.remove();
+  }
+  run.overlay = overlay;
+  refreshOneStopOverlay(run);
+}
+
+async function runOneStop(path, brief) {
+  const existing = oneStopRuns.get(path);
+  if (existing && existing.running) {
+    openOneStopOverlay(existing);
+    toast("该项目正在一条龙生成中，已打开进度窗口", "info");
+    return;
+  }
+  const run = { path, brief, running: true, error: "", notices: [], result: null, overlay: null };
+  oneStopRuns.set(path, run);
+  openOneStopOverlay(run);
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (e.type === "notice") run.notices.push(String(e.message || ""));
+    else if (e.type === "error") run.notices.push(`⚠️ ${e.message || ""}`);
+    refreshOneStopOverlay(run);
+  };
+  try {
+    const res = await invoke("minigame_onestop_run", { project: path, brief, stylePreset: null, channel });
+    run.result = res;
+    run.running = false;
+    run.notices.push(`✅ ${res.summary || "一条龙完成"}`);
+    toast(`一条龙生成完成：${res.summary || ""}`, "success");
+    notifyDone("一条龙生成完成", res.summary || "");
+    S.projects = await invoke("list_projects").catch(() => S.projects);
+    if (S.active?.path === path) {
+      S.tab = "special";
+      renderApp();
+    }
+    void checkpointAutoCreate(path, "code", { note: "一条龙全自动生成完成（玩法 / 原型 / 资产 / UI / 代码 + 质检）" });
+  } catch (e) {
+    run.running = false;
+    run.error = String(e).split("\n")[0];
+    run.notices.push(`❌ 一条龙失败：${run.error}`);
+    toast(`一条龙生成失败：${run.error}`, "error");
+    notifyDone("一条龙生成失败", run.error);
+  } finally {
+    refreshOneStopOverlay(run);
+  }
+}
+
 function openGenerator() {
   const state = {
     kind: "pc",
@@ -25042,6 +25174,7 @@ function openGenerator() {
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" id="cancelGen">取消</button>
+        <button class="btn btn-primary" id="doOneStop" style="display:none" title="小游戏全自动：自查玩法与数值 → 原型 + 质检 → 风格与资产生成 + 质检 → UI + 质检 → 代码 + 质检，全程无需跟进">${icon("zap", 14)} 一条龙全自动生成</button>
         <button class="btn btn-primary" id="doGen">生成项目</button>
       </div>
     </div>`;
@@ -25178,7 +25311,7 @@ function openGenerator() {
     }
     if (briefHint) {
       briefHint.textContent = isGame
-        ? "填了会生成玩法设计卡（.forge/game-design.md）+ 可点击的玩法原型骨架；留空会直接生成可玩起手小游戏，之后可在「玩法」页补设计卡。"
+        ? "填了会生成玩法设计卡（.forge/game-design.md）+ 可点击的玩法原型骨架；小游戏可点「一条龙全自动生成」：自查玩法 / 数值 → 原型 + 质检 → 美术资产 + 逐资产质检重出 → UI + 质检 → 代码 + 质检，全程无需跟进。"
         : "填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充";
     }
     const gameHintText = (engine) =>
@@ -25267,6 +25400,8 @@ function openGenerator() {
     }
 
     $("kindHint").textContent = KIND_HINT[state.kind];
+    const oneStopBtn = $("doOneStop");
+    if (oneStopBtn) oneStopBtn.style.display = isGame ? "" : "none";
     renderDevtoolsField();
     renderDb();
   };
@@ -25338,7 +25473,7 @@ function openGenerator() {
     if (e.target === overlay) close();
   });
 
-  $("doGen").onclick = async () => {
+  const createProjectFlow = async (oneStop) => {
     const name = $("gName").value.trim();
     const dir = $("gDir").value.trim();
     const brief = $("gBrief").value.trim();
@@ -25350,8 +25485,15 @@ function openGenerator() {
       toast("请选择项目存放位置", "error");
       return;
     }
-    const btn = $("doGen");
-    btn.disabled = true;
+    if (oneStop && !brief) {
+      toast("一条龙全自动生成需要先写一句话玩法描述（核心循环 / 操作 / 胜负）", "info");
+      $("gBrief")?.focus();
+      return;
+    }
+    const btn = oneStop ? $("doOneStop") : $("doGen");
+    const btnLabel = btn.innerHTML;
+    const bothBtns = [$("doGen"), $("doOneStop")].filter(Boolean);
+    bothBtns.forEach((b) => { b.disabled = true; });
     S.generating = true;
     syncTabBusy();
     try {
@@ -25458,7 +25600,11 @@ function openGenerator() {
       showHookSuggestion("new", meta);
       const pages = plan?.pages?.length || 0;
       const byClaude = plan?.source === "claude";
-      if (brief) {
+      if (oneStop && state.kind === "minigame") {
+        toast(`项目「${name}」已创建，一条龙全自动生成已开始（自查玩法 → 原型 → 资产 → UI → 代码，全程自动质检）…`, "success");
+        notifyDone("一条龙生成已开始", `「${name}」正在全自动生成并逐项质检`);
+        void runOneStop(meta.path, brief);
+      } else if (brief) {
         toast(
           `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡与数值卡已生成，可在「玩法」「数值」页调整" : ""}`,
           "success"
@@ -25479,10 +25625,12 @@ function openGenerator() {
     } finally {
       S.generating = false;
       syncTabBusy();
-      btn.disabled = false;
-      btn.textContent = "生成项目";
+      bothBtns.forEach((b) => { b.disabled = false; });
+      if (btn) btn.innerHTML = btnLabel;
     }
   };
+  $("doGen").onclick = () => void createProjectFlow(false);
+  $("doOneStop").onclick = () => void createProjectFlow(true);
 }
 
 // ---------- 导入预检：快照管理与结果提醒 ----------

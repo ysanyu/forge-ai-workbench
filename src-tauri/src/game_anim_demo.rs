@@ -38,11 +38,11 @@ pub struct DemoOptions {
     pub fps: Option<u32>,
 }
 
-struct ImageRgba {
-    w: u32,
-    h: u32,
+pub(crate) struct ImageRgba {
+    pub(crate) w: u32,
+    pub(crate) h: u32,
     /// RGBA8, row-major
-    px: Vec<u8>,
+    pub(crate) px: Vec<u8>,
 }
 
 fn decode_png(path: &Path) -> Result<ImageRgba, String> {
@@ -99,7 +99,7 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     crate::path_ext::candidate_paths(name).into_iter().next()
 }
 
-fn decode_any(path: &Path) -> Result<ImageRgba, String> {
+pub(crate) fn decode_any(path: &Path) -> Result<ImageRgba, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -140,7 +140,7 @@ fn pixel(img: &ImageRgba, x: u32, y: u32) -> [u8; 4] {
     [img.px[i], img.px[i + 1], img.px[i + 2], img.px[i + 3]]
 }
 
-fn border_bg(img: &ImageRgba) -> [u8; 4] {
+pub(crate) fn border_bg(img: &ImageRgba) -> [u8; 4] {
     // 取四边中点像素的众数近似：直接取四角与四边中点的中位数
     let pts = [
         pixel(img, 0, 0),
@@ -162,7 +162,7 @@ fn border_bg(img: &ImageRgba) -> [u8; 4] {
 }
 
 /// 把右下角 AI 水印区（底部约 8% 高 × 右侧约 25% 宽）用背景色抹掉，避免水印进演示动图。
-fn erase_watermark(img: &mut ImageRgba, bg: [u8; 4]) {
+pub(crate) fn erase_watermark(img: &mut ImageRgba, bg: [u8; 4]) {
     let y0 = ((img.h as f64 * 0.92) as u32).min(img.h.saturating_sub(1));
     let x0 = ((img.w as f64 * 0.75) as u32).min(img.w.saturating_sub(1));
     for y in y0..img.h {
@@ -184,7 +184,7 @@ fn diff_from_bg(px: &[u8], bg: [u8; 4]) -> u32 {
 }
 
 /// 按行投影切出行带（每带是一行动作帧）。返回 (y0, y1) 闭区间列表。
-fn detect_row_bands(img: &ImageRgba, bg: [u8; 4]) -> Vec<(u32, u32)> {
+pub(crate) fn detect_row_bands(img: &ImageRgba, bg: [u8; 4]) -> Vec<(u32, u32)> {
     let w = img.w as usize;
     let h = img.h as usize;
     let mut rows = vec![0usize; h];
@@ -233,7 +233,7 @@ fn detect_row_bands(img: &ImageRgba, bg: [u8; 4]) -> Vec<(u32, u32)> {
 }
 
 /// 给定行带，按边界占用评分选列数（2..=10）；返回列分界 x 坐标（含 0 与 W）。
-fn detect_col_splits(img: &ImageRgba, bg: [u8; 4], y0: u32, y1: u32) -> Vec<u32> {
+pub(crate) fn detect_col_splits(img: &ImageRgba, bg: [u8; 4], y0: u32, y1: u32) -> Vec<u32> {
     let w = img.w;
     let h = (y1 - y0 + 1) as usize;
     let mut col = vec![0f64; w as usize];
@@ -251,6 +251,8 @@ fn detect_col_splits(img: &ImageRgba, bg: [u8; 4], y0: u32, y1: u32) -> Vec<u32>
         return vec![0, w];
     }
     let mean_overall = total / (w as f64);
+    // 单元内有内容的列阈值：过低（纯背景）的列不算内容
+    let content_thr = (mean_overall * 0.05).max(1.0);
     let mut best: Option<(f64, u32)> = None;
     for n in 2..=10u32 {
         let cell = (w as f64) / (n as f64);
@@ -266,10 +268,30 @@ fn detect_col_splits(img: &ImageRgba, bg: [u8; 4], y0: u32, y1: u32) -> Vec<u32>
             let seg = &col[lo..hi];
             bsum += seg.iter().sum::<f64>() / (seg.len().max(1) as f64);
         }
-        let ratio = (bsum / ((n - 1) as f64)) / mean_overall.max(1e-6);
+        let boundary_ratio = (bsum / ((n - 1) as f64)) / mean_overall.max(1e-6);
+        // 单元内部空洞惩罚：真正的一格只有一帧，格子中间不应出现长段空列；
+        // 若候选列数偏小（例如 4 列被并成 2 列），单元内部会出现明显空带 → 加罚，避免只选最小列数。
+        let mut gap_sum = 0f64;
+        for i in 0..n {
+            let lo = ((w as f64) * (i as f64) / (n as f64)).round() as usize;
+            let hi = ((w as f64) * ((i + 1) as f64) / (n as f64)).round() as usize;
+            let seg = &col[lo.min(w as usize)..hi.min(w as usize)];
+            let first = seg.iter().position(|&v| v > content_thr);
+            let last = seg.iter().rposition(|&v| v > content_thr);
+            let gap = match (first, last) {
+                (Some(a), Some(b)) if b > a => {
+                    seg[a..=b].iter().filter(|&&v| v <= content_thr).count() as f64
+                        / (b - a + 1) as f64
+                }
+                _ => 1.0,
+            };
+            gap_sum += gap;
+        }
+        let gap_ratio = gap_sum / (n as f64);
+        let ratio = boundary_ratio + gap_ratio * 0.45;
         let better = match best {
             None => true,
-            Some((br, bn)) => ratio < br - 0.03 || ((ratio - br).abs() <= 0.03 && n < bn),
+            Some((br, bn)) => ratio < br - 0.03 || ((ratio - br).abs() <= 0.03 && n > bn),
         };
         if better {
             best = Some((ratio, n));

@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_REPAIR_ROUNDS: usize = 1;
+pub const MAX_REPAIR_ROUNDS: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

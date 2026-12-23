@@ -138,6 +138,8 @@ export function normalizeLibraryAsset(raw, index = 0) {
     demoFps: Math.max(0, Number(r.demoFps) || 0),
     demoRows: Math.max(0, Number(r.demoRows) || 0),
     demoCols: Math.max(0, Number(r.demoCols) || 0),
+    visualIssues: (Array.isArray(r.visualIssues) ? r.visualIssues : []).map((s) => String(s)),
+    visualBlocking: r.visualBlocking === true,
     confirmed: !!r.confirmed,
     stale: !!r.stale,
     createdAt: String(r.createdAt ?? ""),
@@ -251,6 +253,7 @@ export function normalizeAssetLibraryState(raw) {
     uiPrompt: String(r.uiPrompt ?? ""),
     uiIssues: (Array.isArray(r.uiIssues) ? r.uiIssues : []).map((s) => String(s)),
     actionIssues: (Array.isArray(r.actionIssues) ? r.actionIssues : []).map((s) => String(s)),
+    visualIssues: (Array.isArray(r.visualIssues) ? r.visualIssues : []).map((s) => String(s)),
     updatedAt: String(r.updatedAt ?? ""),
     localOnly: r.localOnly !== false,
   };
@@ -322,11 +325,13 @@ export function buildAssetPromptPreview(state) {
     const stateText = a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认";
     const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
     const demo = a.demo ? `；演示动图 \`${a.demo}\`（${Math.max(1, a.demoFrames)} 帧）` : "";
-    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${demo}${vid}` : vid;
+    const grid = a.category === "animation" && a.demoRows > 0 && a.demoCols > 0 ? `；实测网格 ${a.demoRows} 行 × ${a.demoCols} 列（切帧以此为准，禁止硬猜 5×5）` : "";
+    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${grid}${demo}${vid}` : vid;
     lines.push(
       `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
   });
+  lines.push("画面清晰度（硬性）：素材按原图原分辨率加载（1024 源图显示 ≤ 60%），不要先缩进 ≤256px canvas 再放大；2D 立绘画面不套 HDRI / PBR / ACESFilmic / Bloom / 景深；背景单张 16:9 等比 cover 不拉伸不重复；角色抠图透明底 + 脚底接触阴影 + 状态帧动画，主角 / 劈砍 / 技能帧是同一角色，普通怪与精英怪都有可见立绘；HUD 头像用头肩特写裁切或独立图标。");
   lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产；技能 / 劈砍 = 英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字），精灵图按固定网格单帧裁切，严禁整张精灵图铺满当技能底图；所有产物仅保存在本机项目内，不上传。");
   return lines.join("\n");
 }
@@ -359,7 +364,8 @@ export function buildUiPromptPreview(state) {
       animAssets.forEach((a) => {
         const demo = a.demo ? `；演示动图 \`${a.demo}\`（${Math.max(1, a.demoFrames)} 帧）` : "";
         const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
-        lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\`${demo}${vid}`);
+        const grid = a.demoRows > 0 && a.demoCols > 0 ? `；实测网格 ${a.demoRows} 行 × ${a.demoCols} 列` : "";
+        lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${grid}）：文件 \`${a.file || "—"}\`${demo}${vid}`);
       });
       lines.push("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。另有全过程视频时同步参考（可选）。");
       lines.push("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（background-position + background-size: 300% 之类的帧网格，或 img 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 background-size: 100% / cover / ≥90% 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。");

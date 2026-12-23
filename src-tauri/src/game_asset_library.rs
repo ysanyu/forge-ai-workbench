@@ -220,7 +220,7 @@ pub fn normalize_category(raw: &str) -> String {
     parse_category(raw).unwrap_or("prop").to_string()
 }
 
-fn parse_category(raw: &str) -> Option<&'static str> {
+pub(crate) fn parse_category(raw: &str) -> Option<&'static str> {
     let s = raw.trim().to_ascii_lowercase();
     let id = match s.as_str() {
         "character" | "char" | "actor" | "hero" | "角色" | "人物" | "主角" | "敌人" => "character",
@@ -383,6 +383,15 @@ pub struct LibraryAsset {
     /// 动画类资产覆盖的动作名（如 idle, run, attack, slash, skill, ult）。
     #[serde(default)]
     pub actions: String,
+    /// 生成后自动画面质检提醒（分辨率 / 模糊 / 透明底 / 精灵图实测网格）。
+    #[serde(default)]
+    pub visual_issues: Vec<String>,
+    /// 画面质检是否存在阻断项（分辨率过低 / 过糊 / 没有可用动作帧）；自动确认会跳过。
+    #[serde(default)]
+    pub visual_blocking: bool,
+    /// 是否已跑过自动画面质检（老项目首次读取状态时自动补跑一轮）。
+    #[serde(default)]
+    pub visual_checked: bool,
     #[serde(default)]
     pub confirmed: bool,
     #[serde(default)]
@@ -546,6 +555,11 @@ pub struct LibraryAssetView {
     pub demo_rows: u32,
     #[serde(default)]
     pub demo_cols: u32,
+    /// 自动画面质检问题与是否阻断。
+    #[serde(default)]
+    pub visual_issues: Vec<String>,
+    #[serde(default)]
+    pub visual_blocking: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -566,6 +580,9 @@ pub struct AssetLibraryState {
     /// 动作资产缺口（技能需要有精灵图或骨骼动画；劈砍需要有对应动作资产）。
     #[serde(default)]
     pub action_issues: Vec<String>,
+    /// 资产画面质检问题（聚合：`资产名：问题`）。
+    #[serde(default)]
+    pub visual_issues: Vec<String>,
     pub updated_at: String,
     pub path: String,
     pub preview_dir: String,
@@ -977,12 +994,12 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
     let primary = safe_color(&style.tokens.primary, "#1f5eff");
     let is_ui = normalize_category(category) == "ui";
     let category_hint = match normalize_category(category).as_str() {
-        "character" => "角色立绘，全身完整，居中构图，轮廓清晰，适合 2D 横版游戏使用",
-        "scene" => "场景原画 / 关卡背景，环境氛围完整，层次清晰，适合 2D 横版游戏使用",
-        "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）整齐排在一张图上，每个部件完整、轮廓清晰、部件之间留出干净空隙、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
-        "animation" => "游戏动作帧精灵图（横向等距排列的同一角色连续动作帧，背景透明或统一纯色，每帧角色大小位置一致、轮廓清晰，不做成单幅插画），或动作特效序列帧（刀光 / 斩击弧线 / 冲击波逐帧变化），适合按帧切分播放",
-        "audio" => "音效 / 音乐封面图标，主体明确，适合游戏内提示与资产列表展示",
-        _ => "道具图标，主体完整，轮廓清晰，适合 2D 游戏拾取与装备展示",
+        "character" => "角色立绘，全身完整、居中构图、主体占画面 70~80%、轮廓锐利边缘清晰，透明底或单一纯色干净背景（无烟雾 / 无渐变 / 无光晕外溢 / 无暗角），不要景深 / 柔焦 / 模糊，适合 2D 横版游戏使用",
+        "scene" => "单张完整的横向 16:9 宽幅场景原画 / 关卡背景（不要分格、不要多联画、不要重复排列同一建筑），远近层次清晰、主体对比度高、不要整幅景深模糊，适合 2D 横版游戏 cover 铺满",
+        "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）按等距网格整齐排在一张图上，每个部件等大、四周留 8% 空隙、不跨格不粘连、边缘锐利、无光晕溢出、无透视变形、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
+        "animation" => "游戏动作帧精灵图：严格固定网格 4 列 × 2 行（共 8 帧），每格等大、每格只放一个完整动作帧、角色大小与位置一致、不跨格不多画少画；背景为统一纯色或透明底（无烟雾无渐变）；动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲），不要换成另一个角色；不要水印 / 文字 / 模糊；特效序列帧同样按 4 列 × 2 行排列刀光 / 斩击弧线 / 冲击波逐帧变化，适合按网格切分播放",
+        "audio" => "音效 / 音乐封面图标，主体明确、轮廓清晰，适合游戏内提示与资产列表展示",
+        _ => "道具图标，单一主体居中占画面 70%，透明底或纯色干净背景，轮廓锐利、无光晕溢出，适合 2D 游戏拾取与装备展示",
     };
     let usage = usage.trim();
     let mut out = format!(
@@ -995,12 +1012,12 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
     }
     let is_anim = normalize_category(category) == "animation";
     if is_anim {
-        out.push_str("高质量游戏动作素材，连续帧姿态变化清晰、节奏连贯，角色或特效轮廓统一；画面中不要出现任何文字、数字、水印、logo 或边框。");
+        out.push_str("高质量游戏动作素材，4 列 × 2 行等距网格、连续帧姿态变化清晰、节奏连贯，角色或特效轮廓统一且边缘锐利；不要景深 / 运动模糊 / 强泛光；画面中不要出现任何文字、数字、水印、logo 或边框。");
     } else if is_ui {
         // 界面类资产会被 UI 设计稿 / HUD 直接引用裁切，禁用文字与整幅单图构图，避免生成带文字 / 水印的整张拼图
-        out.push_str("高质量游戏界面素材，细节精致、光影与质感统一，各部件边缘清晰、彼此独立不粘连；画面中不要出现任何文字、数字、水印、logo 或界面文字，不要画成单幅完整场景或整页界面截图。");
+        out.push_str("高质量游戏界面素材，细节精致但不过曝、各部件边缘锐利清晰、彼此独立不粘连、无光晕溢出；画面中不要出现任何文字、数字、水印、logo 或界面文字，不要画成单幅完整场景、整页界面截图或带透视的 3D 渲染。");
     } else {
-        out.push_str("高质量游戏美术，细节精致，光影与氛围明确，主体清晰，构图完整；画面中不要出现任何文字、水印、logo、边框或界面文字。");
+        out.push_str("高质量游戏美术，细节精致、边缘锐利、主体清晰、构图完整，避免景深柔焦与大面积泛光；画面中不要出现任何文字、水印、logo、边框或界面文字。");
     }
     out
 }
@@ -1117,6 +1134,88 @@ fn doubao_generate_image(cfg: &DoubaoConfig, prompt: &str) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+/// 生成后自动质检最多尝试次数（1 次初稿 + 3 次打回重出）。
+const MAX_VISUAL_ATTEMPTS: u32 = 4;
+
+#[derive(Debug, Clone, Default)]
+struct ArtifactOutcome {
+    rel: String,
+    attempts: u32,
+    passed: bool,
+    issues: Vec<String>,
+}
+
+/// 画面质检不合格时拼给图像模型的打回重出提示。
+fn visual_retry_feedback(attempt: u32, issues: &[String]) -> String {
+    let list = if issues.is_empty() {
+        "上一版画面清晰度 / 网格未达标".to_string()
+    } else {
+        issues.iter().map(|s| format!("- {}", s)).collect::<Vec<_>>().join("\n")
+    };
+    format!(
+        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；透明底或单一纯色干净背景（无烟雾 / 无暗角）；精灵图严格 4 列 × 2 行 = 8 帧等距网格，每格一个完整动作帧、不跨格不空帧；不要文字 / 水印。",
+        attempt, list
+    )
+}
+
+/// 生成一张图并自动质检：不过关（分辨率过低 / 过糊 / 没有可用动作帧）就打回按失败原因重出，
+/// 最多 `MAX_VISUAL_ATTEMPTS` 次；仍不过关时保留最后一版并把阻断项写进结果（不会伪装成通过）。
+fn generate_checked_asset<F>(
+    project_dir: &Path,
+    id: &str,
+    name: &str,
+    category: &str,
+    usage: &str,
+    style: &AssetStyle,
+    anim_type: &str,
+    mut generate: F,
+) -> Result<ArtifactOutcome, String>
+where
+    F: FnMut(&str) -> Result<Vec<u8>, String>,
+{
+    let base = doubao_prompt(style, name, category, usage);
+    let mut feedback = String::new();
+    let mut last: Option<ArtifactOutcome> = None;
+    for attempt in 1..=MAX_VISUAL_ATTEMPTS {
+        let prompt = if feedback.is_empty() {
+            base.clone()
+        } else {
+            format!("{}\n\n{}", base, feedback)
+        };
+        let bytes = match generate(&prompt) {
+            Ok(b) => b,
+            Err(e) => {
+                if let Some(prev) = last {
+                    return Ok(prev);
+                }
+                return Err(e);
+            }
+        };
+        let ext = image_ext_from_bytes(&bytes, None);
+        let rel = format!("{}/{}.{}", ASSET_PREVIEW_DIR_REL, safe_id_part(id), ext);
+        let path = project_dir.join(&rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("创建资产预览目录失败：{}；请检查项目目录权限后重试。", e))?;
+        }
+        fs::write(&path, &bytes)
+            .map_err(|e| format!("保存图像模型生成图片失败：{}；请检查项目目录权限后重试。", e))?;
+        let ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
+        let outcome = ArtifactOutcome {
+            rel,
+            attempts: attempt,
+            passed: !ins.blocking,
+            issues: ins.issues.clone(),
+        };
+        if outcome.passed {
+            return Ok(outcome);
+        }
+        feedback = visual_retry_feedback(attempt, &ins.issues);
+        last = Some(outcome);
+    }
+    Ok(last.unwrap_or_default())
+}
+
 fn write_doubao_asset(
     project_dir: &Path,
     id: &str,
@@ -1125,19 +1224,18 @@ fn write_doubao_asset(
     usage: &str,
     style: &AssetStyle,
     cfg: &DoubaoConfig,
-) -> Result<String, String> {
-    let prompt = doubao_prompt(style, name, category, usage);
-    let bytes = doubao_generate_image(cfg, &prompt)?;
-    let ext = image_ext_from_bytes(&bytes, None);
-    let rel = format!("{}/{}.{}", ASSET_PREVIEW_DIR_REL, safe_id_part(id), ext);
-    let path = project_dir.join(&rel);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("创建资产预览目录失败：{}；请检查项目目录权限后重试。", e))?;
-    }
-    fs::write(&path, &bytes)
-        .map_err(|e| format!("保存豆包生成图片失败：{}；请检查项目目录权限后重试。", e))?;
-    Ok(rel)
+    anim_type: &str,
+) -> Result<ArtifactOutcome, String> {
+    generate_checked_asset(
+        project_dir,
+        id,
+        name,
+        category,
+        usage,
+        style,
+        anim_type,
+        |prompt| doubao_generate_image(cfg, prompt),
+    )
 }
 
 fn write_asset_artifact(
@@ -1149,18 +1247,49 @@ fn write_asset_artifact(
     usage: &str,
     style: &AssetStyle,
     anim_type: &str,
-) -> Result<String, String> {
+) -> Result<ArtifactOutcome, String> {
     // 视频形态的动画资产：缩略图用 SVG 占位（真正内容由用户导入 mp4 / webm / mov），
     // 不走图像模型生成，也不覆盖已导入的 video 字段。
     if normalize_anim_type(anim_type) == "video" {
-        return write_asset_preview(project_dir, id, name, category, style);
-    }
-    if let Some(cfg) = doubao {
-        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg).map_err(|e| {
-            format!("「{}」资产生成未完成：{}", name, e)
+        let rel = write_asset_preview(project_dir, id, name, category, style)?;
+        return Ok(ArtifactOutcome {
+            rel,
+            attempts: 0,
+            passed: true,
+            issues: Vec::new(),
         });
     }
-    write_asset_preview(project_dir, id, name, category, style)
+    if let Some(cfg) = doubao {
+        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg, anim_type)
+            .map_err(|e| format!("「{}」资产生成未完成：{}", name, e));
+    }
+    let rel = write_asset_preview(project_dir, id, name, category, style)?;
+    Ok(ArtifactOutcome {
+        rel,
+        attempts: 0,
+        passed: true,
+        issues: Vec::new(),
+    })
+}
+
+/// 把打回重出次数写进资产备注。
+fn note_with_attempts(base: &str, outcome: &ArtifactOutcome) -> String {
+    if outcome.attempts <= 1 {
+        base.to_string()
+    } else if outcome.passed {
+        format!(
+            "{}；生成后自动画面质检打回重出 {} 次后通过",
+            base,
+            outcome.attempts - 1
+        )
+    } else {
+        format!(
+            "{}；生成后自动画面质检打回重出 {} 次仍未通过（{}）",
+            base,
+            outcome.attempts - 1,
+            clip_chars(&outcome.issues.join(" "), 120)
+        )
+    }
 }
 
 fn write_asset_preview(
@@ -1873,6 +2002,22 @@ fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
     };
 
     let gate_message = if action_gap.is_empty() { gate_message } else { format!("{} 另有动作资产提醒：{}", gate_message, clip_chars(&action_gap[0], 120)) };
+    let visual_blocks: Vec<String> = file
+        .assets
+        .iter()
+        .filter(|a| a.visual_blocking && !a.stale)
+        .map(|a| clip_chars(&a.name, 30))
+        .collect();
+    let gate_message = if visual_blocks.is_empty() {
+        gate_message
+    } else {
+        format!(
+            "{} 另有 {} 个资产画面质检未通过（分辨率过低 / 过糊 / 没有可用动作帧）：{}，建议先重新生成。",
+            gate_message,
+            visual_blocks.len(),
+            visual_blocks.join("、")
+        )
+    };
     AssetFlowState {
         steps,
         style_done,
@@ -2329,10 +2474,16 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
             } else {
                 String::new()
             };
+            let grid = if a.demo_rows > 0 && a.demo_cols > 0 {
+                format!("；实测网格 {} 行 × {} 列（{} 帧，切帧以此为准，禁止硬猜 5×5）", a.demo_rows, a.demo_cols, (a.demo_frames.max(1)))
+            } else {
+                String::new()
+            };
             format!(
-                "；形态 {}；动作 {}{}",
+                "；形态 {}；动作 {}{}{}",
                 anim_type_label(&a.anim_type),
                 if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
+                grid,
                 vid
             )
         } else if !a.video.trim().is_empty() {
@@ -2340,15 +2491,21 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
         } else {
             String::new()
         };
+        let check = if a.visual_issues.is_empty() {
+            String::new()
+        } else {
+            format!("；画面质检：{}", clip_chars(&a.visual_issues.join(" "), 160))
+        };
         out.push_str(&format!(
-            "- [{}] {}（{}）：用途 {}；关联 {}{}；文件 `{}`\n",
+            "- [{}] {}（{}）：用途 {}；关联 {}{}；文件 `{}`{}\n",
             category_label(&a.category),
             clip_chars(&a.name, 40),
             state,
             clip_chars(&a.usage, 80),
             clip_chars(&a.linked_to, 60),
             anim,
-            a.file
+            a.file,
+            check
         ));
     }
     if file.assets.len() > MAX_PROMPT_ASSETS {
@@ -2375,6 +2532,11 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
         file.assets.iter().filter(|a| a.confirmed && !a.stale).count()
     ));
     out.push_str(&assets_prompt_lines(file));
+    out.push_str(crate::game_visual::VISUAL_CLARITY_PROMPT);
+    out.push('\n');
+    out.push_str(crate::game_visual::CHARACTER_DEPTH_PROMPT);
+    out.push('\n');
+    out.push_str("【资产库专属硬性要求】普通怪与精英怪都要有可见立绘（敌人立绘不能被普通怪只剩血条；精英怪可放大 / 变色调区分）；主角立绘 / 劈砍 / 技能精灵图必须是同一角色设计；精灵图请用固定网格（推荐 4 列 × 2 行 = 8 帧），资产生成后自动质检会记录实测网格，代码切帧以实测网格（demoRows × demoCols）为准。\n");
     out.push_str(
         "硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼（骨架动画），主角与敌人的每次劈砍 / 攻击都要有对应的动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），并同步登记形态与动作名到 `.forge/game-asset-library.json`；技能 / 劈砍必须做成「英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字）」，精灵图按固定网格单帧裁切，严禁把整张精灵图放大铺满当技能底图或全屏特效；修改资产或新增素材后同步更新该文件。所有产物仅保存在本机项目内，不上传。\n",
     );
@@ -2468,11 +2630,17 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
                 } else {
                     String::new()
                 };
+                let grid = if a.demo_rows > 0 && a.demo_cols > 0 {
+                    format!("；实测网格 {} 行 × {} 列", a.demo_rows, a.demo_cols)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "- {}（{}；动作 {}）：文件 `{}`{}{}\n",
+                    "- {}（{}；动作 {}{}）：文件 `{}`{}{}\n",
                     clip_chars(&a.name, 40),
                     anim_type_label(&a.anim_type),
                     if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
+                    grid,
                     a.file,
                     demo,
                     vid
@@ -2500,6 +2668,14 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
             );
         }
     }
+    out.push_str("【画面清晰度与角色立体感（UI 设计稿硬性）】\n");
+    out.push_str(crate::game_visual::VISUAL_CLARITY_PROMPT);
+    out.push('\n');
+    out.push_str(crate::game_visual::CHARACTER_DEPTH_PROMPT);
+    out.push('\n');
+    out.push_str(
+        "UI 设计稿落地：战斗页背景单张 16:9 等比 cover 铺满（不重复 / 不拉伸）；角色 / 怪物层不要用 radial-gradient 遮罩、mix-blend-mode: screen 或 AdditiveBlending 把整张立绘叠亮；普通怪与精英怪状态都要画出可见立绘 + 脚底椭圆接触阴影；HUD 头像用头肩特写裁切或独立图标（不要把整身立绘缩进 44px 小圆），HUD 图标优先内联 SVG，小元素上不叠 blur / 大发光；技能 / 命中特效做成短时锐利的小范围层（不要常驻大圆环 + blur + screen）；素材写清实测网格（例如 `background-size: 400% 200%` 对应 4 列 × 2 行），不要写死 5×5。\n",
+    );
     out.push_str(
         "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍刀光帧、技能 → 技能动作帧），不能只有静态站姿；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
     );
@@ -2613,6 +2789,20 @@ fn demo_preview(project_dir: &Path, raw: &str) -> (String, bool, String, u32) {
         .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
         .unwrap_or_default();
     (rel, true, url, frames)
+}
+
+/// 对单个资产跑一次自动画面质检（只读图片，不删改用户文件），回写问题与实测精灵图网格。
+fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset) {
+    let ins = crate::game_visual::inspect_asset_image(project_dir, &a.file, &a.category, &a.anim_type);
+    a.visual_issues = ins.issues;
+    a.visual_blocking = ins.blocking;
+    a.visual_checked = true;
+    if normalize_category(&a.category) == "animation" && normalize_anim_type(&a.anim_type) != "video" {
+        if ins.grid_frames > 1 && (a.demo_rows == 0 || a.demo_cols == 0) {
+            a.demo_rows = ins.grid_rows;
+            a.demo_cols = ins.grid_cols;
+        }
+    }
 }
 
 fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
@@ -2756,6 +2946,8 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         demo_fps: a.demo_fps,
         demo_rows: a.demo_rows,
         demo_cols: a.demo_cols,
+        visual_issues: a.visual_issues.clone(),
+        visual_blocking: a.visual_blocking,
     }
 }
 
@@ -2783,6 +2975,15 @@ fn build_state(
     let flow = compute_flow(project_dir, file);
     let (_, ui_issues) = scan_ui_design_issues(project_dir);
     let action_issues = action_asset_issues(project_dir, file);
+    let visual_issues: Vec<String> = file
+        .assets
+        .iter()
+        .flat_map(|a| {
+            a.visual_issues
+                .iter()
+                .map(move |it| format!("{}：{}", clip_chars(&a.name, 24), it))
+        })
+        .collect();
     let assets: Vec<LibraryAssetView> = file.assets.iter().map(|a| view_asset(project_dir, a)).collect();
     let confirmed = assets.iter().filter(|a| a.confirmed && !a.stale).count();
     let stale = assets.iter().filter(|a| a.stale).count();
@@ -2805,6 +3006,7 @@ fn build_state(
         ui_prompt: build_ui_prompt(file, meta),
         ui_issues,
         action_issues,
+        visual_issues,
         updated_at: file.updated_at.clone(),
         path: GAME_ASSET_LIBRARY_REL.to_string(),
         preview_dir: ASSET_PREVIEW_DIR_REL.to_string(),
@@ -2813,9 +3015,22 @@ fn build_state(
 }
 
 /// 读取美术资产库状态（不存在时返回空库 + 默认令牌提示，不落盘）。
+/// 老项目（资产还没有 `visualChecked`）首次读取时自动补跑一轮只读画面质检，并回写结果。
 pub fn library_state(project_dir: &Path) -> Result<AssetLibraryState, String> {
     let meta = require_minigame(project_dir)?;
-    let file = read_library_file(project_dir)?.unwrap_or_default();
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let pending = file.assets.iter().any(|a| !a.visual_checked && !a.file.trim().is_empty());
+    if pending {
+        for i in 0..file.assets.len() {
+            if file.assets[i].visual_checked || file.assets[i].file.trim().is_empty() {
+                continue;
+            }
+            let mut a = file.assets[i].clone();
+            refresh_visual_check(project_dir, &mut a);
+            file.assets[i] = a;
+        }
+        let _ = write_library_file(project_dir, &mut file);
+    }
     Ok(build_state(project_dir, &meta, &file))
 }
 
@@ -2936,7 +3151,7 @@ pub fn generate_assets_with_doubao(
     let mut generated: Vec<LibraryAsset> = Vec::new();
     for d in drafts {
         if let Some(style_check) = Some(&style) {
-            let preview = write_asset_artifact(
+            let outcome = write_asset_artifact(
                 project_dir,
                 doubao,
                 d.id,
@@ -2946,6 +3161,7 @@ pub fn generate_assets_with_doubao(
                 style_check,
                 d.anim_type,
             )?;
+            let preview = outcome.rel.clone();
             let now2 = now.clone();
             let video_rel = if d.anim_type == "video" {
                 d.video.to_string()
@@ -2958,7 +3174,7 @@ pub fn generate_assets_with_doubao(
             } else {
                 None
             };
-            generated.push(LibraryAsset {
+            let mut fresh = LibraryAsset {
                 id: d.id.to_string(),
                 category: d.category.to_string(),
                 name: d.name,
@@ -2969,7 +3185,7 @@ pub fn generate_assets_with_doubao(
                 preview,
                 preset_id: style.preset_id.clone(),
                 note: if doubao.is_some() {
-                    "由豆包图像模型生成；可单独重新生成或换风格".to_string()
+                    note_with_attempts("由豆包图像模型生成；可单独重新生成或换风格", &outcome)
                 } else {
                     d.note
                 },
@@ -2985,7 +3201,10 @@ pub fn generate_assets_with_doubao(
                 stale: false,
                 created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
                 updated_at: now2,
-            });
+                ..Default::default()
+            };
+            refresh_visual_check(project_dir, &mut fresh);
+            generated.push(fresh);
         }
     }
     let total_after = kept.len() + generated.len();
@@ -3032,7 +3251,7 @@ pub fn regenerate_asset_with_doubao(
             normalize_anim_type(&a.anim_type),
         )
     };
-    let preview = write_asset_artifact(
+    let outcome = write_asset_artifact(
         project_dir,
         doubao,
         target_id,
@@ -3042,6 +3261,7 @@ pub fn regenerate_asset_with_doubao(
         &style,
         &anim_type,
     )?;
+    let preview = outcome.rel.clone();
     // 动画资产重新生成后，按当前登记的 grid / fps 重新切帧生成演示动图
     let demo_opts = {
         let a = &file.assets[pos];
@@ -3082,6 +3302,14 @@ pub fn regenerate_asset_with_doubao(
         a.stale = false;
         a.confirmed = false;
         a.updated_at = now_iso();
+        if doubao.is_some() {
+            a.note = note_with_attempts("由豆包图像模型生成；可单独重新生成或换风格", &outcome);
+        }
+    }
+    {
+        let mut fresh = file.assets[pos].clone();
+        refresh_visual_check(project_dir, &mut fresh);
+        file.assets[pos] = fresh;
     }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
@@ -3248,6 +3476,11 @@ pub fn rebuild_asset_demo(
         a.demo_rows = res.rows;
         a.demo_cols = res.cols;
         a.updated_at = now_iso();
+    }
+    {
+        let mut fresh = file.assets[pos].clone();
+        refresh_visual_check(project_dir, &mut fresh);
+        file.assets[pos] = fresh;
     }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
@@ -3433,7 +3666,7 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         "manual".to_string()
     };
 
-    let asset = LibraryAsset {
+    let mut asset = LibraryAsset {
         id: id.clone(),
         category: category.to_string(),
         name,
@@ -3485,7 +3718,9 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| now.clone()),
         updated_at: now,
+        ..Default::default()
     };
+    refresh_visual_check(project_dir, &mut asset);
 
     match existing_pos {
         Some(pos) => file.assets[pos] = asset,
@@ -3558,6 +3793,60 @@ pub fn confirm_assets(
         return Err(format!(
             "有 {} 个资产还没按当前风格重新生成，不能确认；请先点「重新生成」后再确认。",
             stale_targets
+        ));
+    }
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 自动确认合格资产：非待重生成、且画面质检没有阻断项的资产一次确认；
+/// 有阻断项（分辨率过低 / 过糊 / 没有可用动作帧）的资产保留待确认，由用户重生成或手动确认。
+pub fn confirm_ready_assets(project_dir: &Path) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    if file.assets.is_empty() {
+        return Err("资产库还没有资产：请先生成或登记资产，再自动确认。".to_string());
+    }
+    if file.style.is_none() {
+        return Err("还没有选择美术风格预设：请先选择风格并生成资产，再自动确认。".to_string());
+    }
+    // 先给还没质检过的资产补跑检查，保证「合格」判断是新的
+    for i in 0..file.assets.len() {
+        if !file.assets[i].visual_checked && !file.assets[i].file.trim().is_empty() {
+            let mut a = file.assets[i].clone();
+            refresh_visual_check(project_dir, &mut a);
+            file.assets[i] = a;
+        }
+    }
+    if file.assets.iter().all(|a| a.stale) {
+        return Err("所有资产都还没按当前风格重新生成，不能确认；请先重新生成后再自动确认。".to_string());
+    }
+    let now = now_iso();
+    let mut confirmed_now = 0usize;
+    let mut skipped_blocking = 0usize;
+    let mut skipped_stale = 0usize;
+    for a in file.assets.iter_mut() {
+        if a.stale {
+            skipped_stale += 1;
+            continue;
+        }
+        if a.visual_blocking {
+            skipped_blocking += 1;
+            continue;
+        }
+        if !a.confirmed {
+            a.confirmed = true;
+            a.updated_at = now.clone();
+            confirmed_now += 1;
+        }
+    }
+    if confirmed_now == 0 && skipped_blocking == 0 && skipped_stale == 0 {
+        return Ok(build_state(project_dir, &meta, &file));
+    }
+    if confirmed_now == 0 && skipped_blocking > 0 {
+        return Err(format!(
+            "有 {} 个资产画面质检未通过（分辨率过低 / 过糊 / 没有可用动作帧），没有可自动确认的合格资产；请先重新生成这些资产，或到资产详情逐个确认。",
+            skipped_blocking
         ));
     }
     write_library_file(project_dir, &mut file)?;
@@ -4336,6 +4625,174 @@ mod tests {
         } else {
             assert!(url.starts_with("forgeasset://localhost/"), "{}", url);
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn visual_quality_prompt_and_confirm_ready_skip_blocking() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "visual-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let gen = generate_assets(&dir, None, None, None).unwrap();
+        // 资产提示词带清晰度 / 去贴纸感 / 固定网格 / 同一角色 / 普通精英怪可见立绘
+        for want in [
+            "画面清晰度（硬性）",
+            "角色与怪物立体感（去贴纸感",
+            "4 列 × 2 行",
+            "同一角色设计",
+            "普通怪与精英怪都要有可见立绘",
+            "2D / 2.5D 画面禁止套 3D 电影后处理",
+        ] {
+            assert!(gen.asset_prompt.contains(want), "资产提示词缺少 {}: {}", want, gen.asset_prompt);
+        }
+        // SVG 占位资产自动质检过、不阻断；老项目补跑由 library_state 负责
+        let raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join(GAME_ASSET_LIBRARY_REL)).unwrap(),
+        )
+        .unwrap();
+        assert!(raw["assets"].as_array().unwrap().iter().all(|a| a["visualChecked"] == true));
+        assert!(gen.assets.iter().all(|a| !a.visual_blocking));
+
+        // 生成后自动确认合格资产：SVG 占位全部合格 → 一次确认
+        let confirmed = confirm_ready_assets(&dir).unwrap();
+        assert_eq!(confirmed.unconfirmed, 0);
+        assert_eq!(confirmed.confirmed, confirmed.total);
+        let ui = confirmed.ui_prompt;
+        assert!(ui.contains("画面清晰度与角色立体感（UI 设计稿硬性）"), "{}", ui);
+        assert!(ui.contains("NoToneMapping") || ui.contains("不要把整身立绘缩进 44px"), "{}", ui);
+
+        // 登记一张 128×128 低清 PNG 精灵图 → 自动质检阻断，confirm_ready 跳过它
+        let png_path = dir.join(ASSET_PREVIEW_DIR_REL).join("low-sheet.png");
+        fs::create_dir_all(png_path.parent().unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 128, 128);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&vec![30u8; 128 * 128 * 4]).unwrap();
+        }
+        fs::write(&png_path, &bytes).unwrap();
+        save_asset(
+            &dir,
+            AssetInput {
+                category: "animation".into(),
+                name: "低清动作".into(),
+                source: "manual".into(),
+                usage: "测试低清精灵图".into(),
+                file: ".forge/game-asset-previews/low-sheet.png".into(),
+                anim_type: "spritesheet".into(),
+                actions: "attack".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut st = library_state(&dir).unwrap();
+        let low = st.assets.iter().find(|a| a.name == "低清动作").unwrap();
+        assert!(low.visual_blocking, "{:?}", low.visual_issues);
+        assert!(low.visual_issues.iter().any(|s| s.contains("分辨率偏低")), "{:?}", low.visual_issues);
+        assert!(st.visual_issues.iter().any(|s| s.contains("低清动作")), "{:?}", st.visual_issues);
+        assert!(st.flow.gate_message.contains("画面质检未通过"), "{}", st.flow.gate_message);
+        // 取消全部确认后再自动确认：只确认合格资产，阻断资产保留待确认
+        confirm_assets(&dir, None, false).unwrap();
+        st = confirm_ready_assets(&dir).unwrap();
+        assert_eq!(st.unconfirmed, 1, "{:?}", st.assets.iter().filter(|a| !a.confirmed).map(|a| (&a.name, &a.visual_blocking)).collect::<Vec<_>>());
+        assert!(st.assets.iter().find(|a| a.name == "低清动作").unwrap().visual_blocking);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn png_bytes(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(rgba).unwrap();
+        }
+        bytes
+    }
+
+    fn good_sprite_sheet() -> Vec<u8> {
+        let (w, h) = (1024u32, 1024u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        // 2 行 × 4 列，每格中央画高对比棋盘，四周透明留白（便于按网格检测与清晰度评分）
+        for row in 0..2u32 {
+            for col in 0..4u32 {
+                let x0 = col * 256 + 38;
+                let y0 = row * 512 + 66;
+                for y in y0..y0 + 380 {
+                    for x in x0..x0 + 180 {
+                        let checker = ((x / 4) + (y / 4)) % 2 == 0;
+                        let v = if checker { 250u8 } else { 20u8 };
+                        let i = ((y * w + x) * 4) as usize;
+                        px[i] = v;
+                        px[i + 1] = v;
+                        px[i + 2] = 255;
+                        px[i + 3] = 255;
+                    }
+                }
+            }
+        }
+        png_bytes(w, h, &px)
+    }
+
+    #[test]
+    fn generated_asset_is_rejected_and_regenerated_until_quality_passes() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "retry-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let style = library_state(&dir).unwrap().style.unwrap();
+        let bad = png_bytes(128, 128, &vec![40u8; 128 * 128 * 4]);
+        let good = good_sprite_sheet();
+        let mut prompts: Vec<String> = Vec::new();
+        let mut calls = 0usize;
+        let outcome = generate_checked_asset(
+            &dir,
+            "gen-action-retry",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "劈砍动作",
+            &style,
+            "spritesheet",
+            |prompt| {
+                prompts.push(prompt.to_string());
+                calls += 1;
+                Ok(if calls == 1 { bad.clone() } else { good.clone() })
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2, "第一版被质检打回，应自动重出第二次");
+        assert_eq!(outcome.attempts, 2);
+        assert!(outcome.passed, "{:?}", outcome.issues);
+        assert!(prompts[1].contains("画面质检未通过"), "{}", prompts[1]);
+        assert!(prompts[1].contains("分辨率偏低"), "{}", prompts[1]);
+        let ins = crate::game_visual::inspect_asset_image(&dir, &outcome.rel, "animation", "spritesheet");
+        assert!(!ins.blocking, "{:?}", ins.issues);
+        assert_eq!((ins.grid_rows, ins.grid_cols), (2, 4), "{:?}", ins.issues);
+        // 重出提示里的编号写进备注
+        assert!(note_with_attempts("由豆包图像模型生成", &outcome).contains("打回重出 1 次后通过"));
+
+        // 连续不合格：最多 MAX_VISUAL_ATTEMPTS 次，保留最后一版并标过错（不伪装通过）
+        let mut calls2 = 0usize;
+        let outcome2 = generate_checked_asset(
+            &dir,
+            "gen-action-still-bad",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "劈砍动作",
+            &style,
+            "spritesheet",
+            |_prompt| {
+                calls2 += 1;
+                Ok(bad.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls2 as u32, MAX_VISUAL_ATTEMPTS);
+        assert!(!outcome2.passed);
+        assert!(!outcome2.issues.is_empty());
+        assert!(note_with_attempts("由豆包图像模型生成", &outcome2).contains("仍未通过"));
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,0 +1,803 @@
+//! 小游戏画面清晰度与角色立体感（去贴纸感）规范 + 自动核对。
+//!
+//! 来源：2026-12-24 录屏复盘（`测试/炫酷打斗`）——
+//! - 2D 立绘 / 精灵图被当成 3D 素材喂给 AAA 管线（HDRI / PBR / ACESFilmic / Bloom），边缘泛光发糊；
+//! - 1024 原图先缩进 256px canvas 再放大到 180~460 CSS px（2× 屏再翻倍），必然发虚；
+//! - 角色立绘带黑底 + 径向遮罩 + screen / additive 叠加 → 像贴纸；普通怪只剩血条没有立绘；
+//! - 精灵图网格无约定，代码硬猜 5×5 → 错格 / 空帧；
+//! - 方形场景图拉成宽幅平面、柱体把背景切成重复面板；HUD 头像从整身立绘挤 44px 圆。
+//!
+//! 这里把「清晰度 / 去贴纸感 / 网格对齐」做成三件事：
+//! 1. 提示词（注入资产、UI、设计卡、对话与代码）；
+//! 2. 生成后自动图像质检（分辨率 / 清晰度 / 透明底 / 实测精灵图网格）；
+//! 3. 代码落地静态核对（并入 `game_action_code_check`）。
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// 画面清晰度规范（资产 / UI / 代码共用）。
+pub const VISUAL_CLARITY_PROMPT: &str = "\
+【画面清晰度（硬性）】
+1. 源图直接按原分辨率加载：1024×1024 立绘 / 精灵图在屏幕上的显示尺寸不超过源图的 60%（一般 180~420 CSS px），禁止先缩进 ≤256px 的离屏 canvas 再放大；Canvas / WebGL 渲染按 devicePixelRatio 建画布（封顶 2），drawImage 用原图并设 imageSmoothingQuality='high'，WebGL 贴图开 mipmap（minFilter=LinearMipmapLinearFilter）与 anisotropy 4~8；CSS 不要用 transform: scale() 放大位图。
+2. 2D / 2.5D 画面禁止套 3D 电影后处理：不要 HDRI / PBR 法线材质 / ACESFilmic 色调映射 / 全屏 UnrealBloomPass / 景深 / 运动模糊——这些会把 2D 立绘和文字洗糊。用 Three.js 做 2D 横版时：正交相机 + Sprite / 平面 + MeshBasicMaterial 原色直出，renderer.toneMapping = NoToneMapping，不开 Bloom / composer；更推荐 Phaser / PixiJS / Canvas 2D 直接绘制。只有真正的 3D 模型游戏才走 PBR 管线，且 2D 贴图 / UI 不套 PBR。
+3. 背景单张清晰、不变形不重复：1024 方形场景图按 16:9 横版构图生成（或等比 cover 裁切铺满战斗区），不得拉伸成宽幅平面（比例 > 2:1）、不得 background-repeat: repeat / repeat-x 平铺整张 AI 图、不得用柱体 / 分块把同一张图切成重复面板；远景视差最多 1~2 层，背景适度压暗、降饱和，保证角色和特效对比清楚。
+4. 光效克制：刀光 / 命中特效只做短时（80~250ms）、小范围、锐利的形状 + 少量粒子；不要大面积 radial-gradient + blur + screen 常驻发光球，不要给角色整圈加 blur / drop-shadow 发光（边缘一糊就成贴纸）。
+5. HUD 清晰：头像用头肩特写裁切（object-position 对准脸，或单独生成头像图标），不要把整身立绘塞进 40px 小圆；HUD 图标优先用内联 SVG / 字体图标，从拼图资产裁部件时确认单格 ≥ 128px；HUD 小元素上不叠 blur / 大发光，文字与底板保持足够对比度，不遮挡战斗区。";
+
+/// 角色 / 怪物立体感（去贴纸感）规范。
+pub const CHARACTER_DEPTH_PROMPT: &str = "\
+【角色与怪物立体感（去贴纸感，硬性）】
+1. 角色素材要抠图：立绘 / 动作精灵图应是透明底或单一纯色干净背景（无渐变、无烟雾、无暗角、无光晕外溢）；代码里先按纯色 key 去底 / 使用透明 PNG，再把干净的角色叠到场景上。禁止把带黑底的整张立绘直接用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode:screen 叠亮——那会把整块深色底一起贴上去并糊掉轮廓。
+2. 同一角色一套素材：主角立绘、劈砍 / 攻击精灵图、技能精灵图必须是同一个角色（同发型、同配色、同盔甲 / 服装、同比例），不能立绘是蓝甲剑士、动作帧换成另一个重甲骑士；每个敌人的攻击 / 受击精灵图也必须是该敌人的形象。
+3. 普通怪与精英怪都要有可见立绘：每个刷出的敌人必须真实绘制立绘（普通怪用敌人立绘，精英怪可用同立绘放大 + 色调 / 光环区分）；不允许普通怪只剩名字和血条，也不允许把 Boss 图缩小冒充普通怪。
+4. 接触阴影与地面：角色 / 怪物脚底必须有半透明椭圆接触阴影，锚点落在同一地面线 / 地板高度；受击闪白、击退、粒子都围绕角色本体，不要漂浮。
+5. 有状态动画：待机有轻微呼吸 / 浮动（2~4 帧或正弦摆动），移动 / 攻击 / 技能 / 受击都要切帧或骨骼 clip 播放；不允许只有一张静态站姿图充当全部动作。命中帧同时触发闪白、受击帧、独立锐利特效与飘字。
+6. 网格按资产库实测值：精灵图按固定网格排帧（约定 4 列 × 2 行 = 8 帧、每格等大、单格一个完整动作帧、不跨格不空帧）；代码切帧必须读资产库记录的实测网格（demoRows × demoCols）或使用 frameWidth / frameHeight，禁止所有动作硬编码 5×5 猜测。";
+
+/// 画面形态：2d（含 2.5D 精灵 / 立绘画面）或 3d（真 3D 模型游戏）。
+pub fn visual_mode(project_dir: &Path) -> &'static str {
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    let engine = crate::generator::normalize_game_engine(&meta.frontend);
+    if engine != "three" {
+        return "2d";
+    }
+    // Three.js 只有登记了 3D 模型（.glb / .gltf / kind=model）才按 3D 处理；
+    // 用 Three.js 画 2D 横版立绘 / 精灵图的项目一律按 2D 清晰度规范，避免被 AAA 3D 管线洗糊。
+    let manifest = project_dir.join(crate::game_assets::GAME_ASSETS_MANIFEST_REL);
+    if let Ok(raw) = std::fs::read_to_string(&manifest) {
+        let lower = raw.to_lowercase();
+        if lower.contains(".glb") || lower.contains(".gltf") || lower.contains("\"model\"") {
+            return "3d";
+        }
+    }
+    let lib = project_dir.join(crate::game_asset_library::GAME_ASSET_LIBRARY_REL);
+    if let Ok(raw) = std::fs::read_to_string(&lib) {
+        let lower = raw.to_lowercase();
+        if lower.contains(".glb") || lower.contains(".gltf") {
+            return "3d";
+        }
+    }
+    "2d"
+}
+
+pub fn visual_mode_label(mode: &str) -> &'static str {
+    if mode == "3d" {
+        "3D 模型画面"
+    } else {
+        "2D / 2.5D 立绘与精灵画面"
+    }
+}
+
+/// 按画面形态 + 引擎给出可执行落地要点。
+pub fn engine_visual_notes(mode: &str, engine: &str) -> &'static str {
+    if mode == "3d" {
+        return "3D 画面落地要点：只有 3D 模型使用 PBR 材质 / 环境光照 / 阴影与克制后处理；2D 立绘、精灵图、HUD 贴图仍按原色直出（MeshBasicMaterial / Sprite / DOM），不进泛光与色调映射管线；贴图按原分辨率加载，蓝本地面 / 墙体用几何体与程序材质，不要把 AI 场景图拉成 3D 背景板。";
+    }
+    match engine.trim() {
+        "three" => "Three.js 做 2D / 2.5D 画面落地要点：\n- 正交相机（OrthographicCamera）直接用屏幕坐标；角色 / 敌人 / 场景都用 Sprite 或 Plane + MeshBasicMaterial（map 为原图，color 0xffffff），renderer.toneMapping = THREE.NoToneMapping，不开 EffectComposer / UnrealBloomPass / 雾；\n- 去掉 MeshStandardMaterial / normalMap / roughnessMap / PMREMGenerator / RoomEnvironment 用在 2D 素材上；需要质感用代码绘制多层（远景压暗 + 中景 + 地面 + 前景）；\n- 贴图直接用原图 Texture（1024 → 显示 ≤ 420 CSS px），不要 frameFromImage 缩到 256px canvas；CanvasTexture 先按 DPR 2× 画好，tex.minFilter = LinearMipmapLinearFilter、tex.anisotropy = 8；\n- 精灵图切帧按资产库实测网格（demoRows × demoCols）建立帧矩形，每动作独立帧表；\n- 角色材质透明底（alphaTest 0.05~0.15 或透明混合），不要 AdditiveBlending / emissive / bloom 把整张带底立绘叠亮；脚底画椭圆接触阴影（MeshBasicMaterial 径向渐变或代码 Canvas），阴影与角色同一地面 y；\n- 背景单张 cover：把 16:9 场景图按视口等比铺满（等比放大裁切），不要 PlaneGeometry 宽高比 > 2 拉伸方形图，也不要 repeat / 柱体切分。",
+        "pixi" => "PixiJS（2D）落地要点：\n- Sprite.from(原图) 直接按原分辨率缩放（≤ 源图 60%），hints / resolution = devicePixelRatio（≤2）；\n- 不用 blur / ColorMatrix / Bloom 滤镜叠角色；角色透明底 + 脚底椭圆接触阴影（Graphics）；\n- 精灵图用 Texture 帧矩形按资产库实测网格切帧，每个动作一张帧表；\n- 场景图单张 cover 等比铺满，不 repeat、不非等比缩放；HUD 用独立 SVG 图标与头肩裁切头像。",
+        "godot" => "Godot（2D）落地要点：\n- 用 Sprite2D + AnimatedSprite2D / AnimationPlayer，纹理过滤保持线性 + mipmap，缩放不超过源图 60%；\n- 2D 不要挂 WorldEnvironment / 3D 后处理；角色透明底 + 脚底阴影（Sprite2D 椭圆或 Polygon2D）；\n- 精灵图按资产库实测网格配置 hframes / vframes；背景单张等比 cover（TextureRect expand mode + keep aspect covered），不要平铺重复。",
+        "laya" => "LayaAir（2D）落地要点：\n- 用 Sprite + Animation / Graphics 原分辨率加载，scale 不超过源图 60%；\n- 角色透明底 + 脚底椭圆阴影；精灵图按实测网格切帧；背景单张等比铺满不重复；HUD 用独立图标资源。",
+        _ => "2D 引擎（Phaser / Canvas 2D）落地要点：\n- Canvas 按 devicePixelRatio（封顶 2）设置 backing 尺寸，ctx.imageSmoothingQuality = 'high'，drawImage 用原图原分辨率（≤ 源图 60% 缩放）；\n- 角色透明底裁切（透明 PNG 或运行时按纯色背景 key 抠图），脚底椭圆接触阴影，站在同一地面基线；\n- 精灵图按资产库实测网格切帧（Grid / frame 配置），每动作独立帧表，不硬猜 5×5；\n- 背景用单张 cover 等比铺满，不 stretch、不 repeat-x；特效短时小范围、锐利；HUD 图标用内联 SVG / 头肩头像。",
+    }
+}
+
+/// 给对话 / 原型 / 代码提示词注入画面清晰度与角色立体感规范（仅小游戏；非小游戏返回空串）。
+pub fn visual_quality_prompt_block(project_dir: &Path) -> String {
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return String::new();
+    }
+    let mode = visual_mode(project_dir);
+    let engine = crate::generator::normalize_game_engine(&meta.frontend);
+    format!(
+        "\n\n---\n【小游戏画面清晰度与角色立体感（专项检查「渲染与画质」，仅本机；当前画面形态：{}）】\n{}\n{}\n{}\n",
+        visual_mode_label(mode),
+        VISUAL_CLARITY_PROMPT,
+        CHARACTER_DEPTH_PROMPT,
+        engine_visual_notes(mode, engine),
+    )
+}
+
+/* ------------------------------------------------------------------ */
+/* 资产图片自动质检                                                     */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualInspection {
+    pub width: u32,
+    pub height: u32,
+    /// 拉普拉斯方差清晰度评分（512 采样，越大越锐利）。
+    pub sharpness: u32,
+    pub opaque: bool,
+    pub grid_rows: u32,
+    pub grid_cols: u32,
+    pub grid_frames: u32,
+    /// 提醒（不必阻断确认）。
+    pub issues: Vec<String>,
+    /// 阻断项（分辨率过低 / 过糊 / 没有可用帧），自动确认时会跳过。
+    pub blocking: bool,
+}
+
+fn is_bitmap(rel: &str) -> bool {
+    matches!(
+        Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "webp"
+    )
+}
+
+fn sharpness_score(img: &crate::game_anim_demo::ImageRgba) -> u32 {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < 8 || h < 8 {
+        return 0;
+    }
+    let step = ((w.max(h) / 512).max(1)) as usize;
+    let gw = w / step;
+    let gh = h / step;
+    if gw < 4 || gh < 4 {
+        return 0;
+    }
+    let mut gray = vec![0f64; gw * gh];
+    for y in 0..gh {
+        for x in 0..gw {
+            let i = ((y * step * w + x * step) * 4) as usize;
+            let r = img.px[i] as f64;
+            let g = img.px[i + 1] as f64;
+            let b = img.px[i + 2] as f64;
+            gray[y * gw + x] = 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+    }
+    let mut sum = 0f64;
+    let mut sum_sq = 0f64;
+    let mut n = 0usize;
+    for y in 1..gh - 1 {
+        for x in 1..gw - 1 {
+            let i = y * gw + x;
+            let l = 4.0 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - gw] - gray[i + gw];
+            sum += l;
+            sum_sq += l * l;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0;
+    }
+    let mean = sum / n as f64;
+    let var = sum_sq / n as f64 - mean * mean;
+    var.max(0.0).round() as u32
+}
+
+/// 自动识别精灵图网格（行 × 列 = 帧数），只读原图、不改文件。
+pub fn detect_sprite_grid(img: &crate::game_anim_demo::ImageRgba) -> (u32, u32, u32) {
+    let bg = crate::game_anim_demo::border_bg(img);
+    let mut copy = crate::game_anim_demo::ImageRgba {
+        w: img.w,
+        h: img.h,
+        px: img.px.clone(),
+    };
+    crate::game_anim_demo::erase_watermark(&mut copy, bg);
+    let bands = crate::game_anim_demo::detect_row_bands(&copy, bg);
+    if bands.is_empty() {
+        return (1, 1, 1);
+    }
+    let rows = bands.len() as u32;
+    let mut cols_max = 1u32;
+    let mut frames = 0u32;
+    for (y0, y1) in &bands {
+        let splits = crate::game_anim_demo::detect_col_splits(&copy, bg, *y0, *y1);
+        let cols = (splits.len() as u32).saturating_sub(1).max(1);
+        cols_max = cols_max.max(cols);
+        frames += cols;
+    }
+    (rows, cols_max, frames.max(1))
+}
+
+/// 对生成的位图做一次只读自动质检（分辨率 / 清晰度 / 透明底 / 精灵图网格）。
+pub fn inspect_asset_image(
+    project_dir: &Path,
+    rel: &str,
+    category: &str,
+    anim_type: &str,
+) -> VisualInspection {
+    let mut out = VisualInspection::default();
+    if !is_bitmap(rel) {
+        return out;
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return out;
+    }
+    let img = match crate::game_anim_demo::decode_any(&path) {
+        Ok(i) => i,
+        Err(_) => return out,
+    };
+    out.width = img.w;
+    out.height = img.h;
+    out.sharpness = sharpness_score(&img);
+    let total = (img.w as usize * img.h as usize).max(1);
+    let mut transparent = 0usize;
+    for px in img.px.chunks_exact(4) {
+        if px[3] < 24 {
+            transparent += 1;
+        }
+    }
+    out.opaque = transparent * 100 < total;
+
+    let cat = crate::game_asset_library::parse_category(category).unwrap_or("prop");
+    let is_anim = cat == "animation";
+    let is_sheet = is_anim && matches!(anim_type, "spritesheet" | "effect") && !rel.to_ascii_lowercase().ends_with("-demo.png");
+
+    if out.width.min(out.height) < 768 {
+        out.issues.push(format!(
+            "分辨率偏低（{}×{}）：至少 1024×1024，放大到战斗画面会发虚，建议重生成",
+            out.width, out.height
+        ));
+        out.blocking = true;
+    }
+    if out.sharpness < 120 {
+        out.issues.push(format!(
+            "画面整体偏糊（清晰度评分 {}，低于 120）：提示词避免景深 / 柔焦 / 强泛光，主体边缘要锐利；建议重生成",
+            out.sharpness
+        ));
+        out.blocking = true;
+    }
+    if is_sheet {
+        let (rows, cols, frames) = detect_sprite_grid(&img);
+        out.grid_rows = rows;
+        out.grid_cols = cols;
+        out.grid_frames = frames;
+        if frames <= 1 {
+            out.issues.push(
+                "没有识别出多个动作帧（实测 1×1）：精灵图必须按固定网格排帧（约定 4 列 × 2 行 = 8 帧，每格一个完整动作帧、背景统一纯色），请重生成或手动指定网格"
+                    .to_string(),
+            );
+            out.blocking = true;
+        } else if (rows, cols) != (2, 4) {
+            out.issues.push(format!(
+                "精灵图实测网格为 {} 行 × {} 列（共 {} 帧），与约定 4 列 × 2 行不一致：演示动图与代码切帧已按实测网格记录（{}×{}），如需标准网格请重生成；代码禁止再硬猜 5×5",
+                rows, cols, frames, rows, cols
+            ));
+        }
+    }
+    if out.opaque && matches!(cat, "character" | "animation" | "prop") && anim_type != "video" {
+        out.issues.push(
+            "图片没有透明通道（整张不透明底）：直接用会像贴纸；提示词请要求透明底或纯色干净背景（无烟雾 / 无渐变），代码里先抠图再叠加，不要用径向遮罩 + screen 融边"
+                .to_string(),
+        );
+    }
+    out
+}
+
+/* ------------------------------------------------------------------ */
+/* 代码落地静态核对（并入 game_action_code_check）                       */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualCheck {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+    pub hint: String,
+}
+
+fn line_ctx(lines: &[&str], idx: usize) -> String {
+    let start = idx.saturating_sub(2);
+    lines[start..=idx].join(" ").to_lowercase()
+}
+
+fn has_any(hay: &str, keys: &[&str]) -> bool {
+    keys.iter().any(|k| hay.contains(k))
+}
+
+/// 向下取字符边界（不依赖未稳定 API）。
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// 向上取字符边界。
+fn ceil_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+fn small_texture_cache(lower: &str) -> bool {
+    for key in [
+        "size: 256",
+        "size: 192",
+        "size: 128",
+        "size: 160",
+        "size=256",
+        "size=192",
+        "size=128",
+        "size = 256",
+        "size = 192",
+        "size = 128",
+        "makecanvas(256",
+        "makecanvas(192",
+        "makecanvas(128",
+    ] {
+        let mut from = 0usize;
+        while let Some(pos) = lower[from..].find(key) {
+            let abs = from + pos;
+            from = abs + key.len();
+            let lo = floor_boundary(&lower, abs.saturating_sub(160));
+            let hi = ceil_boundary(&lower, (abs + key.len() + 160).min(lower.len()));
+            let win = &lower[lo..hi];
+            if has_any(win, &["frame", "luma", "radial", "hero", "enemy", "character", "portrait"]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn background_stretch_or_repeat(lower: &str, lines: &[&str]) -> Option<String> {
+    for (i, line) in lines.iter().enumerate() {
+        let l = line.to_lowercase();
+        let ctx = line_ctx(lines, i);
+        let is_asset = has_any(&ctx, &[".png", ".jpg", ".jpeg", ".webp", "gen-scene", "scene-", "background"]);
+        if is_asset
+            && (l.contains("repeat-x")
+                || l.contains("repeat-y")
+                || (l.contains("background-repeat") && l.contains("repeat") && !l.contains("no-repeat")))
+        {
+            return Some(format!("背景图被平铺重复：`{}`", line.trim().chars().take(100).collect::<String>()));
+        }
+        if is_asset
+            && (l.contains("background-size: 100% 100%")
+                || l.contains("background-size:100% 100%")
+                || l.contains("object-fit: fill")
+                || l.contains("object-fit:fill"))
+
+        {
+            return Some(format!("背景 / 图片被非等比拉伸：`{}`", line.trim().chars().take(100).collect::<String>()));
+        }
+    }
+    // Three.js 宽幅平面硬套方形场景图：PlaneGeometry(w, h) 宽高比 ≥ 2.2 且附近提到 scene / bg map
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("planegeometry(") {
+        let abs = from + pos;
+        from = abs + 14;
+        let rest = &lower[abs + 14..];
+        let nums: Vec<f64> = rest
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',' || c == ' '))
+            .take(1)
+            .next()
+            .unwrap_or("")
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() >= 2 && nums[1] > 0.0 && nums[0] / nums[1] >= 2.2 {
+            let lo = floor_boundary(&lower, abs.saturating_sub(300));
+            let hi = ceil_boundary(&lower, (abs + 300).min(lower.len()));
+            let win = &lower[lo..hi];
+            if has_any(win, &["scenemain", "gen-scene", "bgmat", "bgplane", "background"]) {
+                return Some(format!(
+                    "把方形场景图拉伸成 {}×{} 的宽幅平面（比例变形会发虚）；应按等比 cover 铺满",
+                    nums[0], nums[1]
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn character_cutout_issues(lower: &str, lines: &[&str]) -> Vec<String> {
+    let mut hits: Vec<String> = Vec::new();
+    let targets = ["hero", "player", "character", "enemy", "elite", ".spr", "actor", "monster"];
+    for (i, line) in lines.iter().enumerate() {
+        let l = line.to_lowercase();
+        let ctx = line_ctx(lines, i);
+        if !has_any(&ctx, &targets) {
+            continue;
+        }
+        if (l.contains("mask-image") || l.contains("mask-image")) && l.contains("radial-gradient") {
+            hits.push(format!("角色层用径向渐变遮罩融边（`{}`）", line.trim().chars().take(90).collect::<String>()));
+        }
+        if l.contains("mix-blend-mode") && l.contains("screen") {
+            hits.push(format!("角色层用 mix-blend-mode: screen 叠加（`{}`）", line.trim().chars().take(90).collect::<String>()));
+        }
+    }
+    // Three.js：主角 / 敌人材质用 AdditiveBlending 或把整张立绘当 emissive
+    for key in ["heroactionmat", "heroidlemat", "enemymat", "sprite"] {
+        let mut from = 0usize;
+        while let Some(pos) = lower[from..].find(key) {
+            let abs = from + pos;
+            from = abs + key.len();
+            let stmt_end = lower[abs..(abs + 420).min(lower.len())]
+                .find(';')
+                .map(|i| abs + i)
+                .unwrap_or((abs + 420).min(lower.len()));
+            let lo = floor_boundary(&lower, abs.saturating_sub(40));
+            let hi = ceil_boundary(&lower, stmt_end);
+            let win = &lower[lo..hi];
+            if win.contains("additiveblending") {
+                hits.push(format!("{} 使用 AdditiveBlending 叠加整张立绘（带底立绘会连底一起发亮糊边）", key));
+                break;
+            }
+        }
+    }
+    hits.sort();
+    hits.dedup();
+    hits
+}
+
+fn has_contact_shadow(lower: &str, lines: &[&str]) -> bool {
+    if has_any(
+        lower,
+        &[
+            "contactshadow",
+            "contact-shadow",
+            "contact shadow",
+            "groundshadow",
+            "ground-shadow",
+            "shadow-blob",
+            "shadowblob",
+            "shadowel",
+            "shadow-el",
+            "脚底阴影",
+            "接触阴影",
+            "接地阴影",
+            "class=\"shadow\"",
+            "class='shadow'",
+        ],
+    ) {
+        return true;
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let l = line.to_lowercase();
+        if l.contains("ellipse") && (l.contains("shadow") || line_ctx(lines, i).contains("shadow")) {
+            return true;
+        }
+        if l.contains("context2d") && line_ctx(lines, i).contains("shadow") {
+            return true;
+        }
+    }
+    false
+}
+
+/// 从代码里找 `cellRect(a, b` 形式的固定网格。
+fn cellrect_pairs(lower: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("cellrect(") {
+        let abs = from + pos;
+        from = abs + 9;
+        let rest = &lower[abs + 9..];
+        let head: String = rest.chars().take(24).collect();
+        let nums: Vec<u32> = head
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        if nums.len() >= 2 && nums[0] <= 24 && nums[1] <= 24 {
+            out.push((nums[0], nums[1]));
+        }
+    }
+    out
+}
+
+fn sprite_grid_issue(lower: &str, asset_grids: &[(u32, u32)]) -> Option<String> {
+    let pairs = cellrect_pairs(lower);
+    if pairs.is_empty() || asset_grids.is_empty() {
+        return None;
+    }
+    let mut uniq: Vec<(u32, u32)> = pairs.clone();
+    uniq.sort();
+    uniq.dedup();
+    let mut distinct_assets: Vec<(u32, u32)> = asset_grids.to_vec();
+    distinct_assets.sort();
+    distinct_assets.dedup();
+    // 资产库里有多种实测网格，但代码所有动作共用同一组硬编码网格 → 必然有动作错格
+    if distinct_assets.len() > 1 && uniq.len() == 1 {
+        let (a, b) = uniq[0];
+        let covers_all = distinct_assets
+            .iter()
+            .all(|(r, c)| (a == *r && b == *c) || (a == *c && b == *r));
+        if !covers_all {
+            return Some(grid_mismatch_message(&uniq, &distinct_assets));
+        }
+    }
+    let all_match = uniq.iter().all(|(a, b)| {
+        distinct_assets
+            .iter()
+            .any(|(r, c)| (*a == *r && *b == *c) || (*a == *c && *b == *r))
+    });
+    if all_match {
+        return None;
+    }
+    Some(grid_mismatch_message(&uniq, &distinct_assets))
+}
+
+fn grid_mismatch_message(used_pairs: &[(u32, u32)], asset_grids: &[(u32, u32)]) -> String {
+    let wanted = asset_grids
+        .iter()
+        .map(|(r, c)| format!("{}×{}", r, c))
+        .collect::<Vec<_>>()
+        .join("、");
+    let used = used_pairs
+        .iter()
+        .map(|(a, b)| format!("{}×{}", a, b))
+        .collect::<Vec<_>>()
+        .join("、");
+    format!(
+        "代码按固定网格 {} 切帧，但资产库实测网格是 {}；请按每个资产实测的 demoRows × demoCols（或 frameWidth / frameHeight）切帧，否则会错格 / 空帧 / 敌人消失",
+        used, wanted
+    )
+}
+
+/// 对最终代码做「画面清晰度与去贴纸感」静态核对。
+pub fn visual_code_checks(code: &str, mode: &str, asset_grids: &[(u32, u32)]) -> Vec<VisualCheck> {
+    let lower = code.to_lowercase();
+    let lines: Vec<&str> = lower.lines().collect();
+
+    // 1) 素材按原分辨率清晰显示
+    let small_cache = small_texture_cache(&lower);
+    let hud_avatar_squeeze = lines.iter().any(|line| {
+        let l = line.to_lowercase();
+        has_any(&l, &["ava", "avatar", "portrait", "hud-avatar", "hero-avatar"])
+            && (l.contains("width: 200%")
+                || l.contains("width: 220%")
+                || l.contains("width: 240%")
+                || l.contains("width:200%")
+                || l.contains("width: 250%")
+                || l.contains("scale("))
+    });
+    let crisp_ok = !small_cache && !hud_avatar_squeeze;
+    let crisp_detail = if crisp_ok {
+        "未发现把立绘 / 精灵图先缩到 ≤256px 缓存再放大的写法，也没有把整身立绘塞进小头像".to_string()
+    } else if small_cache {
+        "代码把 1024 立绘 / 像素帧先画进 ≤256px 的离屏 canvas 再放大显示（2× 屏会放大 3~4 倍，必然发糊）".to_string()
+    } else {
+        "HUD 头像直接把整身立绘放大裁切塞进 44px 小圆（五官必然糊）；应改用头肩特写裁切或独立头像图标".to_string()
+    };
+
+    // 2) 2D 画面不套 3D 电影后处理
+    let post_hits: Vec<&str> = [
+        "unrealbloompass",
+        "acesfilmictonemapping",
+        "pmremgenerator",
+        "roomenvironment",
+        "bokehpass",
+        "gaussianblurpass",
+    ]
+    .iter()
+    .copied()
+    .filter(|k| lower.contains(k))
+    .collect();
+    let post_ok = mode != "2d" || post_hits.is_empty();
+    let post_detail = if mode == "2d" {
+        if post_ok {
+            "2D 画面未使用 3D 电影后处理（无 Bloom / ACESFilmic / HDRI / 景深）".to_string()
+        } else {
+            format!(
+                "2D 立绘 / 精灵画面套了 3D 电影后处理：{}（会把角色和场景洗糊、边缘发光）",
+                post_hits.join(" / ")
+            )
+        }
+    } else {
+        "3D 模型画面：允许 PBR 与克制后处理（2D 贴图 / HUD 仍应原色直出）".to_string()
+    };
+
+    // 3) 背景不拉伸不重复
+    let bg_issue = background_stretch_or_repeat(&lower, &lines);
+    let bg_detail = bg_issue.clone().unwrap_or_else(|| "背景按单张等比铺满，未发现平铺重复 / 强制拉伸".to_string());
+
+    // 4) 角色立绘不融边
+    let cut_hits = character_cutout_issues(&lower, &lines);
+    let cut_ok = cut_hits.is_empty();
+    let cut_detail = if cut_ok {
+        "角色 / 怪物立绘未使用径向遮罩 / screen 叠加融边".to_string()
+    } else {
+        cut_hits.join("；")
+    };
+
+    // 5) 角色贴地有接触阴影
+    let grounded = has_contact_shadow(&lower, &lines);
+    let ground_detail = if grounded {
+        "源码里有角色 / 怪物的脚底接触阴影或椭圆投影".to_string()
+    } else {
+        "源码里没有脚底接触阴影 / 椭圆投影：角色容易像浮在背景上的贴纸".to_string()
+    };
+
+    // 6) 精灵图按资产库实测网格切帧
+    let grid_issue = sprite_grid_issue(&lower, asset_grids);
+    let grid_detail = grid_issue.clone().unwrap_or_else(|| {
+        if asset_grids.is_empty() {
+            "资产库尚未记录精灵图实测网格（生成 / 重建演示动图后会自动记录）".to_string()
+        } else {
+            "未发现与资产库实测网格冲突的硬编码切帧".to_string()
+        }
+    });
+
+    vec![
+        VisualCheck {
+            id: "crispTexture".into(),
+            label: "素材清晰度（原图加载）".into(),
+            ok: crisp_ok,
+            detail: crisp_detail,
+            hint: "直接用原图 / 原分辨率加载（1024 源图显示 ≤ 420 CSS px）；不要先缩进 ≤256px canvas 再放大；Canvas / WebGL 按 DPR 建画布，imageSmoothingQuality='high'、anisotropy 4~8；HUD 头像用头肩特写裁切或独立图标，不要整身塞进 44px 圆。".into(),
+        },
+        VisualCheck {
+            id: "noCinematicPost".into(),
+            label: "2D 画面不套 3D 后处理".into(),
+            ok: post_ok,
+            detail: post_detail,
+            hint: "2D 立绘 / 精灵用原色直出（MeshBasicMaterial / Sprite / Canvas2D / Phaser Sprite），关闭 toneMapping 与 Bloom / 景深 / 雾；只有真 3D 模型才走 PBR 管线。".into(),
+        },
+        VisualCheck {
+            id: "backgroundCrisp".into(),
+            label: "背景不变形不重复".into(),
+            ok: bg_issue.is_none(),
+            detail: bg_detail,
+            hint: "场景图用单张 16:9 等比 cover 铺满战斗区，不拉伸成宽幅平面、不 repeat / repeat-x 平铺、不用柱体把同一张图切成重复面板；远景视差最多 1~2 层。".into(),
+        },
+        VisualCheck {
+            id: "characterCutout".into(),
+            label: "角色立绘不融边".into(),
+            ok: cut_ok,
+            detail: cut_detail,
+            hint: "角色用透明底 / 纯色底抠图后的干净素材直接叠加，去掉 radial-gradient 遮罩、mix-blend-mode: screen 与 AdditiveBlending；不要给角色整圈叠发光（边缘一糊就成贴纸）。".into(),
+        },
+        VisualCheck {
+            id: "characterGrounded".into(),
+            label: "角色贴地与层次".into(),
+            ok: grounded,
+            detail: ground_detail,
+            hint: "每个角色 / 怪物脚底加半透明椭圆接触阴影，锚点落在同一地面线；角色与背景做明度分离（背景压暗或角色加描边），受击 / 击退围绕角色本体。".into(),
+        },
+        VisualCheck {
+            id: "spriteGrid".into(),
+            label: "精灵图按实测网格切帧".into(),
+            ok: grid_issue.is_none(),
+            detail: grid_detail,
+            hint: "读取资产库记录的实测网格（demoRows × demoCols，或 frameWidth / frameHeight）建立帧矩形，每个动作独立帧表；禁止所有动作硬编码 5×5 猜测，否则会错格 / 空帧 / 敌人立绘消失。".into(),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+
+
+    fn game_dir(root: &Path, name: &str, engine: &str) -> std::path::PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join(".forge")).unwrap();
+        fs::write(
+            dir.join(".forge/project.json"),
+            serde_json::json!({
+                "name": name,
+                "kind": "minigame",
+                "frontend": engine,
+                "orientation": "landscape",
+                "description": "清晰度测试",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn two_d_mode_detection_and_prompt_block() {
+        let root = std::env::temp_dir().join(format!("forge-visual-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        // 非 three 引擎 → 2d
+        let phaser = game_dir(&root, "phaser", "phaser");
+        assert_eq!(visual_mode(&phaser), "2d");
+        // three 无 3D 模型资产 → 2d（用 Three 画 2D 横版）
+        let three2d = game_dir(&root, "three2d", "three");
+        assert_eq!(visual_mode(&three2d), "2d");
+        let block = visual_quality_prompt_block(&three2d);
+        assert!(block.contains("画面清晰度"), "{}", block);
+        assert!(block.contains("NoToneMapping"), "{}", block);
+        assert!(block.contains("去贴纸感"), "{}", block);
+        assert!(block.contains("4 列 × 2 行"), "{}", block);
+        // three 登记了 .glb 模型 → 3d
+        let three3d = game_dir(&root, "three3d", "three");
+        fs::write(
+            three3d.join(crate::game_assets::GAME_ASSETS_MANIFEST_REL),
+            r#"{"entries":[{"file":"assets/hero.glb","kind":"model"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(visual_mode(&three3d), "3d");
+        // 非小游戏不注入
+        let pc = root.join("pc");
+        fs::create_dir_all(pc.join(".forge")).unwrap();
+        fs::write(pc.join(".forge/project.json"), r#"{"name":"pc","kind":"pc"}"#).unwrap();
+        assert!(visual_quality_prompt_block(&pc).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn visual_code_checks_flag_blurry_sticker_patterns_and_pass_clean_code() {
+        let bad = r#"
+const heroActionMat = new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending });
+const tex = frameFromImage(img, rect, { mode: 'luma', size: 256, pad: 0.98 });
+const composer = new EffectComposer(renderer);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(960, 372), 0.42, 0.55, 0.82));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const bgPlane = new THREE.Mesh(new THREE.PlaneGeometry(1150, 446), bgMat);
+function cellRect(cols, rows, col, row) {}
+const frames = [cellRect(5, 5, 0, 0), cellRect(5, 5, 1, 0)];
+"#;
+        let css = r#"
+.page-battle .hero-fig { -webkit-mask-image: radial-gradient(ellipse 52% 50% at 50% 48%, #000 58%, transparent 100%); mask-image: radial-gradient(ellipse 52% 50% at 50% 48%, #000 58%, transparent 100%); }
+.page-battle .ava img { width: 240%; height: auto; }
+.page-battle .scene-bg { background: url(/assets/gen-scene-main.png) repeat-x; }
+"#;
+        let code = format!("{}\n{}", bad, css);
+        let checks = visual_code_checks(&code, "2d", &[(2, 6), (1, 9), (5, 5)]);
+        let get = |id: &str| checks.iter().find(|c| c.id == id).unwrap();
+        assert!(!get("crispTexture").ok, "{:?}", get("crispTexture"));
+        assert!(!get("noCinematicPost").ok);
+        assert!(!get("backgroundCrisp").ok);
+        assert!(!get("characterCutout").ok);
+        assert!(!get("characterGrounded").ok);
+        assert!(!get("spriteGrid").ok, "{:?}", get("spriteGrid"));
+
+        let good = r#"
+// Phaser 2D sprite renderer, original resolution textures
+const hero = this.add.sprite(x, y, 'hero'); hero.setScale(0.32);
+this.add.ellipse(x, y + 96, 96, 18, 0x000000, 0.45); // contact shadow
+const fx = this.add.sprite(x, y, 'fxSlash'); fx.setBlendMode(Phaser.BlendModes.ADD);
+function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows }; }
+"#;
+        let good_checks = visual_code_checks(good, "2d", &[(2, 4)]);
+        for c in &good_checks {
+            assert!(c.ok, "{} 不应报错：{}", c.id, c.detail);
+        }
+        // 3D 模式不检查 2D 后处理禁令
+        let three = "renderer.toneMapping = THREE.ACESFilmicToneMapping; composer.addPass(new UnrealBloomPass());";
+        let c3 = visual_code_checks(three, "3d", &[]);
+        assert!(c3.iter().find(|c| c.id == "noCinematicPost").unwrap().ok);
+    }
+
+    #[test]
+    fn inspect_asset_image_reports_resolution_sharpness_and_grid() {
+        let root = std::env::temp_dir().join(format!("forge-visual-img-{}", uuid::Uuid::new_v4()));
+        let previews = root.join(crate::game_asset_library::ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        // 低分辨率纯色图 → 分辨率偏低 + 过糊
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 128, 128);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&vec![40u8; 128 * 128 * 4]).unwrap();
+        }
+        fs::write(previews.join("low.png"), &bytes).unwrap();
+        let r = inspect_asset_image(&root, ".forge/game-asset-previews/low.png", "character", "");
+        assert_eq!((r.width, r.height), (128, 128));
+        assert!(r.opaque);
+        assert!(r.blocking);
+        assert!(r.issues.iter().any(|s| s.contains("分辨率偏低")), "{:?}", r.issues);
+        assert!(r.issues.iter().any(|s| s.contains("画面整体偏糊")), "{:?}", r.issues);
+        assert!(r.issues.iter().any(|s| s.contains("透明通道")), "{:?}", r.issues);
+        // 非位图（SVG）跳过
+        let svg = inspect_asset_image(&root, ".forge/game-asset-previews/x.svg", "character", "");
+        assert!(svg.issues.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+}
