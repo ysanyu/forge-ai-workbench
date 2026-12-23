@@ -570,7 +570,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
         // 同时落一份默认数值卡模板（template: true），用户可在「数值」页修改并保存
         let _ = crate::game_balance::write_default_balance(&project_dir);
-        // 落一份默认小游戏专项检查记录（5 项检查 + 3 类证据，模板状态），可在「专项」页更新
+        // 落一份默认小游戏专项检查记录（6 项检查 + 3 类证据，模板状态），可在「专项」页更新
         let _ = crate::game_special::write_default_special(&project_dir);
     } else {
         // 非小游戏项目先落一份默认需求 / 验收卡，用户可在顶栏「需求/验收卡」里编辑
@@ -644,6 +644,7 @@ pub fn game_design_template(
         _ => "frontend/public/assets/（代码里用 `assets/...` 引用）",
     };
     let genre_block = crate::game_special::genre_markdown_block(description, name);
+    let render_block = crate::game_render::render_markdown_block(engine);
     format!(
         r#"# {name} · 玩法设计卡
 
@@ -694,7 +695,9 @@ pub fn game_design_template(
 - [ ] 角色与动作按设计卡实现：动作状态可切换；素材缺失或加载失败时回退代码占位、不白屏
 - [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
 - [ ] 关键数值（生命 / 速度 / 伤害 / 得分 / 刷新间隔 / 难度成长 / 产出 / 消耗 / 掉落 / 升级成本）与「数值」页数值卡一致，代码里没有另写硬编码
+- [ ] 渲染与画质按第 8 节 AAA 管线落地：环境光照 / PBR 材质 / 接触阴影 / 电影级色调映射 / 克制后处理与抗锯齿，统一应用到所有物体且帧率可接受
 
+{render_block}
 {genre_block}
 "#,
         name = name,
@@ -788,6 +791,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_special::game_special_prompt_block(project_dir));
     // 小游戏美术资产库 + 风格令牌（资产与 UI 共用；尚未选风格 / 无资产时为空）
     out.push_str(&crate::game_asset_library::asset_prompt_block(project_dir));
+    // 渲染与画质升级（AAA 管线按引擎落地，专项检查「渲染与画质」）
+    out.push_str(&crate::game_render::render_quality_prompt_block(project_dir));
     out
 }
 
@@ -2089,35 +2094,73 @@ const portrait = H > W;
 camera.position.set(0, portrait ? 8.6 : 6.4, portrait ? 9.0 : 6.4);
 camera.lookAt(0, 0, 0);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// AAA 渲染管线（按玩法设计卡第 8 节）：ACES 色调映射 + PBR 材质 + 阴影 + 环境光照
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 root.appendChild(renderer.domElement);
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 2));
-const light = new THREE.DirectionalLight(0xffffff, 2);
-light.position.set(3, 5, 2);
+// 环境光照：程序生成环境贴图（离线可用、无需联网 HDRI）；有本地 .hdr 时可替换为 RGBELoader
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+scene.background = new THREE.Color(0x0f172a);
+scene.fog = new THREE.FogExp2(0x0f172a, 0.035);
+
+const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x1b2436, 0.55);
+scene.add(hemi);
+const light = new THREE.DirectionalLight(0xfff2dd, 2.4);
+light.position.set(4, 8, 3);
+light.castShadow = true;
+light.shadow.mapSize.set(1024, 1024);
+light.shadow.camera.near = 1;
+light.shadow.camera.far = 30;
+light.shadow.camera.left = -7;
+light.shadow.camera.right = 7;
+light.shadow.camera.top = 7;
+light.shadow.camera.bottom = -7;
+light.shadow.bias = -0.0005;
 scene.add(light);
 
 const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(12, 12),
-  new THREE.MeshStandardMaterial({ color: 0x1e293b })
+  new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.05 })
 );
 ground.rotation.x = -Math.PI / 2;
 ground.position.y = -0.6;
+ground.receiveShadow = true;
 scene.add(ground);
+
+// 接触阴影：贴地暗斑，补足实时投影的柔和接触感
+const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false });
+const blob = (r: number) => {
+  const m = new THREE.Mesh(new THREE.CircleGeometry(r, 24), shadowMat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = -0.59;
+  scene.add(m);
+  return m;
+};
+const playerShadow = blob(0.5);
+const hazardShadow = blob(0.42);
+const coinShadowGeo = new THREE.CircleGeometry(0.26, 20);
 
 const player = new THREE.Mesh(
   new THREE.BoxGeometry(0.9, 0.9, 0.9),
-  new THREE.MeshStandardMaterial({ color: 0x5b8cff, metalness: 0.2, roughness: 0.4 })
+  new THREE.MeshStandardMaterial({ color: 0x5b8cff, metalness: 0.35, roughness: 0.32 })
 );
+player.castShadow = true;
 scene.add(player);
 
 const hazard = new THREE.Mesh(
-  new THREE.SphereGeometry(0.55, 20, 20),
-  new THREE.MeshStandardMaterial({ color: 0xef4444 })
+  new THREE.SphereGeometry(0.55, 24, 24),
+  new THREE.MeshStandardMaterial({ color: 0xef4444, metalness: 0.2, roughness: 0.25, emissive: 0x550000 })
 );
 hazard.position.y = 0.05;
+hazard.castShadow = true;
 scene.add(hazard);
 
 const spots = [
@@ -2126,13 +2169,18 @@ const spots = [
   new THREE.Vector3(3.2, 0, 2.6),
   new THREE.Vector3(-2.4, 0, 2.8),
 ];
+const coinGeo = new THREE.BoxGeometry(0.55, 0.55, 0.55);
+const coinMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.75, roughness: 0.22 });
 const coins = spots.map((p) => {
-  const m = new THREE.Mesh(
-    new THREE.BoxGeometry(0.55, 0.55, 0.55),
-    new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.3, roughness: 0.3 })
-  );
+  const m = new THREE.Mesh(coinGeo, coinMat);
   m.position.copy(p);
+  m.castShadow = true;
   scene.add(m);
+  const s = new THREE.Mesh(coinShadowGeo, shadowMat);
+  s.rotation.x = -Math.PI / 2;
+  s.position.set(p.x, -0.59, p.z);
+  scene.add(s);
+  m.userData.shadow = s;
   return m;
 });
 
@@ -2168,6 +2216,7 @@ function resetGame() {
   coins.forEach((c, i) => {
     c.position.copy(spots[i]);
     c.visible = true;
+    if (c.userData.shadow) c.userData.shadow.visible = true;
   });
   overlay.style.display = "none";
   updateHud();
@@ -2218,10 +2267,18 @@ function animate(now: number) {
     for (const c of coins) {
       if (c.visible && Math.hypot(c.position.x - player.position.x, c.position.z - player.position.z) < 0.85) {
         c.visible = false;
+        if (c.userData.shadow) c.userData.shadow.visible = false;
         score += 1;
         updateHud();
       }
     }
+    // 接触阴影跟随角色 / 障碍，并随高度略微缩小
+    playerShadow.position.set(player.position.x, -0.59, player.position.z);
+    const ps = 0.5 * (1 - Math.min(0.35, Math.max(0, player.position.y) * 0.3));
+    playerShadow.scale.setScalar(ps / 0.5);
+    hazardShadow.position.set(hazard.position.x, -0.59, hazard.position.z);
+    const hs = 0.42 * (1 - Math.min(0.4, Math.abs(hazard.position.y) * 0.25));
+    hazardShadow.scale.setScalar(hs / 0.42);
     if (coins.every((c) => !c.visible)) {
       phase = "won";
       showOverlay();

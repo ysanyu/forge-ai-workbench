@@ -51,6 +51,7 @@ mod devtools;
 mod doctor;
 mod generator;
 mod game_balance;
+mod game_render;
 mod game_special;
 mod game_asset_library;
 mod hook_recipes;

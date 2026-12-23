@@ -4464,7 +4464,7 @@ pub async fn game_flow_state(
     .map_err(|e| format!("读取小游戏流程进度异常: {}", e))?
 }
 
-/// 读取小游戏专项检查（5 项专项检查 + 3 类产物证据 + 类型玩法指南，全程本机只读扫描）。
+/// 读取小游戏专项检查（6 项专项检查含渲染与画质 + 3 类产物证据 + 类型玩法指南，全程本机只读扫描）。
 #[tauri::command]
 pub async fn game_special_read(
     app: tauri::AppHandle,

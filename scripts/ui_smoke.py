@@ -243,6 +243,7 @@ export default function StatusBar() {
           { id: "failRestart", label: "失败与重开", expected: "失败条件明确；结算后可一键重开且分数 / 生命 / 位置 / 计时全部重置。", hint: "故意触发一次失败，再点重开确认状态归零。", status: "pending", note: "" },
           { id: "firstRunGuide", label: "首局引导", expected: "首局 30 秒内给出操作提示与当前目标，可跳过或自动消失。", hint: "清空本地存档后首次进入确认引导。", status: "pending", note: "" },
           { id: "saveRestore", label: "存档与恢复", expected: "刷新 / 退出后可恢复进度，或明确说明本作无存档。", hint: "刷新页面或重开应用确认进度。", status: "pending", note: "" },
+          { id: "renderQuality", label: "渲染与画质", expected: "按锁定引擎落地 AAA 渲染管线：环境光照 / PBR 材质 / 接触阴影 / 色调映射 / 后处理与抗锯齿，统一应用到每个物体并保留玩法与实时帧率。", hint: "逐项对照渲染清单检查画面与帧率。", status: "pending", note: "" },
         ],
         evidence: [
           { id: "playthrough", label: "通关验证截图或录屏", hint: "放在 .forge/evidence/ 下，文件名含 playthrough / win / 通关 / 结算。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「通关验证截图或录屏」的本地证据。", manual: false },
@@ -460,7 +461,7 @@ export default function StatusBar() {
       { id: "proto", label: "玩法原型", hint: "用一句话生成可点击的玩法原型", done: protoDone, optional: false, tab: "proto", action: "去玩法原型" },
       { id: "assets", label: "美术资产", hint: assetHint, done: assetReady, optional: false, tab: "assets", action: "去美术资产" },
       { id: "ui", label: "界面 / HUD", hint: assetReady ? "可选：把玩法原型整理成界面 / HUD 设计稿再复刻进代码" : "可选：先完成「风格 → 资产 → 确认」，再把玩法原型整理成界面 / HUD 设计稿", done: false, optional: true, tab: "ui", action: "去界面 / HUD" },
-      { id: "checklist", label: "验收清单", hint: specialOk ? "验收清单全部通过，5 项小游戏专项检查已通过" : "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查", done: false, optional: false, tab: "checklist", action: "去验收清单" },
+      { id: "checklist", label: "验收清单", hint: specialOk ? "验收清单全部通过，6 项小游戏专项检查已通过" : "对话后生成验收清单并逐项确认通过，并在「专项」页完成 6 项小游戏专项检查", done: false, optional: false, tab: "checklist", action: "去验收清单" },
     ];
     const doneCount = steps.filter((s) => s.done).length;
     const next = steps.find((s) => !s.done && !s.optional) || steps.find((s) => !s.done) || null;
@@ -7288,8 +7289,8 @@ def main():
         assert game_page.evaluate("window.__gameDesignProject") == "/Users/demo/Projects/shop"
         assert game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-step", "els => els.length") == 6, "玩法页应显示 6 步小游戏流程"
         flow_check_labels = game_page.eval_on_selector_all("#gdFlowSlot .gb-flow-check", "els => els.map(e => e.textContent.trim())")
-        assert len(flow_check_labels) == 5, f"流程条应显示 5 项小游戏专项检查: {flow_check_labels}"
-        for want_label in ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复"]:
+        assert len(flow_check_labels) == 6, f"流程条应显示 6 项小游戏专项检查: {flow_check_labels}"
+        for want_label in ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复", "渲染与画质"]:
             assert any(want_label in x for x in flow_check_labels), f"流程条缺少专项检查「{want_label}」: {flow_check_labels}"
         assert "去写玩法设计卡" in game_page.inner_text("#gdFlowSlot .gb-flow-next"), "初始下一步应指向玩法设计卡"
         # 左右分屏：左边 Markdown 编辑，右边实时高亮渲染
@@ -7375,12 +7376,12 @@ def main():
         assert game_page.eval_on_selector_all("#gbFlowSlot .gb-flow-step.done", "els => els.length") >= 2, "设计卡与数值卡应标记完成"
         shot(game_page, "29a-小游戏-数值卡与流程条")
 
-        # 小游戏专项检查（v2.33.141）：5 项专项检查 + 3 类证据 + 类型指南 + 提示词预览 + 回填对话
+        # 小游戏专项检查：6 项专项检查（含渲染与画质）+ 3 类证据 + 类型指南 + 提示词预览 + 回填对话
         game_page.click('.tab[data-tab="special"]')
         game_page.wait_for_selector("#gsChecks .gs-check", timeout=5000)
         assert game_page.evaluate("(window.__gsReadCalls || []).length > 0"), "专项页应调用 game_special_read"
         gs_check_labels = game_page.eval_on_selector_all("#gsChecks .gs-check .gs-check-title", "els => els.map(e => e.textContent.trim())")
-        assert gs_check_labels == ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复"], f"专项检查项不对: {gs_check_labels}"
+        assert gs_check_labels == ["核心循环", "关卡与难度曲线", "失败与重开", "首局引导", "存档与恢复", "渲染与画质"], f"专项检查项不对: {gs_check_labels}"
         gs_ev_labels = game_page.eval_on_selector_all("#gsEvidence .gs-evidence-item .gs-evidence-head b", "els => els.map(e => e.textContent.trim())")
         assert gs_ev_labels == ["通关验证截图或录屏", "性能数据", "失败与重开流程验证"], f"专项证据项不对: {gs_ev_labels}"
         gs_guide_text = game_page.inner_text("#gsGuide")
@@ -7389,7 +7390,7 @@ def main():
         for gs_want in ["小游戏专项检查", "失败与重开", "常见坑", "硬性要求"]:
             assert gs_want in gs_preview, f"专项提示词预览缺少「{gs_want}」: {gs_preview}"
         assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-step", "els => els.length") == 6
-        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-check", "els => els.length") == 5
+        assert game_page.eval_on_selector_all("#gsFlowSlot .gb-flow-check", "els => els.length") == 6
         gs_layout = game_page.evaluate("""() => {
           const left = document.querySelector('.gs-pane-checks').getBoundingClientRect();
           const right = document.querySelector('.gs-pane-side').getBoundingClientRect();
@@ -7435,7 +7436,7 @@ def main():
         gs_prompt = game_page.evaluate("() => document.querySelector('#promptInput')?.value || ''")
         assert "重开没清分数" in gs_prompt and "常见坑" in gs_prompt and "不上传" in gs_prompt, f"专项回填提示词应包含未通过项与本机约束: {gs_prompt}"
         assert game_page.evaluate("() => (window.__gsPromptArgs || []).length > 0"), "专项回填应优先调用 game_special_fail_prompt"
-        # 小游戏验收清单：从产物生成时额外包含可玩性 / 操作 / 适配 / 性能 / 存档 5 项专项
+        # 小游戏验收清单：从产物生成时额外包含可玩性 / 操作 / 适配 / 性能 / 渲染与画质 / 存档 6 项专项
         game_page.click('.tab[data-tab="checklist"]')
         game_page.wait_for_selector("#clView", timeout=5000)
         game_page.click('#clView [data-cl-act="generate"]')
@@ -7444,7 +7445,7 @@ def main():
           const args = window.__clSaveArgs[window.__clSaveArgs.length - 1];
           return (args.items || []).map((it) => [it.category, it.title]);
         }""")
-        for cl_cat in ["gameplay", "controls", "adapt", "performance", "save"]:
+        for cl_cat in ["gameplay", "controls", "adapt", "performance", "render", "save"]:
             assert any(c == cl_cat for c, _ in cl_game_items), f"小游戏验收清单缺少专项分类 {cl_cat}: {cl_game_items}"
         game_page.wait_for_function("() => (document.querySelector('#clList')?.textContent || '').includes('核心玩法可玩性达标')", timeout=4000)
         cl_filters_text = game_page.inner_text("#clView .cl-filters")
@@ -7636,7 +7637,7 @@ def main():
           guide: document.querySelector('#aqBody .aq-structure-section')?.textContent || '',
           sendDisabled: !!document.querySelector('#aqBody [data-aq-act="send"]')?.disabled,
         })""")
-        assert len(qa_gs["checks"]) == 5, f"小游戏专项质检应列出 5 项检查: {qa_gs}"
+        assert len(qa_gs["checks"]) == 6, f"小游戏专项质检应列出 6 项检查: {qa_gs}"
         assert any("核心循环" in c for c in qa_gs["checks"]) and any("性能数据" in t for t in qa_gs["todos"]), qa_gs["todos"]
         assert "常见坑" in qa_gs["guide"], "类型指南应展示在结构化查看器"
         assert not qa_gs["sendDisabled"], "有未完成项时应可发送专项待办"

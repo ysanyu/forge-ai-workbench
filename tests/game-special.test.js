@@ -1,5 +1,5 @@
 // v2.33.141：小游戏专项检查 / 产物证据 / 类型玩法指南回归（纯 Node：node tests/game-special.test.js）。
-// 覆盖：状态归一（5 项专项检查 + 3 类证据）、汇总与未完成 id、提示词预览兜底、
+// 覆盖：状态归一（6 项专项检查 + 3 类证据）、汇总与未完成 id、提示词预览兜底、
 // 未完成项回填提示词、以及前后端源码守卫（命令注册 / 流程条 / 冒烟桩 / 样式）。
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ const checklistJs = readFileSync(new URL("src/acceptance-checklist.js", root), "
 const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
 
 // 1) 归一与状态标签
-assert.deepEqual([...SPECIAL_CHECK_IDS], ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore"]);
+assert.deepEqual([...SPECIAL_CHECK_IDS], ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore", "renderQuality"]);
 assert.deepEqual([...SPECIAL_EVIDENCE_IDS], ["playthrough", "performance", "restart"]);
 assert.equal(normalizeSpecialStatus("通过"), "pass");
 assert.equal(normalizeSpecialStatus("未通过"), "fail");
@@ -41,7 +41,7 @@ const check = normalizeSpecialCheck({ id: "coreLoop", label: "核心循环", sta
 assert.equal(check.done, true);
 assert.equal(check.status, "pass");
 
-// 2) 完整状态归一：5 项检查 + 3 类证据 + 类型指南
+// 2) 完整状态归一：6 项检查 + 3 类证据 + 类型指南
 const raw = {
   project: "/Users/demo/Projects/shop",
   genre: "tower_defense",
@@ -53,6 +53,7 @@ const raw = {
     { id: "failRestart", label: "失败与重开", expected: "重开重置", hint: "触发失败", status: "pending" },
     { id: "firstRunGuide", label: "首局引导", expected: "30 秒引导", hint: "清存档", status: "pass", done: true },
     { id: "saveRestore", label: "存档与恢复", expected: "可恢复", hint: "刷新页面", status: "pending" },
+    { id: "renderQuality", label: "渲染与画质", expected: "AAA 渲染管线", hint: "对照渲染清单", status: "fail", note: "没有阴影" },
   ],
   evidence: [
     { id: "playthrough", label: "通关验证截图或录屏", hint: "h", status: "pass", path: ".forge/evidence/win.png", absPath: "/tmp/win.png", exists: true, detail: "自动识别通关截图 / 录屏：.forge/evidence/win.png" },
@@ -69,9 +70,9 @@ const raw = {
   updatedAt: "2026-12-21 12:00:00",
 };
 const st = normalizeGameSpecialState(raw);
-assert.equal(st.total, 5);
+assert.equal(st.total, 6);
 assert.equal(st.passCount, 2);
-assert.equal(st.failCount, 1);
+assert.equal(st.failCount, 2);
 assert.equal(st.pendingCount, 2);
 assert.equal(st.evidenceTotal, 3);
 assert.equal(st.evidencePass, 1);
@@ -83,15 +84,15 @@ assert.equal(st.genres.length, 2);
 
 // 3) 汇总：未完成项与回填 id
 const summary = summarizeGameSpecial(st);
-assert.equal(summary.remaining, 5, "3 项检查 + 2 类证据未完成");
-assert.deepEqual(summary.failedIds, ["difficultyCurve", "failRestart", "saveRestore", "performance", "restart"]);
-assert.deepEqual(summary.failedChecks.map((c) => c.id), ["difficultyCurve", "failRestart", "saveRestore"]);
+assert.equal(summary.remaining, 6, "4 项检查 + 2 类证据未完成");
+assert.deepEqual(summary.failedIds, ["difficultyCurve", "failRestart", "saveRestore", "renderQuality", "performance", "restart"]);
+assert.deepEqual(summary.failedChecks.map((c) => c.id), ["difficultyCurve", "failRestart", "saveRestore", "renderQuality"]);
 assert.deepEqual(summary.missingEvidence.map((e) => e.id), ["performance", "restart"]);
 assert.equal(summary.allDone, false);
 
 // 4) 提示词预览兜底（不带 promptPreview 时本地生成）
 const preview = buildSpecialPromptPreview(raw);
-for (const want of ["小游戏专项检查", "塔防", "专项检查：2/5", "产物证据：1/3", "玩法设计检查清单", "常见坑", "提示词模板", "硬性要求"]) {
+for (const want of ["小游戏专项检查", "塔防", "专项检查：2/6", "产物证据：1/3", "玩法设计检查清单", "常见坑", "提示词模板", "硬性要求"]) {
   assert.ok(preview.includes(want), `提示词预览缺少「${want}」: ${preview}`);
 }
 const customPreview = buildSpecialPromptPreview({ ...raw, promptPreview: "后端生成的预览" });
@@ -178,6 +179,9 @@ for (const token of [
   "失败与重开",
   "首局引导",
   "存档与恢复",
+  "渲染与画质",
+  "renderQuality",
+  "game_render",
   "通关验证截图或录屏",
   "性能数据",
   "失败与重开流程验证",
@@ -206,7 +210,7 @@ assert.ok(lib.includes("mod game_special;"), "lib.rs 缺少 mod game_special");
 assert.ok(generator.includes("write_default_special"), "新建小游戏应落默认专项检查");
 assert.ok(generator.includes("game_special_prompt_block"), "game_design_prompt_block 应注入专项检查");
 assert.ok(generator.includes("genre_markdown_block"), "设计卡模板应自动注入类型检查清单");
-for (const token of ["gameplay", "controls", "adapt", "performance", "save", "MINIGAME_CHECKLIST_DEFS", "可玩性", "触控与键鼠操作", "分辨率适配", "帧率与加载时长", "重开与存档"]) {
+for (const token of ["gameplay", "controls", "adapt", "performance", "render", "save", "MINIGAME_CHECKLIST_DEFS", "可玩性", "触控与键鼠操作", "分辨率适配", "帧率与加载时长", "渲染与画质", "重开与存档"]) {
   assert.ok(checklistJs.includes(token), `acceptance-checklist.js 缺少 ${token}`);
 }
 

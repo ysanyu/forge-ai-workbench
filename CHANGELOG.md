@@ -5,6 +5,16 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.153] - 2026-12-23
+
+### 新增
+- **小游戏渲染与画质升级（AAA 渲染管线）**：新增 `src-tauri/src/game_render.rs`，把「升级到 AAA 渲染管线」提示词（HDRI 图像光照、PBR 法线 / 粗糙度贴图、接触阴影、大气景深、物理反射、电影级色调映射、微妙辉光、时间抗锯齿、速度运动模糊，统一应用并保留玩法 / 实时性能）按引擎落地：Three.js 给出 ACESFilmic 色调映射、PMREM 环境贴图（RoomEnvironment，离线）、shadowMap 投影与接触阴影、后处理（UnrealBloomPass 等可选降级）、几何体 / 材质复用；2D 引擎给出等效画质层次（叠加光照、贴地阴影、远景雾层、克制的辉光、vignette）。新建小游戏玩法设计卡自动写入第 8 节「渲染与画质升级」；对话 / 原型 / 代码提示词经 `game_design_prompt_block` 自动注入。
+- **小游戏专项检查新增第 6 项「渲染与画质」**：`game_special::CHECK_DEFS` 增加 `renderQuality`（期望 / 验证建议 / 回填提示词 / 流程条 / 质检中心 / 结论文案全部同步为 6 项）；Three.js 起手模板默认启用 ACES 色调映射、环境贴图、阴影与贴地接触阴影、PBR 粗糙度 / 金属度，保证新建项目起手就有画质管线。
+- **验收清单新增「渲染与画质」专项**：`checklist.rs`（Rust）与 `src/acceptance-checklist.js`（前端）新增 `render` 分类与默认检查项「渲染管线与画质达到 AAA 标准」，小游戏默认检查项由 5 项增至 6 项。
+
+### 文档
+- 新增 `docs/video-report-2026-12-23-ai-game-render-prompt.md`：抖音视频《用 AI 做的游戏不好看？试试这段提示词》拆解报告（视频讲了什么 / 内容脉络 / 技术点与手法 / 可复用结构 / 速记与行动清单 / 对 Forge 小游戏类型的启发与落点）。
+
 ## [2.33.152] - 2026-12-23
 
 ### 修复

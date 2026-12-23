@@ -863,7 +863,7 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
     // 4) 界面 / HUD 设计稿（可选）
     let ui_done = has_ui_designs(project_dir);
 
-    // 5) 验收清单：至少一条且全部通过；同时需要 5 项小游戏专项检查全部通过
+    // 5) 验收清单：至少一条且全部通过；同时需要 6 项小游戏专项检查全部通过
     let checklist_base_done = crate::checklist::load_checklist(project_dir, &meta.name)
         .map(|c| c.total > 0 && c.remaining == 0 && c.failed == 0)
         .unwrap_or(false);
@@ -887,14 +887,14 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
     let checks_total = flow_checks.len();
     let checks_done = flow_checks.iter().filter(|c| c.done).count();
     let checklist_hint = if checklist_done {
-        "验收清单全部通过，5 项小游戏专项检查已通过".to_string()
+        format!("验收清单全部通过，{} 项小游戏专项检查已通过", checks_total)
     } else if checklist_base_done && !special_ok {
         format!(
-            "验收清单已通过；还差 {} 项小游戏专项检查（核心循环 / 难度曲线 / 失败重开 / 首局引导 / 存档恢复）",
+            "验收清单已通过；还差 {} 项小游戏专项检查（核心循环 / 难度曲线 / 失败重开 / 首局引导 / 存档恢复 / 渲染与画质）",
             checks_total.saturating_sub(checks_done)
         )
     } else {
-        "对话后生成验收清单并逐项确认通过，并在「专项」页完成 5 项小游戏专项检查".to_string()
+        format!("对话后生成验收清单并逐项确认通过，并在「专项」页完成 {} 项小游戏专项检查", checks_total)
     };
 
     let asset_summary =
@@ -1268,10 +1268,10 @@ mod tests {
         assert!(!flow.required_done);
         assert_eq!(flow.next_step, "assets");
         crate::checklist::mark_item(&dir, "flow-game", "cl-1", Some(true), Some("pass".into())).unwrap();
-        // 验收清单通过但 5 项小游戏专项检查未完成 → 验收步骤仍未完成
+        // 验收清单通过但 6 项小游戏专项检查未完成 → 验收步骤仍未完成
         let flow = game_flow_state(&dir).unwrap();
         assert!(!flow.required_done);
-        assert_eq!(flow.checks_total, 5);
+        assert_eq!(flow.checks_total, 6);
         assert_eq!(flow.checks_done, 0);
         let checklist_step = flow.steps.iter().find(|s| s.id == "checklist").unwrap();
         assert!(!checklist_step.done);
@@ -1280,7 +1280,7 @@ mod tests {
             crate::game_special::mark_check(&dir, id, "pass", None).unwrap();
         }
         let flow = game_flow_state(&dir).unwrap();
-        assert_eq!(flow.checks_done, 5);
+        assert_eq!(flow.checks_done, 6);
         assert!(flow.steps.iter().find(|s| s.id == "checklist").unwrap().done);
         // 资产还没生成 / 确认 → 仍不算必选完成
         assert!(!flow.required_done);

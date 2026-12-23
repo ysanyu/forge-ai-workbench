@@ -1,7 +1,7 @@
 //! 小游戏专项检查、产物证据与类型玩法指南（全程本机，仅写项目 `.forge/`，不删除用户文件）。
 //!
 //! 在玩法设计卡与数值卡之外，补齐小游戏最容易漏掉的专项能力：
-//!   - 5 项专项检查：核心循环、关卡与难度曲线、失败与重开、首局引导、存档与恢复；
+//!   - 6 项专项检查：核心循环、关卡与难度曲线、失败与重开、首局引导、存档与恢复、渲染与画质；
 //!   - 3 类产物证据：通关验证截图或录屏、性能数据、失败与重开流程验证；
 //!     自动扫描 `.forge/evidence/`、`evidence/`、`screenshots/`、`recordings/`、
 //!     `test-results/`、`docs/`、`prototype/`（只读，不删除任何文件），也可手动登记项目内路径；
@@ -137,9 +137,9 @@ struct SpecialFile {
     evidence: Vec<EvidenceRecord>,
 }
 
-// ---------------- 5 项专项检查 ----------------
+// ---------------- 6 项专项检查 ----------------
 
-pub const CHECK_DEFS: [(&str, &str, &str, &str); 5] = [
+pub const CHECK_DEFS: [(&str, &str, &str, &str); 6] = [
     (
         "coreLoop",
         "核心循环",
@@ -170,6 +170,7 @@ pub const CHECK_DEFS: [(&str, &str, &str, &str); 5] = [
         "刷新 / 退出后可以恢复进度，或设计卡明确说明本作无存档且不出现误导性的存档入口；本地存档有版本号与损坏兜底。",
         "刷新页面或重开应用，确认进度能恢复或出现明确的无存档提示。",
     ),
+    crate::game_render::RENDER_CHECK_DEF,
 ];
 
 pub const EVIDENCE_DEFS: [(&str, &str, &str); 3] = [
@@ -522,7 +523,7 @@ pub fn genre_markdown_block(desc: &str, name: &str) -> String {
     let genre = detect_genre(&format!("{} {}", name, desc));
     let g = genre_def(genre);
     let mut out = format!(
-        "## 8. 类型玩法检查清单与常见坑（自动注入）\n> 识别类型：{}（按项目描述自动识别；可在「专项」页切换类型）\n### 玩法设计检查清单\n",
+        "## 9. 类型玩法检查清单与常见坑（自动注入）\n> 识别类型：{}（按项目描述自动识别；可在「专项」页切换类型）\n### 玩法设计检查清单\n",
         g.label
     );
     for item in g.checklist {
@@ -1009,7 +1010,7 @@ fn build_prompt_preview(state: &GameSpecialState) -> String {
     out
 }
 
-/// 读取小游戏专项检查完整视图（扫描项目内证据 + 5 项专项检查 + 类型指南）。
+/// 读取小游戏专项检查完整视图（扫描项目内证据 + 6 项专项检查 + 类型指南）。
 pub fn game_special_state(project_dir: &Path) -> Result<GameSpecialState, String> {
     let meta = require_minigame(project_dir)?;
     let file = read_special_file(project_dir)?.unwrap_or_default();
@@ -1033,7 +1034,8 @@ pub fn game_special_state(project_dir: &Path) -> Result<GameSpecialState, String
         "小游戏专项检查与产物证据已全部完成；可以继续对话迭代玩法并复跑验收清单。".to_string()
     } else if pass_count == total {
         format!(
-            "5 项专项检查已通过；还缺 {} 类产物证据（{}）。",
+            "{} 项专项检查已通过；还缺 {} 类产物证据（{}）。",
+            total,
             evidence_total - evidence_pass,
             evidence
                 .iter()
@@ -1362,9 +1364,10 @@ mod tests {
     fn state_marks_checks_persists_and_prompt_block_injects() {
         let root = tmp_root();
         let dir = make_game_dir(&root, "idle-demo", "放置挂机小游戏，离线收益");
-        // 默认：5 项待验收、3 类证据缺失（模板不落盘）
+        // 默认：6 项待验收、3 类证据缺失（模板不落盘）
         let st = game_special_state(&dir).unwrap();
-        assert_eq!(st.total, 5);
+        assert_eq!(st.total, 6);
+        assert!(st.checks.iter().any(|c| c.id == "renderQuality" && c.label == "渲染与画质"));
         assert_eq!(st.pass_count, 0);
         assert_eq!(st.genre, "idle");
         assert!(st.checks.iter().any(|c| c.id == "coreLoop" && c.label == "核心循环"));
@@ -1417,7 +1420,7 @@ mod tests {
         let root = tmp_root();
         let dir = make_game_dir(&root, "evidence-game", "塔防小游戏");
         fs::create_dir_all(dir.join(".forge/evidence")).unwrap();
-        // 无证据：回填提示词包含 5 项检查与 3 类证据
+        // 无证据：回填提示词包含 6 项检查与 3 类证据
         let prompt = fail_prompt(&dir, None).unwrap();
         assert!(prompt.contains("未完成项回填"), "{}", prompt);
         assert!(prompt.contains("核心循环") && prompt.contains("失败与重开"), "{}", prompt);
