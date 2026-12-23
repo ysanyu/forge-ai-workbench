@@ -397,7 +397,8 @@ export default function StatusBar() {
     );
   }
   function assetLibApplyStyle(presetId) {
-    const st = assetLibStatePayload();
+    if (!window.__alState) assetLibStatePayload();
+    const st = window.__alState;
     const style = assetLibStyleFor(presetId);
     const changed = !st.style || st.style.presetId !== presetId;
     if (changed) {
@@ -419,6 +420,8 @@ export default function StatusBar() {
       ["gen-character-enemy", "character", "敌人（关卡敌人）", "关卡敌人外观", "数值卡：enemy.hp"],
       ["gen-action-hero-attack", "animation", "主角劈砍 / 攻击动作", "挥砍劈砍动作", "角色配置：玩家动作状态机 attack / slash"],
       ["gen-action-skill", "animation", "技能 / 大招动作", "释放技能 / 大招的动作", "角色配置：玩家动作状态机 skill / ult"],
+      ["gen-action-hero-attack-video", "animation", "主角劈砍全过程演示视频", "起手蓄力 → 挥砍命中 → 收招", "角色配置：玩家动作状态机 attack / slash"],
+      ["gen-action-skill-video", "animation", "技能全过程演示视频", "起手 → 释放 → 命中特效 → 收招", "角色配置：玩家动作状态机 skill / ult"],
       ["gen-fx-slash", "animation", "劈砍刀光 / 斩击特效", "劈砍命中的刀光弧线", "玩法设计卡：动作与打击反馈"],
       ["gen-action-enemy-attack", "animation", "敌人攻击 / 受击动作", "敌人攻击前摇与受击", "角色配置：敌人动作状态机 attack / hurt"],
       ["gen-scene-main", "scene", "主场景（关卡背景）", "核心玩法关卡背景", "数值卡：level.totalWaves"],
@@ -434,8 +437,12 @@ export default function StatusBar() {
     return rows.map(([id, category, name, usage, linkedTo]) => ({
       id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", animation: "动画", audio: "音效" })[category],
       name, source: "generated", sourceLabel: "AI 生成", usage, linkedTo,
-      animType: category === "animation" ? (id.includes("skill") ? "skeleton" : id.includes("fx") ? "effect" : "spritesheet") : "",
-      actions: category === "animation" ? (id.includes("skill") ? "skill, ult" : id.includes("fx") ? "slash, hit" : id.includes("enemy") ? "attack, hurt" : "attack, slash") : "",
+      animType: category === "animation" ? (id.endsWith("-video") ? "video" : id.includes("skill") ? "skeleton" : id.includes("fx") ? "effect" : "spritesheet") : "",
+      actions: category === "animation" ? (id.endsWith("-video") ? (id.includes("skill") ? "skill, ult, slash, hit" : "attack, slash") : id.includes("skill") ? "skill, ult" : id.includes("fx") ? "slash, hit" : id.includes("enemy") ? "attack, hurt" : "attack, slash") : "",
+      video: id.endsWith("-video") ? `.forge/game-asset-previews/${id}.mp4` : "",
+      videoExists: id.endsWith("-video"),
+      videoDataUrl: id.endsWith("-video") ? "data:video/mp4;base64,AAAA" : "",
+      videoUrl: id.endsWith("-video") ? `forgeasset://localhost/.forge%2Fgame-asset-previews%2F${id}.mp4` : "",
       file: `.forge/game-asset-previews/${id}.svg`,
       preview: `.forge/game-asset-previews/${id}.svg`,
       presetId: "", note: "", confirmed: false, stale: false,
@@ -867,7 +874,8 @@ export default function StatusBar() {
         (window.__alGenerateArgs ||= []).push({ project: args.project, categories: args.categories, presetId: args.presetId });
         if (window.__alGenerateFail) throw new Error(window.__alGenerateFail);
         if (args.presetId) assetLibApplyStyle(args.presetId);
-        const st = assetLibStatePayload();
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
         if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格（复用设计预设令牌），再生成资产。");
         const wanted = Array.isArray(args.categories) && args.categories.length
           ? args.categories.map(alNormalizeCat)
@@ -888,7 +896,8 @@ export default function StatusBar() {
       }
       case "asset_library_regenerate": {
         (window.__alRegenerateArgs ||= []).push({ project: args.project, id: args.id });
-        const st = assetLibStatePayload();
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
         if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格后再重新生成资产。");
         const hit = st.assets.find((a) => a.id === args.id);
         if (!hit) throw new Error(`找不到要重新生成的资产「${args.id}」；请刷新资产库后重试。`);
@@ -898,10 +907,56 @@ export default function StatusBar() {
         assetLibRebuild();
         return JSON.parse(JSON.stringify(st));
       }
+      case "asset_library_set_video": {
+        (window.__alSetVideoArgs ||= []).push({ project: args.project, id: args.id, video: args.video || "" });
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        const hit = st.assets.find((a) => a.id === args.id);
+        if (!hit) throw new Error(`找不到要绑定视频的资产「${args.id}」`);
+        hit.video = String(args.video || "");
+        hit.videoExists = !!hit.video;
+        hit.videoDataUrl = hit.video ? "data:video/mp4;base64,AAAA" : "";
+        hit.videoUrl = hit.video ? `forgeasset://localhost/${encodeURIComponent(hit.video)}` : "";
+        hit.updatedAt = "2026-12-23 11:00:00";
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_import_video": {
+        (window.__alImportVideoArgs ||= []).push({ project: args.project, id: args.id || null, sourcePath: args.sourcePath || "", name: args.name || "", actions: args.actions || "" });
+        if (!args.sourcePath) throw new Error("没有选择视频文件");
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        const rel = `.forge/game-asset-previews/${args.id || "asset-video"}-demo.mp4`;
+        if (args.id) {
+          const hit = st.assets.find((a) => a.id === args.id);
+          if (!hit) throw new Error(`找不到要绑定视频的资产「${args.id}」`);
+          hit.video = rel; hit.videoExists = true;
+          hit.videoDataUrl = "data:video/mp4;base64,AAAA";
+          hit.videoUrl = `forgeasset://localhost/${encodeURIComponent(rel)}`;
+          if (!hit.animType) hit.animType = "video";
+        } else {
+          const id = `asset-video-${st.assets.length + 1}`;
+          st.assets.push({
+            id, category: "animation", categoryLabel: "动画", name: args.name || "动画全过程演示视频",
+            source: "manual", sourceLabel: "手动登记", usage: "全过程演示", linkedTo: "",
+            file: rel, preview: rel, presetId: st.style ? st.style.presetId : "",
+            animType: "video", actions: args.actions || "skill, ult",
+            video: rel, videoExists: true, videoDataUrl: "data:video/mp4;base64,AAAA",
+            videoUrl: `forgeasset://localhost/${encodeURIComponent(rel)}`, isVideo: true,
+            confirmed: false, stale: false,
+            createdAt: "2026-12-23 11:00:00", updatedAt: "2026-12-23 11:00:00",
+            absPath: `/Users/demo/Projects/shop/${rel}`, exists: true, sizeBytes: 1024,
+            previewDataUrl: assetLibPreviewSvg(args.name || "动画全过程演示视频"),
+          });
+        }
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
       case "asset_library_save_asset": {
         const asset = args.asset || {};
         (window.__alSaveArgs ||= []).push({ project: args.project, asset: JSON.parse(JSON.stringify(asset)) });
-        const st = assetLibStatePayload();
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
         const name = String(asset.name || "").trim();
         if (!name) throw new Error("资产名称不能为空：请填一个能看出用途的名称");
         if (name.includes("占位")) throw new Error("资产名称含占位 / 待补充字样，请改成真实资产名称后再保存。");
@@ -935,7 +990,8 @@ export default function StatusBar() {
       }
       case "asset_library_remove_asset": {
         (window.__alRemoveArgs ||= []).push({ project: args.project, id: args.id });
-        const st = assetLibStatePayload();
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
         const before = st.assets.length;
         st.assets = st.assets.filter((a) => a.id !== args.id);
         if (st.assets.length === before) throw new Error(`找不到要移除的资产「${args.id}」`);
@@ -944,7 +1000,8 @@ export default function StatusBar() {
       }
       case "asset_library_confirm": {
         (window.__alConfirmArgs ||= []).push({ project: args.project, ids: args.ids || null, confirmed: args.confirmed });
-        const st = assetLibStatePayload();
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
         if (args.confirmed && !st.style) throw new Error("还没有选择美术风格预设：请先选择风格并生成资产，再确认。");
         const ids = Array.isArray(args.ids) && args.ids.length ? args.ids : null;
         let staleBlocked = 0;
@@ -7499,7 +7556,8 @@ def main():
         al_thumbs = game_page.eval_on_selector_all("#alGroups .al-thumb-img", "els => els.map(e => e.getAttribute('src') || '')")
         assert len(al_thumbs) >= 10 and all(s.startswith("data:image/svg+xml") for s in al_thumbs[:5]), "资产应显示缩略图预览"
         assert game_page.query_selector('#alGroups .al-group[data-al-group="character"] .al-item') is not None, "应按角色分类展示资产"
-        assert "资产 15 个" in game_page.inner_text("#alStatus"), game_page.inner_text("#alStatus")
+        assert "资产 17 个" in game_page.inner_text("#alStatus"), game_page.inner_text("#alStatus")
+        assert game_page.query_selector('#alGroups .al-group[data-al-group="animation"] .al-thumb-vid') is not None, "动画视频资产缩略图应有视频角标"
         # 资产提示词与 UI 提示词共享同一风格令牌；UI 提示词只列已确认资产
         al_asset_prompt = game_page.inner_text("#alAssetPrompt")
         al_ui_prompt = game_page.inner_text("#alUiPrompt")
@@ -7546,6 +7604,34 @@ def main():
         game_page.wait_for_function("() => (window.__alConfirmArgs || []).some(a => a.confirmed === true)", timeout=4000)
         game_page.wait_for_function("() => !document.querySelector('#alGenUi')?.disabled", timeout=4000)
         assert "可以生成" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
+        # 资产图片 / 视频可放大：点击缩略图打开灯箱（图片可缩放）；视频资产详情有内联 <video> 与放大播放
+        game_page.click('#alGroups [data-al-pick="gen-action-skill-video"]')
+        game_page.wait_for_selector('#alDetail [data-al-detail="gen-action-skill-video"]', timeout=3000)
+        game_page.wait_for_selector("#alDetail video.al-video", timeout=3000)
+        assert game_page.eval_on_selector("#alDetail video.al-video", "el => el.src.startsWith('data:video/mp4') || el.src.includes('forgeasset:')"), "视频资产详情应内联视频播放器"
+        game_page.click('#alDetail .al-detail-thumb[data-al-zoom="gen-action-skill-video"]')
+        game_page.wait_for_selector(".al-lightbox[data-al-lightbox='video'] video", timeout=3000)
+        shot(game_page, "29g-资产视频放大灯箱")
+        game_page.keyboard.press("Escape")
+        game_page.wait_for_function("() => !document.querySelector('.al-lightbox')", timeout=2000)
+        # 图片灯箱：点击动画资产缩略图（精灵图）放大，支持缩放按钮 / 键盘缩放
+        game_page.click('#alGroups [data-al-pick="gen-action-hero-attack"]')
+        game_page.wait_for_selector('#alDetail [data-al-detail="gen-action-hero-attack"]', timeout=3000)
+        game_page.click('#alDetail .al-detail-thumb[data-al-zoom="gen-action-hero-attack"]')
+        game_page.wait_for_selector(".al-lightbox[data-al-lightbox='image'] img.al-lb-media", timeout=3000)
+        lb_before = game_page.eval_on_selector(".al-lb-media", "el => el.getBoundingClientRect().width")
+        game_page.click(".al-lb-bar [data-lb-act='in']")
+        lb_after = game_page.eval_on_selector(".al-lb-media", "el => el.getBoundingClientRect().width")
+        assert lb_after > lb_before, f"图片灯箱放大按钮应放大画面: {lb_before} -> {lb_after}"
+        assert game_page.inner_text(".al-lb-bar [data-lb-label]") != "适应", "放大后应显示百分比"
+        game_page.click(".al-lb-bar [data-lb-act='fit']")
+        assert game_page.inner_text(".al-lb-bar [data-lb-label]").strip() == "适应", "点适应应恢复"
+        game_page.keyboard.press("Escape")
+        game_page.wait_for_function("() => !document.querySelector('.al-lightbox')", timeout=2000)
+        # 导入本机全过程视频：选择文件 → 调用 asset_library_import_video 绑定到当前资产
+        game_page.evaluate("window.__openDialogPaths = ['/tmp/picked/skill-demo.mp4']")
+        game_page.click('#alDetail [data-al-import-video="gen-action-hero-attack"]')
+        game_page.wait_for_function("() => (window.__alImportVideoArgs || []).some(a => a.id === 'gen-action-hero-attack' && a.sourcePath === '/tmp/picked/skill-demo.mp4')", timeout=4000)
         # 确认后 UI 提示词必须单独列出界面 / HUD 类资产并要求用于设计稿
         al_ui_prompt_ready = game_page.inner_text("#alUiPrompt")
         assert "界面 / HUD 类资产（必须用进 UI 设计稿）" in al_ui_prompt_ready, al_ui_prompt_ready

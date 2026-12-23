@@ -15,6 +15,7 @@ import {
   buildUiPromptPreview,
   canGenerateUi,
   groupLibraryAssets,
+  isVideoPath,
   normalizeAnimType,
   normalizeAssetCategory,
   normalizeAssetFlow,
@@ -49,10 +50,17 @@ assert.equal(normalizeAnimType("spritesheet"), "spritesheet");
 assert.equal(normalizeAnimType("骨骼"), "skeleton");
 assert.equal(normalizeAnimType("特效"), "effect");
 assert.equal(normalizeAnimType("unknown"), "");
+assert.equal(normalizeAnimType("视频"), "video");
+assert.equal(normalizeAnimType("mp4"), "video");
+assert.equal(animTypeLabel("video"), "视频（全过程）");
+assert.equal(isVideoPath(".forge/game-asset-previews/gen-action-skill-video.mp4"), true);
+assert.equal(isVideoPath("a.webm"), true);
+assert.equal(isVideoPath("a.mov"), true);
+assert.equal(isVideoPath("a.png"), false);
 assert.equal(animTypeLabel("spritesheet"), "精灵图（逐帧）");
 assert.equal(animTypeLabel("skeleton"), "骨骼（骨架动画）");
 assert.equal(animTypeLabel(""), "未标注");
-assert.deepEqual(ANIM_TYPES.map((t) => t.id), ["spritesheet", "skeleton", "effect"]);
+assert.deepEqual(ANIM_TYPES.map((t) => t.id), ["spritesheet", "skeleton", "effect", "video"]);
 assert.equal(normalizeAssetCategory("unknown"), "prop");
 assert.equal(assetCategoryLabel("character"), "角色");
 assert.equal(assetCategoryLabel("audio"), "音效");
@@ -339,7 +347,7 @@ for (const token of [
 ]) {
   assert.ok(main.includes(token), `main.js 缺少 ${token}`);
 }
-for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale"]) {
+for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale", ".al-video", ".al-video-box", ".al-zoomable", ".al-lightbox", ".al-lb-media", ".al-lb-bar"]) {
   assert.ok(css.includes(token), `styles.css 缺少 ${token}`);
 }
 for (const token of [
@@ -365,6 +373,14 @@ for (const token of [
   "pub fn validate_ui_html",
   "pub fn asset_flow_summary",
   "pub fn action_asset_issues",
+  "pub fn import_asset_video",
+  "pub fn set_asset_video",
+  "pub fn create_video_asset",
+  "pub fn asset_protocol_response_range",
+  "视频（全过程）",
+  "import_asset_video",
+  "gen-action-skill-video",
+  "gen-action-hero-attack-video",
   "pub fn normalize_anim_type",
   "pub fn anim_type_label",
   "缺少「劈砍 / 攻击」动作资产",
@@ -398,6 +414,14 @@ assert.ok(balanceRs.includes('id: "assets"'), "流程条应包含美术资产步
 assert.ok(checkpointRs.includes(".forge/game-asset-library.json"), "检查点快照应包含资产库文件");
 assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照应包含资产预览目录");
 assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
+assert.ok(commands.includes("asset_library_import_video"), "应提供导入全过程视频命令");
+assert.ok(commands.includes("asset_library_set_video"), "应提供绑定 / 解绑视频命令");
+assert.ok(lib.includes("commands::asset_library_import_video") && lib.includes("commands::asset_library_set_video"), "lib.rs 应注册视频命令");
+assert.ok(main.includes("openAssetLightbox"), "前端应有资产灯箱");
+assert.ok(main.includes("assetVideoBlockHtml"), "资产详情应有视频区块");
+assert.ok(main.includes("data-al-import-video"), "资产详情应有导入视频入口");
+assert.ok(smoke.includes("asset_library_import_video") && smoke.includes("asset_library_set_video"), "冒烟应有视频命令桩");
+assert.ok(smoke.includes("al-lightbox"), "冒烟应覆盖资产灯箱");
 assert.ok(commands.includes("ui_generation_block"), "UI 生成前应检查资产门槛");
 assert.ok(commands.includes("validate_ui_pages"), "UI 生成后应做非空白 / 非占位校验");
 // v2.33.151：界面 / HUD 类资产必须用进设计稿 + 本地资源协议预览

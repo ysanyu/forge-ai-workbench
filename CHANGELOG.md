@@ -5,6 +5,16 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.156] - 2026-12-23
+
+### 新增
+- **动画资产支持「视频（全过程）」**：`animation` 资产新增第 4 种形态 `video`「视频（全过程）」——用 mp4 / webm / mov / m4v 记录技能从起手 → 蓄力 → 释放（挥砍 / 斩击）→ 命中特效 → 收招结束的完整演示；默认资产计划新增「主角劈砍全过程演示视频」「技能全过程演示视频」两项；资产详情新增「全过程演示视频」区块（内联 `<video controls loop muted playsinline>` 循环播放）、「导入全过程视频 / 替换全过程视频」与「解除绑定」按钮；新增命令 `asset_library_import_video` / `asset_library_set_video`（`async + spawn_blocking`），本机视频复制到 `.forge/game-asset-previews/<id>-demo.<ext>`，同名自动另存，绝不覆盖或删除源文件；视频形态资产生成时不走图像模型，用 SVG 占位缩略图，未导入视频会在动作提醒里明确提示。
+- **资产页图片 / 视频可放大查看**：所有缩略图（列表 + 详情）可点击打开统一灯箱（`.al-lightbox`）——图片支持按自然尺寸适应窗口、按钮 / Ctrl·⌘+滚轮 / Ctrl·⌘ `+` `-` `0` 缩放（最高 4×）、放大后可滚动查看细节；视频在灯箱中放大播放（保留原生播放控件、循环），Esc / 点遮罩 / 关闭按钮退出；视频超过 24 MB 改走本地资源协议，`forgeasset://` 增加 `Range` 206 分段响应（`Accept-Ranges` / `Content-Range`）支持拖动进度与流式播放。
+- **素材/动画面板支持视频**：`game_assets` 允许导入 `.mp4/.webm/.mov/.m4v` 并识别为「视频（全过程）」类型；资产 / UI / 对话提示词补充视频资产路径与用法（先按视频核对 起手 → 命中 → 收招 节奏与命中帧，再落到固定网格单帧 / 骨骼 clip + 独立特效层；视频只作参考，不能整张视频帧当技能底图）。
+
+### 测试
+- Rust 新增 `video_animation_assets_import_bind_and_range_protocol` 单测（默认视频资产、导入复制不覆盖、绑定 / 解绑不动原文件与确认状态、新建视频资产、错误路径、协议 Range 206 / 后缀范围 / Accept-Ranges），`cargo test --lib` 894 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js` 补视频形态 / 灯箱样式 / 命令源码守卫；`scripts/ui_smoke.py` 桩与断言同步 17 个默认资产、视频缩略图角标、视频灯箱、图片灯箱缩放与导入视频流程，并修复资产桩此前就地改副本导致状态不落共享对象的问题。
+
 ## [2.33.155] - 2026-12-23
 
 ### 新增

@@ -4763,6 +4763,63 @@ pub async fn asset_library_confirm(
     .map_err(|e| format!("更新资产确认状态异常：{}；请重试。", e))?
 }
 
+/// 给资产导入本机动画全过程视频（mp4 / webm / mov / m4v）：复制到项目 `.forge/game-asset-previews/`，
+/// 同名自动另存，不覆盖、不删除源文件；绑定到已有资产（不动图片与确认状态）或新建视频资产。
+#[tauri::command]
+pub async fn asset_library_import_video(
+    app: tauri::AppHandle,
+    project: String,
+    id: Option<String>,
+    source_path: Option<String>,
+    name: Option<String>,
+    actions: Option<String>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let src = source_path.as_deref().map(str::trim).unwrap_or("");
+        if src.is_empty() {
+            return Err("没有选择视频文件：请在本机选择一个 mp4 / webm / mov 动画视频后再导入。".to_string());
+        }
+        let rel = crate::game_asset_library::import_asset_video(&dir, id.as_deref(), src)?;
+        let state = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(target) => crate::game_asset_library::set_asset_video(&dir, target, &rel)?,
+            None => crate::game_asset_library::create_video_asset(
+                &dir,
+                name.as_deref().unwrap_or(""),
+                actions.as_deref().unwrap_or("skill, ult"),
+                &rel,
+            )?,
+        };
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("导入资产视频：{}", rel),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("导入资产视频异常：{}；请重试。", e))?
+}
+
+/// 绑定 / 替换 / 解绑资产的全过程演示视频（只改登记表 `video` 字段，不动图片与文件）。
+#[tauri::command]
+pub async fn asset_library_set_video(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    video: Option<String>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::game_asset_library::set_asset_video(&dir, &id, video.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| format!("更新资产视频异常：{}；请重试。", e))?
+}
+
 /// 生成小游戏专项未完成项回填提示词（只预填对话输入框，不自动发送、不联网）。
 #[tauri::command]
 pub async fn game_special_fail_prompt(

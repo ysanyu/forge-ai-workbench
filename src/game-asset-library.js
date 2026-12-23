@@ -14,6 +14,7 @@ export const ANIM_TYPES = [
   { id: "spritesheet", label: "精灵图（逐帧）" },
   { id: "skeleton", label: "骨骼（骨架动画）" },
   { id: "effect", label: "特效序列" },
+  { id: "video", label: "视频（全过程）" },
 ];
 
 export function normalizeAnimType(raw) {
@@ -21,7 +22,16 @@ export function normalizeAnimType(raw) {
   if (["spritesheet", "sprite", "sheet", "frames", "精灵图", "逐帧", "帧动画"].includes(s)) return "spritesheet";
   if (["skeleton", "bone", "bones", "spine", "骨骼", "骨架", "骨骼动画"].includes(s)) return "skeleton";
   if (["effect", "vfx", "fx", "特效"].includes(s)) return "effect";
+  if (["video", "mp4", "webm", "movie", "clip", "视频", "视频演示", "全过程"].includes(s)) return "video";
   return "";
+}
+
+/** 视频类资产扩展名。 */
+export const VIDEO_EXTS = ["mp4", "webm", "mov", "m4v"];
+export function isVideoPath(raw) {
+  const s = String(raw ?? "").trim().toLowerCase().split(/[?#]/)[0];
+  const ext = s.includes(".") ? s.slice(s.lastIndexOf(".") + 1) : "";
+  return VIDEO_EXTS.includes(ext);
 }
 
 export function animTypeLabel(raw) {
@@ -116,6 +126,11 @@ export function normalizeLibraryAsset(raw, index = 0) {
     animType: normalizeAnimType(r.animType),
     animTypeLabel: animTypeLabel(r.animType),
     actions: String(r.actions ?? ""),
+    video: String(r.video ?? ""),
+    videoExists: !!r.videoExists,
+    videoTooLarge: !!r.videoTooLarge,
+    videoDataUrl: String(r.videoDataUrl ?? ""),
+    videoUrl: String(r.videoUrl ?? ""),
     confirmed: !!r.confirmed,
     stale: !!r.stale,
     createdAt: String(r.createdAt ?? ""),
@@ -124,6 +139,8 @@ export function normalizeLibraryAsset(raw, index = 0) {
     exists: r.exists !== false,
     sizeBytes: Math.max(0, Number(r.sizeBytes) || 0),
     previewDataUrl: String(r.previewDataUrl ?? ""),
+    isVideo: r.isVideo === true || isVideoPath(r.file),
+    tooLarge: !!r.tooLarge,
   };
 }
 
@@ -296,7 +313,8 @@ export function buildAssetPromptPreview(state) {
   lines.push(`资产数量：${assets.length}（已确认 ${assets.filter((a) => a.confirmed && !a.stale).length}）`);
   assets.slice(0, 40).forEach((a) => {
     const stateText = a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认";
-    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}` : "";
+    const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
+    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${vid}` : vid;
     lines.push(
       `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
@@ -330,7 +348,11 @@ export function buildUiPromptPreview(state) {
     const animAssets = confirmed.filter((a) => a.category === "animation");
     if (animAssets.length) {
       lines.push("【动画 / 动作资产（技能与劈砍表现必须引用）】");
-      animAssets.forEach((a) => lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\``));
+      animAssets.forEach((a) => {
+        const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
+        lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\`${vid}`);
+      });
+      lines.push("技能有全过程演示视频时：先按视频核对 起手 → 命中 → 收招 的节奏与命中帧时间点，再按固定网格单帧 / 骨骼 clip 实现角色动作，并在命中帧同步触发独立特效层 + hitstop / 闪烁 / 震动 / 飘字；视频只作动作与节奏的参考（不能把视频帧整张当技能全屏底图）。");
       lines.push("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（background-position + background-size: 300% 之类的帧网格，或 img 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 background-size: 100% / cover / ≥90% 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。");
     }
     const uiAssets = confirmed.filter((a) => a.category === "ui");

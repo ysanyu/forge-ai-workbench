@@ -112,6 +112,7 @@ import {
   ASSET_SOURCES,
   animTypeLabel,
   assetCategoryLabel,
+  isVideoPath,
   assetFileLabel,
   assetSourceLabel,
   buildAssetPromptPreview,
@@ -5097,11 +5098,201 @@ function assetFlowHtml(flow) {
     </div>`;
 }
 
+function assetVideoSrc(a) {
+  if (!a) return "";
+  if (a.videoDataUrl) return a.videoDataUrl;
+  if (a.videoUrl) return a.videoUrl;
+  if (a.videoTooLarge && a.video) return "";
+  return "";
+}
+
+function assetHasVideo(a) {
+  return !!(a && (a.video || a.isVideo || a.videoDataUrl || a.videoUrl));
+}
+
 function assetThumbHtml(a) {
+  const isVid = assetHasVideo(a) && (a.isVideo || a.animType === "video" || a.category === "animation");
   if (a.previewDataUrl) {
-    return `<img class="al-thumb-img" src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" loading="lazy" />`;
+    const badge = isVid ? `<span class="al-thumb-vid" aria-label="视频">${icon("play", 11)}</span>` : "";
+    return `<span class="al-thumb-media"><img class="al-thumb-img" src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" loading="lazy" />${badge}</span>`;
   }
+  if (isVid) return `<span class="al-thumb-vid-only">${icon("play", 22)}</span>`;
   return `<span class="al-thumb-ph">${icon(a.category === "audio" ? "play" : "image", 22)}</span>`;
+}
+
+/** 资产预览灯箱：图片 / 视频都能放大看；图片支持缩放（滚轮 / 按钮 / 适应窗口），视频支持播放控制。 */
+const assetLightbox = { el: null, keyHandler: null, zoom: 1, fit: true, asset: null, mediaType: "" };
+
+function closeAssetLightbox() {
+  if (assetLightbox.keyHandler) document.removeEventListener("keydown", assetLightbox.keyHandler, true);
+  assetLightbox.keyHandler = null;
+  if (assetLightbox.el?.__onResize) window.removeEventListener("resize", assetLightbox.el.__onResize);
+  const media = assetLightbox.el?.querySelector("video");
+  if (media) { try { media.pause(); } catch (_) {} }
+  if (assetLightbox.el?.isConnected) assetLightbox.el.remove();
+  assetLightbox.el = null;
+  assetLightbox.asset = null;
+  assetLightbox.mediaType = "";
+}
+
+function applyAssetLightboxZoom() {
+  const el = assetLightbox.el;
+  if (!el) return;
+  const media = el.querySelector(".al-lb-media");
+  const label = el.querySelector("[data-lb-label]");
+  if (!media || assetLightbox.mediaType !== "image") return;
+  const base = assetLightbox.base || { w: media.naturalWidth || 800, h: media.naturalHeight || 600 };
+  const view = el.querySelector(".al-lb-view");
+  const availW = Math.max(200, (view?.clientWidth || window.innerWidth) - 48);
+  const availH = Math.max(200, (view?.clientHeight || window.innerHeight) - 96);
+  let z = assetLightbox.zoom;
+  if (assetLightbox.fit) {
+    z = Math.min(availW / base.w, availH / base.h, 1.6);
+    if (!(z > 0.05)) z = 1;
+    assetLightbox.current = z;
+  } else {
+    assetLightbox.current = z;
+  }
+  const w = Math.round(base.w * assetLightbox.current);
+  const h = Math.round(base.h * assetLightbox.current);
+  media.style.width = `${w}px`;
+  media.style.height = `${h}px`;
+  assetLightbox.stage.style.width = `${w}px`;
+  assetLightbox.stage.style.height = `${h}px`;
+  if (label) label.textContent = assetLightbox.fit ? "适应" : `${Math.round(assetLightbox.current * 100)}%`;
+  el.querySelector(".al-lb-bar")?.classList.toggle("is-zoomed", !assetLightbox.fit);
+}
+
+function setAssetLightboxZoom(zoom, fit = false) {
+  assetLightbox.fit = !!fit;
+  assetLightbox.zoom = Math.min(4, Math.max(0.2, Number(zoom) || 1));
+  applyAssetLightboxZoom();
+}
+
+function openAssetLightbox(asset) {
+  if (!asset) return;
+  closeAssetLightbox();
+  const hasVideo = assetHasVideo(asset);
+  const type = hasVideo ? "video" : "image";
+  assetLightbox.asset = asset;
+  assetLightbox.mediaType = type;
+  assetLightbox.zoom = 1;
+  assetLightbox.fit = true;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay al-lightbox";
+  overlay.dataset.alLightbox = type;
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-label", `预览：${asset.name || "资产"}`);
+  const src = hasVideo ? assetVideoSrc(asset) : (asset.previewDataUrl || "");
+  const missing = !src;
+  const body = type === "video"
+    ? `<div class="al-lb-view al-lb-video-view" id="alLbView">
+         <div class="al-lb-stage is-video" id="alLbStage">${
+           missing
+             ? `<div class="al-lb-missing">${icon("triangle-alert", 22)}<p>${
+                 asset.videoTooLarge
+                   ? "视频文件超过内联上限，请用「定位文件」在本机播放，或重新压缩到 200 MB 以内。"
+                   : "还没有导入视频：点「导入视频」选择本机 mp4 / webm / mov 文件。"
+               }</p></div>`
+             : `<video class="al-lb-media" id="alLbMedia" src="${esc(src)}" controls autoplay loop muted playsinline preload="metadata"></video>`
+         }</div>
+       </div>`
+    : `<div class="al-lb-view" id="alLbView">
+         <div class="al-lb-stage" id="alLbStage"><img class="al-lb-media" id="alLbMedia" src="${esc(src)}" alt="${esc(asset.name || "")}" /></div>
+       </div>`;
+  overlay.innerHTML = `
+    <div class="al-lb-head">
+      <b class="al-lb-title">${esc(asset.name || "资产预览")}</b>
+      <span class="al-lb-meta">${esc(asset.categoryLabel || "")}${asset.animType ? ` · ${esc(animTypeLabel(asset.animType))}` : ""}${asset.actions ? ` · ${esc(asset.actions)}` : ""}</span>
+      <div class="al-lb-bar">
+        ${type === "image" ? `
+          <button type="button" class="btn-sm" data-lb-act="out" title="缩小（Ctrl / ⌘ -）">−</button>
+          <button type="button" class="btn-sm" data-lb-act="fit" title="恢复适应窗口（Ctrl / ⌘ 0）"><span data-lb-label>适应</span></button>
+          <button type="button" class="btn-sm" data-lb-act="in" title="放大（Ctrl / ⌘ +）">＋</button>` : ""}
+        <button type="button" class="btn-sm" data-lb-act="close" title="关闭（Esc）">${icon("x", 14)} 关闭</button>
+      </div>
+    </div>
+    ${body}
+    <div class="al-lb-foot">${esc(asset.file || "")}${asset.video ? ` · 视频：${esc(asset.video)}` : ""}</div>`;
+  document.body.appendChild(overlay);
+  assetLightbox.el = overlay;
+  assetLightbox.stage = overlay.querySelector("#alLbStage");
+  assetLightbox.view = overlay.querySelector("#alLbView");
+
+  if (type === "image") {
+    const img = overlay.querySelector("#alLbMedia");
+    const init = () => {
+      assetLightbox.base = { w: img.naturalWidth || 800, h: img.naturalHeight || 600 };
+      assetLightbox.fit = true;
+      applyAssetLightboxZoom();
+    };
+    if (img.complete && img.naturalWidth) init();
+    else img.addEventListener("load", init, { once: true });
+    img.addEventListener("error", () => {
+      assetLightbox.stage.innerHTML = `<div class="al-lb-missing">${icon("triangle-alert", 22)}<p>图片加载失败：文件可能已移动或格式不受支持。</p></div>`;
+    }, { once: true });
+  }
+
+  overlay.addEventListener("click", (ev) => {
+    if (ev.target === overlay) { closeAssetLightbox(); return; }
+    const btn = ev.target.closest?.("[data-lb-act]");
+    if (!btn) return;
+    const act = btn.dataset.lbAct;
+    if (act === "close") closeAssetLightbox();
+    else if (act === "fit") setAssetLightboxZoom(1, true);
+    else if (act === "in") setAssetLightboxZoom((assetLightbox.current || 1) * 1.2, false);
+    else if (act === "out") setAssetLightboxZoom((assetLightbox.current || 1) / 1.2, false);
+  });
+  overlay.addEventListener("wheel", (ev) => {
+    if (assetLightbox.mediaType !== "image") return;
+    if (!(ev.ctrlKey || ev.metaKey)) return;
+    ev.preventDefault();
+    const next = (assetLightbox.current || 1) * (ev.deltaY > 0 ? 0.9 : 1.1);
+    setAssetLightboxZoom(next, false);
+  }, { passive: false });
+  const onResize = () => { if (assetLightbox.el && assetLightbox.fit) applyAssetLightboxZoom(); };
+  overlay.__onResize = onResize;
+  window.addEventListener("resize", onResize);
+  assetLightbox.keyHandler = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("resize", overlay.__onResize || onResize);
+      closeAssetLightbox();
+    } else if (assetLightbox.mediaType === "image" && (ev.ctrlKey || ev.metaKey)) {
+      if (ev.key === "=" || ev.key === "+") { ev.preventDefault(); setAssetLightboxZoom((assetLightbox.current || 1) * 1.15, false); }
+      else if (ev.key === "-") { ev.preventDefault(); setAssetLightboxZoom((assetLightbox.current || 1) / 1.15, false); }
+      else if (ev.key === "0") { ev.preventDefault(); setAssetLightboxZoom(1, true); }
+    }
+  };
+  document.addEventListener("keydown", assetLightbox.keyHandler, true);
+}
+
+/** 选择本机视频并导入 / 绑定到资产（复制到 .forge/game-asset-previews/，不覆盖源文件）。 */
+async function importAssetVideoFlow(path, asset, container) {
+  try {
+    const picked = await open({
+      multiple: false,
+      title: "选择动画全过程视频（mp4 / webm / mov）",
+      filters: [{ name: "动画视频", extensions: ["mp4", "webm", "mov", "m4v"] }],
+    });
+    const sourcePath = typeof picked === "string" ? picked : Array.isArray(picked) ? picked[0] : "";
+    if (!sourcePath) return;
+    const raw = await invoke("asset_library_import_video", {
+      project: path,
+      id: asset?.id || null,
+      sourcePath,
+      name: asset ? null : "动画全过程演示视频",
+      actions: asset ? null : "skill, ult",
+    });
+    assetLibApply(path, raw);
+    const st = assetLibraryState(path);
+    if (S.active?.path === path && S.tab === "assets") renderAssets(container);
+    toast(asset?.id ? `已导入全过程视频并绑定到「${asset.name}」` : "已导入动画全过程视频资产", "success");
+    void checkpointAutoCreate(path, "assets", { note: `导入资产视频：${asset?.name || "动画全过程演示视频"}` });
+  } catch (e) {
+    toast(`导入视频失败：${String(e).split("\n")[0]}`, "error");
+  }
 }
 
 function assetBadgeHtml(a) {
@@ -5126,7 +5317,7 @@ function assetListHtml(lib, st) {
         .map((a) => {
           const selected = st.selected === a.id;
           return `<button type="button" class="al-item ${selected ? "active" : ""}" data-al-pick="${esc(a.id)}" title="${esc(a.name)}">
-            <span class="al-thumb">${assetThumbHtml(a)}</span>
+            <span class="al-thumb ${a.previewDataUrl || assetHasVideo(a) ? "al-zoomable" : ""}" data-al-zoom="${esc(a.id)}" title="点击放大查看">${assetThumbHtml(a)}</span>
             <span class="al-item-main">
               <span class="al-item-name">${esc(a.name)}</span>
               <span class="al-item-meta">${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}${a.actions ? ` · ${esc(a.actions)}` : ""}` : ""} · ${esc(a.sourceLabel)} · ${esc(assetFileLabel(a))}</span>
@@ -5144,6 +5335,35 @@ function assetListHtml(lib, st) {
     .join("");
   return `<div class="al-cats" id="alCats">${chips}</div>
     <div class="al-groups" id="alGroups">${body || '<div class="al-group-empty">还没有资产：先选风格并生成资产清单与预览，或手动登记资产。</div>'}</div>`;
+}
+
+/** 动画资产的全过程视频区块：有视频就内联 <video> 播放，没有就提示导入。 */
+function assetVideoBlockHtml(a) {
+  if (!a || !a.id) return "";
+  const has = assetHasVideo(a);
+  const src = assetVideoSrc(a);
+  const meta = a.video ? `<code title="${esc(a.video)}">${esc(a.video)}</code>` : "";
+  if (has && src) {
+    return `<section class="al-video-box" data-al-video-box="${esc(a.id)}">
+      <div class="al-video-head">
+        <b>${icon("play", 13)} 全过程演示视频</b>
+        <span class="field-hint">起手 → 命中 → 释放结束；可循环播放核对节奏与命中帧</span>
+        <button type="button" class="btn-sm" data-al-zoom="${esc(a.id)}" title="放大播放">${icon("maximize-2", 13)} 放大播放</button>
+      </div>
+      <video class="al-video" controls loop muted playsinline preload="metadata" src="${esc(src)}" data-al-video="${esc(a.id)}"></video>
+      ${meta ? `<div class="al-video-path">${meta}<button type="button" class="btn-sm" data-al-video-clear="${esc(a.id)}" title="只解除视频绑定，不删除文件">解除绑定</button></div>` : ""}
+    </section>`;
+  }
+  if (has && a.videoTooLarge) {
+    return `<section class="al-video-box warn" data-al-video-box="${esc(a.id)}">
+      <div class="al-video-head"><b>${icon("triangle-alert", 13)} 全过程演示视频</b><span class="field-hint">视频超过内联上限（200 MB），请用「定位文件」在本机播放</span></div>
+      ${meta ? `<div class="al-video-path">${meta}</div>` : ""}
+    </section>`;
+  }
+  return `<section class="al-video-box empty" data-al-video-box="${esc(a.id)}">
+    <div class="al-video-head"><b>${icon("play", 13)} 全过程演示视频</b><span class="field-hint">还没有导入：选一个本机 mp4 / webm / mov，记录技能起手到释放结束全过程</span>
+      <button type="button" class="btn-sm" data-al-import-video="${esc(a.id)}">${icon("upload", 13)} 导入视频</button></div>
+  </section>`;
 }
 
 function assetDetailHtml(lib, st) {
@@ -5187,13 +5407,16 @@ function assetDetailHtml(lib, st) {
   const actions = isNew
     ? ""
     : `<button type="button" class="btn-sm" data-al-regenerate="${esc(a.id)}" title="按当前风格只重新生成这一个资产，不影响其它资产与已有 UI">${icon("refresh-cw", 13)} 重新生成此资产</button>
+       <button type="button" class="btn-sm" data-al-import-video="${esc(a.id)}" title="把本机的起手 → 释放结束全过程视频（mp4 / webm / mov）复制到项目并绑定到这个资产">${icon("upload", 13)} ${a.video ? "替换全过程视频" : "导入全过程视频"}</button>
        <button type="button" class="btn-sm" data-al-reveal="${esc(a.id)}" title="在 Finder 中定位该资产文件">${icon("folder-open", 13)} 定位文件</button>
        <button type="button" class="btn-sm" data-al-toggle-confirm="${esc(a.id)}" data-val="${a.confirmed ? "0" : "1"}">${icon(a.confirmed ? "circle-x" : "check", 13)} ${a.confirmed ? "取消确认" : "确认资产"}</button>
        <button type="button" class="btn-sm" data-al-remove="${esc(a.id)}" title="只从登记表移除，不删除文件">${icon("trash-2", 13)} 移除登记</button>`;
+  const videoBlock = isNew ? "" : assetVideoBlockHtml(a);
+  const thumbVideo = assetHasVideo(a) && assetVideoSrc(a) && a.animType === "video" ? "has-video" : "";
   return `
     <div class="al-detail" data-al-detail="${esc(a.id || "__new__")}">
       <div class="al-detail-head">
-        <div class="al-detail-thumb">${assetThumbHtml(a)}</div>
+        <button type="button" class="al-detail-thumb al-zoomable ${thumbVideo}" data-al-zoom="${esc(a.id || "")}" title="点击放大查看（图片可缩放，视频可播放）">${assetThumbHtml(a)}<span class="al-zoom-tip">${icon("maximize-2", 12)} 放大</span></button>
         <div class="al-detail-info">
           <div class="al-detail-title">
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
@@ -5204,6 +5427,7 @@ function assetDetailHtml(lib, st) {
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
       </div>
+      ${videoBlock}
       <div class="al-form">
         <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
         <label class="al-field"><span>分类</span><select data-al-field="category">${catOpts}</select></label>
@@ -5311,7 +5535,7 @@ async function renderAssets(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("image", 22)}</div>
         <h2>小游戏美术资产库</h2>
-        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面、动画与音效资产并确认；角色与技能需要精灵图或骨骼动画、劈砍要有对应动作资产；确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
+        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面、动画与音效资产并确认；角色与技能需要精灵图或骨骼动画、劈砍要有对应动作资产，动画还可导入「起手 → 释放结束」全过程演示视频；点击任意缩略图可放大查看（图片可缩放、视频可播放）。确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
@@ -5653,6 +5877,37 @@ async function renderAssets(container) {
     if (cat) {
       st.selectedCat = cat.dataset.alCat || "all";
       if (alive()) renderAssets(container);
+      return;
+    }
+    const zoom = ev.target.closest && ev.target.closest("[data-al-zoom]");
+    if (zoom) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const id = zoom.dataset.alZoom || st.selected || "";
+      const asset = (assetLibraryState(path).data?.assets || []).find((x) => x.id === id);
+      if (asset) openAssetLightbox(asset);
+      return;
+    }
+    const impVid = ev.target.closest && ev.target.closest("[data-al-import-video]");
+    if (impVid) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const id = impVid.dataset.alImportVideo || "";
+      const asset = (assetLibraryState(path).data?.assets || []).find((x) => x.id === id);
+      if (asset) void importAssetVideoFlow(path, asset, container);
+      return;
+    }
+    const clearVid = ev.target.closest && ev.target.closest("[data-al-video-clear]");
+    if (clearVid) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const id = clearVid.dataset.alVideoClear || "";
+      void runAssetAction(
+        "video",
+        () => invoke("asset_library_set_video", { project: path, id, video: "" }),
+        "已解除视频绑定（视频文件保留在项目里）",
+        { select: id, checkpoint: "解除资产全过程视频绑定", failPrefix: "解除视频绑定失败" }
+      );
       return;
     }
     const item = ev.target.closest && ev.target.closest("[data-al-pick]");

@@ -27,6 +27,8 @@ const TOTAL_SIZE_WARN_BYTES: u64 = 100 * 1024 * 1024;
 const ALLOWED_IMPORT_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "svg", "json", "atlas", "skel", "glb", "gltf", "bin",
     "mp3", "ogg", "wav", "m4a", "flac", "aac", "fnt", "ttf", "otf", "woff", "woff2", "csv", "txt",
+    // 动画 / 技能全过程演示视频（本地参考素材，游戏代码里可不直接加载）
+    "mp4", "webm", "mov", "m4v",
 ];
 
 const ASSET_KIND_VALUES: &[&str] = &[
@@ -35,6 +37,7 @@ const ASSET_KIND_VALUES: &[&str] = &[
     "image",
     "model",
     "audio",
+    "video",
     "font",
     "json",
     "other",
@@ -156,6 +159,7 @@ pub fn kind_from_ext(ext: &str) -> &'static str {
         "json" => "json",
         "glb" | "gltf" => "model",
         "mp3" | "ogg" | "wav" | "m4a" | "flac" | "aac" => "audio",
+        "mp4" | "webm" | "mov" | "m4v" => "video",
         "fnt" | "ttf" | "otf" | "woff" | "woff2" => "font",
         _ => "other",
     }
@@ -168,6 +172,7 @@ pub fn asset_kind_label(kind: &str) -> &'static str {
         "image" => "图片",
         "model" => "3D 模型",
         "audio" => "音频",
+        "video" => "视频（全过程）",
         "font" => "字体",
         "json" => "JSON",
         _ => "其他",

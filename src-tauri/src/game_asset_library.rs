@@ -25,6 +25,10 @@ const MAX_LINKED_CHARS: usize = 160;
 const MAX_NOTE_CHARS: usize = 400;
 const MAX_PROMPT_ASSETS: usize = 40;
 const MAX_PREVIEW_IMAGE_BYTES: u64 = 8_000_000;
+/// 视频类资产（起手 → 释放全过程演示）单文件上限；只做本机读取与协议流式播放，不进 JSON。
+const MAX_PREVIEW_VIDEO_BYTES: u64 = 200 * 1024 * 1024;
+/// 视频内联 data URL 上限；更大的视频改走本地资源协议（支持 Range 流式播放）。
+const MAX_VIDEO_DATA_URL_BYTES: u64 = 24 * 1024 * 1024;
 pub const DEFAULT_DOUBAO_MODEL: &str = "doubao-seedream-4-0-250828";
 pub const DEFAULT_DOUBAO_BASE_URL: &str = "https://ark.cn-beijing.volces.com/api/v3";
 pub const DEFAULT_LOCAL_IMAGE_BASE_URL: &str = "http://127.0.0.1:7863/v1";
@@ -245,6 +249,7 @@ pub fn normalize_anim_type(raw: &str) -> String {
         "spritesheet" | "sprite" | "sheet" | "frames" | "精灵图" | "逐帧" | "帧动画" => "spritesheet",
         "skeleton" | "bone" | "bones" | "spine" | "骨骼" | "骨架" | "骨骼动画" => "skeleton",
         "effect" | "vfx" | "fx" | "特效" => "effect",
+        "video" | "mp4" | "webm" | "movie" | "clip" | "视频" | "视频演示" | "全过程" => "video",
         _ => "",
     }
     .to_string()
@@ -255,8 +260,16 @@ pub fn anim_type_label(raw: &str) -> &'static str {
         "spritesheet" => "精灵图（逐帧）",
         "skeleton" => "骨骼（骨架动画）",
         "effect" => "特效序列",
+        "video" => "视频（全过程）",
         _ => "未标注",
     }
+}
+
+/// 视频类资产扩展名（小游戏资产库里可作为动画视频登记 / 导入）。
+pub const VIDEO_EXTS: [&str; 4] = ["mp4", "webm", "mov", "m4v"];
+
+fn is_video_ext(ext: &str) -> bool {
+    VIDEO_EXTS.iter().any(|e| *e == ext.to_ascii_lowercase())
 }
 
 fn normalize_source(raw: &str) -> &'static str {
@@ -349,7 +362,10 @@ pub struct LibraryAsset {
     pub preset_id: String,
     #[serde(default)]
     pub note: String,
-    /// 动画类资产形态：spritesheet（精灵图逐帧）/ skeleton（骨骼动画）/ effect（特效序列）。
+    /// 动画 / 动作资产的全过程演示视频（起手 → 释放结束），项目内相对路径（如 `.forge/game-asset-previews/<id>-demo.mp4`）。
+    #[serde(default)]
+    pub video: String,
+    /// 动画类资产形态：spritesheet（精灵图逐帧）/ skeleton（骨骼动画）/ effect（特效序列）/ video（视频全过程）。
     #[serde(default)]
     pub anim_type: String,
     /// 动画类资产覆盖的动作名（如 idle, run, attack, slash, skill, ult）。
@@ -419,6 +435,9 @@ pub struct AssetInput {
     pub anim_type: String,
     #[serde(default)]
     pub actions: String,
+    /// 可选：绑定项目内视频文件（起手 → 释放结束全过程演示）。
+    #[serde(default)]
+    pub video: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -474,6 +493,25 @@ pub struct LibraryAssetView {
     pub exists: bool,
     pub size_bytes: u64,
     pub preview_data_url: String,
+    /// 是否是视频类资产（file 扩展名为 mp4 / webm / mov）。
+    #[serde(default)]
+    pub is_video: bool,
+    /// 视频超过上限（不返回 data URL，界面提示文件过大 / 用「定位文件」打开）。
+    #[serde(default)]
+    pub too_large: bool,
+    /// 绑定 / 自身对应的全过程演示视频（项目内相对路径；空 = 未导入视频）。
+    #[serde(default)]
+    pub video: String,
+    #[serde(default)]
+    pub video_exists: bool,
+    #[serde(default)]
+    pub video_too_large: bool,
+    /// 视频播放用 data URL（≤ 200MB；本地读取，不上传）。
+    #[serde(default)]
+    pub video_data_url: String,
+    /// 视频的本地资源协议 URL（forgeasset://，支持 Range 流式播放；小程序 / 大视频用）。
+    #[serde(default)]
+    pub video_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1076,7 +1114,13 @@ fn write_asset_artifact(
     category: &str,
     usage: &str,
     style: &AssetStyle,
+    anim_type: &str,
 ) -> Result<String, String> {
+    // 视频形态的动画资产：缩略图用 SVG 占位（真正内容由用户导入 mp4 / webm / mov），
+    // 不走图像模型生成，也不覆盖已导入的 video 字段。
+    if normalize_anim_type(anim_type) == "video" {
+        return write_asset_preview(project_dir, id, name, category, style);
+    }
     if let Some(cfg) = doubao {
         return write_doubao_asset(project_dir, id, name, category, usage, style, cfg).map_err(|e| {
             format!("「{}」资产生成未完成：{}", name, e)
@@ -1448,6 +1492,34 @@ pub fn rewrite_local_asset_previews(project_dir: &Path, html: &str) -> String {
 
 /// 本地资源协议处理：只放行已登记项目 `.forge/game-asset-previews/` 下的文件，
 /// 其它路径（项目外、配置、源码、`..`）一律 404，避免把协议变成任意文件读取口子。
+/// 解析单段 `Range: bytes=start-end` 请求头；返回 (start, end) 闭区间，None 表示不支持 / 无该头。
+fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let spec = spec.split(',').next()?.trim();
+    let (a, b) = spec.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    let (start, end) = if a.trim().is_empty() {
+        // 后缀范围：bytes=-N 表示最后 N 字节
+        let n: usize = b.trim().parse().ok()?;
+        let n = n.min(total);
+        (total - n, total - 1)
+    } else {
+        let start: usize = a.trim().parse().ok()?;
+        let end = if b.trim().is_empty() {
+            total - 1
+        } else {
+            b.trim().parse::<usize>().ok()?.min(total - 1)
+        };
+        (start, end)
+    };
+    if start > end || start >= total {
+        return None;
+    }
+    Some((start, end))
+}
+
 pub fn asset_protocol_response(
     registered_projects: &[String],
     uri_path: &str,
@@ -1506,12 +1578,42 @@ pub fn asset_protocol_response(
     }
 }
 
-const INLINE_IMAGE_MIME: [(&str, &str); 5] = [
+/// 带 `Range` 支持的资产协议响应（视频拖动进度 / 流式播放需要 206 分段）。
+/// `range_header` 是请求的 `Range` 头；`accept_ranges=true` 时响应带 `Accept-Ranges: bytes`。
+pub fn asset_protocol_response_range(
+    registered_projects: &[String],
+    uri_path: &str,
+    query: Option<&str>,
+    range_header: Option<&str>,
+) -> (u16, &'static str, Vec<u8>, Option<String>, bool) {
+    let (status, mime, body) = asset_protocol_response(registered_projects, uri_path, query);
+    if status != 200 {
+        return (status, mime, body, None, false);
+    }
+    let total = body.len();
+    let is_media = mime.starts_with("video/") || mime == "image/gif";
+    if !is_media {
+        return (status, mime, body, None, false);
+    }
+    if let Some(range) = range_header.and_then(|h| parse_byte_range(h, total)) {
+        let (start, end) = range;
+        let slice = body[start..=end].to_vec();
+        let content_range = format!("bytes {}-{}/{}", start, end, total);
+        return (206, mime, slice, Some(content_range), true);
+    }
+    (status, mime, body, None, true)
+}
+
+const INLINE_IMAGE_MIME: [(&str, &str); 9] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
     ("webp", "image/webp"),
     ("svg", "image/svg+xml"),
+    ("gif", "image/gif"),
+    ("mp4", "video/mp4"),
+    ("webm", "video/webm"),
+    ("mov", "video/quicktime"),
 ];
 
 fn mime_of_path(path: &Path) -> Option<&'static str> {
@@ -1642,7 +1744,7 @@ fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
     } else {
         format!("还有 {} 个资产待确认；确认后才能生成 UI 设计稿", unconfirmed_count)
     };
-    let action_gap = action_asset_issues(file);
+    let action_gap = action_asset_issues(project_dir, file);
     let ui_hint = if ui_done {
         "UI 设计稿已生成并通过非空白 / 非占位校验".to_string()
     } else if !ui_available {
@@ -1790,6 +1892,8 @@ struct PlanDraft {
     note: String,
     anim_type: &'static str,
     actions: &'static str,
+    /// 默认演示视频路径（仅 video 形态的动画资产用；其它留空）。
+    video: &'static str,
 }
 
 fn draft(
@@ -1810,6 +1914,7 @@ fn draft(
         note: "由风格预设生成；可单独重新生成或换风格".into(),
         anim_type,
         actions,
+        video: "",
     }
 }
 
@@ -1851,6 +1956,28 @@ fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
             "skeleton",
             "skill, ult",
         ),
+        PlanDraft {
+            id: "gen-action-hero-attack-video",
+            category: "animation",
+            name: "主角劈砍全过程演示视频".into(),
+            usage: "从起手蓄力 → 挥砍命中 → 收招回到待机的完整动作演示，用于核对攻击动作与刀光节奏".into(),
+            linked: link_line(keys, "player.attack", "角色配置：玩家动作状态机 attack / slash"),
+            note: "在「素材/动画」或资产页点「导入视频」选择本机 mp4 / webm / mov；可循环播放核对起手与收招".into(),
+            anim_type: "video",
+            actions: "attack, slash",
+            video: "",
+        },
+        PlanDraft {
+            id: "gen-action-skill-video",
+            category: "animation",
+            name: "技能全过程演示视频".into(),
+            usage: "从起手蓄力 → 技能释放（挥砍 / 斩击）→ 命中特效 → 收招结束的完整演示，用于核对技能分段与命中帧".into(),
+            linked: link_line(keys, "skill.damage", "角色配置：玩家动作状态机 skill / ult"),
+            note: "在「素材/动画」或资产页点「导入视频」选择本机 mp4 / webm / mov；视频里要能看清前摇 / 命中 / 收招三段".into(),
+            anim_type: "video",
+            actions: "skill, ult, slash, hit",
+            video: "",
+        },
         draft(
             "gen-fx-slash",
             "animation",
@@ -1982,7 +2109,7 @@ fn asset_covers_any(a: &LibraryAsset, keys: &[&str]) -> bool {
 
 /// 动作资产缺口：技能需要有精灵图或骨骼动画；劈砍需要有对应动作资产。
 /// 只看「已确认」资产（非已确认的资产不算交付），返回给人话的问题列表。
-pub fn action_asset_issues(file: &LibraryFile) -> Vec<String> {
+pub fn action_asset_issues(project_dir: &Path, file: &LibraryFile) -> Vec<String> {
     let mut issues: Vec<String> = Vec::new();
     let confirmed: Vec<&LibraryAsset> = file
         .assets
@@ -2018,12 +2145,34 @@ pub fn action_asset_issues(file: &LibraryFile) -> Vec<String> {
             untyped.join("、")
         ));
     }
-    // 特效序列（刀光 / 冲击波）只是打击特效，不能替代角色动作：劈砍 / 技能动作必须是精灵图或骨骼
+    // 可播放的角色动作只认精灵图 / 骨骼：特效序列只是打击特效，全过程视频是动作参考，
+    // 两者都不能替代游戏里真正播放的角色动作。
     let action_anims: Vec<&LibraryAsset> = anim_assets
         .iter()
         .copied()
-        .filter(|a| normalize_anim_type(&a.anim_type) != "effect")
+        .filter(|a| matches!(normalize_anim_type(&a.anim_type).as_str(), "spritesheet" | "skeleton"))
         .collect();
+    // 视频形态的动画资产必须真的绑定到视频文件，否则只是空壳
+    let missing_video: Vec<String> = anim_assets
+        .iter()
+        .filter(|a| {
+            if normalize_anim_type(&a.anim_type) != "video" {
+                return false;
+            }
+            let rel = a.video.trim();
+            if rel.is_empty() {
+                return true;
+            }
+            sanitize_rel(rel).map(|r| !project_dir.join(r).is_file()).unwrap_or(true)
+        })
+        .map(|a| clip_chars(&a.name, 30))
+        .collect();
+    if !missing_video.is_empty() {
+        issues.push(format!(
+            "动画视频资产还没导入视频文件：{}。请在资产详情点「导入视频」选择本机 mp4 / webm / mov，记录起手 → 释放结束全过程。",
+            missing_video.join("、")
+        ));
+    }
     if has_core_character {
         let has_attack = action_anims
             .iter()
@@ -2048,7 +2197,7 @@ pub fn action_asset_issues(file: &LibraryFile) -> Vec<String> {
             .collect();
         if !type_set.iter().any(|t| t == "spritesheet" || t == "skeleton") {
             issues.push(
-                "动画资产只有特效序列，没有角色动作：技能与劈砍需要「精灵图（逐帧）」或「骨骼（骨架动画）」形态的角色动作资产。".to_string(),
+                "动画资产只有特效序列，没有角色动作：技能与劈砍需要「精灵图（逐帧）」或「骨骼（骨架动画）」形态的角色动作资产（「视频（全过程）」只作参考，不能替代可播放动作）。".to_string(),
             );
         }
     }
@@ -2070,11 +2219,19 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
             "待确认"
         };
         let anim = if normalize_category(&a.category) == "animation" {
+            let vid = if !a.video.trim().is_empty() {
+                format!("；全过程视频 `{}`", a.video)
+            } else {
+                String::new()
+            };
             format!(
-                "；形态 {}；动作 {}",
+                "；形态 {}；动作 {}{}",
                 anim_type_label(&a.anim_type),
-                if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() }
+                if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
+                vid
             )
+        } else if !a.video.trim().is_empty() {
+            format!("；全过程视频 `{}`", a.video)
         } else {
             String::new()
         };
@@ -2124,14 +2281,21 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
             out.push_str("【动画与动作缺口】资产库里还没有「动画」类资产：角色 / 技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产（主角劈砍 / 攻击动作、技能 / 大招动作、劈砍刀光特效、敌人攻击 / 受击动作）。请先生成或登记这些动画资产并确认，再写攻击 / 技能逻辑。\n");
         } else {
             for a in &anim_assets {
+                let vid = if !a.video.trim().is_empty() {
+                    format!("；全过程视频 `{}`", a.video)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "- 动画资产：{}（形态 {}；动作 {}；{}）\n",
+                    "- 动画资产：{}（形态 {}；动作 {}；{}{}）\n",
                     clip_chars(&a.name, 40),
                     anim_type_label(&a.anim_type),
                     if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
-                    if a.confirmed && !a.stale { "已确认" } else { "待确认 / 待重生成" }
+                    if a.confirmed && !a.stale { "已确认" } else { "待确认 / 待重生成" },
+                    vid
                 ));
             }
+            out.push_str("动画资产还支持「视频（全过程）」形态：用 mp4 / webm / mov 记录技能从起手 → 蓄力 → 释放（挥砍 / 斩击）→ 命中特效 → 收招结束的全过程，用于核对动作分段、命中帧时间点与特效节奏；视频是参考素材，实现时仍要落到精灵图固定网格单帧或骨骼 clip（并在命中帧触发独立特效层），不要把视频帧整张铺满当技能底图。\n");
         }
     }
     out
@@ -2182,14 +2346,21 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
         if !anim_assets.is_empty() {
             out.push_str("【动画 / 动作资产（技能与劈砍表现必须引用）】\n");
             for a in &anim_assets {
+                let vid = if !a.video.trim().is_empty() {
+                    format!("；全过程视频 `{}`", a.video)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "- {}（{}；动作 {}）：文件 `{}`\n",
+                    "- {}（{}；动作 {}）：文件 `{}`{}\n",
                     clip_chars(&a.name, 40),
                     anim_type_label(&a.anim_type),
                     if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
-                    a.file
+                    a.file,
+                    vid
                 ));
             }
+            out.push_str("技能有全过程演示视频时：先按视频核对 起手 → 命中 → 收招 的节奏与命中帧时间点，再按固定网格单帧 / 骨骼 clip 实现角色动作，并在命中帧同步触发独立特效层（刀光 / 冲击波 / 粒子）+ hitstop / 闪烁 / 震动 / 飘字；视频只作动作与节奏的参考（不能把视频帧整张当技能全屏底图）。\n");
             out.push_str("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（`background-position` + `background-size: 300%` 之类的帧网格，或 `<img>` 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 `background-size: 100% / cover / ≥90%` 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。\n");
         }
         let ui_assets: Vec<&LibraryAsset> = confirmed
@@ -2269,6 +2440,43 @@ pub fn ui_generation_block(project_dir: &Path) -> Result<String, String> {
 
 // ---------------- 状态与操作 ----------------
 
+/// 读取项目内视频文件的 data URL；返回 (rel, exists, too_large, data_url)。
+fn video_preview(project_dir: &Path, raw: &str) -> (String, bool, bool, String, String) {
+    let Some(rel) = sanitize_rel(raw) else {
+        return (String::new(), false, false, String::new(), String::new());
+    };
+    let p = project_dir.join(&rel);
+    if !p.is_file() {
+        return (rel, false, false, String::new(), String::new());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_video_ext(&ext) {
+        return (rel, true, false, String::new(), String::new());
+    }
+    let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    if size > MAX_PREVIEW_VIDEO_BYTES {
+        return (rel, true, true, String::new(), String::new());
+    }
+    let mime = match ext.as_str() {
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        _ => "video/mp4",
+    };
+    let data_url = if size <= MAX_VIDEO_DATA_URL_BYTES {
+        fs::read(&p)
+            .map(|bytes| format!("data:{};base64,{}", mime, STANDARD.encode(bytes)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let proto_url = asset_protocol_url(project_dir, &rel);
+    (rel, true, false, data_url, proto_url)
+}
+
 fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
     let rel = sanitize_rel(&a.file).unwrap_or_default();
     let primary = if rel.is_empty() {
@@ -2300,18 +2508,52 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
             )
         }
     };
-    let preview_data_url = if exists {
-        let p = PathBuf::from(&abs_path);
-        let ext = p
+    // 视频：动画资产自身的全过程视频（file 是视频）或额外绑定的演示视频（video 字段）
+    let (video_rel_raw, video_self) = if !a.video.trim().is_empty() {
+        (a.video.clone(), false)
+    } else if is_video_ext(
+        &PathBuf::from(&abs_path)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+            .to_ascii_lowercase(),
+    ) {
+        (a.file.clone(), true)
+    } else {
+        (String::new(), false)
+    };
+    let (video_rel, video_exists, video_too_large, video_data_url, video_url) =
+        if video_rel_raw.trim().is_empty() {
+            (String::new(), false, false, String::new(), String::new())
+        } else {
+            video_preview(project_dir, &video_rel_raw)
+        };
+    let file_ext_lower = PathBuf::from(&abs_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_video = is_video_ext(&file_ext_lower) || !video_rel.is_empty();
+    let too_large = is_video_ext(&file_ext_lower) && size_bytes > MAX_PREVIEW_VIDEO_BYTES;
+    // 缩略图：主文件是视频时退回 preview（首帧 SVG / 图片）；图片 / SVG 直接内联。
+    let preview_data_url = if is_video_ext(&file_ext_lower) {
+        if preview_path.is_file() {
+            svg_data_url(project_dir, &preview_path)
+        } else if exists {
+            fs::read(&PathBuf::from(&abs_path))
+                .map(|b| format!("data:image/png;base64,{}", STANDARD.encode(b)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else if exists {
+        let p = PathBuf::from(&abs_path);
+        let ext = file_ext_lower.as_str();
+        if matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif") {
             if size_bytes <= MAX_PREVIEW_IMAGE_BYTES {
                 fs::read(&p)
                     .map(|bytes| {
-                        let mime = match ext.as_str() {
+                        let mime = match ext {
                             "jpg" | "jpeg" => "image/jpeg",
                             "webp" => "image/webp",
                             "gif" => "image/gif",
@@ -2357,6 +2599,13 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         exists,
         size_bytes,
         preview_data_url,
+        is_video,
+        too_large,
+        video: video_rel,
+        video_exists,
+        video_too_large,
+        video_data_url,
+        video_url,
     }
 }
 
@@ -2383,7 +2632,7 @@ fn build_state(
 ) -> AssetLibraryState {
     let flow = compute_flow(project_dir, file);
     let (_, ui_issues) = scan_ui_design_issues(project_dir);
-    let action_issues = action_asset_issues(file);
+    let action_issues = action_asset_issues(project_dir, file);
     let assets: Vec<LibraryAssetView> = file.assets.iter().map(|a| view_asset(project_dir, a)).collect();
     let confirmed = assets.iter().filter(|a| a.confirmed && !a.stale).count();
     let stale = assets.iter().filter(|a| a.stale).count();
@@ -2519,6 +2768,11 @@ pub fn generate_assets_with_doubao(
         .iter()
         .map(|a| (a.id.clone(), a.created_at.clone()))
         .collect();
+    let old_videos: std::collections::HashMap<String, String> = file
+        .assets
+        .iter()
+        .map(|a| (a.id.clone(), a.video.clone()))
+        .collect();
     let mut kept: Vec<LibraryAsset> = file
         .assets
         .iter()
@@ -2540,8 +2794,14 @@ pub fn generate_assets_with_doubao(
                 d.category,
                 &d.usage,
                 style_check,
+                d.anim_type,
             )?;
             let now2 = now.clone();
+            let video_rel = if d.anim_type == "video" {
+                d.video.to_string()
+            } else {
+                old_videos.get(d.id).cloned().unwrap_or_default()
+            };
             generated.push(LibraryAsset {
                 id: d.id.to_string(),
                 category: d.category.to_string(),
@@ -2557,6 +2817,7 @@ pub fn generate_assets_with_doubao(
                 } else {
                     d.note
                 },
+                video: video_rel,
                 anim_type: normalize_anim_type(d.anim_type),
                 actions: d.actions.to_string(),
                 confirmed: false,
@@ -2601,9 +2862,14 @@ pub fn regenerate_asset_with_doubao(
             target_id
         ));
     };
-    let (asset_name, category, usage) = {
+    let (asset_name, category, usage, anim_type) = {
         let a = &file.assets[pos];
-        (a.name.clone(), a.category.clone(), a.usage.clone())
+        (
+            a.name.clone(),
+            a.category.clone(),
+            a.usage.clone(),
+            normalize_anim_type(&a.anim_type),
+        )
     };
     let preview = write_asset_artifact(
         project_dir,
@@ -2613,6 +2879,7 @@ pub fn regenerate_asset_with_doubao(
         &category,
         &usage,
         &style,
+        &anim_type,
     )?;
     {
         let a = &mut file.assets[pos];
@@ -2628,6 +2895,130 @@ pub fn regenerate_asset_with_doubao(
     }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 给某个资产（或待登记动画）导入本机动画全过程视频：复制到 `.forge/game-asset-previews/<id>-demo.<ext>`，
+/// 同名存在时自动另存 `-2` / `-3`，绝不覆盖、绝不删除源文件。返回项目内相对路径。
+pub fn import_asset_video(
+    project_dir: &Path,
+    asset_id: Option<&str>,
+    source_path: &str,
+) -> Result<String, String> {
+    let _ = require_minigame(project_dir)?;
+    let src = PathBuf::from(source_path.trim());
+    if source_path.trim().is_empty() || !src.is_file() {
+        return Err(format!(
+            "找不到要导入的视频文件：{}；请重新选择本机的 mp4 / webm / mov 文件。",
+            source_path.trim()
+        ));
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_video_ext(&ext) {
+        return Err(format!(
+            "只能导入 mp4 / webm / mov / m4v 视频，选中的文件是「{}」。",
+            src.file_name().and_then(|n| n.to_str()).unwrap_or("未知文件")
+        ));
+    }
+    let size = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        return Err("选中的视频文件是空文件，请换一个能正常播放的视频。".to_string());
+    }
+    if size > MAX_PREVIEW_VIDEO_BYTES {
+        return Err(format!(
+            "视频文件太大（{:.1} MB），单个视频最多 {} MB；请先压缩或截取起手 → 释放结束的关键片段。",
+            size as f64 / 1024.0 / 1024.0,
+            MAX_PREVIEW_VIDEO_BYTES / 1024 / 1024
+        ));
+    }
+    let dir = project_dir.join(ASSET_PREVIEW_DIR_REL);
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("创建资产预览目录失败：{}；请检查项目目录权限后重试。", e))?;
+    let base_id = asset_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(safe_id_part)
+        .unwrap_or_else(|| "asset-video".to_string());
+    let mut name = format!("{}-demo.{}", base_id, ext);
+    let mut n = 2usize;
+    while dir.join(&name).exists() {
+        name = format!("{}-demo-{}.{}", base_id, n, ext);
+        n += 1;
+        if n > 9999 {
+            return Err("同名视频太多，请先整理 .forge/game-asset-previews/ 后再导入。".to_string());
+        }
+    }
+    let dest = dir.join(&name);
+    fs::copy(&src, &dest).map_err(|e| format!("复制视频到项目失败：{}；请确认目标目录可写。", e))?;
+    Ok(format!("{}/{}", ASSET_PREVIEW_DIR_REL, name))
+}
+
+/// 给已有资产绑定 / 替换全过程视频（只改登记表的 `video` 字段与更新时间，不动图片、不重置确认状态、不删文件）。
+/// `video_rel` 为空表示解绑。返回最新状态。
+pub fn set_asset_video(
+    project_dir: &Path,
+    id: &str,
+    video_rel: &str,
+) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let target = id.trim();
+    let Some(a) = file.assets.iter_mut().find(|a| a.id == target) else {
+        return Err(format!(
+            "找不到要绑定视频的资产「{}」；请刷新资产库后重试。",
+            target
+        ));
+    };
+    let rel = video_rel.trim();
+    if !rel.is_empty() {
+        let Some(clean) = sanitize_rel(rel) else {
+            return Err(format!("视频路径不合法「{}」：请使用项目内相对路径。", rel));
+        };
+        let abs = project_dir.join(&clean);
+        if !abs.is_file() {
+            return Err(format!("绑定的视频文件不存在：{}。", clean));
+        }
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !is_video_ext(&ext) {
+            return Err("绑定的视频需要是 mp4 / webm / mov / m4v。".to_string());
+        }
+        a.video = clean;
+        if a.anim_type.trim().is_empty() {
+            a.anim_type = "video".to_string();
+        }
+    } else {
+        a.video = String::new();
+    }
+    a.updated_at = now_iso();
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 新建一个视频形态的动画资产（只登记视频，缩略图用 SVG 占位）。
+pub fn create_video_asset(
+    project_dir: &Path,
+    name: &str,
+    actions: &str,
+    video_rel: &str,
+) -> Result<AssetLibraryState, String> {
+    let clean_name = if name.trim().is_empty() { "动画全过程演示视频" } else { name.trim() };
+    let input = AssetInput {
+        category: "animation".into(),
+        name: clean_name.to_string(),
+        usage: "技能 / 劈砍从起手到释放结束的全过程演示视频".into(),
+        anim_type: "video".into(),
+        actions: actions.to_string(),
+        video: video_rel.to_string(),
+        ..Default::default()
+    };
+    save_asset(project_dir, input)
 }
 
 /// 登记或更新一个手动资产（可关联数值卡 / 角色配置，缩略图自动生成或读取项目内图片）。
@@ -2661,15 +3052,11 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
     let anim_type = normalize_anim_type(&input.anim_type);
     if category == "animation" && !input.anim_type.trim().is_empty() && anim_type.is_empty() {
         return Err(format!(
-            "不认识的动画形态「{}」：可选 精灵图（spritesheet）/ 骨骼（skeleton）/ 特效序列（effect）。",
+            "不认识的动画形态「{}」：可选 精灵图（spritesheet）/ 骨骼（skeleton）/ 特效序列（effect）/ 视频（video）。",
             input.anim_type.trim()
         ));
     }
     let actions = clip_chars(input.actions.trim(), MAX_LINKED_CHARS);
-    if has_placeholder(&usage) && !input.usage.trim().is_empty() {
-        return Err("资产用途含占位 / 待补充字样，请写清真实用途后再保存。".to_string());
-    }
-
     let style = preview_style(&file);
     let preset_id = file
         .style
@@ -2690,6 +3077,43 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         }
         pos
     };
+
+    // 全过程视频：可选字段；填了就必须是项目内存在的 mp4 / webm / mov / m4v
+    let provided_video = input.video.trim();
+    let video_file = if provided_video.is_empty() {
+        existing_pos
+            .map(|pos| file.assets[pos].video.clone())
+            .unwrap_or_default()
+    } else {
+        let Some(rel) = sanitize_rel(provided_video) else {
+            return Err(format!(
+                "视频文件路径不合法「{}」：请填当前项目目录内的相对路径（不能是绝对路径或包含 ..）。",
+                provided_video
+            ));
+        };
+        let abs = project_dir.join(&rel);
+        if !abs.is_file() {
+            return Err(format!(
+                "登记的视频文件不存在：{}；请先点「导入视频」把本机的全过程视频复制到项目，或留空。",
+                rel
+            ));
+        }
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !is_video_ext(&ext) {
+            return Err(format!(
+                "视频文件需要是 mp4 / webm / mov / m4v，收到的是「{}」。",
+                rel
+            ));
+        }
+        rel
+    };
+    if has_placeholder(&usage) && !input.usage.trim().is_empty() {
+        return Err("资产用途含占位 / 待补充字样，请写清真实用途后再保存。".to_string());
+    }
 
     let id = match existing_pos {
         Some(pos) => file.assets[pos].id.clone(),
@@ -2752,6 +3176,7 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         preview,
         preset_id,
         note,
+        video: video_file,
         anim_type,
         actions,
         confirmed: existing_pos
@@ -3228,7 +3653,17 @@ mod tests {
         assert!(ui.contains("【动画 / 动作资产（技能与劈砍表现必须引用）】"), "{}", ui);
         assert!(ui.contains("主角劈砍 / 攻击动作") && ui.contains("技能 / 大招动作"), "{}", ui);
         assert!(ui.contains("不能只有静态站姿"), "{}", ui);
-        assert!(confirmed.action_issues.is_empty(), "默认动画资产已确认应无缺口: {:?}", confirmed.action_issues);
+        // 默认新生成的全过程视频资产还没导入视频：给出提醒，但不算缺动作缺口
+        assert!(
+            confirmed.action_issues.iter().all(|s| s.contains("还没导入视频文件")),
+            "默认动画资产已确认后只应有「视频待导入」提醒: {:?}",
+            confirmed.action_issues
+        );
+        assert!(
+            confirmed.action_issues.iter().any(|s| s.contains("技能全过程演示视频")),
+            "应提醒导入技能全过程视频: {:?}",
+            confirmed.action_issues
+        );
 
         // 删掉劈砍动作 → 校验报「缺少劈砍 / 攻击动作资产」
         remove_asset(&dir, "gen-action-hero-attack").unwrap();
@@ -3325,6 +3760,118 @@ mod tests {
         assert_eq!(parse_category("动画"), Some("animation"));
         assert_eq!(parse_category("精灵图"), Some("animation"));
         assert_eq!(parse_category("骨骼"), Some("animation"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn video_animation_assets_import_bind_and_range_protocol() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "video-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let gen = generate_assets(&dir, None, None, None).unwrap();
+        // 默认动画计划包含「视频（全过程）」形态（劈砍 + 技能）
+        let videos: Vec<_> = gen.assets.iter().filter(|a| a.anim_type == "video").collect();
+        assert!(videos.len() >= 2, "默认计划应包含全过程视频形态资产: {}", videos.len());
+        assert!(videos.iter().any(|a| a.name.contains("劈砍全过程")));
+        assert!(videos.iter().any(|a| a.name.contains("技能全过程")));
+        assert!(videos.iter().all(|a| a.is_video || a.anim_type == "video"));
+        // 视频形态资产生成时用 SVG 占位预览（不调用图像模型），未导入视频前不报劈砍 / 技能缺口
+        let confirmed = confirm_assets(&dir, None, true).unwrap();
+        assert!(
+            confirmed.action_issues.iter().any(|s| s.contains("还没导入视频文件")),
+            "视频形态资产未导入视频应提醒: {:?}",
+            confirmed.action_issues
+        );
+        assert!(!confirmed.action_issues.iter().any(|s| s.contains("缺少「技能」动作资产")));
+
+        // 导入本机视频：复制到 .forge/game-asset-previews/<id>-demo.mp4（同名不覆盖），绑定到已有资产
+        let src = root.join("demo-skill.mp4");
+        fs::write(&src, b"\x00\x00\x00\x18ftypmp42fakevideo").unwrap();
+        let rel = import_asset_video(&dir, Some("gen-action-skill"), &src.to_string_lossy()).unwrap();
+        assert!(rel.starts_with(".forge/game-asset-previews/gen-action-skill-demo"), "{}", rel);
+        assert!(dir.join(&rel).is_file());
+        assert!(src.is_file(), "导入不应删除 / 移动源文件");
+        let rel2 = import_asset_video(&dir, Some("gen-action-skill"), &src.to_string_lossy()).unwrap();
+        assert_ne!(rel2, rel, "同名视频应另存，不覆盖");
+        assert!(dir.join(&rel).is_file() && dir.join(&rel2).is_file());
+
+        let bound = set_asset_video(&dir, "gen-action-skill", &rel).unwrap();
+        let bound_asset = bound.assets.iter().find(|a| a.id == "gen-action-skill").unwrap();
+        assert_eq!(bound_asset.video, rel);
+        assert!(bound_asset.video_exists);
+        assert!(bound_asset.video_data_url.starts_with("data:video/mp4;base64,"));
+        assert!(bound_asset.video_url.contains("forgeasset://localhost/") || bound_asset.video_url.contains("http://forgeasset.localhost/"));
+        assert!(bound_asset.is_video);
+        // 绑定视频不改动原 file / 确认状态
+        assert_eq!(bound_asset.file, confirmed.assets.iter().find(|a| a.id == "gen-action-skill").unwrap().file);
+        assert!(bound_asset.confirmed);
+        // 绑定后这个资产不再提示缺视频（其它视频占位资产仍提醒）
+        assert!(
+            !bound.action_issues.iter().any(|s| s.contains("还没导入视频文件") && s.contains("技能 / 大招动作")),
+            "{:?}",
+            bound.action_issues
+        );
+
+        // 新建视频资产（只登记视频本身）
+        let created = create_video_asset(&dir, "手动导入的技能演示", "skill, ult", &rel2).unwrap();
+        let va = created.assets.iter().find(|a| a.name == "手动导入的技能演示").unwrap();
+        assert_eq!(va.category, "animation");
+        assert_eq!(va.category_label, "动画");
+        assert_eq!(va.anim_type, "video");
+        assert!(va.video_data_url.starts_with("data:video/mp4;base64,"));
+
+        // 错误场景：非视频扩展名 / 空文件 / 越界路径
+        let bad = root.join("not-video.txt");
+        fs::write(&bad, "x").unwrap();
+        assert!(import_asset_video(&dir, None, &bad.to_string_lossy()).unwrap_err().contains("只能导入"));
+        let empty = root.join("empty.mp4");
+        fs::write(&empty, b"").unwrap();
+        assert!(import_asset_video(&dir, None, &empty.to_string_lossy()).unwrap_err().contains("空文件"));
+        assert!(set_asset_video(&dir, "gen-action-skill", "../secret.mp4").unwrap_err().contains("不合法"));
+        assert!(set_asset_video(&dir, "gen-action-skill", "missing.mp4").unwrap_err().contains("不存在"));
+
+        // 解绑只清 video 字段，不删文件
+        let cleared = set_asset_video(&dir, "gen-action-skill", "").unwrap();
+        assert!(cleared.assets.iter().find(|a| a.id == "gen-action-skill").unwrap().video.is_empty());
+        assert!(dir.join(&rel).is_file());
+        // 重新绑定并测协议 Range（206 分段）
+        set_asset_video(&dir, "gen-action-skill", &rel).unwrap();
+        let projects = vec![dir.to_string_lossy().to_string()];
+        let q = format!("project={}", percent_encode(&dir.to_string_lossy()));
+        let (st, mime, body, cr, ar) = asset_protocol_response_range(
+            &projects,
+            &format!("/{}", rel),
+            Some(&q),
+            Some("bytes=0-3"),
+        );
+        assert_eq!(st, 206);
+        assert_eq!(mime, "video/mp4");
+        assert_eq!(body, b"\x00\x00\x00\x18");
+        assert!(cr.unwrap().starts_with("bytes 0-3/"));
+        assert!(ar);
+        let (st2, _, body2, cr2, _) = asset_protocol_response_range(
+            &projects,
+            &format!("/{}", rel),
+            Some(&q),
+            Some("bytes=-4"),
+        );
+        assert_eq!(st2, 206);
+        assert_eq!(body2.len(), 4);
+        assert!(cr2.unwrap().starts_with("bytes "));
+        // 无 Range 时返回 200 全量 + Accept-Ranges
+        let (st3, _, _, cr3, ar3) = asset_protocol_response_range(&projects, &format!("/{}", rel), Some(&q), None);
+        assert_eq!(st3, 200);
+        assert!(cr3.is_none() && ar3);
+        // 非媒体文件不返回 Accept-Ranges
+        fs::create_dir_all(dir.join(ASSET_PREVIEW_DIR_REL)).unwrap();
+        fs::write(dir.join(ASSET_PREVIEW_DIR_REL).join("gen-ui-hud.png"), b"\x89PNGfake").unwrap();
+        let (_, _, _, _, ar4) = asset_protocol_response_range(
+            &projects,
+            "/.forge/game-asset-previews/gen-ui-hud.png",
+            Some(&q),
+            Some("bytes=0-1"),
+        );
+        assert!(!ar4);
         let _ = fs::remove_dir_all(root);
     }
 

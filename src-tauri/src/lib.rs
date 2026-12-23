@@ -116,12 +116,29 @@ pub fn run() {
             let cfg = config::load(ctx.app_handle());
             let path = req.uri().path().to_string();
             let query = req.uri().query().map(|q| q.to_string());
-            let (status, mime, body) =
-                game_asset_library::asset_protocol_response(&cfg.projects, &path, query.as_deref());
-            tauri::http::Response::builder()
+            let range = req
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let (status, mime, body, content_range, accept_ranges) =
+                game_asset_library::asset_protocol_response_range(
+                    &cfg.projects,
+                    &path,
+                    query.as_deref(),
+                    range.as_deref(),
+                );
+            let mut builder = tauri::http::Response::builder()
                 .status(status)
                 .header("Content-Type", mime)
-                .header("Access-Control-Allow-Origin", "*")
+                .header("Access-Control-Allow-Origin", "*");
+            if accept_ranges {
+                builder = builder.header("Accept-Ranges", "bytes");
+            }
+            if let Some(cr) = content_range {
+                builder = builder.header("Content-Range", cr);
+            }
+            builder
                 .body(body)
                 .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
         })
@@ -229,6 +246,8 @@ pub fn run() {
             commands::asset_library_generate,
             commands::asset_library_regenerate,
             commands::asset_library_save_asset,
+            commands::asset_library_import_video,
+            commands::asset_library_set_video,
             commands::asset_library_remove_asset,
             commands::asset_library_confirm,
             commands::game_assets_state,
