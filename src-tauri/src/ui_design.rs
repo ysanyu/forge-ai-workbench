@@ -193,7 +193,10 @@ pub fn read_design(dir: &Path, index: usize) -> Result<String, String> {
             MAX_DESIGN_BYTES / 1024 / 1024
         ));
     }
-    fs::read_to_string(&p).map_err(|e| format!("读取设计稿失败: {}", e))
+    let html = fs::read_to_string(&p).map_err(|e| format!("读取设计稿失败: {}", e))?;
+    // 设计稿预览走 data:text/html iframe，没有可解析的 base；把小游戏美术资产的
+    // 相对路径改写成本地资源协议地址，离线预览也能显示而不裂图（不改磁盘上的设计稿）。
+    Ok(crate::game_asset_library::rewrite_local_asset_previews(dir, &html))
 }
 fn status_path(dir: &Path) -> PathBuf {
     dir.join(STATUS_REL)
@@ -1207,7 +1210,7 @@ pub fn build_design_prompt(pages: &[UiPageInfo], logic_block: &str) -> String {
   `<script src="https://code.iconify.design/iconify-icon/2.1.0/iconify-icon.min.js"></script>`，
   然后 `<iconify-icon icon="lucide:home"></iconify-icon>`；每个图标加 `aria-label` 或相邻可见文字。
 - 禁止用 emoji、文字符号（如「⌂」「☰」）或空的方块充当图标。
-- 图片优先沿用原型里的真实图片 URL；没有就用 Unsplash / Pexels 的免费图片，不要从原型截图上裁切。原型里的本地图片路径（如 `prototype/source/...`）不要直接写进设计稿——`data:` 预览会裂图，改用远程免费图片或纯色 / 渐变占位。
+- 图片优先沿用原型里的真实图片 URL；没有就用 Unsplash / Pexels 的免费图片，不要从原型截图上裁切。原型里的本地图片路径（如 `prototype/source/...`）不要直接写进设计稿——`data:` 预览会裂图，改用远程免费图片或纯色 / 渐变占位。例外：小游戏项目里已确认的美术资产（`.forge/game-asset-previews/...`）必须原样写进设计稿引用（预览时由 Forge 自动改写成本地资源地址），界面 / HUD 类资产必须用到 HUD 与开始 / 结算界面里。
 - 所有图标、图片都要在页面里有明确用途，不要堆无意义装饰。
 
 ## 完成标准
@@ -1396,10 +1399,15 @@ pub fn inline_design_icons(dir: &Path, pages: &[UiPageInfo]) -> (usize, usize) {
 
 /// 设计稿的具体问题（页面名 + 原因），用于给用户可执行的报错。
 pub fn design_issues(dir: &Path, pages: &[UiPageInfo]) -> Vec<(String, String)> {
-    pages
+    let mut out: Vec<(String, String)> = pages
         .iter()
         .filter_map(|p| design_problem(dir, p).map(|why| (p.name.clone(), why)))
-        .collect()
+        .collect();
+    // 小游戏：界面 / HUD 类已确认资产必须真的用进设计稿，不能只列在清单里不用。
+    for issue in crate::game_asset_library::validate_ui_design_assets(dir) {
+        out.push(("界面 / HUD 资产".to_string(), issue));
+    }
+    out
 }
 
 fn design_problem(dir: &Path, page: &UiPageInfo) -> Option<String> {

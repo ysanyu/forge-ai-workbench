@@ -1410,7 +1410,9 @@ pub async fn read_prototype_html(app: tauri::AppHandle, project: String) -> Resu
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
-        crate::prototype::read_html(&dir)
+        let html = crate::prototype::read_html(&dir)?;
+        // 原型预览同样走 data:text/html iframe：把小游戏美术资产的相对路径改写成本地资源地址，避免裂图
+        Ok(crate::game_asset_library::rewrite_local_asset_previews(&dir, &html))
     })
     .await
     .map_err(|e| format!("读取原型预览异常: {}", e))?
@@ -2054,6 +2056,12 @@ fn ui_page_task_blocking(
         );
         base.push_str(&crate::generator::game_design_prompt_block(&dir));
         base.push_str(&crate::generator::product_spec_prompt_block(&dir));
+        let asset_ui_block = crate::game_asset_library::ui_prompt_block(&dir);
+        if !asset_ui_block.is_empty() && mode == "modify" {
+            // 单页修改设计稿时同样注入已确认资产与界面 / HUD 引用要求
+            base.push_str("\n\n---\n");
+            base.push_str(&asset_ui_block);
+        }
         base
     };
     let (work_dir, prompt) = if mode == "modify" {
@@ -2472,7 +2480,7 @@ fn generate_designs_blocking(
     let ui_problems = crate::game_asset_library::validate_ui_pages(dir, &page_names);
     if !ui_problems.is_empty() {
         return Err(format!(
-            "UI 设计稿未通过非空白 / 非占位校验：{}。请重试生成，或检查页面是否留了占位符 / 空白页。",
+            "UI 设计稿未通过校验（非空白 / 非占位 / 已确认资产引用）：{}。请重试生成，或检查页面是否留了占位符 / 空白页、是否漏用界面 / HUD 类已确认资产。",
             ui_problems.join("；")
         ));
     }
@@ -3334,7 +3342,7 @@ fn chat_blocking(
                 _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
             };
             format!(
-                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单）与 `.forge/game-balance.json` 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，数值按数值卡执行并同步更新两张卡；素材先用代码图形 / 内置几何体占位，不引用联网资源。",
+                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单）与 `.forge/game-balance.json` 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，数值按数值卡执行并同步更新两张卡；美术素材优先使用「资产」页已确认的美术资产（角色 / 场景 / 道具 / 界面 / 音效，含 HUD 与开始 / 结算界面），缺失时再用代码图形 / 内置几何体占位，不引用联网资源。",
                 crate::generator::game_engine_label(&meta.frontend),
                 crate::generator::orientation_label(&meta.orientation),
                 w,

@@ -5,6 +5,16 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.151] - 2026-12-23
+
+### 修复
+- **小游戏界面 / HUD 类资产没进 UI 设计稿**：UI 提示词只列已确认资产路径、没有「界面 / HUD 类资产必须用进设计稿」的约束，且 `build_design_prompt` 的「本地图片路径不要写进设计稿」和资产库提示词互相矛盾，导致 HUD / 开始结算界面资产在 18 页设计稿里一次都没被引用。现在 `build_ui_prompt` 单独列出界面 / HUD 类已确认资产并强制要求用于 HUD 与开始 / 结算界面；`ui_design` 提示词注明小游戏已确认资产必须原样引用；前端 UI 提示词预览兜底同步。生成后的 `validate_ui_pages` / `design_issues` / 资产库校验会检查界面 / HUD 类已确认资产至少被一页设计稿引用，缺失时由自检修复轮补写、仍缺失则明确报错（不再当成功交付）。
+- **设计稿 / 原型预览里资产图片裂图**：预览走 `data:text/html` iframe，没有可解析的 base，`../../game-asset-previews/xxx.png` 相对路径全部加载失败。新增本地资源协议 `forgeasset`（只放行已登记项目 `.forge/game-asset-previews/` 下的图片，拒绝项目外路径、`..`、非预览目录与未登记项目）；`ui_page_design` 与 `read_prototype_html` 读取时把资产相对路径改写成本地资源地址，离线预览也能显示且不改磁盘上的设计稿。
+- **界面类资产生图是整张拼图 / 带水印**：界面类 `doubao_prompt` 改为要求独立部件排布、彼此留空隙便于裁切，并明确不要文字 / 数字 / 水印 / 整页截图；非界面类资产保持原提示词。小游戏对话约定与玩法设计卡模板改为「优先使用已确认美术资产（含 HUD 与开始 / 结算界面），缺失再回退代码图形占位」。
+
+### 测试
+- Rust 新增 2 条单测（界面 / HUD 提示词与设计稿引用校验、本地资源协议只放行登记项目预览目录），全量 `cargo test --lib` 889 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js` 补提示词兜底与服务端 / 协议源码守卫；`scripts/ui_smoke.py` 补界面 / HUD 资产提示词断言。
+
 ## [2.33.150] - 2026-12-22
 
 ### 修复

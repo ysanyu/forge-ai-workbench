@@ -301,8 +301,14 @@ export function buildUiPromptPreview(state) {
     confirmed.slice(0, 40).forEach((a) => {
       lines.push(`- [${assetCategoryLabel(a.category)}] ${a.name}：用途 ${a.usage || "—"}；文件 \`${a.file || "—"}\``);
     });
+    const uiAssets = confirmed.filter((a) => a.category === "ui");
+    if (uiAssets.length) {
+      lines.push("【界面 / HUD 类资产（必须用进 UI 设计稿）】");
+      uiAssets.forEach((a) => lines.push(`- ${a.name}：文件 \`${a.file || "—"}\``));
+      lines.push("界面 / HUD 类资产不能只列在清单里不用：战斗 / 核心玩法页的顶部状态栏（生命 / 得分 / 关卡 / 计时等）必须引用 HUD 资产的 file 路径，开始 / 结算页必须引用「开始 / 结算界面」资产（按钮、面板、图标位）；其余角色 / 场景 / 道具资产按用途引用。");
+    }
   }
-  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；禁止空白页、无正文空壳与占位符。");
+  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 file 路径必须原样写进 HTML（预览时由 Forge 自动解析为可显示地址）；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；禁止空白页、无正文空壳与占位符。");
   return lines.join("\n");
 }
 

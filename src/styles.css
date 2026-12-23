@@ -8679,6 +8679,7 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 #diskBody.vt-page-body.vt-stack { overflow-y: auto; overflow-x: hidden; min-height: 0; }
 
 /* ============ 小游戏美术资产库（风格 → 资产 → 确认 → UI，v2.33.143） ============ */
+.al-view { width: 100%; }
 .al-flow-slot { width: 100%; max-width: 1180px; margin: 0 0 12px; }
 .al-split { height: 58vh; min-height: 420px; }
 .al-pane-left, .al-pane-right { display: flex; flex-direction: column; min-height: 0; }

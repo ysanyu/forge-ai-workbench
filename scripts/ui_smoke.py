@@ -346,7 +346,11 @@ export default function StatusBar() {
     const allAssetLines = st.assets.map((a) => `- [${categoryNames[a.category] || "道具"}] ${a.name}（${a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认"}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}；文件 ${a.file || "—"}`).join("\n");
     st.assetPrompt = `【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n${stylePrompt}\n资产数量：${st.assets.length}（已确认 ${st.confirmed}）${allAssetLines ? `\n${allAssetLines}` : ""}`;
     const confirmedAssets = st.assets.filter((a) => a.confirmed && !a.stale);
-    st.uiPrompt = `【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n${stylePrompt}\n已确认资产（${confirmedAssets.length} 个）\n${confirmedAssets.map((a) => `- ${a.name}`).join("\n")}\n硬性要求：UI 设计稿只能引用已确认资产。`;
+    const confirmedUiAssets = confirmedAssets.filter((a) => a.category === "ui");
+    const uiAssetBlock = confirmedUiAssets.length
+      ? `\n【界面 / HUD 类资产（必须用进 UI 设计稿）】\n${confirmedUiAssets.map((a) => `- ${a.name}：文件 ${a.file}`).join("\n")}\n界面 / HUD 类资产不能只列在清单里不用：战斗 / 核心玩法页的顶部状态栏必须引用 HUD 资产。`
+      : "";
+    st.uiPrompt = `【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n${stylePrompt}\n已确认资产（${confirmedAssets.length} 个）\n${confirmedAssets.map((a) => `- ${a.name}`).join("\n")}${uiAssetBlock}\n硬性要求：UI 设计稿只能引用已确认资产。`;
     return st;
   }
   function assetLibStatePayload(project) {
@@ -7446,6 +7450,7 @@ def main():
         al_ui_prompt = game_page.inner_text("#alUiPrompt")
         assert "小游戏美术资产库" in al_asset_prompt and "#1f5eff" in al_asset_prompt and "主角" in al_asset_prompt, al_asset_prompt
         assert "小游戏 UI 生成令牌" in al_ui_prompt and "#1f5eff" in al_ui_prompt and "已确认资产（0 个）" in al_ui_prompt, al_ui_prompt
+        assert "界面 / HUD 类资产" not in al_ui_prompt, "未确认资产时不应出现界面 / HUD 资产清单"
         # 未确认资产 → 门槛拦住，生成 UI 按钮保持禁用
         assert game_page.eval_on_selector("#alGenUi", "el => el.disabled"), "未确认资产时生成 UI 必须禁用"
         assert "待确认" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
@@ -7486,6 +7491,11 @@ def main():
         game_page.wait_for_function("() => (window.__alConfirmArgs || []).some(a => a.confirmed === true)", timeout=4000)
         game_page.wait_for_function("() => !document.querySelector('#alGenUi')?.disabled", timeout=4000)
         assert "可以生成" in game_page.inner_text("#alGate"), game_page.inner_text("#alGate")
+        # 确认后 UI 提示词必须单独列出界面 / HUD 类资产并要求用于设计稿
+        al_ui_prompt_ready = game_page.inner_text("#alUiPrompt")
+        assert "界面 / HUD 类资产（必须用进 UI 设计稿）" in al_ui_prompt_ready, al_ui_prompt_ready
+        assert "gen-ui-hud" in al_ui_prompt_ready and "gen-ui-screens" in al_ui_prompt_ready, al_ui_prompt_ready
+        assert "必须用进 UI 设计稿" in al_ui_prompt_ready, al_ui_prompt_ready
         # 原型页不再一键跳 UI：改为进入「风格 → 资产 → 确认 → UI」分步流程
         game_page.click('.tab[data-tab="proto"]')
         game_page.wait_for_selector("#protoToUi", timeout=4000)

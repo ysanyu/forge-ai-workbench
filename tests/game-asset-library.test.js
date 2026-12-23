@@ -224,6 +224,28 @@ assert.ok(ap.includes("主角（玩家角色）") && ap.includes("数值卡：pl
 assert.ok(up.includes("已确认资产（2 个"), up);
 assert.ok(!up.includes("可收集道具"), "待重生成 / 未确认资产不应进入 UI 提示词");
 assert.ok(tokenLine(rawState.style.tokens).includes("主色 #1f5eff"));
+// 界面 / HUD 类已确认资产在 UI 提示词兜底里单独列出并要求用进设计稿
+const uiAssetState = {
+  ...fallbackSt,
+  assets: [
+    ...fallbackSt.assets,
+    {
+      id: "gen-ui-hud",
+      category: "ui",
+      name: "HUD（生命 / 得分 / 关卡）",
+      usage: "顶部状态栏",
+      file: ".forge/game-asset-previews/gen-ui-hud.png",
+      confirmed: true,
+      stale: false,
+      previewDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    },
+  ],
+};
+const upUi = buildUiPromptPreview(uiAssetState);
+assert.ok(upUi.includes("界面 / HUD 类资产（必须用进 UI 设计稿）"), upUi);
+assert.ok(upUi.includes("gen-ui-hud.png"), upUi);
+assert.ok(upUi.includes("必须体现到 HUD 与开始 / 结算界面中"), upUi);
+assert.ok(!up.includes("【界面 / HUD 类资产（必须用进 UI 设计稿）】"), "没有界面类资产时不应出现该段");
 
 // 7) 源码守卫：命令注册 / async spawn_blocking / 页面流程 / 样式 / 检查点 / 冒烟桩
 for (const token of [
@@ -311,6 +333,17 @@ assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照�
 assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
 assert.ok(commands.includes("ui_generation_block"), "UI 生成前应检查资产门槛");
 assert.ok(commands.includes("validate_ui_pages"), "UI 生成后应做非空白 / 非占位校验");
+// v2.33.151：界面 / HUD 类资产必须用进设计稿 + 本地资源协议预览
+assert.ok(libRs.includes("界面 / HUD 类资产（必须用进 UI 设计稿）"), "UI 提示词应单独列出界面 / HUD 类资产");
+assert.ok(libRs.includes("pub fn validate_ui_design_assets"), "应校验界面 / HUD 类已确认资产被设计稿引用");
+assert.ok(libRs.includes("pub fn rewrite_local_asset_previews"), "预览时应把资产相对路径改写成本地资源地址");
+assert.ok(libRs.includes("pub fn asset_protocol_response"), "应提供只放行资产预览目录的本地资源协议");
+assert.ok(lib.includes("register_uri_scheme_protocol(game_asset_library::ASSET_PROTOCOL"), "lib.rs 应注册资产预览协议");
+assert.ok(commands.includes("rewrite_local_asset_previews"), "设计稿 / 原型读取应改写资产预览路径");
+const uiDesignRs = readFileSync(new URL("src-tauri/src/ui_design.rs", root), "utf8");
+assert.ok(uiDesignRs.includes("rewrite_local_asset_previews"), "read_design 应改写资产预览路径");
+assert.ok(uiDesignRs.includes("validate_ui_design_assets"), "design_issues 应检查界面 / HUD 资产引用");
+assert.ok(smoke.includes("界面 / HUD 类资产（必须用进 UI 设计稿）"), "冒烟应断言 UI 提示词列出界面 / HUD 类资产");
 assert.ok(libRs.includes("strip_markup_comments"), "UI 占位校验应忽略注释里的说明词");
 assert.ok(!libRs.includes('lower.contains("placeholder")'), "合法的 placeholder 属性不应被当成占位符");
 assert.ok(smoke.includes("allAssetLines") && smoke.includes("st.assets.map"), "冒烟桩的资产提示词应包含资产清单");

@@ -1304,7 +1304,7 @@ mod tests {
         let flow = game_flow_state(&dir).unwrap();
         assert!(!flow.all_done, "空白 UI 设计稿不能算完成");
         let good_ui = format!(
-            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p>{}</body></html>",
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\">{}</body></html>",
             "真实玩法内容 ".repeat(60)
         );
         fs::write(dir.join(".forge/ui/designs/home.html"), good_ui).unwrap();

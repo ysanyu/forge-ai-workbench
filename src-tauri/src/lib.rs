@@ -108,6 +108,21 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // 小游戏美术资产本地预览协议：只放行已登记项目 .forge/game-asset-previews/ 下的图片，
+        // data:text/html 预览 iframe 里相对路径会裂图，由这里提供可显示地址。
+        .register_uri_scheme_protocol(game_asset_library::ASSET_PROTOCOL, |ctx, req| {
+            let cfg = config::load(ctx.app_handle());
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().map(|q| q.to_string());
+            let (status, mime, body) =
+                game_asset_library::asset_protocol_response(&cfg.projects, &path, query.as_deref());
+            tauri::http::Response::builder()
+                .status(status)
+                .header("Content-Type", mime)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(body)
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+        })
         .manage(Logger::new())
         // 菜单项一律走这里：自己能做到就地做掉，剩下的转给前端
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))

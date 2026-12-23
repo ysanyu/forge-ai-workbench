@@ -139,6 +139,16 @@ pub fn design_issue(target: &str, why: &str) -> GateIssue {
             "DESIGN_NO_TOKENS",
             "在 :root 里定义成体系的 CSS 变量（颜色 / 间距 / 圆角 / 字号），并在组件中引用它们。",
         )
+    } else if why.contains("界面 / HUD") || why.contains("HUD 资产") {
+        (
+            "DESIGN_UI_ASSET_UNUSED",
+            "工具栏 / HUD / 开始结算界面必须真实引用已确认的界面 / HUD 类资产文件（<img> 或 CSS 背景取用部件），不能只列在清单或注释里。",
+        )
+    } else if why.contains("未确认") || why.contains("待重生成") {
+        (
+            "DESIGN_ASSET_UNCONFIRMED",
+            "只引用已确认且未失效的资产；未确认 / 待重生成的资产先在「资产」页确认或重新生成，或从设计稿里去掉。",
+        )
     } else {
         ("DESIGN_UNKNOWN", "按项目 UI 规范重写该页设计稿，确保结构完整、可离线预览。")
     };

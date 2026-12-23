@@ -858,10 +858,11 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         style.preset_name.trim()
     };
     let primary = safe_color(&style.tokens.primary, "#1f5eff");
+    let is_ui = normalize_category(category) == "ui";
     let category_hint = match normalize_category(category).as_str() {
         "character" => "角色立绘，全身完整，居中构图，轮廓清晰，适合 2D 横版游戏使用",
         "scene" => "场景原画 / 关卡背景，环境氛围完整，层次清晰，适合 2D 横版游戏使用",
-        "ui" => "游戏界面 / HUD 元素，清晰可读，结构完整，适合 2D 游戏界面使用",
+        "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）整齐排在一张图上，每个部件完整、轮廓清晰、部件之间留出干净空隙、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
         "audio" => "音效 / 音乐封面图标，主体明确，适合游戏内提示与资产列表展示",
         _ => "道具图标，主体完整，轮廓清晰，适合 2D 游戏拾取与装备展示",
     };
@@ -874,7 +875,12 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         let excerpt: String = style.prompt.chars().take(260).collect();
         out.push_str(&format!("风格设定：{}。", excerpt.replace('\n', " ")));
     }
-    out.push_str("高质量游戏美术，细节精致，光影与氛围明确，主体清晰，构图完整；画面中不要出现任何文字、水印、logo、边框或界面文字。");
+    if is_ui {
+        // 界面类资产会被 UI 设计稿 / HUD 直接引用裁切，禁用文字与整幅单图构图，避免生成带文字 / 水印的整张拼图
+        out.push_str("高质量游戏界面素材，细节精致、光影与质感统一，各部件边缘清晰、彼此独立不粘连；画面中不要出现任何文字、数字、水印、logo 或界面文字，不要画成单幅完整场景或整页界面截图。");
+    } else {
+        out.push_str("高质量游戏美术，细节精致，光影与氛围明确，主体清晰，构图完整；画面中不要出现任何文字、水印、logo、边框或界面文字。");
+    }
     out
 }
 
@@ -1095,6 +1101,364 @@ pub fn validate_ui_html(html: &str) -> Vec<String> {
     issues
 }
 
+/// 界面 / HUD 类已确认资产（用于 UI 设计稿必须引用它们的硬校验）。
+fn confirmed_ui_assets(file: &LibraryFile) -> Vec<&LibraryAsset> {
+    file.assets
+        .iter()
+        .filter(|a| a.confirmed && !a.stale && normalize_category(&a.category) == "ui")
+        .collect()
+}
+
+fn asset_file_name(rel: &str) -> String {
+    rel.replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// 设计稿是否引用了某个资产文件：接受相对路径（含 `../../game-asset-previews/...`、
+/// `.forge/game-asset-previews/...`）、按文件名引用（Claude 常把资产复制到 designs/assets/ 下）
+/// 以及同一资产换扩展名后的路径（重新生成后 svg → png / webp）。
+fn html_references_asset(html: &str, asset_rel: &str, _asset_name: &str) -> bool {
+    let rel = asset_rel.replace('\\', "/");
+    let rel = rel.trim_start_matches("./");
+    let name = asset_file_name(rel);
+    if name.is_empty() {
+        return false;
+    }
+    if html.contains(&name) {
+        return true;
+    }
+    // 同一资产重新生成后扩展名可能从 svg 变成 png / webp：按 `<file>.` 或
+    // `<id>.<扩展名>` 匹配，且要求前面是斜杠 / 引号 / 括号，避免 `hud.png` 撞到 `x-hud.png`
+    if let Some((stem, _)) = name.rsplit_once('.') {
+        if stem.chars().count() >= 6 {
+            for ext in ["png", "svg", "jpg", "jpeg", "webp"] {
+                for quote in ['"', '\''] {
+                    let tail = format!("{}.{}", stem, ext);
+                    if html.contains(&format!("{}{}", quote, tail)) || html.contains(&format!("/{}", tail)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 设计稿 HTML 对已确认资产（尤其界面 / HUD 类）的引用校验。
+/// 返回问题列表；空 = 通过。`file` 为资产库登记表，界面类已确认资产至少要被一页设计稿引用，
+/// 单页内引用了未确认 / 待重生成 / 项目外资产也算问题。
+pub fn validate_ui_asset_refs(html: &str, file: &LibraryFile, page_label: &str) -> Vec<String> {
+    let mut issues = Vec::new();
+    let confirmed_ui = confirmed_ui_assets(file);
+    for a in &confirmed_ui {
+        if !html_references_asset(html, &a.file, &a.name) {
+            issues.push(format!(
+                "{}：未使用已确认的界面 / HUD 资产「{}」（{}）；UI 设计稿的 HUD / 开始结算界面必须引用它，不要只列在清单里不用。",
+                page_label,
+                clip_chars(&a.name, 40),
+                a.file
+            ));
+        }
+    }
+    issues
+}
+
+/// 整个设计稿目录级别的资产引用校验：界面 / HUD 类已确认资产必须至少出现在一页设计稿里，
+/// 且不能引用未确认 / 待重生成的资产。
+pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFile) -> Vec<String> {
+    let mut issues = Vec::new();
+    let confirmed_ui = confirmed_ui_assets(file);
+    if confirmed_ui.is_empty() {
+        return issues;
+    }
+    let dir = project_dir.join(".forge/ui/designs");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return issues;
+    };
+    let mut htmls: Vec<(String, String)> = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_html = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("html"))
+            .unwrap_or(false);
+        if !is_html {
+            continue;
+        }
+        if let Ok(h) = fs::read_to_string(&p) {
+            htmls.push((
+                p.file_name().and_then(|n| n.to_str()).unwrap_or("design.html").to_string(),
+                h,
+            ));
+        }
+    }
+    if htmls.is_empty() {
+        return issues;
+    }
+    for a in &confirmed_ui {
+        let hit = htmls
+            .iter()
+            .any(|(_, h)| html_references_asset(h, &a.file, &a.name));
+        if !hit {
+            issues.push(format!(
+                "界面 / HUD 类已确认资产「{}」（{}）没有出现在任何 UI 设计稿里：请在战斗 HUD / 开始结算页引用它（`<img>` 或 CSS 背景）。",
+                clip_chars(&a.name, 40),
+                a.file
+            ));
+        }
+    }
+    // 设计稿引用了资产文件名但没有登记 / 已失效时，提示不要把资产换成纯色块或远程图
+    let unconfirmed: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| !a.confirmed || a.stale)
+        .collect();
+    for a in &unconfirmed {
+        let name = asset_file_name(&a.file);
+        if name.is_empty() {
+            continue;
+        }
+        if let Some((label, _)) = htmls.iter().find(|(_, h)| h.contains(&name)) {
+            issues.push(format!(
+                "{}：引用了未确认 / 待重生成的资产「{}」（{}）；请先在「资产」页确认或重新生成该资产。",
+                label,
+                clip_chars(&a.name, 40),
+                a.file
+            ));
+        }
+    }
+    issues
+}
+
+/// 把设计稿 / 原型 HTML 里指向 `.forge/game-asset-previews/` 的相对路径
+/// （`../../game-asset-previews/x.png`、`.forge/game-asset-previews/x.png` 等）
+/// 改写成本地资源协议 URL。`data:text/html` 预览 iframe 没有可解析的 base，
+/// 相对路径会裂图；改写只发生在「读出来给预览」这一步，不改设计稿文件本身。
+pub const ASSET_PROTOCOL: &str = "forgeasset";
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 构造本地资源协议 URL（按平台口径，与 Tauri convertFileSrc 一致）。
+pub fn asset_protocol_url(project_dir: &Path, asset_rel: &str) -> String {
+    let project = project_dir.to_string_lossy();
+    let path = percent_encode(asset_rel);
+    let query = format!("project={}", percent_encode(&project));
+    if cfg!(windows) {
+        format!("http://{}.localhost/{}?{}", ASSET_PROTOCOL, path, query)
+    } else {
+        format!("{}://localhost/{}?{}", ASSET_PROTOCOL, path, query)
+    }
+}
+
+/// 把相对路径（可以带任意层 `../` 或 `.forge/` 前缀）归一到项目内 `.forge/game-asset-previews/<file>`。
+/// 只接受资产预览目录里的文件；越界 / 非该目录一律拒绝。
+pub fn asset_rel_from_href(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if cleaned.is_empty()
+        || cleaned.starts_with("data:")
+        || cleaned.starts_with("http://")
+        || cleaned.starts_with("https://")
+    {
+        return None;
+    }
+    let marker = "game-asset-previews/";
+    let idx = cleaned.find(marker)?;
+    let rest = cleaned[idx + marker.len()..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
+    if rest.is_empty() || rest.contains("..") || rest.contains('\\') {
+        return None;
+    }
+    Some(format!("{}/{}", ASSET_PREVIEW_DIR_REL, rest))
+}
+
+/// 改写 HTML 里所有指向 `.forge/game-asset-previews/` 的 `src=` / `href=` / CSS `url(...)`
+/// 引用为本地资源协议 URL。找不到文件（或不是资产预览目录）时保持原样。
+pub fn rewrite_local_asset_previews(project_dir: &Path, html: &str) -> String {
+    let mut cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let mut resolve = |raw: &str| -> Option<String> {
+        let rel = asset_rel_from_href(raw)?;
+        if let Some(v) = cache.get(&rel) {
+            return v.clone();
+        }
+        let abs = project_dir.join(&rel);
+        let ok = abs.is_file();
+        let v = if ok {
+            Some(asset_protocol_url(project_dir, &rel))
+        } else {
+            None
+        };
+        cache.insert(rel, v.clone());
+        v
+    };
+
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0usize;
+    let bytes = html.as_bytes();
+    while i < bytes.len() {
+        let tail = &html[i..];
+        let mut best: Option<(usize, &str)> = None;
+        for needle in ["src=\"", "src='", "url("] {
+            if let Some(p) = tail.find(needle) {
+                if best.map(|(b, _)| p < b).unwrap_or(true) {
+                    best = Some((p, needle));
+                }
+            }
+        }
+        let Some((pos, kind)) = best else { break };
+        out.push_str(&tail[..pos]);
+        if kind == "url(" {
+            let after = &tail[pos + 4..];
+            let close = after.find(')').unwrap_or(after.len());
+            let inner = &after[..close];
+            let consumed = pos + 4 + close + usize::from(close < after.len());
+            if let Some(url) = resolve(inner) {
+                out.push_str("url(\"");
+                out.push_str(&url);
+                out.push_str("\")");
+            } else {
+                out.push_str(&tail[pos..consumed]);
+            }
+            i += consumed;
+            continue;
+        }
+        let quote = if kind.ends_with('\'') { '\'' } else { '"' };
+        let after = &tail[pos + kind.len()..];
+        let end = after.find(quote).unwrap_or(after.len());
+        let val = &after[..end];
+        let consumed = pos + kind.len() + end + usize::from(end < after.len());
+        if let Some(url) = resolve(val) {
+            out.push_str(kind);
+            out.push_str(&url);
+            out.push(quote);
+        } else {
+            out.push_str(&tail[pos..consumed]);
+        }
+        i += consumed;
+    }
+    out.push_str(&html[i..]);
+    out
+}
+
+/// 本地资源协议处理：只放行已登记项目 `.forge/game-asset-previews/` 下的文件，
+/// 其它路径（项目外、配置、源码、`..`）一律 404，避免把协议变成任意文件读取口子。
+pub fn asset_protocol_response(
+    registered_projects: &[String],
+    uri_path: &str,
+    query: Option<&str>,
+) -> (u16, &'static str, Vec<u8>) {
+    let not_found = || (404u16, "text/plain; charset=utf-8", b"not found".to_vec());
+    let project_raw = query
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("project="))
+        .map(|v| String::from_utf8_lossy(&percent_decode(v)).to_string());
+    let Some(project_raw) = project_raw else {
+        return not_found();
+    };
+    // 项目必须有应用自己的 `.forge/project.json` 元数据（由 Forge 新建 / 导入生成），
+    // 再同时要求路径在已登记项目列表里（任意用户目录不能借这个协议读文件）。
+    if crate::generator::read_meta(Path::new(&project_raw)).is_none() {
+        return not_found();
+    }
+    let project_canon = Path::new(&project_raw)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(&project_raw));
+    let allowed = registered_projects.iter().any(|p| {
+        Path::new(p)
+            .canonicalize()
+            .map(|c| c == project_canon)
+            .unwrap_or_else(|_| p == &project_raw)
+    });
+    if !allowed {
+        return not_found();
+    }
+    let rel_raw = String::from_utf8_lossy(&percent_decode(uri_path.trim_start_matches('/'))).to_string();
+    let Some(rel) = sanitize_rel(&rel_raw) else {
+        return not_found();
+    };
+    if !rel.starts_with(&format!("{}/", ASSET_PREVIEW_DIR_REL)) {
+        return not_found();
+    }
+    let full = project_canon.join(&rel);
+    let Ok(canon) = full.canonicalize() else {
+        return not_found();
+    };
+    let root = project_canon
+        .join(ASSET_PREVIEW_DIR_REL)
+        .canonicalize()
+        .unwrap_or_else(|_| project_canon.join(ASSET_PREVIEW_DIR_REL));
+    if !canon.starts_with(&root) || !canon.is_file() {
+        return not_found();
+    }
+    let Some(mime) = mime_of_path(&canon) else {
+        return not_found();
+    };
+    match fs::read(&canon) {
+        Ok(bytes) => (200, mime, bytes),
+        Err(_) => not_found(),
+    }
+}
+
+const INLINE_IMAGE_MIME: [(&str, &str); 5] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("webp", "image/webp"),
+    ("svg", "image/svg+xml"),
+];
+
+fn mime_of_path(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    INLINE_IMAGE_MIME
+        .iter()
+        .find(|(e, _)| *e == ext)
+        .map(|(_, m)| *m)
+}
+
 fn scan_ui_design_issues(project_dir: &Path) -> (usize, Vec<String>) {
     let dir = project_dir.join(".forge/ui/designs");
     let Ok(entries) = fs::read_dir(&dir) else {
@@ -1124,7 +1488,22 @@ fn scan_ui_design_issues(project_dir: &Path) -> (usize, Vec<String>) {
             issues.push(format!("{}：{}", label, it));
         }
     }
+    if let Ok(Some(file)) = read_library_file(project_dir) {
+        for it in validate_ui_design_assets_with_file(project_dir, &file) {
+            if !issues.contains(&it) {
+                issues.push(it);
+            }
+        }
+    }
     (files.len(), issues)
+}
+
+/// 读资产库文件后检查整个设计稿目录的资产引用（界面 / HUD 类已确认资产必须被引用）。
+pub fn validate_ui_design_assets(project_dir: &Path) -> Vec<String> {
+    let Ok(Some(file)) = read_library_file(project_dir) else {
+        return Vec::new();
+    };
+    validate_ui_design_assets_with_file(project_dir, &file)
 }
 
 /// 校验指定页面名的 UI 设计稿（生成完成后调用）。
@@ -1142,6 +1521,11 @@ pub fn validate_ui_pages(project_dir: &Path, names: &[String]) -> Vec<String> {
         };
         for it in validate_ui_html(&html) {
             issues.push(format!("{}：{}", name, it));
+        }
+    }
+    for it in validate_ui_design_assets(project_dir) {
+        if !issues.contains(&it) {
+            issues.push(it);
         }
     }
     issues
@@ -1479,7 +1863,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     ));
     out.push_str(&assets_prompt_lines(file));
     out.push_str(
-        "硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径，缺失时用同令牌的代码绘制图形回退；修改资产或新增素材后同步更新 `.forge/game-asset-library.json`。所有产物仅保存在本机项目内，不上传。\n",
+        "硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；修改资产或新增素材后同步更新 `.forge/game-asset-library.json`。所有产物仅保存在本机项目内，不上传。\n",
     );
     out
 }
@@ -1521,9 +1905,27 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
         if confirmed.len() > MAX_PROMPT_ASSETS {
             out.push_str("- …（其余已确认资产见 `.forge/game-asset-library.json`）\n");
         }
+        let ui_assets: Vec<&LibraryAsset> = confirmed
+            .iter()
+            .copied()
+            .filter(|a| normalize_category(&a.category) == "ui")
+            .collect();
+        if !ui_assets.is_empty() {
+            out.push_str("【界面 / HUD 类资产（必须用进 UI 设计稿）】\n");
+            for a in &ui_assets {
+                out.push_str(&format!(
+                    "- {}：文件 `{}`\n",
+                    clip_chars(&a.name, 40),
+                    a.file
+                ));
+            }
+            out.push_str(
+                "界面 / HUD 类资产不能只列在清单里不用：战斗 / 核心玩法页的顶部状态栏（生命 / 得分 / 关卡 / 计时等）必须引用 HUD 资产的 `file` 路径（例如 `<img>` 放在 HUD 头像框 / 状态条 / 图标位，配合 CSS 裁切或 `background-position` 取用部件；也可以用 `object-fit` / `clip-path` / `background-size` 只取需要的部件），开始 / 结算页必须引用「开始 / 结算界面」资产（按钮、面板、图标位）。其余角色 / 场景 / 道具资产按用途引用。所有已确认资产都不能只出现在注释或说明里。\n",
+            );
+        }
     }
     out.push_str(
-        "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
+        "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
     );
     out
 }
@@ -2404,7 +2806,7 @@ mod tests {
             validate_ui_html(&attr_html)
         );
         let good_html = format!(
-            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div>{}</body></html>",
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>开始游戏</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><div>得分：120</div><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\">{}</body></html>",
             "真实玩法内容 ".repeat(60)
         );
         assert!(validate_ui_html(&good_html).is_empty(), "{:?}", validate_ui_html(&good_html));
@@ -2432,6 +2834,120 @@ mod tests {
         let summary = asset_flow_summary(&dir).unwrap();
         assert!(summary.ready && summary.ui_done);
         assert!(asset_flow_summary(&make_pc_dir(&root)).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ui_prompt_requires_ui_assets_and_design_without_hud_asset_is_flagged() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "hud-game");
+        set_style(&dir, "editorial", None).unwrap();
+        generate_assets(&dir, None, None, None).unwrap();
+        confirm_assets(&dir, None, true).unwrap();
+
+        // UI 提示词必须把界面 / HUD 类资产单独列出并要求用于设计稿
+        let st = library_state(&dir).unwrap();
+        assert!(st.ui_prompt.contains("界面 / HUD 类资产"), "{}", st.ui_prompt);
+        assert!(st.ui_prompt.contains("gen-ui-hud"), "{}", st.ui_prompt);
+        assert!(st.ui_prompt.contains("gen-ui-screens"), "{}", st.ui_prompt);
+        assert!(st.ui_prompt.contains("必须用进 UI 设计稿"), "{}", st.ui_prompt);
+        // 界面类生图提示词要求排布独立部件、不要文字 / 水印
+        let style = st.style.clone().unwrap();
+        let ui_prompt = doubao_prompt(&style, "HUD（生命 / 得分 / 关卡）", "ui", "顶部状态栏");
+        assert!(ui_prompt.contains("独立部件"), "{}", ui_prompt);
+        assert!(ui_prompt.contains("不要出现任何文字"), "{}", ui_prompt);
+        // 非界面类资产仍保持原来的「构图完整」要求
+        let hero_prompt = doubao_prompt(&style, "主角（玩家角色）", "character", "角色立绘");
+        assert!(!hero_prompt.contains("独立部件"), "{}", hero_prompt);
+
+        // 设计稿只引用角色 / 场景，不用界面 / HUD 资产 → 校验必须报出来
+        fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
+        let html_no_hud = format!(
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style></head><body><h1>战斗</h1><p>点击开始按钮进入关卡，收集道具并结算。</p><img src=\"../../game-asset-previews/gen-character-hero.png\" alt=\"主角\">{}</body></html>",
+            "真实玩法内容 ".repeat(60)
+        );
+        fs::write(dir.join(".forge/ui/designs/battle.html"), &html_no_hud).unwrap();
+        let issues = validate_ui_design_assets(&dir);
+        assert!(
+            issues.iter().any(|s| s.contains("HUD（生命 / 得分 / 关卡）")),
+            "没引用界面类资产应报错: {:?}",
+            issues
+        );
+        assert!(!library_state(&dir).unwrap().flow.ui_done, "缺少界面资产引用的设计稿不能算完成");
+
+        // 补上界面 / HUD 引用（相对路径 / 文件名 / 换扩展名均可）后通过
+        let html_with_hud = html_no_hud.replace(
+            "</body>",
+            "<img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"gen-ui-screens.svg\" alt=\"开始界面\"></body>",
+        );
+        fs::write(dir.join(".forge/ui/designs/battle.html"), &html_with_hud).unwrap();
+        assert!(validate_ui_design_assets(&dir).is_empty(), "{:?}", validate_ui_design_assets(&dir));
+        assert!(library_state(&dir).unwrap().flow.ui_done);
+
+        // 相对路径改写成本地资源协议 URL（只改 .forge/game-asset-previews/ 内的现有文件）
+        fs::write(dir.join(ASSET_PREVIEW_DIR_REL).join("gen-ui-hud.png"), b"\x89PNGfake").unwrap();
+        let rewritten = rewrite_local_asset_previews(&dir, &html_with_hud);
+        assert!(!rewritten.contains("../../game-asset-previews/gen-ui-hud.png"), "{}", rewritten);
+        assert!(rewritten.contains("forgeasset://localhost/"), "{}", rewritten);
+        assert!(rewritten.contains(".forge%2Fgame-asset-previews%2Fgen-ui-hud.png"), "{}", rewritten);
+        // 不存在的资产保持原样，不伪造地址
+        let missing = "<img src=\"../../game-asset-previews/not-found.png\">";
+        assert_eq!(rewrite_local_asset_previews(&dir, missing), missing);
+        // CSS url() 也能改写
+        let css = "<div style=\"background:url('../../game-asset-previews/gen-ui-screens.svg')\"></div>";
+        assert!(rewrite_local_asset_previews(&dir, css).contains("url(\""));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asset_protocol_only_serves_registered_project_previews() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "proto-game");
+        let other = make_game_dir(&root, "other-game");
+        let preview_dir = dir.join(ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&preview_dir).unwrap();
+        fs::write(preview_dir.join("hud.png"), b"\x89PNGfake").unwrap();
+        fs::write(dir.join(".forge/project.json"), b"{}").unwrap();
+
+        let projects = vec![dir.to_string_lossy().to_string()];
+        let q = format!("project={}", percent_encode(&dir.to_string_lossy()));
+        // 已登记项目的预览目录图片可读
+        let (status, mime, body) = asset_protocol_response(
+            &projects,
+            "/.forge/game-asset-previews/hud.png",
+            Some(&q),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(mime, "image/png");
+        assert_eq!(body, b"\x89PNGfake");
+        // 路径穿越 / 非预览目录 / 非图片 / 未登记项目一律 404
+        let bad = [
+            ("/.forge/game-asset-previews/..%2Fproject.json", q.as_str()),
+            ("/.forge/project.json", q.as_str()),
+            ("/prototype/index.html", q.as_str()),
+            ("/.forge/game-asset-previews/hud.txt", q.as_str()),
+            ("/.forge/game-asset-previews/hud.png", ""),
+        ];
+        for (path, query) in bad {
+            let (st, _, _) = asset_protocol_response(&projects, path, Some(query));
+            assert_eq!(st, 404, "{}?{} 不应被放行", path, query);
+        }
+        let other_q = format!("project={}", percent_encode(&other.to_string_lossy()));
+        let (st, _, _) = asset_protocol_response(
+            &projects,
+            "/.forge/game-asset-previews/hud.png",
+            Some(&other_q),
+        );
+        assert_eq!(st, 404, "未登记项目不能读");
+        // 回字形 UTF-8 路径可正常解码
+        assert_eq!(percent_decode(&percent_encode("中文 路径")), "中文 路径".as_bytes());
+        // 与 Tauri convertFileSrc 同口径的 URL 形态
+        let url = asset_protocol_url(&dir, ".forge/game-asset-previews/hud.png");
+        if cfg!(windows) {
+            assert!(url.starts_with("http://forgeasset.localhost/"), "{}", url);
+        } else {
+            assert!(url.starts_with("forgeasset://localhost/"), "{}", url);
+        }
         let _ = fs::remove_dir_all(root);
     }
 }
