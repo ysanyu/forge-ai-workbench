@@ -5,6 +5,15 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.157] - 2026-12-23
+
+### 新增
+- **动画资产「全过程演示」改为从精灵图自动切帧生成循环动图（APNG，不是手工导入视频）**：新增 `src-tauri/src/game_anim_demo.rs`（纯 Rust `png` 0.18，不新增外部依赖）——把精灵图 / 特效图按网格切帧（自动识别行带 + 边界占用评分选列；可手动指定行 × 列与 fps），抹掉右下角 AI 水印、抠掉统一背景色、统一帧尺寸并降采样到最大边 ≤ 480，输出 `.forge/game-asset-previews/<id>-demo.png`（无限循环 APNG：acTL + 逐帧 fcTL / fdAT）。生成资产 / 单资产重生成 / 保存动画资产时自动生成演示动图；新增 `asset_library_build_demo` 命令（`async + spawn_blocking`）与资产详情「全过程演示动图」区块（自动播放的 APNG、帧数 / fps / 网格 / 循环信息、行 / 列 / fps 输入与「重新生成演示动图」、点击放大播放）。
+- **资产详情与灯箱**：演示动图可点击放大（图片灯箱，支持缩放）；列表缩略图带播放角标；提示词（资产 / UI / 对话）写入演示动图路径与帧数；「全过程演示视频」保留为可选补充（手工导入 mp4 / webm / mov），不再是必需项；Rust 侧对「有位图精灵图但还没生成演示动图」给出提醒（SVG 占位不催促）。
+
+### 测试
+- Rust 新增 `game_anim_demo` 2 条单测（自动 2×3 网格切帧 APNG、手动覆盖网格 / fps、错误路径；APNG acTL 循环）与 `animation_demo_is_built_from_spritesheet_and_rebuilt_with_grid`（保存精灵图自动生成演示动图、手动网格重切 2×3 / 12 fps、非动画 / 视频形态拒绝、提示词带演示动图），全量 `cargo test --lib` 897 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js` 补演示动图字段 / 样式 / 命令守卫；`scripts/ui_smoke.py` 同步演示动图区块、网格重切与灯箱断言；另在真实项目「炫酷打斗」精灵图上验证自动识别（主角劈砍 1×9 / 技能 2×5 / 刀光特效 1×10 / 敌人攻击 4×5）可切出循环 APNG。
+
 ## [2.33.156] - 2026-12-23
 
 ### 新增

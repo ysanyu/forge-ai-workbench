@@ -362,9 +362,21 @@ pub struct LibraryAsset {
     pub preset_id: String,
     #[serde(default)]
     pub note: String,
-    /// 动画 / 动作资产的全过程演示视频（起手 → 释放结束），项目内相对路径（如 `.forge/game-asset-previews/<id>-demo.mp4`）。
+    /// 由精灵图自动切帧生成的循环演示动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）。
+    #[serde(default)]
+    pub demo: String,
+    /// 可选：额外导入的全过程演示视频（mp4 / webm / mov，起手 → 释放结束）。
     #[serde(default)]
     pub video: String,
+    /// 演示动图的帧数 / fps / 网格（生成时记录）。
+    #[serde(default)]
+    pub demo_frames: u32,
+    #[serde(default)]
+    pub demo_fps: u32,
+    #[serde(default)]
+    pub demo_rows: u32,
+    #[serde(default)]
+    pub demo_cols: u32,
     /// 动画类资产形态：spritesheet（精灵图逐帧）/ skeleton（骨骼动画）/ effect（特效序列）/ video（视频全过程）。
     #[serde(default)]
     pub anim_type: String,
@@ -438,6 +450,13 @@ pub struct AssetInput {
     /// 可选：绑定项目内视频文件（起手 → 释放结束全过程演示）。
     #[serde(default)]
     pub video: String,
+    /// 手动指定演示动图的网格行数 / 列数 / fps（留空自动识别）。
+    #[serde(default)]
+    pub demo_rows: Option<u32>,
+    #[serde(default)]
+    pub demo_cols: Option<u32>,
+    #[serde(default)]
+    pub demo_fps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -512,6 +531,21 @@ pub struct LibraryAssetView {
     /// 视频的本地资源协议 URL（forgeasset://，支持 Range 流式播放；小程序 / 大视频用）。
     #[serde(default)]
     pub video_url: String,
+    /// 自动切帧生成的演示动图（APNG）相对路径与 data URL，以及帧数 / fps / 网格。
+    #[serde(default)]
+    pub demo: String,
+    #[serde(default)]
+    pub demo_exists: bool,
+    #[serde(default)]
+    pub demo_data_url: String,
+    #[serde(default)]
+    pub demo_frames: u32,
+    #[serde(default)]
+    pub demo_fps: u32,
+    #[serde(default)]
+    pub demo_rows: u32,
+    #[serde(default)]
+    pub demo_cols: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2080,6 +2114,26 @@ fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
     ]
 }
 
+use crate::game_anim_demo::{build_animation_demo, DemoOptions, DemoResult};
+
+/// 为某个动画资产从精灵图生成演示动图；失败时返回 None（不阻断资产生成，界面会提示原因）。
+fn build_demo_for_asset(
+    project_dir: &Path,
+    asset_id: &str,
+    source_rel: &str,
+    opts: &DemoOptions,
+) -> Option<DemoResult> {
+    let ext = Path::new(source_rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return None;
+    }
+    build_animation_demo(project_dir, asset_id, source_rel, opts).ok()
+}
+
 /// 动作资产覆盖的动作名列表（小写拆词）。
 fn asset_action_list(a: &LibraryAsset) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -2171,6 +2225,32 @@ pub fn action_asset_issues(project_dir: &Path, file: &LibraryFile) -> Vec<String
         issues.push(format!(
             "动画视频资产还没导入视频文件：{}。请在资产详情点「导入视频」选择本机 mp4 / webm / mov，记录起手 → 释放结束全过程。",
             missing_video.join("、")
+        ));
+    }
+    // 非视频形态的动画资产：应能从精灵图切出演示动图（APNG）；还没生成时提醒（不阻断）
+    // 只有登记了可切帧的位图（png / jpg / webp）却还没生成演示动图时才提醒；
+    // SVG 占位缩略图无法切帧，不催促。
+    let missing_demo: Vec<String> = anim_assets
+        .iter()
+        .filter(|a| {
+            normalize_anim_type(&a.anim_type) != "video"
+                && a.demo.trim().is_empty()
+                && matches!(
+                    Path::new(a.file.trim())
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "png" | "jpg" | "jpeg" | "webp"
+                )
+        })
+        .map(|a| clip_chars(&a.name, 30))
+        .collect();
+    if !missing_demo.is_empty() {
+        issues.push(format!(
+            "动画资产还没有生成全过程演示动图：{}。打开资产详情点「生成演示动图」（可指定行 × 列与 fps），从精灵图切帧自动生成循环 APNG。",
+            missing_demo.join("、")
         ));
     }
     if has_core_character {
@@ -2281,21 +2361,27 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
             out.push_str("【动画与动作缺口】资产库里还没有「动画」类资产：角色 / 技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产（主角劈砍 / 攻击动作、技能 / 大招动作、劈砍刀光特效、敌人攻击 / 受击动作）。请先生成或登记这些动画资产并确认，再写攻击 / 技能逻辑。\n");
         } else {
             for a in &anim_assets {
+                let demo = if !a.demo.trim().is_empty() {
+                    format!("；演示动图 `{}`（{} 帧）", a.demo, a.demo_frames.max(1))
+                } else {
+                    String::new()
+                };
                 let vid = if !a.video.trim().is_empty() {
                     format!("；全过程视频 `{}`", a.video)
                 } else {
                     String::new()
                 };
                 out.push_str(&format!(
-                    "- 动画资产：{}（形态 {}；动作 {}；{}{}）\n",
+                    "- 动画资产：{}（形态 {}；动作 {}；{}{}{}）\n",
                     clip_chars(&a.name, 40),
                     anim_type_label(&a.anim_type),
                     if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
                     if a.confirmed && !a.stale { "已确认" } else { "待确认 / 待重生成" },
+                    demo,
                     vid
                 ));
             }
-            out.push_str("动画资产还支持「视频（全过程）」形态：用 mp4 / webm / mov 记录技能从起手 → 蓄力 → 释放（挥砍 / 斩击）→ 命中特效 → 收招结束的全过程，用于核对动作分段、命中帧时间点与特效节奏；视频是参考素材，实现时仍要落到精灵图固定网格单帧或骨骼 clip（并在命中帧触发独立特效层），不要把视频帧整张铺满当技能底图。\n");
+            out.push_str("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格把精灵图切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。也支持额外导入 mp4 / webm / mov 全过程视频作参考（可选）。精灵图要按网格排帧（单格等尺寸、无文字水印），不要整张铺满或只有静态站姿。\n");
         }
     }
     out
@@ -2346,21 +2432,27 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
         if !anim_assets.is_empty() {
             out.push_str("【动画 / 动作资产（技能与劈砍表现必须引用）】\n");
             for a in &anim_assets {
+                let demo = if !a.demo.trim().is_empty() {
+                    format!("；演示动图 `{}`（{} 帧）", a.demo, a.demo_frames.max(1))
+                } else {
+                    String::new()
+                };
                 let vid = if !a.video.trim().is_empty() {
                     format!("；全过程视频 `{}`", a.video)
                 } else {
                     String::new()
                 };
                 out.push_str(&format!(
-                    "- {}（{}；动作 {}）：文件 `{}`{}\n",
+                    "- {}（{}；动作 {}）：文件 `{}`{}{}\n",
                     clip_chars(&a.name, 40),
                     anim_type_label(&a.anim_type),
                     if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
                     a.file,
+                    demo,
                     vid
                 ));
             }
-            out.push_str("技能有全过程演示视频时：先按视频核对 起手 → 命中 → 收招 的节奏与命中帧时间点，再按固定网格单帧 / 骨骼 clip 实现角色动作，并在命中帧同步触发独立特效层（刀光 / 冲击波 / 粒子）+ hitstop / 闪烁 / 震动 / 飘字；视频只作动作与节奏的参考（不能把视频帧整张当技能全屏底图）。\n");
+            out.push_str("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。也支持额外导入 mp4 / webm / mov 全过程视频作参考（可选）。精灵图要按网格排帧（单格等尺寸、无文字水印），不要整张铺满或只有静态站姿。\n");
             out.push_str("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（`background-position` + `background-size: 300%` 之类的帧网格，或 `<img>` 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 `background-size: 100% / cover / ≥90%` 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。\n");
         }
         let ui_assets: Vec<&LibraryAsset> = confirmed
@@ -2477,6 +2569,26 @@ fn video_preview(project_dir: &Path, raw: &str) -> (String, bool, bool, String, 
     (rel, true, false, data_url, proto_url)
 }
 
+/// 读取演示动图（APNG）的 data URL 与帧数信息；返回 (rel, exists, data_url, frames)。
+fn demo_preview(project_dir: &Path, raw: &str) -> (String, bool, String, u32) {
+    let Some(rel) = sanitize_rel(raw) else {
+        return (String::new(), false, String::new(), 0);
+    };
+    let p = project_dir.join(&rel);
+    if !p.is_file() {
+        return (rel, false, String::new(), 0);
+    }
+    let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    if size == 0 || size > MAX_PREVIEW_IMAGE_BYTES * 2 {
+        return (rel, true, String::new(), 0);
+    }
+    let frames = crate::game_anim_demo::apng_info(&p).map(|x| x.2 as u32).unwrap_or(1);
+    let url = fs::read(&p)
+        .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+        .unwrap_or_default();
+    (rel, true, url, frames)
+}
+
 fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
     let rel = sanitize_rel(&a.file).unwrap_or_default();
     let primary = if rel.is_empty() {
@@ -2576,6 +2688,11 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
     } else {
         String::new()
     };
+    let (demo_rel, demo_exists, demo_data_url, demo_frames_actual) = if a.demo.trim().is_empty() {
+        (String::new(), false, String::new(), 0)
+    } else {
+        demo_preview(project_dir, &a.demo)
+    };
     LibraryAssetView {
         id: a.id.clone(),
         category: normalize_category(&a.category),
@@ -2606,6 +2723,13 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         video_too_large,
         video_data_url,
         video_url,
+        demo: demo_rel,
+        demo_exists,
+        demo_data_url,
+        demo_frames: if a.demo_frames > 0 { a.demo_frames } else { demo_frames_actual },
+        demo_fps: a.demo_fps,
+        demo_rows: a.demo_rows,
+        demo_cols: a.demo_cols,
     }
 }
 
@@ -2802,6 +2926,12 @@ pub fn generate_assets_with_doubao(
             } else {
                 old_videos.get(d.id).cloned().unwrap_or_default()
             };
+            // 动画 / 动作资产（非视频形态）：从精灵图自动切帧生成循环演示动图（APNG）
+            let demo = if d.category == "animation" && normalize_anim_type(d.anim_type) != "video" {
+                build_demo_for_asset(project_dir, d.id, &preview, &DemoOptions::default())
+            } else {
+                None
+            };
             generated.push(LibraryAsset {
                 id: d.id.to_string(),
                 category: d.category.to_string(),
@@ -2820,6 +2950,11 @@ pub fn generate_assets_with_doubao(
                 video: video_rel,
                 anim_type: normalize_anim_type(d.anim_type),
                 actions: d.actions.to_string(),
+                demo: demo.as_ref().map(|x| x.rel_path.clone()).unwrap_or_default(),
+                demo_frames: demo.as_ref().map(|x| x.frames as u32).unwrap_or(0),
+                demo_fps: demo.as_ref().map(|x| x.fps).unwrap_or(0),
+                demo_rows: demo.as_ref().map(|x| x.rows).unwrap_or(0),
+                demo_cols: demo.as_ref().map(|x| x.cols).unwrap_or(0),
                 confirmed: false,
                 stale: false,
                 created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
@@ -2881,12 +3016,41 @@ pub fn regenerate_asset_with_doubao(
         &style,
         &anim_type,
     )?;
+    // 动画资产重新生成后，按当前登记的 grid / fps 重新切帧生成演示动图
+    let demo_opts = {
+        let a = &file.assets[pos];
+        DemoOptions {
+            rows: (a.demo_rows > 0).then_some(a.demo_rows),
+            cols: (a.demo_cols > 0).then_some(a.demo_cols),
+            fps: (a.demo_fps > 0).then_some(a.demo_fps),
+        }
+    };
+    let demo_source = {
+        let a = &file.assets[pos];
+        if normalize_source(&a.source) == "generated" || a.file.trim().is_empty() {
+            preview.clone()
+        } else {
+            a.file.clone()
+        }
+    };
+    let demo = if normalize_category(&category) == "animation" && anim_type != "video" {
+        build_demo_for_asset(project_dir, target_id, &demo_source, &demo_opts)
+    } else {
+        None
+    };
     {
         let a = &mut file.assets[pos];
         let is_generated = normalize_source(&a.source) == "generated";
         a.preview = preview.clone();
         if is_generated {
             a.file = preview;
+        }
+        if let Some(d) = &demo {
+            a.demo = d.rel_path.clone();
+            a.demo_frames = d.frames as u32;
+            a.demo_fps = d.fps;
+            a.demo_rows = d.rows;
+            a.demo_cols = d.cols;
         }
         a.preset_id = style.preset_id.clone();
         a.stale = false;
@@ -2997,6 +3161,68 @@ pub fn set_asset_video(
         a.video = String::new();
     }
     a.updated_at = now_iso();
+    write_library_file(project_dir, &mut file)?;
+    Ok(build_state(project_dir, &meta, &file))
+}
+
+/// 为已有动画资产重新切帧生成演示动图（手动指定 grid / fps 时覆盖自动识别）。
+/// 只写 `.forge/game-asset-previews/<id>-demo.png`，不动源精灵图与其它字段。
+pub fn rebuild_asset_demo(
+    project_dir: &Path,
+    id: &str,
+    opts: &DemoOptions,
+) -> Result<AssetLibraryState, String> {
+    let meta = require_minigame(project_dir)?;
+    let mut file = read_library_file(project_dir)?.unwrap_or_default();
+    let target = id.trim();
+    let Some(pos) = file.assets.iter().position(|a| a.id == target) else {
+        return Err(format!(
+            "找不到要生成演示动图的资产「{}」；请刷新资产库后重试。",
+            target
+        ));
+    };
+    let source_rel = {
+        let a = &file.assets[pos];
+        if normalize_category(&a.category) != "animation" {
+            return Err("只有「动画」类资产才能从精灵图切帧生成演示动图；请先在资产详情把分类改为动画。".to_string());
+        }
+        if normalize_anim_type(&a.anim_type) == "video" {
+            return Err("这是视频形态资产：直接播放 / 导入视频即可；演示动图只从精灵图 / 骨骼图切帧生成。".to_string());
+        }
+        let file_rel = a.file.trim();
+        let preview_rel = a.preview.trim();
+        if !file_rel.is_empty()
+            && matches!(
+                Path::new(file_rel)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "png" | "jpg" | "jpeg" | "webp"
+            )
+            && project_dir.join(file_rel).is_file()
+        {
+            file_rel.to_string()
+        } else if !preview_rel.is_empty() && project_dir.join(preview_rel).is_file() {
+            preview_rel.to_string()
+        } else {
+            return Err(format!(
+                "「{}」还没有可切帧的精灵图（PNG 图片）：请先在精灵图 / 手动登记里指定项目内的精灵图文件，再生成演示动图。",
+                clip_chars(&a.name, 30)
+            ));
+        }
+    };
+    let res = crate::game_anim_demo::build_animation_demo(project_dir, target, &source_rel, opts)?;
+    {
+        let a = &mut file.assets[pos];
+        a.demo = res.rel_path.clone();
+        a.demo_frames = res.frames as u32;
+        a.demo_fps = res.fps;
+        a.demo_rows = res.rows;
+        a.demo_cols = res.cols;
+        a.updated_at = now_iso();
+    }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
 }
@@ -3151,6 +3377,26 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
     };
 
     let preview = write_asset_preview(project_dir, &id, &name, category, &style)?;
+    // 动画 / 动作资产：从精灵图切帧生成演示动图（手动网格 / fps 可覆盖自动识别）；失败不阻断保存
+    let demo_source = if !primary_file.is_empty() {
+        primary_file.as_str()
+    } else {
+        preview.as_str()
+    };
+    let demo = if category == "animation" && normalize_anim_type(&anim_type) != "video" {
+        build_demo_for_asset(
+            project_dir,
+            &id,
+            demo_source,
+            &DemoOptions {
+                rows: input.demo_rows,
+                cols: input.demo_cols,
+                fps: input.demo_fps,
+            },
+        )
+    } else {
+        None
+    };
     let now = now_iso();
 
     let source = if normalize_source(&input.source) != "manual" {
@@ -3179,6 +3425,31 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         video: video_file,
         anim_type,
         actions,
+        demo: demo
+            .as_ref()
+            .map(|d| d.rel_path.clone())
+            .or_else(|| existing_pos.and_then(|p| Some(file.assets[p].demo.clone())))
+            .unwrap_or_default(),
+        demo_frames: demo
+            .as_ref()
+            .map(|d| d.frames as u32)
+            .or_else(|| existing_pos.map(|p| file.assets[p].demo_frames))
+            .unwrap_or(0),
+        demo_fps: demo
+            .as_ref()
+            .map(|d| d.fps)
+            .or_else(|| existing_pos.map(|p| file.assets[p].demo_fps))
+            .unwrap_or(0),
+        demo_rows: demo
+            .as_ref()
+            .map(|d| d.rows)
+            .or_else(|| existing_pos.map(|p| file.assets[p].demo_rows))
+            .unwrap_or(0),
+        demo_cols: demo
+            .as_ref()
+            .map(|d| d.cols)
+            .or_else(|| existing_pos.map(|p| file.assets[p].demo_cols))
+            .unwrap_or(0),
         confirmed: existing_pos
             .map(|pos| file.assets[pos].confirmed && !file.assets[pos].stale)
             .unwrap_or(false),
@@ -3760,6 +4031,121 @@ mod tests {
         assert_eq!(parse_category("动画"), Some("animation"));
         assert_eq!(parse_category("精灵图"), Some("animation"));
         assert_eq!(parse_category("骨骼"), Some("animation"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn animation_demo_is_built_from_spritesheet_and_rebuilt_with_grid() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "demo-game");
+        set_style(&dir, "editorial", None).unwrap();
+        // 先把一张 2×3 的精灵图登记到主角劈砍动作上（覆盖自动生成的 SVG 占位）
+        let sheet = dir.join(".forge/game-asset-previews/gen-action-hero-attack.png");
+        fs::create_dir_all(sheet.parent().unwrap()).unwrap();
+        // 288x192 的 2×3 网格：每格 96×96，背景 24,24,24，亮块
+        let (w, h, cw, ch) = (288u32, 192u32, 96u32, 96u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                px[i] = 24;
+                px[i + 1] = 24;
+                px[i + 2] = 24;
+                px[i + 3] = 255;
+            }
+        }
+        for r in 0..2u32 {
+            for c in 0..3u32 {
+                let cx = (c * cw + cw / 2) as usize;
+                let cy = (r * ch + ch / 2) as usize;
+                for y in cy.saturating_sub(24)..(cy + 24).min(h as usize) {
+                    for x in cx.saturating_sub(20)..(cx + 20).min(w as usize) {
+                        let i = ((y as u32 * w + x as u32) * 4) as usize;
+                        px[i] = 200;
+                        px[i + 1] = 220;
+                        px[i + 2] = 255;
+                        px[i + 3] = 255;
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&px).unwrap();
+        }
+        fs::write(&sheet, out).unwrap();
+
+        // 先生成默认资产计划（让 gen-action-hero-attack 存在），再用真实精灵图覆盖
+        generate_assets(&dir, Some(vec!["animation".into()]), None, None).unwrap();
+        // 登记精灵图并保存：自动切帧生成演示动图（APNG）
+        let saved = save_asset(
+            &dir,
+            AssetInput {
+                id: "gen-action-hero-attack".into(),
+                category: "animation".into(),
+                name: "主角劈砍 / 攻击动作".into(),
+                file: ".forge/game-asset-previews/gen-action-hero-attack.png".into(),
+                anim_type: "spritesheet".into(),
+                actions: "attack, slash".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let a = saved.assets.iter().find(|x| x.id == "gen-action-hero-attack").unwrap();
+        assert_eq!(a.demo, ".forge/game-asset-previews/gen-action-hero-attack-demo.png");
+        assert!(a.demo_exists);
+        assert!(a.demo_frames >= 2, "应切出多帧: {}", a.demo_frames);
+        assert!(a.demo_fps >= 2);
+        assert!(a.demo_data_url.starts_with("data:image/png;base64,"), "演示动图应是 APNG data URL");
+        assert!(!a.demo_data_url.starts_with("data:video/"));
+        assert!(dir.join(&a.demo).is_file());
+        assert!(sheet.is_file(), "源精灵图不应被改动 / 删除");
+
+        // 手动指定网格与 fps 重切
+        let rebuilt = rebuild_asset_demo(
+            &dir,
+            "gen-action-hero-attack",
+            &DemoOptions { rows: Some(2), cols: Some(3), fps: Some(12) },
+        )
+        .unwrap();
+        let b = rebuilt.assets.iter().find(|x| x.id == "gen-action-hero-attack").unwrap();
+        assert_eq!(b.demo_frames, 6);
+        assert_eq!(b.demo_fps, 12);
+        assert_eq!(b.demo_rows, 2);
+        assert_eq!(b.demo_cols, 3);
+
+        // 非动画分类 / 视频形态拒绝生成演示动图
+        let prop = save_asset(&dir, AssetInput {
+            category: "prop".into(),
+            name: "测试道具".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let prop_id = prop.assets.iter().find(|a| a.name == "测试道具").unwrap().id.clone();
+        assert!(rebuild_asset_demo(&dir, &prop_id, &DemoOptions::default())
+            .unwrap_err()
+            .contains("只有「动画」类资产"));
+        let fake_video = ".forge/game-asset-previews/gen-action-hero-attack-demo.mp4";
+        fs::write(dir.join(fake_video), b"\x00\x00\x00\x18ftypmp42fake").unwrap();
+        let v = create_video_asset(&dir, "技能演示视频", "skill, ult", fake_video).unwrap();
+        let va = v.assets.iter().find(|x| x.name == "技能演示视频").unwrap();
+        assert!(rebuild_asset_demo(&dir, &va.id, &DemoOptions::default())
+            .unwrap_err()
+            .contains("视频形态资产"));
+        // 未知 id
+        assert!(rebuild_asset_demo(&dir, "nope", &DemoOptions::default()).unwrap_err().contains("找不到"));
+
+        // 确认后：动画资产的资产提示词与 UI 提示词带上演示动图
+        confirm_assets(&dir, None, true).unwrap();
+        let st = library_state(&dir).unwrap();
+        assert!(st.asset_prompt.contains("演示动图"), "{}", st.asset_prompt);
+        assert!(st.asset_prompt.contains("gen-action-hero-attack-demo.png"), "{}", st.asset_prompt);
+        assert!(st.ui_prompt.contains("演示动图"), "{}", st.ui_prompt);
+        assert!(st.ui_prompt.contains("gen-action-hero-attack-demo.png"), "{}", st.ui_prompt);
         let _ = fs::remove_dir_all(root);
     }
 

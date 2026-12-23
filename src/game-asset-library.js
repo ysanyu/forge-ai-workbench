@@ -131,6 +131,13 @@ export function normalizeLibraryAsset(raw, index = 0) {
     videoTooLarge: !!r.videoTooLarge,
     videoDataUrl: String(r.videoDataUrl ?? ""),
     videoUrl: String(r.videoUrl ?? ""),
+    demo: String(r.demo ?? ""),
+    demoExists: !!r.demoExists,
+    demoDataUrl: String(r.demoDataUrl ?? ""),
+    demoFrames: Math.max(0, Number(r.demoFrames) || 0),
+    demoFps: Math.max(0, Number(r.demoFps) || 0),
+    demoRows: Math.max(0, Number(r.demoRows) || 0),
+    demoCols: Math.max(0, Number(r.demoCols) || 0),
     confirmed: !!r.confirmed,
     stale: !!r.stale,
     createdAt: String(r.createdAt ?? ""),
@@ -314,7 +321,8 @@ export function buildAssetPromptPreview(state) {
   assets.slice(0, 40).forEach((a) => {
     const stateText = a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认";
     const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
-    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${vid}` : vid;
+    const demo = a.demo ? `；演示动图 \`${a.demo}\`（${Math.max(1, a.demoFrames)} 帧）` : "";
+    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}${demo}${vid}` : vid;
     lines.push(
       `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
@@ -349,10 +357,11 @@ export function buildUiPromptPreview(state) {
     if (animAssets.length) {
       lines.push("【动画 / 动作资产（技能与劈砍表现必须引用）】");
       animAssets.forEach((a) => {
+        const demo = a.demo ? `；演示动图 \`${a.demo}\`（${Math.max(1, a.demoFrames)} 帧）` : "";
         const vid = a.video ? `；全过程视频 \`${a.video}\`` : "";
-        lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\`${vid}`);
+        lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\`${demo}${vid}`);
       });
-      lines.push("技能有全过程演示视频时：先按视频核对 起手 → 命中 → 收招 的节奏与命中帧时间点，再按固定网格单帧 / 骨骼 clip 实现角色动作，并在命中帧同步触发独立特效层 + hitstop / 闪烁 / 震动 / 飘字；视频只作动作与节奏的参考（不能把视频帧整张当技能全屏底图）。");
+      lines.push("动画资产的「全过程演示」默认由精灵图自动切帧生成循环动图（APNG，`.forge/game-asset-previews/<id>-demo.png`）：按固定网格切成单帧、去掉水印与空白后循环播放，用来核对起手 → 命中 → 收招的节奏与命中帧；实现时仍要按网格单帧 / 骨骼 clip 播放并在命中帧触发独立特效层。另有全过程视频时同步参考（可选）。");
       lines.push("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（background-position + background-size: 300% 之类的帧网格，或 img 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 background-size: 100% / cover / ≥90% 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。");
     }
     const uiAssets = confirmed.filter((a) => a.category === "ui");

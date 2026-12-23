@@ -5111,7 +5111,8 @@ function assetHasVideo(a) {
 }
 
 function assetThumbHtml(a) {
-  const isVid = assetHasVideo(a) && (a.isVideo || a.animType === "video" || a.category === "animation");
+  const isVid = (a && (a.animType === "video" || (a.category === "animation" && (a.demoExists || assetHasVideo(a)))))
+    || (assetHasVideo(a) && (a.isVideo || a.category === "animation"));
   if (a.previewDataUrl) {
     const badge = isVid ? `<span class="al-thumb-vid" aria-label="视频">${icon("play", 11)}</span>` : "";
     return `<span class="al-thumb-media"><img class="al-thumb-img" src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" loading="lazy" />${badge}</span>`;
@@ -5172,7 +5173,8 @@ function setAssetLightboxZoom(zoom, fit = false) {
 function openAssetLightbox(asset) {
   if (!asset) return;
   closeAssetLightbox();
-  const hasVideo = assetHasVideo(asset);
+  const hasVideo = assetHasVideo(asset) && !asset.demoDataUrl;
+  const useDemo = !hasVideo && asset.demoDataUrl && asset.category === "animation";
   const type = hasVideo ? "video" : "image";
   assetLightbox.asset = asset;
   assetLightbox.mediaType = type;
@@ -5181,9 +5183,10 @@ function openAssetLightbox(asset) {
   const overlay = document.createElement("div");
   overlay.className = "overlay al-lightbox";
   overlay.dataset.alLightbox = type;
+  overlay.dataset.alDemo = useDemo ? "1" : "";
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-label", `预览：${asset.name || "资产"}`);
-  const src = hasVideo ? assetVideoSrc(asset) : (asset.previewDataUrl || "");
+  const src = hasVideo ? assetVideoSrc(asset) : (useDemo ? asset.demoDataUrl : (asset.previewDataUrl || ""));
   const missing = !src;
   const body = type === "video"
     ? `<div class="al-lb-view al-lb-video-view" id="alLbView">
@@ -5203,7 +5206,7 @@ function openAssetLightbox(asset) {
   overlay.innerHTML = `
     <div class="al-lb-head">
       <b class="al-lb-title">${esc(asset.name || "资产预览")}</b>
-      <span class="al-lb-meta">${esc(asset.categoryLabel || "")}${asset.animType ? ` · ${esc(animTypeLabel(asset.animType))}` : ""}${asset.actions ? ` · ${esc(asset.actions)}` : ""}</span>
+      <span class="al-lb-meta">${esc(asset.categoryLabel || "")}${asset.animType ? ` · ${esc(animTypeLabel(asset.animType))}` : ""}${asset.actions ? ` · ${esc(asset.actions)}` : ""}${useDemo && asset.demoFrames ? ` · 全过程演示 ${esc(String(asset.demoFrames))} 帧${asset.demoFps ? ` @ ${esc(String(asset.demoFps))}fps` : ""}` : ""}</span>
       <div class="al-lb-bar">
         ${type === "image" ? `
           <button type="button" class="btn-sm" data-lb-act="out" title="缩小（Ctrl / ⌘ -）">−</button>
@@ -5361,8 +5364,46 @@ function assetVideoBlockHtml(a) {
     </section>`;
   }
   return `<section class="al-video-box empty" data-al-video-box="${esc(a.id)}">
-    <div class="al-video-head"><b>${icon("play", 13)} 全过程演示视频</b><span class="field-hint">还没有导入：选一个本机 mp4 / webm / mov，记录技能起手到释放结束全过程</span>
+    <div class="al-video-head"><b>${icon("play", 13)} 全过程演示视频（可选）</b><span class="field-hint">可选：导入本机 mp4 / webm / mov 作参考；默认用上方「全过程演示动图」即可</span>
       <button type="button" class="btn-sm" data-al-import-video="${esc(a.id)}">${icon("upload", 13)} 导入视频</button></div>
+  </section>`;
+}
+
+/** 动画资产的全过程演示动图区块：由精灵图自动切帧生成的循环 APNG（可指定网格 / fps 重切）。 */
+function assetDemoBlockHtml(a) {
+  if (!a || !a.id || a.category !== "animation") return "";
+  if (a.animType === "video") return "";
+  const frames = Number(a.demoFrames) || 0;
+  const fps = Number(a.demoFps) || 0;
+  const rows = Number(a.demoRows) || 0;
+  const cols = Number(a.demoCols) || 0;
+  const gridText = frames
+    ? `${frames} 帧 · ${fps || 10} fps${rows && cols ? ` · 网格 ${rows}×${cols}` : ""} · 循环`
+    : "";
+  const form = `<div class="al-demo-form">
+      <label class="al-demo-field"><span>行</span><input type="number" min="1" max="8" step="1" data-al-demo-rows="${esc(a.id)}" value="${rows || ""}" placeholder="自动" /></label>
+      <label class="al-demo-field"><span>列</span><input type="number" min="1" max="12" step="1" data-al-demo-cols="${esc(a.id)}" value="${cols || ""}" placeholder="自动" /></label>
+      <label class="al-demo-field"><span>fps</span><input type="number" min="2" max="30" step="1" data-al-demo-fps="${esc(a.id)}" value="${fps || ""}" placeholder="10" /></label>
+      <button type="button" class="btn-sm" data-al-build-demo="${esc(a.id)}" title="从精灵图按网格切帧，生成循环播放的演示动图（APNG）">${icon("refresh-cw", 13)} ${frames ? "重新生成演示动图" : "生成演示动图"}</button>
+    </div>`;
+  if (a.demoExists && a.demoDataUrl) {
+    return `<section class="al-demo-box" data-al-demo-box="${esc(a.id)}">
+      <div class="al-video-head">
+        <b>${icon("play", 13)} 全过程演示动图</b>
+        <span class="al-demo-meta">${esc(gridText)}</span>
+        <button type="button" class="btn-sm" data-al-zoom="${esc(a.id)}" title="放大播放演示动图">${icon("maximize-2", 13)} 放大播放</button>
+      </div>
+      <div class="al-demo-stage"><img class="al-demo-img al-zoomable" src="${esc(a.demoDataUrl)}" alt="${esc(a.name)} 全过程演示" data-al-zoom="${esc(a.id)}" title="点击放大" /></div>
+      <div class="al-demo-path"><code title="${esc(a.demo)}">${esc(a.demo)}</code></div>
+      ${form}
+    </section>`;
+  }
+  return `<section class="al-demo-box empty" data-al-demo-box="${esc(a.id)}">
+    <div class="al-video-head">
+      <b>${icon("play", 13)} 全过程演示动图</b>
+      <span class="field-hint">从精灵图自动切帧生成循环动图（起手 → 命中 → 收招）；不是 PNG 位图时先填「项目内文件」改成精灵图 PNG</span>
+    </div>
+    ${form}
   </section>`;
 }
 
@@ -5411,6 +5452,7 @@ function assetDetailHtml(lib, st) {
        <button type="button" class="btn-sm" data-al-reveal="${esc(a.id)}" title="在 Finder 中定位该资产文件">${icon("folder-open", 13)} 定位文件</button>
        <button type="button" class="btn-sm" data-al-toggle-confirm="${esc(a.id)}" data-val="${a.confirmed ? "0" : "1"}">${icon(a.confirmed ? "circle-x" : "check", 13)} ${a.confirmed ? "取消确认" : "确认资产"}</button>
        <button type="button" class="btn-sm" data-al-remove="${esc(a.id)}" title="只从登记表移除，不删除文件">${icon("trash-2", 13)} 移除登记</button>`;
+  const demoBlock = isNew ? "" : assetDemoBlockHtml(a);
   const videoBlock = isNew ? "" : assetVideoBlockHtml(a);
   const thumbVideo = assetHasVideo(a) && assetVideoSrc(a) && a.animType === "video" ? "has-video" : "";
   return `
@@ -5427,6 +5469,7 @@ function assetDetailHtml(lib, st) {
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
       </div>
+      ${demoBlock}
       ${videoBlock}
       <div class="al-form">
         <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
@@ -5895,6 +5938,33 @@ async function renderAssets(container) {
       const id = impVid.dataset.alImportVideo || "";
       const asset = (assetLibraryState(path).data?.assets || []).find((x) => x.id === id);
       if (asset) void importAssetVideoFlow(path, asset, container);
+      return;
+    }
+    const buildDemo = ev.target.closest && ev.target.closest("[data-al-build-demo]");
+    if (buildDemo) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const id = buildDemo.dataset.alBuildDemo || "";
+      const detail = root?.querySelector("[data-al-detail]");
+      const num = (sel) => {
+        const el = detail?.querySelector(sel);
+        const v = el ? Number(el.value) : NaN;
+        return Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+      };
+      const rows = num(`[data-al-demo-rows="${CSS.escape(id)}"]`);
+      const cols = num(`[data-al-demo-cols="${CSS.escape(id)}"]`);
+      const fps = num(`[data-al-demo-fps="${CSS.escape(id)}"]`);
+      void runAssetAction(
+        "demo",
+        () => invoke("asset_library_build_demo", { project: path, id, rows, cols, fps }),
+        (data) => {
+          const hit = (data.assets || []).find((x) => x.id === id);
+          return hit && hit.demoFrames
+            ? `已生成全过程演示动图（${hit.demoFrames} 帧${hit.demoFps ? ` · ${hit.demoFps} fps` : ""}${hit.demoRows && hit.demoCols ? ` · 网格 ${hit.demoRows}×${hit.demoCols}` : ""}）`
+            : "已生成全过程演示动图";
+        },
+        { select: id, checkpoint: `生成动画演示动图：${id}`, failPrefix: "生成演示动图失败" }
+      );
       return;
     }
     const clearVid = ev.target.closest && ev.target.closest("[data-al-video-clear]");

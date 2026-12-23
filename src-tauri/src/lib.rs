@@ -54,6 +54,7 @@ mod game_balance;
 mod game_render;
 mod game_skill;
 mod game_special;
+mod game_anim_demo;
 mod game_asset_library;
 mod hook_recipes;
 mod jobs;
@@ -248,6 +249,7 @@ pub fn run() {
             commands::asset_library_save_asset,
             commands::asset_library_import_video,
             commands::asset_library_set_video,
+            commands::asset_library_build_demo,
             commands::asset_library_remove_asset,
             commands::asset_library_confirm,
             commands::game_assets_state,

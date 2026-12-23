@@ -4803,6 +4803,34 @@ pub async fn asset_library_import_video(
     .map_err(|e| format!("导入资产视频异常：{}；请重试。", e))?
 }
 
+/// 从精灵图切帧生成 / 重新生成动画资产的全过程演示动图（APNG）；
+/// `rows` / `cols` / `fps` 可选手动覆盖自动网格识别。
+#[tauri::command]
+pub async fn asset_library_build_demo(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    rows: Option<u32>,
+    cols: Option<u32>,
+    fps: Option<u32>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let opts = crate::game_anim_demo::DemoOptions { rows, cols, fps };
+        let state = crate::game_asset_library::rebuild_asset_demo(&dir, &id, &opts)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("生成资产演示动图：{}", id),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("生成资产演示动图异常：{}；请重试。", e))?
+}
+
 /// 绑定 / 替换 / 解绑资产的全过程演示视频（只改登记表 `video` 字段，不动图片与文件）。
 #[tauri::command]
 pub async fn asset_library_set_video(

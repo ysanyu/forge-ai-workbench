@@ -443,6 +443,13 @@ export default function StatusBar() {
       videoExists: id.endsWith("-video"),
       videoDataUrl: id.endsWith("-video") ? "data:video/mp4;base64,AAAA" : "",
       videoUrl: id.endsWith("-video") ? `forgeasset://localhost/.forge%2Fgame-asset-previews%2F${id}.mp4` : "",
+      demo: category === "animation" && !id.endsWith("-video") ? `.forge/game-asset-previews/${id}-demo.png` : "",
+      demoExists: category === "animation" && !id.endsWith("-video"),
+      demoDataUrl: category === "animation" && !id.endsWith("-video") ? "data:image/png;base64,AAAA" : "",
+      demoFrames: category === "animation" && !id.endsWith("-video") ? 8 : 0,
+      demoFps: category === "animation" && !id.endsWith("-video") ? 10 : 0,
+      demoRows: category === "animation" && !id.endsWith("-video") ? 1 : 0,
+      demoCols: category === "animation" && !id.endsWith("-video") ? 8 : 0,
       file: `.forge/game-asset-previews/${id}.svg`,
       preview: `.forge/game-asset-previews/${id}.svg`,
       presetId: "", note: "", confirmed: false, stale: false,
@@ -904,6 +911,26 @@ export default function StatusBar() {
         hit.stale = false; hit.confirmed = false; hit.presetId = st.style.presetId;
         hit.updatedAt = "2026-12-22 10:05:00";
         if (hit.source === "generated") hit.previewDataUrl = assetLibPreviewSvg(hit.name);
+        assetLibRebuild();
+        return JSON.parse(JSON.stringify(st));
+      }
+      case "asset_library_build_demo": {
+        (window.__alBuildDemoArgs ||= []).push({ project: args.project, id: args.id, rows: args.rows ?? null, cols: args.cols ?? null, fps: args.fps ?? null });
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        const hit = st.assets.find((a) => a.id === args.id);
+        if (!hit) throw new Error(`找不到要生成演示动图的资产「${args.id}」`);
+        if (hit.category !== "animation") throw new Error("只有「动画」类资产才能从精灵图切帧生成演示动图");
+        const rows = Number(args.rows) || 1;
+        const cols = Number(args.cols) || 8;
+        hit.demo = `.forge/game-asset-previews/${args.id}-demo.png`;
+        hit.demoExists = true;
+        hit.demoDataUrl = "data:image/png;base64,AAAA";
+        hit.demoFrames = rows * cols;
+        hit.demoFps = Number(args.fps) || 10;
+        hit.demoRows = rows;
+        hit.demoCols = cols;
+        hit.updatedAt = "2026-12-23 12:00:00";
         assetLibRebuild();
         return JSON.parse(JSON.stringify(st));
       }
@@ -7617,6 +7644,25 @@ def main():
         # 图片灯箱：点击动画资产缩略图（精灵图）放大，支持缩放按钮 / 键盘缩放
         game_page.click('#alGroups [data-al-pick="gen-action-hero-attack"]')
         game_page.wait_for_selector('#alDetail [data-al-detail="gen-action-hero-attack"]', timeout=3000)
+        # 全过程演示动图：动画资产详情默认显示从精灵图自动切帧的循环 APNG（非视频）
+        game_page.wait_for_selector("#alDetail .al-demo-box img.al-demo-img", timeout=3000)
+        assert game_page.eval_on_selector("#alDetail .al-demo-img", "el => el.src.startsWith('data:image/png')"), "演示动图应为 APNG 图片（data:image/png）"
+        demo_meta = game_page.inner_text("#alDetail .al-demo-meta")
+        assert "8 帧" in demo_meta and "fps" in demo_meta and "循环" in demo_meta, f"演示动图应显示帧数 / fps / 循环: {demo_meta}"
+        # 手动指定网格与 fps 重新生成演示动图
+        game_page.fill('#alDetail input[data-al-demo-rows="gen-action-hero-attack"]', "2")
+        game_page.fill('#alDetail input[data-al-demo-cols="gen-action-hero-attack"]', "6")
+        game_page.fill('#alDetail input[data-al-demo-fps="gen-action-hero-attack"]', "12")
+        game_page.click('#alDetail [data-al-build-demo="gen-action-hero-attack"]')
+        game_page.wait_for_function("() => (window.__alBuildDemoArgs || []).some(a => a.id === 'gen-action-hero-attack' && a.rows === 2 && a.cols === 6 && a.fps === 12)", timeout=4000)
+        game_page.wait_for_function("() => (document.querySelector('#alDetail .al-demo-meta')?.textContent || '').includes('12 帧')", timeout=4000)
+        assert "网格 2×6" in game_page.inner_text("#alDetail .al-demo-meta"), game_page.inner_text("#alDetail .al-demo-meta")
+        # 点击演示动图放大（图片灯箱）
+        game_page.click("#alDetail .al-demo-img")
+        game_page.wait_for_selector(".al-lightbox[data-al-lightbox='image'][data-al-demo='1'] img.al-lb-media", timeout=3000)
+        assert "全过程演示" in game_page.inner_text(".al-lb-meta"), game_page.inner_text(".al-lb-meta")
+        game_page.keyboard.press("Escape")
+        game_page.wait_for_function("() => !document.querySelector('.al-lightbox')", timeout=2000)
         game_page.click('#alDetail .al-detail-thumb[data-al-zoom="gen-action-hero-attack"]')
         game_page.wait_for_selector(".al-lightbox[data-al-lightbox='image'] img.al-lb-media", timeout=3000)
         lb_before = game_page.eval_on_selector(".al-lb-media", "el => el.getBoundingClientRect().width")

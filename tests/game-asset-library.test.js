@@ -347,7 +347,7 @@ for (const token of [
 ]) {
   assert.ok(main.includes(token), `main.js 缺少 ${token}`);
 }
-for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale", ".al-video", ".al-video-box", ".al-zoomable", ".al-lightbox", ".al-lb-media", ".al-lb-bar"]) {
+for (const token of [".al-view", ".al-split", ".al-left-scroll", ".al-right-scroll", ".al-item", ".al-detail", ".al-gate", ".al-prompt", ".al-badge.stale", ".al-video", ".al-video-box", ".al-zoomable", ".al-lightbox", ".al-lb-media", ".al-lb-bar", ".al-demo-box", ".al-demo-img", ".al-demo-meta", ".al-demo-form"]) {
   assert.ok(css.includes(token), `styles.css 缺少 ${token}`);
 }
 for (const token of [
@@ -373,6 +373,10 @@ for (const token of [
   "pub fn validate_ui_html",
   "pub fn asset_flow_summary",
   "pub fn action_asset_issues",
+  "pub fn rebuild_asset_demo",
+  "build_demo_for_asset",
+  "demo_frames",
+  "演示动图",
   "pub fn import_asset_video",
   "pub fn set_asset_video",
   "pub fn create_video_asset",
@@ -414,6 +418,12 @@ assert.ok(balanceRs.includes('id: "assets"'), "流程条应包含美术资产步
 assert.ok(checkpointRs.includes(".forge/game-asset-library.json"), "检查点快照应包含资产库文件");
 assert.ok(checkpointRs.includes(".forge/game-asset-previews"), "检查点快照应包含资产预览目录");
 assert.ok(checkpointRs.includes('("assets", "美术资产")'), "检查点应支持资产节点");
+assert.ok(commands.includes("asset_library_build_demo"), "应提供从精灵图生成演示动图命令");
+assert.ok(lib.includes("commands::asset_library_build_demo"), "lib.rs 应注册演示动图命令");
+assert.ok(main.includes("assetDemoBlockHtml") && main.includes("data-al-build-demo"), "资产详情应有全过程演示动图区块");
+assert.ok(main.includes("data-al-demo-rows") && main.includes("data-al-demo-fps"), "演示动图应支持手动网格 / fps");
+assert.ok(smoke.includes("asset_library_build_demo") && smoke.includes("al-demo-box"), "冒烟应覆盖演示动图与命令桩");
+assert.ok(libRs.includes("png::Encoder") || libRs.includes("build_animation_demo"), "演示动图应走 APNG 切帧");
 assert.ok(commands.includes("asset_library_import_video"), "应提供导入全过程视频命令");
 assert.ok(commands.includes("asset_library_set_video"), "应提供绑定 / 解绑视频命令");
 assert.ok(lib.includes("commands::asset_library_import_video") && lib.includes("commands::asset_library_set_video"), "lib.rs 应注册视频命令");
