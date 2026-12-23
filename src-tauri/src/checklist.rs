@@ -193,6 +193,7 @@ fn normalize_category(raw: &str) -> String {
         "adapt" | "adaptation" | "resolution" | "适配" | "分辨率适配" | "分辨率" => "adapt",
         "performance" | "perf" | "fps" | "性能" | "帧率" | "帧率与加载时长" | "加载时长" => "performance",
         "render" | "rendering" | "渲染" | "渲染与画质" | "画质" | "光照" | "管线" => "render",
+        "animation" | "anim" | "action" | "sprite" | "spritesheet" | "skeleton" | "动作" | "动作与技能" | "精灵图" | "骨骼" | "骨架" | "劈砍" => "animation",
         "save" | "storage" | "restart" | "存档" | "重开" | "重开与存档" | "存档与恢复" => "save",
         "content" | "内容" | "other" => "other",
         _ => {
@@ -214,6 +215,8 @@ fn normalize_category(raw: &str) -> String {
                 "performance"
             } else if s.contains("渲染") || s.contains("画质") || s.contains("光照") || s.contains("render") {
                 "render"
+            } else if s.contains("动作") || s.contains("精灵") || s.contains("骨骼") || s.contains("骨架") || s.contains("劈砍") || s.contains("技能") || s.contains("animation") || s.contains("sprite") || s.contains("skeleton") {
+                "animation"
             } else if s.contains("存档") || s.contains("重开") || s.contains("save") || s.contains("restart") {
                 "save"
             } else {
@@ -235,6 +238,7 @@ fn category_label(category: &str) -> String {
         "adapt" => "分辨率适配",
         "performance" => "帧率与加载时长",
         "render" => "渲染与画质",
+        "animation" => "动作与技能",
         "save" => "重开与存档",
         _ => "检查项",
     }
@@ -252,6 +256,7 @@ fn category_expected(category: &str) -> String {
         "adapt" => "按项目锁定的横屏或竖屏方向适配常见分辨率（含窄屏 / 宽屏），HUD 与游戏画面不裁切、不重叠、不出现大面积留白。",
         "performance" => "目标设备上稳定在可接受帧率（建议 ≥ 50~60 fps），首屏加载时长可控（建议 ≤ 3 秒），无长时间卡顿与内存持续增长。",
         "render" => "按锁定引擎落地 AAA 渲染管线：环境光照（HDRI / 等效半球光）、PBR 材质（颜色 + 粗糙度 + 金属度，尽量带法线贴图）、明确投影与接触阴影、电影级色调映射、克制的辉光 / 后处理与抗锯齿；效果统一应用到每个物体并保留玩法与实时帧率。",
+        "animation" => "技能需要有精灵图（逐帧）或骨骼（骨架动画）资产，主角与敌人的劈砍 / 攻击要有对应动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），播放时动作与命中 / 技能特效同步，不能只有静态站姿。",
         "save" => "失败或结算后可一键重开且分数 / 血量 / 位置 / 计时全部重置；刷新或退出后能恢复进度，或明确提示本作无存档。",
         _ => "该项符合需求 / 验收卡与原型、UI 设计稿的约定。",
     }

@@ -28,14 +28,14 @@ Grab the installer for your platform from [Releases](https://github.com/ysanyu/f
 | macOS (Intel) | `Forge_<version>_x64.dmg` | Same |
 | Windows | `Forge_<version>_x64-setup.exe` | Installer wizard, no admin rights needed |
 
-Direct download for the current release **v2.33.153** ([旧版 v2.33.152](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.33.152)):
+Direct download for the current release **v2.33.154** ([旧版 v2.33.153](https://github.com/ysanyu/forge-ai-workbench/releases/tag/v2.33.153)):
 
 | Platform | Direct download |
 | --- | --- |
-| macOS (Apple Silicon) | [Forge_2.33.153_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.153/Forge_2.33.153_aarch64.dmg) |
-| macOS (Intel) | [Forge_2.33.153_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.153/Forge_2.33.153_x64.dmg) |
-| Windows (installer wizard) | [Forge_2.33.153_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.153/Forge_2.33.153_x64-setup.exe) |
-| Windows (MSI) | [Forge_2.33.153_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.153/Forge_2.33.153_x64_en-US.msi) |
+| macOS (Apple Silicon) | [Forge_2.33.154_aarch64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.154/Forge_2.33.154_aarch64.dmg) |
+| macOS (Intel) | [Forge_2.33.154_x64.dmg](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.154/Forge_2.33.154_x64.dmg) |
+| Windows (installer wizard) | [Forge_2.33.154_x64-setup.exe](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.154/Forge_2.33.154_x64-setup.exe) |
+| Windows (MSI) | [Forge_2.33.154_x64_en-US.msi](https://github.com/ysanyu/forge-ai-workbench/releases/download/v2.33.154/Forge_2.33.154_x64_en-US.msi) |
 
 > New in v1.0.5: in-app update ("Update now" downloads, installs and restarts); UI replication
 > can be limited to selected pages/artboards.

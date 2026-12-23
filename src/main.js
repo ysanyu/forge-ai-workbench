@@ -107,8 +107,10 @@ import {
   summarizeGameSpecial,
 } from "./game-special.js";
 import {
+  ANIM_TYPES,
   ASSET_CATEGORIES,
   ASSET_SOURCES,
+  animTypeLabel,
   assetCategoryLabel,
   assetFileLabel,
   assetSourceLabel,
@@ -5127,7 +5129,7 @@ function assetListHtml(lib, st) {
             <span class="al-thumb">${assetThumbHtml(a)}</span>
             <span class="al-item-main">
               <span class="al-item-name">${esc(a.name)}</span>
-              <span class="al-item-meta">${esc(a.categoryLabel)} · ${esc(a.sourceLabel)} · ${esc(assetFileLabel(a))}</span>
+              <span class="al-item-meta">${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}${a.actions ? ` · ${esc(a.actions)}` : ""}` : ""} · ${esc(a.sourceLabel)} · ${esc(assetFileLabel(a))}</span>
             </span>
             ${assetBadgeHtml(a)}
           </button>`;
@@ -5174,6 +5176,13 @@ function assetDetailHtml(lib, st) {
   const srcOpts = ASSET_SOURCES.map(
     (s) => `<option value="${esc(s.id)}" ${s.id === a.source ? "selected" : ""}>${esc(s.label)}</option>`
   ).join("");
+  const animOpts = [`<option value="" ${!a.animType ? "selected" : ""}>未标注</option>`, ...ANIM_TYPES.map(
+    (t) => `<option value="${esc(t.id)}" ${t.id === a.animType ? "selected" : ""}>${esc(t.label)}</option>`
+  )].join("");
+  const animFields = a.category === "animation"
+    ? `<label class="al-field"><span>动画形态</span><select data-al-field="animType">${animOpts}</select></label>
+        <label class="al-field"><span>动作名（逗号分隔）</span><input type="text" data-al-field="actions" value="${esc(a.actions || "")}" spellcheck="false" placeholder="如 idle, run, attack, slash, skill, ult" /></label>`
+    : "";
   const fileValue = isNew || !a.file || a.file.startsWith(lib.previewDir) ? "" : a.file;
   const actions = isNew
     ? ""
@@ -5190,7 +5199,7 @@ function assetDetailHtml(lib, st) {
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
             ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
           </div>
-          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")} · 更新 ${esc(a.updatedAt || "—")}`}</div>
           ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
@@ -5198,6 +5207,7 @@ function assetDetailHtml(lib, st) {
       <div class="al-form">
         <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
         <label class="al-field"><span>分类</span><select data-al-field="category">${catOpts}</select></label>
+        ${animFields}
         <label class="al-field"><span>来源</span><select data-al-field="source">${srcOpts}</select></label>
         <label class="al-field"><span>用途</span><input type="text" data-al-field="usage" value="${esc(a.usage)}" spellcheck="false" placeholder="这个资产用在哪里" /></label>
         <label class="al-field"><span>关联（数值卡 / 角色配置）</span><input type="text" data-al-field="linkedTo" value="${esc(a.linkedTo)}" spellcheck="false" placeholder="如 数值卡：player.maxHp 或 角色配置：主角状态机" /></label>
@@ -5301,7 +5311,7 @@ async function renderAssets(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("image", 22)}</div>
         <h2>小游戏美术资产库</h2>
-        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面与音效资产并确认；确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
+        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面、动画与音效资产并确认；角色与技能需要精灵图或骨骼动画、劈砍要有对应动作资产；确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
@@ -5316,7 +5326,7 @@ async function renderAssets(container) {
           <div class="gd-pane gd-pane-edit al-pane-left">
             <div class="gd-pane-head">
               <span>风格预设与资产库（${summary.total}）</span>
-              <span class="gd-pane-hint">角色 / 场景 / 道具 / 界面 / 音效</span>
+              <span class="gd-pane-hint">角色 / 场景 / 道具 / 界面 / 动画 / 音效</span>
             </div>
             <div class="al-left-scroll">
               <div class="al-style-row">
@@ -5338,6 +5348,7 @@ async function renderAssets(container) {
                 ? `<div class="al-ui-issues al-doubao-warn" id="alDoubaoWarn">${icon("triangle-alert", 13)} 还没配置图像生成：不会用本地 SVG 模板冒充 AI 资产。点「豆包生图设置」选择豆包 API 或本地代理网关并填入 Key 后，再生成真实图片资产。</div>`
                 : `<div class="al-doubao-hint">${icon("sparkles", 13)} 资产由 ${esc(providerLabel)} 生成（<code>${esc(doubao.model || "")}</code>）；提示词会带上当前风格令牌与用途，生成后可逐张确认。</div>`}
               ${lib.uiIssues.length ? `<div class="al-ui-issues">${icon("triangle-alert", 13)} UI 设计稿校验：${esc(lib.uiIssues.join("；"))}</div>` : ""}
+              ${(lib.actionIssues || []).length ? `<div class="al-ui-issues al-action-issues" id="alActionIssues">${icon("triangle-alert", 13)} 动作资产提醒：${esc(lib.actionIssues.join("；"))}</div>` : ""}
               ${assetListHtml(lib, st)}
             </div>
           </div>
@@ -5736,6 +5747,8 @@ async function renderAssets(container) {
         linkedTo: val("linkedTo"),
         file: val("file"),
         note: val("note"),
+        animType: val("animType"),
+        actions: val("actions"),
       };
       if (!payload.name.trim()) {
         toast("资产名称不能为空：请填一个能看出用途的名称", "error");
@@ -9093,6 +9106,182 @@ function setProtoPickMode(path, on) {
   }
 }
 
+// ---------- 右侧预览缩放（原型 iframe / UI 设计稿 iframe） ----------
+// 结构与逻辑：视口 .pz-viewport 负责滚动；.pz-stage 固定为 iframe 基准尺寸；
+// iframe 用 transform: scale() 缩放，stage 尺寸 = 基准 × zoom，滚动条随之出现。
+// 标签层 .proto-tags-layer 在 stage 内按百分比定位，缩放时自然对齐。
+const STAGE_ZOOM = {
+  proto: { min: 0.5, max: 2, step: 0.1, zoom: 1, fit: true },
+  ui: { min: 0.5, max: 2, step: 0.1, zoom: 1, fit: true },
+};
+const STAGE_BOUND = new Set();
+
+function stageZoomBarHtml(scope) {
+  return `<div class="pz-bar" data-pz-scope="${scope}" role="group" aria-label="预览缩放">
+    <button class="btn-sm" type="button" data-pz-act="out" title="缩小（Ctrl / ⌘ -）">${icon("chevron-down", 13)}</button>
+    <button class="btn-sm" type="button" data-pz-act="fit" title="恢复适应窗口（Ctrl / ⌘ 0）"><span data-pz-label>适应</span></button>
+    <button class="btn-sm" type="button" data-pz-act="in" title="放大（Ctrl / ⌘ +）">${icon("chevron-right", 13)}</button>
+  </div>`;
+}
+
+function stageZoomEls(scope) {
+  const viewport = document.getElementById(scope === "proto" ? "protoZoomViewport" : "uiZoomViewport");
+  const stage = document.getElementById(scope === "proto" ? "protoZoomStage" : "uiZoomStage");
+  const frame = document.getElementById(scope === "proto" ? "protoFrame" : "uiStageFrame");
+  const bar = document.querySelector(`.pz-bar[data-pz-scope="${scope}"]`);
+  return { viewport, stage, frame, bar };
+}
+
+function clampStageZoom(v) {
+  const st = STAGE_ZOOM.proto;
+  return Math.round(Math.min(st.max, Math.max(st.min, Number(v) || 1)) * 100) / 100;
+}
+
+/** 计算并应用缩放：`fit: true` 时按视口大小自动缩放（能放大/缩小都适配），
+ *  否则用固定 zoom 倍数；stage 尺寸同步放大以撑出滚动条。 */
+function applyStageZoom(scope, opts = {}) {
+  const { viewport, stage, frame, bar } = stageZoomEls(scope);
+  if (!viewport || !stage || !frame) return;
+  const state = STAGE_ZOOM[scope];
+  // 原型是响应式页面（随视口铺满）：适应模式下基准跟着视口走；
+  // 设计稿按页面清单的宽高做固定基准，适合放大看细节。
+  if (state.fit && !state.fixedBase) {
+    const vw = Math.max(280, Math.round(viewport.clientWidth));
+    const vh = Math.max(200, Math.round(viewport.clientHeight));
+    if (vw && vh) state.base = { w: vw, h: vh };
+  }
+  const base = state.base || { w: viewport.clientWidth, h: viewport.clientHeight };
+  if (!base.w || !base.h) return;
+  let z = state.zoom;
+  if (state.fit) {
+    const zw = viewport.clientWidth / base.w;
+    const zh = viewport.clientHeight / base.h;
+    // 适应窗口：允许缩小到占满，最大 1.0（不强行放大到 1.35 倍，避免模糊）
+    z = Math.min(zw, zh, 1);
+  }
+  z = clampStageZoom(z);
+  state.current = z;
+  stage.style.width = `${Math.round(base.w * z)}px`;
+  stage.style.height = `${Math.round(base.h * z)}px`;
+  frame.style.width = `${base.w}px`;
+  frame.style.height = `${base.h}px`;
+  frame.style.transform = `scale(${z})`;
+  if (bar) {
+    bar.classList.toggle("is-zoomed", !state.fit && Math.abs(z - 1) > 0.01);
+    const label = bar.querySelector("[data-pz-label]");
+    if (label) label.textContent = state.fit ? "适应" : `${Math.round(z * 100)}%`;
+    const fitBtn = bar.querySelector('[data-pz-act="fit"]');
+    if (fitBtn) fitBtn.title = "恢复适应窗口（Ctrl / ⌘ 0）";
+    const chip = bar.querySelector('[data-pz-act="chip"]');
+    if (chip) {
+      chip.hidden = state.fit;
+      chip.textContent = `${Math.round(z * 100)}%`;
+      chip.title = "当前缩放（点击恢复适应窗口）";
+    }
+  }
+}
+
+function setStageZoom(scope, zoom, fit = false) {
+  const state = STAGE_ZOOM[scope];
+  state.fit = !!fit;
+  state.zoom = clampStageZoom(zoom);
+  applyStageZoom(scope);
+}
+
+function fitStageZoom(scope) {
+  STAGE_ZOOM[scope].fit = true;
+  applyStageZoom(scope);
+}
+
+/** 视口尺寸变化（切页签 / 收起线索 / 窗口缩放）：按基准尺寸重新适配。
+ *  基准尺寸在 stage 未缩放前由 iframe 可用空间决定，这里用 `data-base-w/h` 记录。 */
+function resetStageBase(scope, w, h) {
+  const state = STAGE_ZOOM[scope];
+  const { viewport } = stageZoomEls(scope);
+  const fixed = Number(w) > 0 && Number(h) > 0;
+  if (fixed) {
+    state.base = { w: Math.round(Number(w)), h: Math.round(Number(h)) };
+    state.fixedBase = true;
+  } else {
+    state.base = {
+      w: Math.max(280, Math.round(viewport?.clientWidth || 960)),
+      h: Math.max(200, Math.round(viewport?.clientHeight || 540)),
+    };
+    state.fixedBase = false;
+  }
+  state.zoom = 1;
+  state.fit = true;
+  applyStageZoom(scope);
+}
+
+function bindStageZoom(scope, opts = {}) {
+  const { viewport, bar } = stageZoomEls(scope);
+  const state = STAGE_ZOOM[scope];
+  if (!viewport) return;
+  if (opts.baseW && opts.baseH) resetStageBase(scope, opts.baseW, opts.baseH);
+  else applyStageZoom(scope);
+  // 缩放条随舞台重绘而重建，每次绑定新的按钮；全局监听（滚轮 / 快捷键 / 窗口缩放）只绑一次
+  if (bar && !bar.__pzBound) {
+    bar.__pzBound = true;
+    bar.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-pz-act]");
+      if (!btn) return;
+      const act = btn.dataset.pzAct;
+      const st = STAGE_ZOOM[scope];
+      if (act === "in") setStageZoom(scope, (st.current || 1) + st.step, false);
+      else if (act === "out") setStageZoom(scope, (st.current || 1) - st.step, false);
+      else if (act === "fit") fitStageZoom(scope);
+    });
+  }
+  if (!STAGE_BOUND.has(scope)) {
+    STAGE_BOUND.add(scope);
+    if (viewport) {
+      // Ctrl / ⌘ + 滚轮缩放（普通滚轮保持滚动）
+      viewport.addEventListener("wheel", (ev) => {
+        if (!(ev.ctrlKey || ev.metaKey)) return;
+        ev.preventDefault();
+        const st = STAGE_ZOOM[scope];
+        const delta = ev.deltaY > 0 ? -st.step : st.step;
+        setStageZoom(scope, (st.current || 1) + delta, false);
+      }, { passive: false });
+      // 双击空白恢复适应
+      viewport.addEventListener("dblclick", (ev) => {
+        if (ev.target !== viewport) return;
+        fitStageZoom(scope);
+      });
+    }
+    window.addEventListener("keydown", (ev) => {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+      const active = scope === "proto" ? S.tab === "proto" && !S.toolsOpen : S.tab === "ui" && !S.toolsOpen;
+      if (!active) return;
+      const key = ev.key;
+      if (key === "=" || key === "+") {
+        ev.preventDefault();
+        const st = STAGE_ZOOM[scope];
+        setStageZoom(scope, (st.current || 1) + st.step, false);
+      } else if (key === "-" || key === "_") {
+        ev.preventDefault();
+        const st = STAGE_ZOOM[scope];
+        setStageZoom(scope, (st.current || 1) - st.step, false);
+      } else if (key === "0") {
+        ev.preventDefault();
+        fitStageZoom(scope);
+      }
+    });
+    window.addEventListener("resize", () => {
+      const active = scope === "proto" ? S.tab === "proto" : S.tab === "ui";
+      if (active) applyStageZoom(scope);
+    });
+    // 视口尺寸变化（收起线索目录 / 收起侧栏 / 切换页面）也要按适应模式重新计算
+    if (typeof ResizeObserver === "function" && viewport) {
+      try {
+        const ro = new ResizeObserver(() => applyStageZoom(scope));
+        ro.observe(viewport);
+      } catch (_) {}
+    }
+  }
+}
+
 function renderProtoPreview(container) {
   container = ensureViewContainer(container);
   if (protoPickingPath) setProtoPickMode(protoPickingPath, false);
@@ -9147,9 +9336,15 @@ function renderProtoPreview(container) {
           </div>
         </aside>
         <div class="proto-canvas">
-          <iframe id="protoFrame" class="proto-frame" title="原型预览"
-            sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
-          <div class="proto-tags-layer" id="protoTagsLayer"></div>
+          <div class="pz-viewport" id="protoZoomViewport">
+            <div class="pz-stage" id="protoZoomStage">
+              <iframe id="protoFrame" class="proto-frame" title="原型预览"
+                sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
+              <div class="proto-tags-layer" id="protoTagsLayer"></div>
+            </div>
+          </div>
+          ${stageZoomBarHtml("proto")}
+          <div class="pz-hint">Ctrl / ⌘ + 滚轮缩放 · 也可用右下角按钮</div>
           <div class="ui-audit-host" id="protoAuditHost"></div>
           <div class="design-check-host" id="protoDesignCheckHost"></div>
           ${P.editing ? protoOverlayProgressHtml("Claude 正在修改原型…") : protoTaskActive(P) ? protoOverlayProgressHtml("Claude 正在生成首版骨架…") : ""}
@@ -9378,6 +9573,8 @@ function renderProtoPreview(container) {
   bindProtoTagsLayer(path, P);
   bindProtoTagActions(container, path);
   ensureProtoTagContextListener();
+  // 预览缩放：原型是响应式页面，按视口铺满；Ctrl/⌘+滚轮或右下角按钮放大看细节
+  bindStageZoom("proto", {});
 }
 
 // ---------- 原型标签 / 录入需求文本（等同项目需求，落盘 .forge/prototype/tags.json） ----------
@@ -11230,8 +11427,14 @@ function uiStageHtml(page, img, protoSource) {
         img
           ? `<img src="${img}" alt="${esc(page.name)}">`
           : canFrame
-            ? `<iframe class="ui-stage-frame" id="uiStageFrame" data-page="${esc(page.name)}"
-                 sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
+            ? `<div class="pz-viewport" id="uiZoomViewport">
+                 <div class="pz-stage" id="uiZoomStage">
+                   <iframe class="ui-stage-frame" id="uiStageFrame" data-page="${esc(page.name)}"
+                     sandbox="allow-scripts allow-forms allow-popups allow-modals" title="${esc(page.name)}"></iframe>
+                 </div>
+               </div>
+               ${stageZoomBarHtml("ui")}
+               <div class="pz-hint">Ctrl / ⌘ + 滚轮缩放 · 也可用右下角按钮</div>
                <div class="ui-stage-frame-tip">${esc(frameTip)}</div>`
             : `<div class="ui-stage-ph"><span>${icon("image", 34)}</span><p>这一页还没有预览图</p><small>可在下方指令框粘贴截图给 Claude 参考</small></div>`
       }</div>
@@ -12231,6 +12434,8 @@ function switchUIPage(container, path, cur, index) {
 /** 绑定当前页专属的按钮与指令框（切换页面后重新绑定一次）。 */
 function bindUIPageControls(container, path, cur) {
   const working = cur.replicating || cur.pageWorking || cur.analyzing || cur.designing;
+  // UI 设计稿 iframe 内部已有 fitDesign 适配；外层缩放以视口为基准（适应 = 1 倍），放大后滚动看细节
+  bindStageZoom("ui", {});
   document.getElementById("uiRedesignPage")?.addEventListener("click", () => doUIRedesign(container, cur.activePage));
   const leaderBtn = document.getElementById("uiLeaderToggle");
   if (leaderBtn) {

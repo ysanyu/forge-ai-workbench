@@ -1,7 +1,7 @@
 //! 小游戏美术资产库 + 原型「风格 → 资产 → 确认 → UI」分步流程（全程本机）。
 //!
 //! 目标：
-//! 1. 用统一资产库按角色 / 场景 / 道具 / 界面 / 音效登记资产，记录来源、用途与关联（数值卡 / 角色配置），
+//! 1. 用统一资产库按角色 / 场景 / 道具 / 界面 / 动画 / 音效登记资产，记录来源、用途与关联（数值卡 / 角色配置），
 //!    支持缩略图预览与单文件定位；
 //! 2. 复用 `design_presets` 的设计规范预设作为风格令牌，资产提示词与 UI 提示词共享同一套令牌；
 //! 3. 资产与 UI 产物分步独立落盘（`.forge/game-asset-library.json` + `.forge/game-asset-previews/`），
@@ -152,11 +152,12 @@ pub fn doubao_status(cfg: &crate::config::Config) -> serde_json::Value {
 }
 
 /// 资产分类：id + 中文标签（与前端 `ASSET_CATEGORIES` 一致）。
-pub const ASSET_CATEGORIES: [(&str, &str); 5] = [
+pub const ASSET_CATEGORIES: [(&str, &str); 6] = [
     ("character", "角色"),
     ("scene", "场景"),
     ("prop", "道具"),
     ("ui", "界面"),
+    ("animation", "动画"),
     ("audio", "音效"),
 ];
 
@@ -222,6 +223,7 @@ fn parse_category(raw: &str) -> Option<&'static str> {
         "scene" | "background" | "bg" | "map" | "level" | "场景" | "背景" | "关卡" => "scene",
         "prop" | "item" | "object" | "道具" | "物件" | "收集物" => "prop",
         "ui" | "hud" | "interface" | "icon" | "界面" | "图标" | "hud界面" => "ui",
+        "animation" | "anim" | "motion" | "action" | "sprite" | "spritesheet" | "skeleton" | "vfx" | "动画" | "动作" | "动作帧" | "骨骼" | "精灵图" | "特效" => "animation",
         "audio" | "sfx" | "sound" | "music" | "bgm" | "音效" | "音乐" | "声音" => "audio",
         _ => return None,
     };
@@ -235,6 +237,26 @@ pub fn category_label(cat: &str) -> &'static str {
         .find(|(c, _)| *c == id)
         .map(|(_, l)| *l)
         .unwrap_or("道具")
+}
+
+/// 动画类资产的形态：精灵图逐帧 / 骨骼（骨架）动画 / 特效序列；未知值归一为空（未标注）。
+pub fn normalize_anim_type(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "spritesheet" | "sprite" | "sheet" | "frames" | "精灵图" | "逐帧" | "帧动画" => "spritesheet",
+        "skeleton" | "bone" | "bones" | "spine" | "骨骼" | "骨架" | "骨骼动画" => "skeleton",
+        "effect" | "vfx" | "fx" | "特效" => "effect",
+        _ => "",
+    }
+    .to_string()
+}
+
+pub fn anim_type_label(raw: &str) -> &'static str {
+    match normalize_anim_type(raw).as_str() {
+        "spritesheet" => "精灵图（逐帧）",
+        "skeleton" => "骨骼（骨架动画）",
+        "effect" => "特效序列",
+        _ => "未标注",
+    }
 }
 
 fn normalize_source(raw: &str) -> &'static str {
@@ -327,6 +349,12 @@ pub struct LibraryAsset {
     pub preset_id: String,
     #[serde(default)]
     pub note: String,
+    /// 动画类资产形态：spritesheet（精灵图逐帧）/ skeleton（骨骼动画）/ effect（特效序列）。
+    #[serde(default)]
+    pub anim_type: String,
+    /// 动画类资产覆盖的动作名（如 idle, run, attack, slash, skill, ult）。
+    #[serde(default)]
+    pub actions: String,
     #[serde(default)]
     pub confirmed: bool,
     #[serde(default)]
@@ -387,6 +415,10 @@ pub struct AssetInput {
     pub file: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub anim_type: String,
+    #[serde(default)]
+    pub actions: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -432,6 +464,8 @@ pub struct LibraryAssetView {
     pub preview: String,
     pub preset_id: String,
     pub note: String,
+    pub anim_type: String,
+    pub actions: String,
     pub confirmed: bool,
     pub stale: bool,
     pub created_at: String,
@@ -457,6 +491,9 @@ pub struct AssetLibraryState {
     pub asset_prompt: String,
     pub ui_prompt: String,
     pub ui_issues: Vec<String>,
+    /// 动作资产缺口（技能需要有精灵图或骨骼动画；劈砍需要有对应动作资产）。
+    #[serde(default)]
+    pub action_issues: Vec<String>,
     pub updated_at: String,
     pub path: String,
     pub preview_dir: String,
@@ -771,6 +808,14 @@ fn category_shape(category: &str, t: &StyleTokens) -> String {
             su = success,
             d = danger,
         ),
+        "animation" => format!(
+            r##"<g stroke="{b}" stroke-width="2" fill="{s}"><rect x="74" y="48" width="52" height="72" rx="10"/><rect x="134" y="48" width="52" height="72" rx="10"/><rect x="194" y="48" width="52" height="72" rx="10"/></g><path d="M84 68 Q100 88 116 68" stroke="{p}" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M144 68 Q160 88 176 68" stroke="{p}" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M204 68 Q220 88 236 68" stroke="{p}" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="96" cy="106" r="6" fill="{p}"/><circle cx="168" cy="106" r="6" fill="{p}"/><circle cx="232" cy="106" r="6" fill="{p}"/><path d="M92 150 L236 130" stroke="{w}" stroke-width="7" stroke-linecap="round"/><path d="M118 166 L244 146" stroke="{p}" stroke-width="5" stroke-linecap="round" opacity="0.75"/><circle cx="156" cy="60" r="7" fill="{su}"/><circle cx="214" cy="60" r="7" fill="{su}"/>"##,
+            p = primary,
+            s = surface,
+            b = border,
+            w = warning,
+            su = success,
+        ),
         "ui" => format!(
             r##"<rect x="108" y="42" width="104" height="150" rx="16" fill="{s}" stroke="{b}" stroke-width="3"/><rect x="120" y="54" width="80" height="12" rx="6" fill="{p}"/><rect x="120" y="78" width="80" height="38" rx="8" fill="{p}" opacity="0.18" stroke="{p}" stroke-width="2"/><rect x="130" y="90" width="34" height="8" rx="4" fill="{t}"/><rect x="130" y="102" width="52" height="6" rx="3" fill="{m}"/><rect x="120" y="124" width="80" height="26" rx="8" fill="{p}"/><rect x="138" y="133" width="44" height="8" rx="4" fill="{bg}"/><rect x="120" y="158" width="38" height="22" rx="6" fill="{s}" stroke="{b}" stroke-width="2"/><rect x="162" y="158" width="38" height="22" rx="6" fill="{s}" stroke="{b}" stroke-width="2"/>"##,
             p = primary,
@@ -863,6 +908,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         "character" => "角色立绘，全身完整，居中构图，轮廓清晰，适合 2D 横版游戏使用",
         "scene" => "场景原画 / 关卡背景，环境氛围完整，层次清晰，适合 2D 横版游戏使用",
         "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）整齐排在一张图上，每个部件完整、轮廓清晰、部件之间留出干净空隙、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
+        "animation" => "游戏动作帧精灵图（横向等距排列的同一角色连续动作帧，背景透明或统一纯色，每帧角色大小位置一致、轮廓清晰，不做成单幅插画），或动作特效序列帧（刀光 / 斩击弧线 / 冲击波逐帧变化），适合按帧切分播放",
         "audio" => "音效 / 音乐封面图标，主体明确，适合游戏内提示与资产列表展示",
         _ => "道具图标，主体完整，轮廓清晰，适合 2D 游戏拾取与装备展示",
     };
@@ -875,7 +921,10 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         let excerpt: String = style.prompt.chars().take(260).collect();
         out.push_str(&format!("风格设定：{}。", excerpt.replace('\n', " ")));
     }
-    if is_ui {
+    let is_anim = normalize_category(category) == "animation";
+    if is_anim {
+        out.push_str("高质量游戏动作素材，连续帧姿态变化清晰、节奏连贯，角色或特效轮廓统一；画面中不要出现任何文字、数字、水印、logo 或边框。");
+    } else if is_ui {
         // 界面类资产会被 UI 设计稿 / HUD 直接引用裁切，禁用文字与整幅单图构图，避免生成带文字 / 水印的整张拼图
         out.push_str("高质量游戏界面素材，细节精致、光影与质感统一，各部件边缘清晰、彼此独立不粘连；画面中不要出现任何文字、数字、水印、logo 或界面文字，不要画成单幅完整场景或整页界面截图。");
     } else {
@@ -1555,7 +1604,7 @@ fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
         "从设计规范预设里选择一种美术风格（主色 / 字体 / 字号 / 间距 / 圆角令牌）".to_string()
     };
     let assets_hint = if !assets_generated {
-        "按当前风格生成角色 / 场景 / 道具 / 界面 / 音效资产清单与预览".to_string()
+        "按当前风格生成角色 / 场景 / 道具 / 界面 / 动画 / 音效资产清单与预览".to_string()
     } else if stale_count > 0 {
         format!(
             "风格已更换：还有 {} 个资产未按新风格重新生成（可单独重生成或全部重生成）",
@@ -1575,6 +1624,7 @@ fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
     } else {
         format!("还有 {} 个资产待确认；确认后才能生成 UI 设计稿", unconfirmed_count)
     };
+    let action_gap = action_asset_issues(file);
     let ui_hint = if ui_done {
         "UI 设计稿已生成并通过非空白 / 非占位校验".to_string()
     } else if !ui_available {
@@ -1643,6 +1693,7 @@ fn compute_flow(project_dir: &Path, file: &LibraryFile) -> AssetFlowState {
         format!("已完成 {}/{} 步。", done_count, steps.len())
     };
 
+    let gate_message = if action_gap.is_empty() { gate_message } else { format!("{} 另有动作资产提醒：{}", gate_message, clip_chars(&action_gap[0], 120)) };
     AssetFlowState {
         steps,
         style_done,
@@ -1672,7 +1723,7 @@ pub fn asset_flow_summary(project_dir: &Path) -> Option<AssetFlowSummary> {
     let hint = if flow.confirmed_done {
         "已选风格并确认美术资产，可生成界面 / HUD".to_string()
     } else if !flow.style_done {
-        "先选风格 / 美术预设，生成角色、场景、道具、界面、音效资产并确认".to_string()
+        "先选风格 / 美术预设，生成角色、场景、道具、界面、动画、音效资产并确认".to_string()
     } else if !assets_generated {
         "已选风格，生成资产清单与预览并确认".to_string()
     } else if flow.stale_count > 0 {
@@ -1719,99 +1770,271 @@ struct PlanDraft {
     usage: String,
     linked: String,
     note: String,
+    anim_type: &'static str,
+    actions: &'static str,
+}
+
+fn draft(
+    id: &'static str,
+    category: &'static str,
+    name: &str,
+    usage: &str,
+    linked: String,
+    anim_type: &'static str,
+    actions: &'static str,
+) -> PlanDraft {
+    PlanDraft {
+        id,
+        category,
+        name: name.into(),
+        usage: usage.into(),
+        linked,
+        note: "由风格预设生成；可单独重新生成或换风格".into(),
+        anim_type,
+        actions,
+    }
 }
 
 fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
     vec![
-        PlanDraft {
-            id: "gen-character-hero",
-            category: "character",
-            name: "主角（玩家角色）".into(),
-            usage: "玩家操控角色的待机 / 移动 / 跳跃 / 攻击等状态外观".into(),
-            linked: link_line(keys, "player.maxHp", "角色配置：玩家状态机"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-character-enemy",
-            category: "character",
-            name: "敌人（关卡敌人）".into(),
-            usage: "关卡敌人 / Boss 的待机、移动与受击外观".into(),
-            linked: link_line(keys, "enemy.hp", "角色配置：敌人状态机"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-scene-main",
-            category: "scene",
-            name: "主场景（关卡背景）".into(),
-            usage: "核心玩法的关卡背景与可探索区域".into(),
-            linked: link_line(keys, "level.totalWaves", "玩法设计卡：关卡结构"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-scene-result",
-            category: "scene",
-            name: "开始 / 结算场景".into(),
-            usage: "开始界面、胜利与失败结算的背景".into(),
-            linked: "玩法设计卡：核心循环".into(),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-prop-collect",
-            category: "prop",
-            name: "可收集道具".into(),
-            usage: "关卡内可拾取的金币 / 能量 / 奖励物".into(),
-            linked: link_line(keys, "drop.chance", "玩法设计卡：奖励与掉落"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-prop-obstacle",
-            category: "prop",
-            name: "障碍 / 危险物".into(),
-            usage: "关卡内的障碍、陷阱或敌方弹道".into(),
-            linked: link_line(keys, "player.maxHp", "角色配置：受击与失败"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-prop-reward",
-            category: "prop",
-            name: "奖励 / 升级道具".into(),
-            usage: "结算奖励、宝箱或升级材料图标".into(),
-            linked: link_line(keys, "cost.upgradeGrowth", "数值卡：升级成本"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-ui-hud",
-            category: "ui",
-            name: "HUD（生命 / 得分 / 关卡）".into(),
-            usage: "游戏内顶部状态栏：生命、得分、波次 / 计时".into(),
-            linked: link_line(keys, "player.maxHp", "数值卡：玩家与得分"),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-ui-screens",
-            category: "ui",
-            name: "开始 / 结算界面".into(),
-            usage: "开始按钮、规则提示、胜利 / 失败与重开按钮".into(),
-            linked: "玩法设计卡：核心循环".into(),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-audio-bgm",
-            category: "audio",
-            name: "背景音乐（主循环）".into(),
-            usage: "开始界面与核心玩法的循环背景音乐".into(),
-            linked: "玩法设计卡：节奏与时长".into(),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
-        PlanDraft {
-            id: "gen-audio-sfx",
-            category: "audio",
-            name: "音效（交互 / 得分 / 受伤）".into(),
-            usage: "按钮点击、拾取得分、受伤与失败重开的音效".into(),
-            linked: "角色配置：交互反馈".into(),
-            note: "由风格预设生成；可单独重新生成或换风格".into(),
-        },
+        draft(
+            "gen-character-hero",
+            "character",
+            "主角（玩家角色）",
+            "玩家操控角色的待机 / 移动 / 跳跃 / 攻击等状态外观",
+            link_line(keys, "player.maxHp", "角色配置：玩家状态机"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-character-enemy",
+            "character",
+            "敌人（关卡敌人）",
+            "关卡敌人 / Boss 的待机、移动与受击外观",
+            link_line(keys, "enemy.hp", "角色配置：敌人状态机"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-action-hero-attack",
+            "animation",
+            "主角劈砍 / 攻击动作",
+            "主角挥砍的起始 → 命中 → 收招动作（劈砍 / 斩击），按精灵图逐帧或骨骼动画播放",
+            link_line(keys, "player.attack", "角色配置：玩家动作状态机 attack / slash"),
+            "spritesheet",
+            "attack, slash",
+        ),
+        draft(
+            "gen-action-skill",
+            "animation",
+            "技能 / 大招动作",
+            "释放技能 / 大招的角色动作（蓄力 → 释放 → 收招），劈砍类技能要包含挥砍帧",
+            link_line(keys, "skill.damage", "角色配置：玩家动作状态机 skill / ult"),
+            "skeleton",
+            "skill, ult",
+        ),
+        draft(
+            "gen-fx-slash",
+            "animation",
+            "劈砍刀光 / 斩击特效",
+            "劈砍命中的刀光弧线、斩击轨迹与冲击波特效序列帧，配合攻击动作播放",
+            "玩法设计卡：动作与打击反馈".into(),
+            "effect",
+            "slash, hit",
+        ),
+        draft(
+            "gen-action-enemy-attack",
+            "animation",
+            "敌人攻击 / 受击动作",
+            "敌人 / Boss 的攻击前摇、劈砍命中与受击反馈动作",
+            link_line(keys, "enemy.hp", "角色配置：敌人动作状态机 attack / hurt"),
+            "spritesheet",
+            "attack, hurt",
+        ),
+        draft(
+            "gen-scene-main",
+            "scene",
+            "主场景（关卡背景）",
+            "核心玩法的关卡背景与可探索区域",
+            link_line(keys, "level.totalWaves", "玩法设计卡：关卡结构"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-scene-result",
+            "scene",
+            "开始 / 结算场景",
+            "开始界面、胜利与失败结算的背景",
+            "玩法设计卡：核心循环".into(),
+            "",
+            "",
+        ),
+        draft(
+            "gen-prop-collect",
+            "prop",
+            "可收集道具",
+            "关卡内可拾取的金币 / 能量 / 奖励物",
+            link_line(keys, "drop.chance", "玩法设计卡：奖励与掉落"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-prop-obstacle",
+            "prop",
+            "障碍 / 危险物",
+            "关卡内的障碍、陷阱或敌方弹道",
+            link_line(keys, "player.maxHp", "角色配置：受击与失败"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-prop-reward",
+            "prop",
+            "奖励 / 升级道具",
+            "结算奖励、宝箱或升级材料图标",
+            link_line(keys, "cost.upgradeGrowth", "数值卡：升级成本"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-ui-hud",
+            "ui",
+            "HUD（生命 / 得分 / 关卡）",
+            "游戏内顶部状态栏：生命、得分、波次 / 计时",
+            link_line(keys, "player.maxHp", "数值卡：玩家与得分"),
+            "",
+            "",
+        ),
+        draft(
+            "gen-ui-screens",
+            "ui",
+            "开始 / 结算界面",
+            "开始按钮、规则提示、胜利 / 失败与重开按钮",
+            "玩法设计卡：核心循环".into(),
+            "",
+            "",
+        ),
+        draft(
+            "gen-audio-bgm",
+            "audio",
+            "背景音乐（主循环）",
+            "开始界面与核心玩法的循环背景音乐",
+            "玩法设计卡：节奏与时长".into(),
+            "",
+            "",
+        ),
+        draft(
+            "gen-audio-sfx",
+            "audio",
+            "音效（交互 / 得分 / 受伤）",
+            "按钮点击、拾取得分、受伤与失败重开的音效",
+            "角色配置：交互反馈".into(),
+            "",
+            "",
+        ),
     ]
+}
+
+/// 动作资产覆盖的动作名列表（小写拆词）。
+fn asset_action_list(a: &LibraryAsset) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in a.actions.split(|c| c == ',' || c == '，' || c == '/' || c == '、' || c == ';' || c == ' ') {
+        let t = raw.trim().to_lowercase();
+        if !t.is_empty() {
+            out.push(t);
+        }
+    }
+    // 没填动作名时按资产名称兜底（如「主角劈砍 / 攻击动作」）；用途里常写"包含劈砍帧"
+    // 之类的说明，不能作为覆盖依据，否则技能描述会把劈砍缺口掩盖掉。
+    if out.is_empty() {
+        let name = a.name.to_lowercase();
+        for key in ["slash", "attack", "hit", "skill", "ult", "劈砍", "斩", "攻击", "技能", "大招"] {
+            if name.contains(key) {
+                out.push(key.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn asset_covers_any(a: &LibraryAsset, keys: &[&str]) -> bool {
+    let list = asset_action_list(a);
+    keys.iter().any(|k| list.iter().any(|x| x == k || x.contains(k)))
+}
+
+/// 动作资产缺口：技能需要有精灵图或骨骼动画；劈砍需要有对应动作资产。
+/// 只看「已确认」资产（非已确认的资产不算交付），返回给人话的问题列表。
+pub fn action_asset_issues(file: &LibraryFile) -> Vec<String> {
+    let mut issues: Vec<String> = Vec::new();
+    let confirmed: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| a.confirmed && !a.stale)
+        .collect();
+    if confirmed.is_empty() {
+        return issues;
+    }
+    let anim_assets: Vec<&LibraryAsset> = confirmed
+        .iter()
+        .copied()
+        .filter(|a| normalize_category(&a.category) == "animation")
+        .collect();
+    let has_core_character = confirmed
+        .iter()
+        .any(|a| normalize_category(&a.category) == "character");
+    if anim_assets.is_empty() {
+        issues.push(
+            "还没有「动画」类已确认资产：技能需要有精灵图或骨骼动画，攻击 / 劈砍需要有对应动作资产（如主角劈砍动作、技能 / 大招动作、劈砍刀光）。请先生成或登记动画资产并确认。".to_string(),
+        );
+        return issues;
+    }
+    // 每个动画资产都要有明确形态（精灵图 / 骨骼 / 特效序列）
+    let untyped: Vec<String> = anim_assets
+        .iter()
+        .filter(|a| normalize_anim_type(&a.anim_type).is_empty())
+        .map(|a| clip_chars(&a.name, 30))
+        .collect();
+    if !untyped.is_empty() {
+        issues.push(format!(
+            "动画资产没有标注形态（精灵图 / 骨骼）：{}。请在资产详情选择形态，确认真实可播放。",
+            untyped.join("、")
+        ));
+    }
+    // 特效序列（刀光 / 冲击波）只是打击特效，不能替代角色动作：劈砍 / 技能动作必须是精灵图或骨骼
+    let action_anims: Vec<&LibraryAsset> = anim_assets
+        .iter()
+        .copied()
+        .filter(|a| normalize_anim_type(&a.anim_type) != "effect")
+        .collect();
+    if has_core_character {
+        let has_attack = action_anims
+            .iter()
+            .any(|a| asset_covers_any(a, &["attack", "slash", "劈砍", "斩", "攻击"]));
+        if !has_attack {
+            issues.push(
+                "缺少「劈砍 / 攻击」动作资产：已有角色资产，但没有登记已确认的劈砍 / 攻击动作（精灵图逐帧或骨骼动画，动作名含 attack / slash / 劈砍）。".to_string(),
+            );
+        }
+        let has_skill = action_anims
+            .iter()
+            .any(|a| asset_covers_any(a, &["skill", "ult", "skill_", "大招", "技能"]));
+        if !has_skill {
+            issues.push(
+                "缺少「技能」动作资产：技能需要有精灵图或骨骼动画（如技能 / 大招动作或劈砍技能对应的动作序列），请在动画类资产里登记并确认。".to_string(),
+            );
+        }
+        let type_set: Vec<String> = action_anims
+            .iter()
+            .map(|a| normalize_anim_type(&a.anim_type))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !type_set.iter().any(|t| t == "spritesheet" || t == "skeleton") {
+            issues.push(
+                "动画资产只有特效序列，没有角色动作：技能与劈砍需要「精灵图（逐帧）」或「骨骼（骨架动画）」形态的角色动作资产。".to_string(),
+            );
+        }
+    }
+    issues
 }
 
 fn assets_prompt_lines(file: &LibraryFile) -> String {
@@ -1828,13 +2051,23 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
         } else {
             "待确认"
         };
+        let anim = if normalize_category(&a.category) == "animation" {
+            format!(
+                "；形态 {}；动作 {}",
+                anim_type_label(&a.anim_type),
+                if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() }
+            )
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "- [{}] {}（{}）：用途 {}；关联 {}；文件 `{}`\n",
+            "- [{}] {}（{}）：用途 {}；关联 {}{}；文件 `{}`\n",
             category_label(&a.category),
             clip_chars(&a.name, 40),
             state,
             clip_chars(&a.usage, 80),
             clip_chars(&a.linked_to, 60),
+            anim,
             a.file
         ));
     }
@@ -1863,8 +2096,26 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     ));
     out.push_str(&assets_prompt_lines(file));
     out.push_str(
-        "硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；修改资产或新增素材后同步更新 `.forge/game-asset-library.json`。所有产物仅保存在本机项目内，不上传。\n",
+        "硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼（骨架动画），主角与敌人的每次劈砍 / 攻击都要有对应的动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），并同步登记形态与动作名到 `.forge/game-asset-library.json`；修改资产或新增素材后同步更新该文件。所有产物仅保存在本机项目内，不上传。\n",
     );
+    if !file.assets.is_empty() {
+        let anim_assets: Vec<&LibraryAsset> = file.assets.iter()
+            .filter(|a| normalize_category(&a.category) == "animation")
+            .collect();
+        if anim_assets.is_empty() {
+            out.push_str("【动画与动作缺口】资产库里还没有「动画」类资产：角色 / 技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产（主角劈砍 / 攻击动作、技能 / 大招动作、劈砍刀光特效、敌人攻击 / 受击动作）。请先生成或登记这些动画资产并确认，再写攻击 / 技能逻辑。\n");
+        } else {
+            for a in &anim_assets {
+                out.push_str(&format!(
+                    "- 动画资产：{}（形态 {}；动作 {}；{}）\n",
+                    clip_chars(&a.name, 40),
+                    anim_type_label(&a.anim_type),
+                    if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
+                    if a.confirmed && !a.stale { "已确认" } else { "待确认 / 待重生成" }
+                ));
+            }
+        }
+    }
     out
 }
 
@@ -1905,6 +2156,23 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
         if confirmed.len() > MAX_PROMPT_ASSETS {
             out.push_str("- …（其余已确认资产见 `.forge/game-asset-library.json`）\n");
         }
+        let anim_assets: Vec<&LibraryAsset> = confirmed
+            .iter()
+            .copied()
+            .filter(|a| normalize_category(&a.category) == "animation")
+            .collect();
+        if !anim_assets.is_empty() {
+            out.push_str("【动画 / 动作资产（技能与劈砍表现必须引用）】\n");
+            for a in &anim_assets {
+                out.push_str(&format!(
+                    "- {}（{}；动作 {}）：文件 `{}`\n",
+                    clip_chars(&a.name, 40),
+                    anim_type_label(&a.anim_type),
+                    if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
+                    a.file
+                ));
+            }
+        }
         let ui_assets: Vec<&LibraryAsset> = confirmed
             .iter()
             .copied()
@@ -1925,7 +2193,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
         }
     }
     out.push_str(
-        "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
+        "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍刀光帧、技能 → 技能动作帧），不能只有静态站姿；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
     );
     out
 }
@@ -2060,6 +2328,8 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         preview: a.preview.clone(),
         preset_id: a.preset_id.clone(),
         note: a.note.clone(),
+        anim_type: normalize_anim_type(&a.anim_type),
+        actions: a.actions.clone(),
         confirmed: a.confirmed,
         stale: a.stale,
         created_at: a.created_at.clone(),
@@ -2094,6 +2364,7 @@ fn build_state(
 ) -> AssetLibraryState {
     let flow = compute_flow(project_dir, file);
     let (_, ui_issues) = scan_ui_design_issues(project_dir);
+    let action_issues = action_asset_issues(file);
     let assets: Vec<LibraryAssetView> = file.assets.iter().map(|a| view_asset(project_dir, a)).collect();
     let confirmed = assets.iter().filter(|a| a.confirmed && !a.stale).count();
     let stale = assets.iter().filter(|a| a.stale).count();
@@ -2115,6 +2386,7 @@ fn build_state(
         asset_prompt: build_asset_prompt(file, meta),
         ui_prompt: build_ui_prompt(file, meta),
         ui_issues,
+        action_issues,
         updated_at: file.updated_at.clone(),
         path: GAME_ASSET_LIBRARY_REL.to_string(),
         preview_dir: ASSET_PREVIEW_DIR_REL.to_string(),
@@ -2199,7 +2471,7 @@ pub fn generate_assets_with_doubao(
             for raw in list {
                 let Some(cat) = parse_category(&raw) else {
                     return Err(format!(
-                        "不认识的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 音效。",
+                        "不认识的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 动画 / 音效。",
                         raw
                     ));
                 };
@@ -2218,7 +2490,7 @@ pub fn generate_assets_with_doubao(
         .filter(|d| wanted_cats.contains(&d.category))
         .collect();
     if drafts.is_empty() {
-        return Err("所选分类没有可生成的资产；请至少选择一个分类（角色 / 场景 / 道具 / 界面 / 音效）。".to_string());
+        return Err("所选分类没有可生成的资产；请至少选择一个分类（角色 / 场景 / 道具 / 界面 / 动画 / 音效）。".to_string());
     }
 
     // 保留未选中分类的资产和所有手动登记资产。
@@ -2266,6 +2538,8 @@ pub fn generate_assets_with_doubao(
                 } else {
                     d.note
                 },
+                anim_type: normalize_anim_type(d.anim_type),
+                actions: d.actions.to_string(),
                 confirmed: false,
                 stale: false,
                 created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
@@ -2344,7 +2618,7 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
 
     let Some(category) = parse_category(&input.category) else {
         return Err(format!(
-            "不支持的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 音效。",
+            "不支持的美术资产分类「{}」；可选：角色 / 场景 / 道具 / 界面 / 动画 / 音效。",
             input.category.trim()
         ));
     };
@@ -2365,6 +2639,14 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
     let usage = clip_chars(input.usage.trim(), MAX_USAGE_CHARS);
     let linked = clip_chars(input.linked_to.trim(), MAX_LINKED_CHARS);
     let note = clip_chars(input.note.trim(), MAX_NOTE_CHARS);
+    let anim_type = normalize_anim_type(&input.anim_type);
+    if category == "animation" && !input.anim_type.trim().is_empty() && anim_type.is_empty() {
+        return Err(format!(
+            "不认识的动画形态「{}」：可选 精灵图（spritesheet）/ 骨骼（skeleton）/ 特效序列（effect）。",
+            input.anim_type.trim()
+        ));
+    }
+    let actions = clip_chars(input.actions.trim(), MAX_LINKED_CHARS);
     if has_placeholder(&usage) && !input.usage.trim().is_empty() {
         return Err("资产用途含占位 / 待补充字样，请写清真实用途后再保存。".to_string());
     }
@@ -2451,6 +2733,8 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
         preview,
         preset_id,
         note,
+        anim_type,
+        actions,
         confirmed: existing_pos
             .map(|pos| file.assets[pos].confirmed && !file.assets[pos].stale)
             .unwrap_or(false),
@@ -2896,6 +3180,95 @@ mod tests {
         // CSS url() 也能改写
         let css = "<div style=\"background:url('../../game-asset-previews/gen-ui-screens.svg')\"></div>";
         assert!(rewrite_local_asset_previews(&dir, css).contains("url(\""));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn animation_assets_and_action_gaps_are_tracked() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "anim-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let gen = generate_assets(&dir, None, None, None).unwrap();
+        // 默认计划包含动画：精灵图 / 骨骼 / 特效序列都有
+        let anims: Vec<_> = gen.assets.iter().filter(|a| a.category == "animation").collect();
+        assert!(anims.len() >= 4, "默认资产计划应包含动画类资产: {}", anims.len());
+        assert!(anims.iter().any(|a| a.id == "gen-action-hero-attack" && a.anim_type == "spritesheet"));
+        assert!(anims.iter().any(|a| a.id == "gen-action-skill" && a.anim_type == "skeleton"));
+        assert!(anims.iter().any(|a| a.id == "gen-fx-slash" && a.anim_type == "effect"));
+        assert!(anims.iter().any(|a| a.actions.contains("attack") && a.actions.contains("slash")));
+        // 未确认前不报动作缺口（资产还没交付）
+        assert!(gen.action_issues.is_empty(), "{:?}", gen.action_issues);
+        // 资产提示词列出动画形态与动作名，并要求技能 / 劈砍要有动作资产
+        assert!(gen.asset_prompt.contains("形态 精灵图（逐帧）"), "{}", gen.asset_prompt);
+        assert!(gen.asset_prompt.contains("形态 骨骼（骨架动画）"), "{}", gen.asset_prompt);
+        assert!(gen.asset_prompt.contains("动画资产：主角劈砍 / 攻击动作"), "{}", gen.asset_prompt);
+        assert!(gen.asset_prompt.contains("技能需要有精灵图（逐帧）或骨骼"), "{}", gen.asset_prompt);
+        // UI 提示词列出动画资产并要求技能与劈砍表现体现
+        let confirmed = confirm_assets(&dir, None, true).unwrap();
+        let ui = confirmed.ui_prompt;
+        assert!(ui.contains("【动画 / 动作资产（技能与劈砍表现必须引用）】"), "{}", ui);
+        assert!(ui.contains("主角劈砍 / 攻击动作") && ui.contains("技能 / 大招动作"), "{}", ui);
+        assert!(ui.contains("不能只有静态站姿"), "{}", ui);
+        assert!(confirmed.action_issues.is_empty(), "默认动画资产已确认应无缺口: {:?}", confirmed.action_issues);
+
+        // 删掉劈砍动作 → 校验报「缺少劈砍 / 攻击动作资产」
+        remove_asset(&dir, "gen-action-hero-attack").unwrap();
+        remove_asset(&dir, "gen-action-enemy-attack").unwrap();
+        let no_slash = library_state(&dir).unwrap();
+        assert!(
+            no_slash.action_issues.iter().any(|s| s.contains("缺少「劈砍 / 攻击」动作资产")),
+            "{:?}",
+            no_slash.action_issues
+        );
+        // 删掉技能动作 → 报「缺少技能动作资产」
+        remove_asset(&dir, "gen-action-skill").unwrap();
+        let no_skill = library_state(&dir).unwrap();
+        assert!(
+            no_skill.action_issues.iter().any(|s| s.contains("缺少「技能」动作资产")),
+            "{:?}",
+            no_skill.action_issues
+        );
+        // 只剩特效序列（没有精灵图 / 骨骼角色动作）→ 也要报
+        let only_fx = library_state(&dir).unwrap();
+        assert!(
+            only_fx.action_issues.iter().any(|s| s.contains("精灵图") || s.contains("骨骼")),
+            "{:?}",
+            only_fx.action_issues
+        );
+
+        // 手动登记动画资产：形态校验 + 动作名保存 + 手动劈砍动作补齐缺口
+        let bad = save_asset(&dir, AssetInput {
+            category: "animation".into(),
+            name: "主角劈砍动作".into(),
+            anim_type: "weird".into(),
+            ..Default::default()
+        });
+        assert!(bad.unwrap_err().contains("不认识的动画形态"));
+        let saved = save_asset(&dir, AssetInput {
+            category: "animation".into(),
+            name: "主角劈砍动作（手动帧）".into(),
+            usage: "主角劈砍".into(),
+            anim_type: "spritesheet".into(),
+            actions: "attack, slash".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let manual = saved.assets.iter().find(|a| a.name.contains("手动帧")).unwrap();
+        assert_eq!(manual.anim_type, "spritesheet");
+        assert_eq!(manual.actions, "attack, slash");
+        assert_eq!(manual.category_label, "动画");
+        // 手动登记后仍需确认，确认后不再报劈砍缺口
+        let manual_id = manual.id.clone();
+        let confirmed2 = confirm_assets(&dir, Some(vec![manual_id]), true).unwrap();
+        assert!(
+            !confirmed2.action_issues.iter().any(|s| s.contains("缺少「劈砍 / 攻击」动作资产")),
+            "{:?}",
+            confirmed2.action_issues
+        );
+        // 分类归一：动画 / 精灵图 / 骨骼 都归到 animation
+        assert_eq!(parse_category("动画"), Some("animation"));
+        assert_eq!(parse_category("精灵图"), Some("animation"));
+        assert_eq!(parse_category("骨骼"), Some("animation"));
         let _ = fs::remove_dir_all(root);
     }
 

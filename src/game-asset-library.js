@@ -6,8 +6,28 @@ export const ASSET_CATEGORIES = [
   { id: "scene", label: "场景", icon: "image" },
   { id: "prop", label: "道具", icon: "tag" },
   { id: "ui", label: "界面", icon: "layout-template" },
+  { id: "animation", label: "动画", icon: "play" },
   { id: "audio", label: "音效", icon: "play" },
 ];
+
+export const ANIM_TYPES = [
+  { id: "spritesheet", label: "精灵图（逐帧）" },
+  { id: "skeleton", label: "骨骼（骨架动画）" },
+  { id: "effect", label: "特效序列" },
+];
+
+export function normalizeAnimType(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (["spritesheet", "sprite", "sheet", "frames", "精灵图", "逐帧", "帧动画"].includes(s)) return "spritesheet";
+  if (["skeleton", "bone", "bones", "spine", "骨骼", "骨架", "骨骼动画"].includes(s)) return "skeleton";
+  if (["effect", "vfx", "fx", "特效"].includes(s)) return "effect";
+  return "";
+}
+
+export function animTypeLabel(raw) {
+  const id = normalizeAnimType(raw);
+  return (ANIM_TYPES.find((t) => t.id === id) || { label: "未标注" }).label;
+}
 
 export const ASSET_SOURCES = [
   { id: "generated", label: "AI 生成" },
@@ -20,6 +40,7 @@ export function normalizeAssetCategory(raw) {
   if (["character", "char", "actor", "hero", "角色", "人物", "主角", "敌人"].includes(s)) return "character";
   if (["scene", "background", "bg", "map", "level", "场景", "背景", "关卡"].includes(s)) return "scene";
   if (["ui", "hud", "interface", "icon", "界面", "图标", "hud界面"].includes(s)) return "ui";
+  if (["animation", "anim", "motion", "action", "sprite", "spritesheet", "skeleton", "vfx", "动画", "动作", "动作帧", "骨骼", "精灵图", "特效"].includes(s)) return "animation";
   if (["audio", "sfx", "sound", "music", "bgm", "音效", "音乐", "声音"].includes(s)) return "audio";
   if (["prop", "item", "object", "道具", "物件", "收集物"].includes(s)) return "prop";
   return "prop";
@@ -92,6 +113,9 @@ export function normalizeLibraryAsset(raw, index = 0) {
     preview: String(r.preview ?? ""),
     presetId: String(r.presetId ?? ""),
     note: String(r.note ?? ""),
+    animType: normalizeAnimType(r.animType),
+    animTypeLabel: animTypeLabel(r.animType),
+    actions: String(r.actions ?? ""),
     confirmed: !!r.confirmed,
     stale: !!r.stale,
     createdAt: String(r.createdAt ?? ""),
@@ -202,12 +226,13 @@ export function normalizeAssetLibraryState(raw) {
     assetPrompt: String(r.assetPrompt ?? ""),
     uiPrompt: String(r.uiPrompt ?? ""),
     uiIssues: (Array.isArray(r.uiIssues) ? r.uiIssues : []).map((s) => String(s)),
+    actionIssues: (Array.isArray(r.actionIssues) ? r.actionIssues : []).map((s) => String(s)),
     updatedAt: String(r.updatedAt ?? ""),
     localOnly: r.localOnly !== false,
   };
 }
 
-/** 按角色 / 场景 / 道具 / 界面 / 音效分组，保留分类顺序与数量为 0 的分类。 */
+/** 按角色 / 场景 / 道具 / 界面 / 动画 / 音效分组，保留分类顺序与数量为 0 的分类。 */
 export function groupLibraryAssets(assets, filter = "all") {
   const list = Array.isArray(assets) ? assets : [];
   const want = String(filter || "all");
@@ -271,11 +296,12 @@ export function buildAssetPromptPreview(state) {
   lines.push(`资产数量：${assets.length}（已确认 ${assets.filter((a) => a.confirmed && !a.stale).length}）`);
   assets.slice(0, 40).forEach((a) => {
     const stateText = a.stale ? "待重生成" : a.confirmed ? "已确认" : "待确认";
+    const anim = a.category === "animation" ? `；形态 ${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}` : "";
     lines.push(
-      `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}；文件 \`${a.file || "—"}\``
+      `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
   });
-  lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；所有产物仅保存在本机项目内，不上传。");
+  lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产；所有产物仅保存在本机项目内，不上传。");
   return lines.join("\n");
 }
 
@@ -301,6 +327,11 @@ export function buildUiPromptPreview(state) {
     confirmed.slice(0, 40).forEach((a) => {
       lines.push(`- [${assetCategoryLabel(a.category)}] ${a.name}：用途 ${a.usage || "—"}；文件 \`${a.file || "—"}\``);
     });
+    const animAssets = confirmed.filter((a) => a.category === "animation");
+    if (animAssets.length) {
+      lines.push("【动画 / 动作资产（技能与劈砍表现必须引用）】");
+      animAssets.forEach((a) => lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\``));
+    }
     const uiAssets = confirmed.filter((a) => a.category === "ui");
     if (uiAssets.length) {
       lines.push("【界面 / HUD 类资产（必须用进 UI 设计稿）】");
@@ -308,7 +339,7 @@ export function buildUiPromptPreview(state) {
       lines.push("界面 / HUD 类资产不能只列在清单里不用：战斗 / 核心玩法页的顶部状态栏（生命 / 得分 / 关卡 / 计时等）必须引用 HUD 资产的 file 路径，开始 / 结算页必须引用「开始 / 结算界面」资产（按钮、面板、图标位）；其余角色 / 场景 / 道具资产按用途引用。");
     }
   }
-  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 file 路径必须原样写进 HTML（预览时由 Forge 自动解析为可显示地址）；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；禁止空白页、无正文空壳与占位符。");
+  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 file 路径必须原样写进 HTML（预览时由 Forge 自动解析为可显示地址）；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍 / 攻击动作帧、技能 → 技能动作帧），不能只有静态站姿；禁止空白页、无正文空壳与占位符。");
   return lines.join("\n");
 }
 

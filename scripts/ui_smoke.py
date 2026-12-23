@@ -416,6 +416,10 @@ export default function StatusBar() {
     const rows = [
       ["gen-character-hero", "character", "主角（玩家角色）", "玩家操控角色", "数值卡：player.maxHp"],
       ["gen-character-enemy", "character", "敌人（关卡敌人）", "关卡敌人外观", "数值卡：enemy.hp"],
+      ["gen-action-hero-attack", "animation", "主角劈砍 / 攻击动作", "挥砍劈砍动作", "角色配置：玩家动作状态机 attack / slash"],
+      ["gen-action-skill", "animation", "技能 / 大招动作", "释放技能 / 大招的动作", "角色配置：玩家动作状态机 skill / ult"],
+      ["gen-fx-slash", "animation", "劈砍刀光 / 斩击特效", "劈砍命中的刀光弧线", "玩法设计卡：动作与打击反馈"],
+      ["gen-action-enemy-attack", "animation", "敌人攻击 / 受击动作", "敌人攻击前摇与受击", "角色配置：敌人动作状态机 attack / hurt"],
       ["gen-scene-main", "scene", "主场景（关卡背景）", "核心玩法关卡背景", "数值卡：level.totalWaves"],
       ["gen-scene-result", "scene", "开始 / 结算场景", "开始与结算背景", "玩法设计卡：核心循环"],
       ["gen-prop-collect", "prop", "可收集道具", "关卡拾取物", "数值卡：drop.chance"],
@@ -427,8 +431,10 @@ export default function StatusBar() {
       ["gen-audio-sfx", "audio", "音效（交互 / 得分 / 受伤）", "交互与反馈音效", "角色配置：交互反馈"],
     ];
     return rows.map(([id, category, name, usage, linkedTo]) => ({
-      id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", audio: "音效" })[category],
+      id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", animation: "动画", audio: "音效" })[category],
       name, source: "generated", sourceLabel: "AI 生成", usage, linkedTo,
+      animType: category === "animation" ? (id.includes("skill") ? "skeleton" : id.includes("fx") ? "effect" : "spritesheet") : "",
+      actions: category === "animation" ? (id.includes("skill") ? "skill, ult" : id.includes("fx") ? "slash, hit" : id.includes("enemy") ? "attack, hurt" : "attack, slash") : "",
       file: `.forge/game-asset-previews/${id}.svg`,
       preview: `.forge/game-asset-previews/${id}.svg`,
       presetId: "", note: "", confirmed: false, stale: false,
@@ -864,10 +870,12 @@ export default function StatusBar() {
         if (!st.style) throw new Error("还没有选择美术风格预设：请先选择风格（复用设计预设令牌），再生成资产。");
         const wanted = Array.isArray(args.categories) && args.categories.length
           ? args.categories.map(alNormalizeCat)
-          : ["character", "scene", "prop", "ui", "audio"];
+          : ["character", "scene", "prop", "ui", "animation", "audio"];
         const kept = st.assets.filter((a) => a.source !== "generated" || !wanted.includes(alNormalizeCat(a.category)));
         const generated = assetLibPlan().filter((a) => wanted.includes(a.category)).map((a) => ({
           ...a,
+          animType: a.animType || "",
+          actions: a.actions || "",
           presetId: st.style.presetId,
           confirmed: false,
           stale: false,
@@ -904,13 +912,15 @@ export default function StatusBar() {
           hit.name = name; hit.category = category; hit.source = asset.source || hit.source;
           hit.sourceLabel = hit.source === "generated" ? "AI 生成" : hit.source === "imported" ? "本机导入" : "手动登记";
           hit.usage = asset.usage || ""; hit.linkedTo = asset.linkedTo || ""; hit.note = asset.note || "";
+          hit.animType = asset.animType || hit.animType || ""; hit.actions = asset.actions || hit.actions || "";
           hit.updatedAt = "2026-12-22 10:06:00";
         } else {
           const id = `asset-manual-${st.assets.length + 1}`;
           st.assets.push({
-            id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", audio: "音效" })[category],
+            id, category, categoryLabel: ({ character: "角色", scene: "场景", prop: "道具", ui: "界面", animation: "动画", audio: "音效" })[category],
             name, source: asset.source || "manual", sourceLabel: asset.source === "imported" ? "本机导入" : "手动登记",
             usage: asset.usage || "", linkedTo: asset.linkedTo || "", note: asset.note || "",
+            animType: asset.animType || "", actions: asset.actions || "",
             file: asset.file || `.forge/game-asset-previews/${id}.svg`,
             preview: `.forge/game-asset-previews/${id}.svg`, presetId: st.style ? st.style.presetId : "",
             confirmed: false, stale: false,
@@ -7445,7 +7455,7 @@ def main():
           const args = window.__clSaveArgs[window.__clSaveArgs.length - 1];
           return (args.items || []).map((it) => [it.category, it.title]);
         }""")
-        for cl_cat in ["gameplay", "controls", "adapt", "performance", "render", "save"]:
+        for cl_cat in ["gameplay", "controls", "adapt", "performance", "render", "animation", "save"]:
             assert any(c == cl_cat for c, _ in cl_game_items), f"小游戏验收清单缺少专项分类 {cl_cat}: {cl_game_items}"
         game_page.wait_for_function("() => (document.querySelector('#clList')?.textContent || '').includes('核心玩法可玩性达标')", timeout=4000)
         cl_filters_text = game_page.inner_text("#clView .cl-filters")
@@ -7483,11 +7493,12 @@ def main():
         # 生成资产清单与预览（按角色 / 场景 / 道具 / 界面 / 音效分类）
         game_page.click("#alGenerate")
         game_page.wait_for_function("() => (window.__alGenerateArgs || []).length > 0 && document.querySelectorAll('#alGroups .al-item').length >= 10", timeout=5000)
-        assert game_page.eval_on_selector_all("#alCats .al-cat-chip", "els => els.length") == 6, "应有全部 + 5 个资产分类"
+        assert game_page.eval_on_selector_all("#alCats .al-cat-chip", "els => els.length") == 7, "应有全部 + 6 个资产分类（角色 / 场景 / 道具 / 界面 / 动画 / 音效）"
+        assert game_page.query_selector('#alGroups .al-group[data-al-group="animation"] .al-item') is not None, "应有动画类资产（精灵图 / 骨骼 / 劈砍动作）"
         al_thumbs = game_page.eval_on_selector_all("#alGroups .al-thumb-img", "els => els.map(e => e.getAttribute('src') || '')")
         assert len(al_thumbs) >= 10 and all(s.startswith("data:image/svg+xml") for s in al_thumbs[:5]), "资产应显示缩略图预览"
         assert game_page.query_selector('#alGroups .al-group[data-al-group="character"] .al-item') is not None, "应按角色分类展示资产"
-        assert "资产 11 个" in game_page.inner_text("#alStatus"), game_page.inner_text("#alStatus")
+        assert "资产 15 个" in game_page.inner_text("#alStatus"), game_page.inner_text("#alStatus")
         # 资产提示词与 UI 提示词共享同一风格令牌；UI 提示词只列已确认资产
         al_asset_prompt = game_page.inner_text("#alAssetPrompt")
         al_ui_prompt = game_page.inner_text("#alUiPrompt")
@@ -7539,6 +7550,8 @@ def main():
         assert "界面 / HUD 类资产（必须用进 UI 设计稿）" in al_ui_prompt_ready, al_ui_prompt_ready
         assert "gen-ui-hud" in al_ui_prompt_ready and "gen-ui-screens" in al_ui_prompt_ready, al_ui_prompt_ready
         assert "必须用进 UI 设计稿" in al_ui_prompt_ready, al_ui_prompt_ready
+        assert "动画 / 动作资产（技能与劈砍表现必须引用）" in al_ui_prompt_ready, al_ui_prompt_ready
+        assert "主角劈砍 / 攻击动作" in al_ui_prompt_ready and "技能 / 大招动作" in al_ui_prompt_ready, al_ui_prompt_ready
         # 原型页不再一键跳 UI：改为进入「风格 → 资产 → 确认 → UI」分步流程
         game_page.click('.tab[data-tab="proto"]')
         game_page.wait_for_selector("#protoToUi", timeout=4000)

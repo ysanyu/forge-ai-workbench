@@ -4,8 +4,10 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
+  ANIM_TYPES,
   ASSET_CATEGORIES,
   ASSET_SOURCES,
+  animTypeLabel,
   assetCategoryLabel,
   assetFileLabel,
   assetSourceLabel,
@@ -13,6 +15,7 @@ import {
   buildUiPromptPreview,
   canGenerateUi,
   groupLibraryAssets,
+  normalizeAnimType,
   normalizeAssetCategory,
   normalizeAssetFlow,
   normalizeAssetLibraryState,
@@ -33,15 +36,27 @@ const checkpointRs = readFileSync(new URL("src-tauri/src/checkpoint.rs", root), 
 const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
 
 // 1) 分类 / 来源归一
-assert.deepEqual(ASSET_CATEGORIES.map((c) => c.id), ["character", "scene", "prop", "ui", "audio"]);
+assert.deepEqual(ASSET_CATEGORIES.map((c) => c.id), ["character", "scene", "prop", "ui", "animation", "audio"]);
 assert.equal(normalizeAssetCategory("角色"), "character");
 assert.equal(normalizeAssetCategory("场景"), "scene");
 assert.equal(normalizeAssetCategory("道具"), "prop");
 assert.equal(normalizeAssetCategory("界面"), "ui");
 assert.equal(normalizeAssetCategory("音效"), "audio");
+assert.equal(normalizeAssetCategory("动画"), "animation");
+assert.equal(normalizeAssetCategory("精灵图"), "animation");
+assert.equal(normalizeAssetCategory("骨骼"), "animation");
+assert.equal(normalizeAnimType("spritesheet"), "spritesheet");
+assert.equal(normalizeAnimType("骨骼"), "skeleton");
+assert.equal(normalizeAnimType("特效"), "effect");
+assert.equal(normalizeAnimType("unknown"), "");
+assert.equal(animTypeLabel("spritesheet"), "精灵图（逐帧）");
+assert.equal(animTypeLabel("skeleton"), "骨骼（骨架动画）");
+assert.equal(animTypeLabel(""), "未标注");
+assert.deepEqual(ANIM_TYPES.map((t) => t.id), ["spritesheet", "skeleton", "effect"]);
 assert.equal(normalizeAssetCategory("unknown"), "prop");
 assert.equal(assetCategoryLabel("character"), "角色");
 assert.equal(assetCategoryLabel("audio"), "音效");
+assert.equal(assetCategoryLabel("animation"), "动画");
 assert.equal(assetSourceLabel("generated"), "AI 生成");
 assert.equal(assetSourceLabel("imported"), "本机导入");
 assert.equal(assetSourceLabel("manual"), "手动登记");
@@ -173,7 +188,7 @@ assert.equal(st.flow.staleCount, 1);
 
 // 4) 分组 + 汇总
 const groups = groupLibraryAssets(st.assets, "all");
-assert.deepEqual(groups.map((g) => g.id), ["character", "scene", "prop", "ui", "audio"]);
+assert.deepEqual(groups.map((g) => g.id), ["character", "scene", "prop", "ui", "animation", "audio"]);
 assert.equal(groups[0].count, 1);
 assert.equal(groups[2].count, 2);
 assert.equal(groups[1].items.length, 0);
@@ -246,6 +261,45 @@ assert.ok(upUi.includes("界面 / HUD 类资产（必须用进 UI 设计稿）")
 assert.ok(upUi.includes("gen-ui-hud.png"), upUi);
 assert.ok(upUi.includes("必须体现到 HUD 与开始 / 结算界面中"), upUi);
 assert.ok(!up.includes("【界面 / HUD 类资产（必须用进 UI 设计稿）】"), "没有界面类资产时不应出现该段");
+// 动画 / 动作资产（技能精灵图或骨骼、劈砍动作）进入 UI 提示词并强制体现
+const animState = {
+  ...fallbackSt,
+  assets: [
+    ...fallbackSt.assets,
+    {
+      id: "gen-action-hero-attack",
+      category: "animation",
+      name: "主角劈砍 / 攻击动作",
+      animType: "spritesheet",
+      actions: "attack, slash",
+      usage: "挥砍劈砍动作",
+      file: ".forge/game-asset-previews/gen-action-hero-attack.png",
+      confirmed: true,
+      stale: false,
+      previewDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    },
+    {
+      id: "gen-action-skill",
+      category: "animation",
+      name: "技能 / 大招动作",
+      animType: "skeleton",
+      actions: "skill, ult",
+      usage: "释放技能",
+      file: ".forge/game-asset-previews/gen-action-skill.png",
+      confirmed: true,
+      stale: false,
+      previewDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    },
+  ],
+};
+const upAnim = buildUiPromptPreview(animState);
+assert.ok(upAnim.includes("【动画 / 动作资产（技能与劈砍表现必须引用）】"), upAnim);
+assert.ok(upAnim.includes("精灵图（逐帧）") && upAnim.includes("骨骼（骨架动画）"), upAnim);
+assert.ok(upAnim.includes("attack, slash") && upAnim.includes("skill, ult"), upAnim);
+assert.ok(upAnim.includes("技能与劈砍表现要在设计稿对应状态里体现"), upAnim);
+const apAnim = buildAssetPromptPreview({ ...animState, assetPrompt: "", uiPrompt: "" });
+assert.ok(apAnim.includes("精灵图") && apAnim.includes("attack, slash"), apAnim);
+assert.ok(apAnim.includes("技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产"), apAnim);
 
 // 7) 源码守卫：命令注册 / async spawn_blocking / 页面流程 / 样式 / 检查点 / 冒烟桩
 for (const token of [
@@ -292,6 +346,11 @@ for (const token of [
   "GAME_ASSET_LIBRARY_REL",
   "ASSET_PREVIEW_DIR_REL",
   "pub const ASSET_CATEGORIES",
+  "\"animation\"",
+  "gen-action-hero-attack",
+  "gen-action-skill",
+  "gen-fx-slash",
+  "gen-action-enemy-attack",
   "pub fn library_state",
   "pub fn set_style",
   "pub fn generate_assets",
@@ -305,6 +364,14 @@ for (const token of [
   "pub fn validate_asset_svg",
   "pub fn validate_ui_html",
   "pub fn asset_flow_summary",
+  "pub fn action_asset_issues",
+  "pub fn normalize_anim_type",
+  "pub fn anim_type_label",
+  "缺少「劈砍 / 攻击」动作资产",
+  "缺少「技能」动作资产",
+  "精灵图（逐帧）",
+  "骨骼（骨架动画）",
+  "动画 / 动作资产（技能与劈砍表现必须引用）",
   "非空白 / 非占位校验",
   "风格 → 资产 → 确认 → UI",
   "commit_placeholder_not_here",
