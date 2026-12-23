@@ -570,7 +570,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
         // 同时落一份默认数值卡模板（template: true），用户可在「数值」页修改并保存
         let _ = crate::game_balance::write_default_balance(&project_dir);
-        // 落一份默认小游戏专项检查记录（6 项检查 + 3 类证据，模板状态），可在「专项」页更新
+        // 落一份默认小游戏专项检查记录（7 项检查 + 3 类证据，模板状态），可在「专项」页更新
         let _ = crate::game_special::write_default_special(&project_dir);
     } else {
         // 非小游戏项目先落一份默认需求 / 验收卡，用户可在顶栏「需求/验收卡」里编辑
@@ -645,6 +645,7 @@ pub fn game_design_template(
     };
     let genre_block = crate::game_special::genre_markdown_block(description, name);
     let render_block = crate::game_render::render_markdown_block(engine);
+    let skill_block = crate::game_skill::skill_markdown_block(engine);
     format!(
         r#"# {name} · 玩法设计卡
 
@@ -697,8 +698,10 @@ pub fn game_design_template(
 - [ ] 画面按锁定方向 {orientation}（{w:.0}×{h:.0}）适配，不空白、无控制台报错
 - [ ] 关键数值（生命 / 速度 / 伤害 / 得分 / 刷新间隔 / 难度成长 / 产出 / 消耗 / 掉落 / 升级成本）与「数值」页数值卡一致，代码里没有另写硬编码
 - [ ] 渲染与画质按第 8 节 AAA 管线落地：环境光照 / PBR 材质 / 接触阴影 / 电影级色调映射 / 克制后处理与抗锯齿，统一应用到所有物体且帧率可接受
+- [ ] 技能按第 9 节机制实现：英雄动作关键帧（精灵图固定网格单帧 / 骨骼 clip）分 前摇 → 命中 → 收招，命中帧触发独立特效层与伤害判定，技能期间锁定输入，不能把整张精灵图铺满当技能贴图
 
 {render_block}
+{skill_block}
 {genre_block}
 "#,
         name = name,
@@ -794,6 +797,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_asset_library::asset_prompt_block(project_dir));
     // 渲染与画质升级（AAA 管线按引擎落地，专项检查「渲染与画质」）
     out.push_str(&crate::game_render::render_quality_prompt_block(project_dir));
+    // 技能机制与英雄动作（技能 = 英雄动作关键帧 + 独立特效层 + 命中反馈，不是整张精灵图贴图）
+    out.push_str(&crate::game_skill::skill_mechanism_prompt_block(project_dir));
     out
 }
 

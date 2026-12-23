@@ -2,7 +2,7 @@
 // 与 src-tauri/src/game_special.rs 的字段与口径保持一致：本模块只做归一与本地兜底，
 // 状态持久化、证据扫描与回填提示词优先后端命令。
 
-export const SPECIAL_CHECK_IDS = ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore", "renderQuality"];
+export const SPECIAL_CHECK_IDS = ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore", "renderQuality", "skillMechanism"];
 export const SPECIAL_EVIDENCE_IDS = ["playthrough", "performance", "restart"];
 
 export function normalizeSpecialStatus(raw) {

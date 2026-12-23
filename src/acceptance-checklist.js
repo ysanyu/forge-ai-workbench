@@ -63,6 +63,11 @@ export const CHECKLIST_CATEGORIES = Object.freeze({
     label: "动作与技能",
     expected: "技能需要有精灵图（逐帧）或骨骼（骨架动画）资产，主角与敌人的劈砍 / 攻击要有对应动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），播放时动作与命中 / 技能特效同步，不能只有静态站姿。",
   },
+  skill: {
+    key: "skill",
+    label: "技能机制",
+    expected: "技能由英雄动作关键帧（精灵图固定网格单帧或骨骼 clip）按 前摇 → 命中 → 收招 分段驱动，命中帧触发独立特效层与伤害判定；技能期间锁定输入、收招可衔接连招，命中帧有 hitstop / 闪烁 / 震动 / 飘字；不能把整张精灵图铺满当技能底图。",
+  },
   save: {
     key: "save",
     label: "重开与存档",
@@ -155,6 +160,12 @@ const CATEGORY_ALIASES = Object.freeze({
   "骨骼": "animation",
   "骨架": "animation",
   "劈砍": "animation",
+  skill: "skill",
+  "技能": "skill",
+  "技能机制": "skill",
+  "前摇": "skill",
+  "hitstop": "skill",
+  "命中帧": "skill",
   save: "save",
   storage: "save",
   restart: "save",
@@ -200,6 +211,11 @@ export const MINIGAME_CHECKLIST_DEFS = Object.freeze([
     expected: CHECKLIST_CATEGORIES.animation.expected,
   },
   {
+    category: "skill",
+    title: "技能按英雄动作分段驱动并在命中帧触发独立特效",
+    expected: CHECKLIST_CATEGORIES.skill.expected,
+  },
+  {
     category: "save",
     title: "失败与重开流程可重开且存档正确",
     expected: CHECKLIST_CATEGORIES.save.expected,
@@ -238,6 +254,7 @@ export function normalizeCategory(raw) {
   if (s.includes("适配") || s.includes("分辨率") || s.includes("resolution") || s.includes("adapt")) return "adapt";
   if (s.includes("性能") || s.includes("帧率") || s.includes("加载") || s.includes("perf") || s.includes("fps")) return "performance";
   if (s.includes("渲染") || s.includes("画质") || s.includes("光照") || s.includes("render")) return "render";
+  if (s.includes("前摇") || s.includes("hitstop") || s.includes("命中帧") || s.includes("技能机制")) return "skill";
   if (s.includes("动作") || s.includes("精灵") || s.includes("骨骼") || s.includes("骨架") || s.includes("劈砍") || s.includes("技能") || s.includes("animation") || s.includes("sprite") || s.includes("skeleton")) return "animation";
   if (s.includes("存档") || s.includes("重开") || s.includes("save") || s.includes("restart")) return "save";
   return "other";
@@ -339,7 +356,7 @@ function defaultArtifactFor(category, artifacts) {
   if (category === "layout") {
     return byKind("prototype") || byKind("ui") || byPath((p) => p.endsWith(".html")) || byKind("screenshot") || list[0] || null;
   }
-  if (category === "interaction" || category === "gameplay" || category === "controls" || category === "performance" || category === "render" || category === "animation" || category === "save") {
+  if (category === "interaction" || category === "gameplay" || category === "controls" || category === "performance" || category === "render" || category === "animation" || category === "skill" || category === "save") {
     return byKind("prototype") || byKind("ui") || byPath((p) => p.endsWith(".html")) || list[0] || null;
   }
   if (category === "accessibility" || category === "adapt") {
@@ -603,7 +620,7 @@ export function parseChecklistJsonFromText(text) {
   return { found: false, items: [], parseError };
 }
 
-/** 按产物生成默认检查项：布局 / 交互 / 可访问性 / 资产引用；小游戏额外追加可玩性 / 操作 / 适配 / 性能 / 渲染与画质 / 动作与技能 / 存档 7 项。 */
+/** 按产物生成默认检查项：布局 / 交互 / 可访问性 / 资产引用；小游戏额外追加可玩性 / 操作 / 适配 / 性能 / 渲染与画质 / 动作与技能 / 技能机制 / 存档 8 项。 */
 export function fallbackChecklistItems(opts = {}) {
   const artifacts = normalizedArtifacts(opts.artifacts);
   const find = (pred) => artifacts.find(pred) || null;

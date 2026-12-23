@@ -1,5 +1,5 @@
 // v2.33.141：小游戏专项检查 / 产物证据 / 类型玩法指南回归（纯 Node：node tests/game-special.test.js）。
-// 覆盖：状态归一（6 项专项检查 + 3 类证据）、汇总与未完成 id、提示词预览兜底、
+// 覆盖：状态归一（7 项专项检查 + 3 类证据）、汇总与未完成 id、提示词预览兜底、
 // 未完成项回填提示词、以及前后端源码守卫（命令注册 / 流程条 / 冒烟桩 / 样式）。
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ const checklistJs = readFileSync(new URL("src/acceptance-checklist.js", root), "
 const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
 
 // 1) 归一与状态标签
-assert.deepEqual([...SPECIAL_CHECK_IDS], ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore", "renderQuality"]);
+assert.deepEqual([...SPECIAL_CHECK_IDS], ["coreLoop", "difficultyCurve", "failRestart", "firstRunGuide", "saveRestore", "renderQuality", "skillMechanism"]);
 assert.deepEqual([...SPECIAL_EVIDENCE_IDS], ["playthrough", "performance", "restart"]);
 assert.equal(normalizeSpecialStatus("通过"), "pass");
 assert.equal(normalizeSpecialStatus("未通过"), "fail");
@@ -41,7 +41,7 @@ const check = normalizeSpecialCheck({ id: "coreLoop", label: "核心循环", sta
 assert.equal(check.done, true);
 assert.equal(check.status, "pass");
 
-// 2) 完整状态归一：6 项检查 + 3 类证据 + 类型指南
+// 2) 完整状态归一：7 项检查 + 3 类证据 + 类型指南
 const raw = {
   project: "/Users/demo/Projects/shop",
   genre: "tower_defense",
@@ -54,6 +54,7 @@ const raw = {
     { id: "firstRunGuide", label: "首局引导", expected: "30 秒引导", hint: "清存档", status: "pass", done: true },
     { id: "saveRestore", label: "存档与恢复", expected: "可恢复", hint: "刷新页面", status: "pending" },
     { id: "renderQuality", label: "渲染与画质", expected: "AAA 渲染管线", hint: "对照渲染清单", status: "fail", note: "没有阴影" },
+    { id: "skillMechanism", label: "技能机制与英雄动作", expected: "前摇→命中→收招", hint: "逐帧检查", status: "pending" },
   ],
   evidence: [
     { id: "playthrough", label: "通关验证截图或录屏", hint: "h", status: "pass", path: ".forge/evidence/win.png", absPath: "/tmp/win.png", exists: true, detail: "自动识别通关截图 / 录屏：.forge/evidence/win.png" },
@@ -70,10 +71,10 @@ const raw = {
   updatedAt: "2026-12-21 12:00:00",
 };
 const st = normalizeGameSpecialState(raw);
-assert.equal(st.total, 6);
+assert.equal(st.total, 7);
 assert.equal(st.passCount, 2);
 assert.equal(st.failCount, 2);
-assert.equal(st.pendingCount, 2);
+assert.equal(st.pendingCount, 3);
 assert.equal(st.evidenceTotal, 3);
 assert.equal(st.evidencePass, 1);
 assert.equal(st.allDone, false);
@@ -84,15 +85,15 @@ assert.equal(st.genres.length, 2);
 
 // 3) 汇总：未完成项与回填 id
 const summary = summarizeGameSpecial(st);
-assert.equal(summary.remaining, 6, "4 项检查 + 2 类证据未完成");
-assert.deepEqual(summary.failedIds, ["difficultyCurve", "failRestart", "saveRestore", "renderQuality", "performance", "restart"]);
-assert.deepEqual(summary.failedChecks.map((c) => c.id), ["difficultyCurve", "failRestart", "saveRestore", "renderQuality"]);
+assert.equal(summary.remaining, 7, "5 项检查 + 2 类证据未完成");
+assert.deepEqual(summary.failedIds, ["difficultyCurve", "failRestart", "saveRestore", "renderQuality", "skillMechanism", "performance", "restart"]);
+assert.deepEqual(summary.failedChecks.map((c) => c.id), ["difficultyCurve", "failRestart", "saveRestore", "renderQuality", "skillMechanism"]);
 assert.deepEqual(summary.missingEvidence.map((e) => e.id), ["performance", "restart"]);
 assert.equal(summary.allDone, false);
 
 // 4) 提示词预览兜底（不带 promptPreview 时本地生成）
 const preview = buildSpecialPromptPreview(raw);
-for (const want of ["小游戏专项检查", "塔防", "专项检查：2/6", "产物证据：1/3", "玩法设计检查清单", "常见坑", "提示词模板", "硬性要求"]) {
+for (const want of ["小游戏专项检查", "塔防", "专项检查：2/7", "产物证据：1/3", "玩法设计检查清单", "常见坑", "提示词模板", "硬性要求"]) {
   assert.ok(preview.includes(want), `提示词预览缺少「${want}」: ${preview}`);
 }
 const customPreview = buildSpecialPromptPreview({ ...raw, promptPreview: "后端生成的预览" });
@@ -181,7 +182,8 @@ for (const token of [
   "存档与恢复",
   "渲染与画质",
   "renderQuality",
-  "game_render",
+  "技能机制与英雄动作",
+  "skillMechanism",
   "通关验证截图或录屏",
   "性能数据",
   "失败与重开流程验证",
@@ -194,6 +196,24 @@ for (const token of [
 ]) {
   assert.ok(specialRs.includes(token), `game_special.rs 缺少 ${token}`);
 }
+const skillRs = readFileSync(new URL("src-tauri/src/game_skill.rs", root), "utf8");
+for (const token of [
+  "pub const SKILL_MECHANISM_PROMPT",
+  "pub const SKILL_CHECK_DEF",
+  "pub fn skill_markdown_block",
+  "pub fn skill_mechanism_prompt_block",
+  "pub fn spritesheet_fullbleed_issues",
+  "前摇 → 命中 → 收招",
+  "整张精灵图铺满",
+  "hitstop",
+  "AnimationMixer",
+]) {
+  assert.ok(skillRs.includes(token), `game_skill.rs 缺少 ${token}`);
+}
+assert.ok(specialRs.includes("game_skill::SKILL_CHECK_DEF"), "专项检查应包含技能机制");
+assert.ok(generator.includes("skill_mechanism_prompt_block"), "game_design_prompt_block 应注入技能机制");
+assert.ok(generator.includes("skill_markdown_block"), "玩法设计卡应写入技能机制段");
+assert.ok(smoke.includes("技能机制与英雄动作"), "冒烟应覆盖技能机制专项检查");
 for (const token of [
   "game_special_read",
   "game_special_mark",

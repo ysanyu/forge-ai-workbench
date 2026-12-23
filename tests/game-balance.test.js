@@ -211,7 +211,7 @@ assert.equal(fallbackNext.nextStepId, "balance");
 const backendNext = normalizeGameFlow({ steps: flowRaw.steps, nextStep: "proto", nextTab: "proto", nextAction: "去玩法原型" });
 assert.equal(backendNext.nextStepId, "proto");
 assert.equal(backendNext.nextAction, "去玩法原型");
-// 流程条专项检查归一：6 项检查与完成数，流程条可见
+// 流程条专项检查归一：7 项检查与完成数，流程条可见
 const flowWithChecks = normalizeGameFlow({
   ...flowRaw,
   checks: [
@@ -221,9 +221,10 @@ const flowWithChecks = normalizeGameFlow({
     { id: "firstRunGuide", label: "首局引导", hint: "h", status: "pending" },
     { id: "saveRestore", label: "存档与恢复", hint: "h", status: "pass", done: true },
     { id: "renderQuality", label: "渲染与画质", hint: "h", status: "fail", done: false },
+    { id: "skillMechanism", label: "技能机制与英雄动作", hint: "h", status: "pending", done: false },
   ],
 });
-assert.equal(flowWithChecks.checksTotal, 6);
+assert.equal(flowWithChecks.checksTotal, 7);
 assert.equal(flowWithChecks.checksDone, 2);
 assert.equal(flowWithChecks.checks.find((c) => c.id === "difficultyCurve").status, "fail");
 assert.equal(flowWithChecks.checks.find((c) => c.id === "saveRestore").done, true);

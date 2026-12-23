@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.155] - 2026-12-23
+
+### 新增
+- **小游戏技能机制与英雄动作（专项检查「技能机制与英雄动作」）**：新增 `src-tauri/src/game_skill.rs`——把技能定义为「英雄动作关键帧（精灵图固定网格单帧 / 骨骼 clip，分 前摇 → 命中 → 收招）+ 独立特效层（刀光弧线 / 冲击波 / 粒子）+ 命中反馈（hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字）」，按 Three.js / 2D 引擎给出落地要点；注入玩法设计卡第 9 节与对话 / 原型 / 代码提示词；`game_special` 专项检查新增 `skillMechanism`（7 项），流程条、回填提示词、质检中心与结论文案同步。
+- **禁止把整张精灵图铺满当技能 / 全屏特效贴图**：`game_asset_library` 校验设计稿里已确认动画资产的用法——`background` 引用动画图且尺寸铺满（`cover` / `100%` / `90%~130%`）时报错（整张图只能作为固定网格单帧裁切的来源）；单帧裁切（`300%` 网格取格等）与普通 `<img>` 展示不报；UI / 资产 / 对话提示词同步写明禁用整张精灵图铺满与单帧裁切方法。
+- **验收清单新增「技能机制」分类**：`checklist.rs` 与 `src/acceptance-checklist.js` 新增 `skill` 分类与默认项「技能按英雄动作分段驱动并在命中帧触发独立特效」（小游戏默认验收 7 → 8 项），别名支持 技能机制 / 前摇 / hitstop / 命中帧。
+
+### 调研
+- 通过 find-skills 查找并阅读了公开技能文档：scenario-sprite-animation（精灵图网格 / 帧数 / 无文字水印 / 切片前检查）、game-character-sprites（固定帧尺寸、逐动作条带）、meowa game-assets + vfx（帧动画元数据 anchor / 关键帧 / 攻击距离、状态机输入锁定与取消窗口、hitstop / 闪烁 / 震动 / 火花、VFX 归属拆分：贴身发光可烘焙、大范围冲击波独立精灵由代码控制）、twglhk skill-design + fx-craft + char-anim（技能前摇 → 命中 → 收招分段、动作拟人表演与节奏）。
+
+### 测试
+- Rust 新增 `game_skill` 2 条单测（提示词按引擎落地且仅小游戏注入、整张精灵图铺满检测与单帧裁切不误报），`game_asset_library` 补设计稿整张铺满检测回归；`cargo test --lib` 893 passed / 0 failed / 6 ignored。前端 `tests/game-special.test.js`、`tests/acceptance-checklist.test.js`、`scripts/ui_smoke.py` 同步 7 项专项检查与 8 项小游戏默认验收。
+
 ## [2.33.154] - 2026-12-23
 
 ### 新增

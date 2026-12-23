@@ -3477,7 +3477,7 @@ function renderApp() {
             ${active && !isGame ? `<button class="tab ${S.tab === "spec" ? "active" : ""}" data-tab="spec" title="需求 / 验收卡（.forge/product-spec.md），对话、原型、UI 与验收都会读取">${icon("file-text", 15)}<span>需求/验收</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "design" ? "active" : ""}" data-tab="design" title="小游戏玩法设计卡：核心循环 / 操作 / 胜负 / 验收">${icon("ruler", 15)}<span>玩法</span></button>` : ""}
             ${isGame ? `<button class="tab ${S.tab === "balance" ? "active" : ""}" data-tab="balance" title="小游戏数值卡：玩家 / 敌人 / 关卡 / 得分与经济数值，保存前校验并注入对话、原型与代码">${icon("tag", 15)}<span>数值</span></button>` : ""}
-            ${isGame ? `<button class="tab ${S.tab === "special" ? "active" : ""}" data-tab="special" title="小游戏专项检查与证据：核心循环 / 关卡难度 / 失败重开 / 首局引导 / 存档恢复 / 渲染与画质、通关截图与性能数据">${icon("shield-check", 15)}<span>专项</span></button>` : ""}
+            ${isGame ? `<button class="tab ${S.tab === "special" ? "active" : ""}" data-tab="special" title="小游戏专项检查与证据：核心循环 / 关卡难度 / 失败重开 / 首局引导 / 存档恢复 / 渲染与画质 / 技能机制、通关截图与性能数据">${icon("shield-check", 15)}<span>专项</span></button>` : ""}
             <button class="tab ${S.tab === "proto" ? "active" : ""}" data-tab="proto">${icon("layout-template", 15)}<span>${isGame ? "玩法原型" : "原型"}</span></button>
             ${isGame ? `<button class="tab ${S.tab === "assets" ? "active" : ""}" data-tab="assets" title="小游戏美术资产库：选择风格 → 生成并确认资产 → 再基于同一风格令牌生成界面 / HUD">${icon("image", 15)}<span>资产</span></button>` : ""}
             <button class="tab ${S.tab === "ui" ? "active" : ""}" data-tab="ui">${icon("palette", 15)}<span>${isGame ? "界面/HUD" : "UI 设计"}</span></button>
@@ -5936,7 +5936,7 @@ async function renderGameSpecial(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("shield-check", 22)}</div>
         <h2>小游戏专项检查</h2>
-        <p>在玩法设计卡与数值卡之外，逐项验证核心循环、关卡难度、失败重开、首局引导、存档恢复与渲染画质，并收集通关截图 / 录屏、性能数据与失败重开证据；未完成项可一键回填对话修复。</p>
+        <p>在玩法设计卡与数值卡之外，逐项验证核心循环、关卡难度、失败重开、首局引导、存档恢复、渲染画质与技能机制，并收集通关截图 / 录屏、性能数据与失败重开证据；未完成项可一键回填对话修复。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">类型：${esc(st.genreLabel)}</span>
@@ -6478,7 +6478,7 @@ async function checklistGenerateFallback(path) {
     checklistApplyState(path, raw, links);
     toast(
       isMinigame
-        ? `已按项目产物生成 ${items.length} 项默认检查项（含小游戏可玩性 / 操作 / 适配 / 性能 / 渲染与画质 / 存档 6 项专项）`
+        ? `已按项目产物生成 ${items.length} 项默认检查项（含小游戏可玩性 / 操作 / 适配 / 性能 / 渲染与画质 / 动作与技能 / 技能机制 / 存档 8 项专项）`
         : `已按项目原型 / UI 产物生成 ${items.length} 项默认检查项`,
       "success"
     );
@@ -6832,7 +6832,7 @@ function renderChecklist(container) {
           <div class="cl-icon">${icon("list-checks", 22)}</div>
           <div>
             <h2>原型 / UI 验收清单</h2>
-            <p>对话结束后自动解析结构化验收项并绑定原型 / UI 产物；勾选通过、标记未通过，未通过项一键回填到下一轮对话。${active.kind === "minigame" ? "小游戏会额外生成可玩性 / 触控与键鼠操作 / 分辨率适配 / 帧率与加载时长 / 渲染与画质 / 重开与存档 6 项专项验收。" : ""}</p>
+            <p>对话结束后自动解析结构化验收项并绑定原型 / UI 产物；勾选通过、标记未通过，未通过项一键回填到下一轮对话。${active.kind === "minigame" ? "小游戏会额外生成可玩性 / 触控与键鼠操作 / 分辨率适配 / 帧率与加载时长 / 渲染与画质 / 动作与技能 / 技能机制 / 重开与存档 8 项专项验收。" : ""}</p>
           </div>
         </div>
         <div class="cl-head-meta">
@@ -26583,7 +26583,7 @@ function renderArtifactQaPage() {
 
   const minigameTool = AQ.tool === "minigame";
   const scopeFields = minigameTool
-    ? `<div class="am-note">${icon("info", 12)} 小游戏专项质检只读当前小游戏项目的 6 项专项检查与 3 类产物证据（通关截图 / 录屏、性能数据、失败重开验证），不需要选择导出目录。当前项目：${esc(S.active?.kind === "minigame" ? (S.active?.name || S.active?.path || "") : "未选择小游戏项目")}</div>`
+    ? `<div class="am-note">${icon("info", 12)} 小游戏专项质检只读当前小游戏项目的 7 项专项检查与 3 类产物证据（通关截图 / 录屏、性能数据、失败重开验证），不需要选择导出目录。当前项目：${esc(S.active?.kind === "minigame" ? (S.active?.name || S.active?.path || "") : "未选择小游戏项目")}</div>`
     : `<label class="ag-field"><span>产物目录</span><input id="aqDir" type="text" value="${esc(AQ.dir)}" placeholder="项目内相对路径，或本机绝对路径" /></label>
       <div class="am-row">
         <button class="btn-sm" type="button" data-aq-act="pickDir" ${AQ.busy ? "disabled" : ""}>${icon("folder-open", 12)} 选择目录</button>

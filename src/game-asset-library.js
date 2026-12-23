@@ -301,7 +301,7 @@ export function buildAssetPromptPreview(state) {
       `- [${assetCategoryLabel(a.category)}] ${a.name}（${stateText}）：用途 ${a.usage || "—"}；关联 ${a.linkedTo || "—"}${anim}；文件 \`${a.file || "—"}\``
     );
   });
-  lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产；所有产物仅保存在本机项目内，不上传。");
+  lines.push("硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；技能需要有精灵图或骨骼动画，劈砍要有对应的动作资产；技能 / 劈砍 = 英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字），精灵图按固定网格单帧裁切，严禁整张精灵图铺满当技能底图；所有产物仅保存在本机项目内，不上传。");
   return lines.join("\n");
 }
 
@@ -331,6 +331,7 @@ export function buildUiPromptPreview(state) {
     if (animAssets.length) {
       lines.push("【动画 / 动作资产（技能与劈砍表现必须引用）】");
       animAssets.forEach((a) => lines.push(`- ${a.name}（${animTypeLabel(a.animType)}；动作 ${a.actions || "未标注"}）：文件 \`${a.file || "—"}\``));
+      lines.push("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（background-position + background-size: 300% 之类的帧网格，或 img 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 background-size: 100% / cover / ≥90% 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。");
     }
     const uiAssets = confirmed.filter((a) => a.category === "ui");
     if (uiAssets.length) {
@@ -339,7 +340,7 @@ export function buildUiPromptPreview(state) {
       lines.push("界面 / HUD 类资产不能只列在清单里不用：战斗 / 核心玩法页的顶部状态栏（生命 / 得分 / 关卡 / 计时等）必须引用 HUD 资产的 file 路径，开始 / 结算页必须引用「开始 / 结算界面」资产（按钮、面板、图标位）；其余角色 / 场景 / 道具资产按用途引用。");
     }
   }
-  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 file 路径必须原样写进 HTML（预览时由 Forge 自动解析为可显示地址）；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍 / 攻击动作帧、技能 → 技能动作帧），不能只有静态站姿；禁止空白页、无正文空壳与占位符。");
+  lines.push("硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；已确认资产的 file 路径必须原样写进 HTML（预览时由 Forge 自动解析为可显示地址）；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍 / 攻击动作帧、技能 → 技能动作帧，前摇 → 命中 → 收招，命中帧触发独立特效层），不能只有静态站姿，也不能把整张精灵图铺满当技能特效；禁止空白页、无正文空壳与占位符。");
   return lines.join("\n");
 }
 

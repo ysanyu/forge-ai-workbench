@@ -1220,7 +1220,10 @@ pub fn validate_ui_asset_refs(html: &str, file: &LibraryFile, page_label: &str) 
 pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFile) -> Vec<String> {
     let mut issues = Vec::new();
     let confirmed_ui = confirmed_ui_assets(file);
-    if confirmed_ui.is_empty() {
+    let has_anim = file.assets.iter().any(|a| {
+        a.confirmed && !a.stale && normalize_category(&a.category) == "animation"
+    });
+    if confirmed_ui.is_empty() && !has_anim {
         return issues;
     }
     let dir = project_dir.join(".forge/ui/designs");
@@ -1261,6 +1264,21 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
                 clip_chars(&a.name, 40),
                 a.file
             ));
+        }
+    }
+    // 动画 / 动作资产（精灵图、骨骼图）只能单帧裁切给角色动作使用，不能整张铺满当技能 / 全屏特效底图
+    let anim_names: Vec<String> = file
+        .assets
+        .iter()
+        .filter(|a| a.confirmed && !a.stale && normalize_category(&a.category) == "animation")
+        .map(|a| asset_file_name(&a.file))
+        .filter(|n| !n.is_empty())
+        .collect();
+    if !anim_names.is_empty() {
+        for (label, html) in &htmls {
+            for it in crate::game_skill::spritesheet_fullbleed_issues(html, &anim_names) {
+                issues.push(format!("{}：{}", label, it));
+            }
         }
     }
     // 设计稿引用了资产文件名但没有登记 / 已失效时，提示不要把资产换成纯色块或远程图
@@ -2096,7 +2114,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     ));
     out.push_str(&assets_prompt_lines(file));
     out.push_str(
-        "硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼（骨架动画），主角与敌人的每次劈砍 / 攻击都要有对应的动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），并同步登记形态与动作名到 `.forge/game-asset-library.json`；修改资产或新增素材后同步更新该文件。所有产物仅保存在本机项目内，不上传。\n",
+        "硬性要求：角色 / 场景 / 道具 / 界面 / 动画 / 音效的风格必须与上述令牌一致（主色、字体、字号、间距、圆角）；引用资产时使用登记文件路径（原型 / 代码里按相对项目根目录写 `.forge/game-asset-previews/...`，缺失时用同令牌的代码绘制图形回退）；已确认的界面 / HUD 类资产必须真正用在战斗 HUD（生命 / 得分 / 关卡 / 计时）与开始 / 结算界面里，不能只列在清单里不用；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼（骨架动画），主角与敌人的每次劈砍 / 攻击都要有对应的动作资产（攻击 / 劈砍 / 受击帧或骨骼 clip），并同步登记形态与动作名到 `.forge/game-asset-library.json`；技能 / 劈砍必须做成「英雄动作关键帧（前摇 → 命中 → 收招）+ 独立特效层 + 命中反馈（hitstop / 闪烁 / 震动 / 飘字）」，精灵图按固定网格单帧裁切，严禁把整张精灵图放大铺满当技能底图或全屏特效；修改资产或新增素材后同步更新该文件。所有产物仅保存在本机项目内，不上传。\n",
     );
     if !file.assets.is_empty() {
         let anim_assets: Vec<&LibraryAsset> = file.assets.iter()
@@ -2172,6 +2190,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
                     a.file
                 ));
             }
+            out.push_str("动画资产用法（硬性）：精灵图 / 骨骼图只能按固定网格单帧裁切给角色动作使用（`background-position` + `background-size: 300%` 之类的帧网格，或 `<img>` 单格裁切，动作名对应到帧区间），并把技能 / 劈砍拆成 前摇 → 命中 → 收招 三个状态；使命中帧在命中点生成独立特效层（刀光弧线 / 冲击波 / 粒子，可用 CSS 渐变 / 伪元素 / 代码绘制或单独的特效序列帧），配合屏幕震动、伤害飘字与 hitstop 示意。严禁把整张精灵图 / 骨骼图 `background-size: 100% / cover / ≥90%` 铺满当技能底图或全屏特效；整张动画图只允许作为单帧裁切的来源出现。\n");
         }
         let ui_assets: Vec<&LibraryAsset> = confirmed
             .iter()
@@ -3264,6 +3283,43 @@ mod tests {
             !confirmed2.action_issues.iter().any(|s| s.contains("缺少「劈砍 / 攻击」动作资产")),
             "{:?}",
             confirmed2.action_issues
+        );
+        // 设计稿把整张动画图铺满当技能底图 → 校验报错；单帧裁切不报
+        assert!(ui.contains("严禁把整张精灵图"), "{}", ui);
+        // gen-fx-slash 在前面的步骤被移除过，补登记并确认后再测
+        let fx = save_asset(&dir, AssetInput {
+            category: "animation".into(),
+            name: "劈砍刀光 / 斩击特效".into(),
+            usage: "劈砍刀光".into(),
+            anim_type: "effect".into(),
+            actions: "slash, hit".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let fx_asset = fx.assets.iter().find(|a| a.name.contains("刀光")).unwrap();
+        let fx_id = fx_asset.id.clone();
+        let fx_file = asset_file_name(&fx_asset.file);
+        confirm_assets(&dir, Some(vec![fx_id]), true).unwrap();
+        fs::create_dir_all(dir.join(".forge/ui/designs")).unwrap();
+        let bad_ui = format!(
+            "<!doctype html><html><head><style>:root{{--a:#111;--b:#222;--c:#333}}</style>.fxslash{{background:url(../../game-asset-previews/{}) 50% 50%/118% no-repeat}}</head><body><h1>裂空斩</h1><p>点击释放技能，击败敌人并结算。</p><img src=\"../../game-asset-previews/gen-ui-hud.png\" alt=\"HUD\"><img src=\"../../game-asset-previews/gen-ui-screens.png\" alt=\"开始界面\">{}</body></html>",
+            fx_file,
+            "真实玩法内容 ".repeat(60)
+        );
+        fs::write(dir.join(".forge/ui/designs/battle.html"), &bad_ui).unwrap();
+        let design_issues = validate_ui_design_assets(&dir);
+        assert!(
+            design_issues.iter().any(|s| s.contains("整张铺满")),
+            "整张精灵图铺满当技能底图应报错: {:?}",
+            design_issues
+        );
+        // 单帧裁切（300% 网格取格）是合法用法
+        let good_ui = bad_ui.replace("50% 50%/118%", "50% 50%/300%");
+        fs::write(dir.join(".forge/ui/designs/battle.html"), &good_ui).unwrap();
+        assert!(
+            !validate_ui_design_assets(&dir).iter().any(|s| s.contains("整张铺满")),
+            "{:?}",
+            validate_ui_design_assets(&dir)
         );
         // 分类归一：动画 / 精灵图 / 骨骼 都归到 animation
         assert_eq!(parse_category("动画"), Some("animation"));
