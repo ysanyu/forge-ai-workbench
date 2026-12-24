@@ -535,6 +535,7 @@ assert.ok(libRs.includes("还没有透明底") && libRs.includes("没有任何�
 assert.ok(main.includes('id="alCutoutAll"') && main.includes('invoke("asset_library_cutout_all"'), "资产页应有透明底抠图按钮");
 assert.ok(libRs.includes("role=\"img\"") || true, "");
 assert.ok(main.includes("a.cutout"), "资产详情应显示 cutout 透明版本信息");
+const gj = readFileSync(new URL("src/game-asset-library.js", root), "utf8");
 const demoRs = readFileSync(new URL("src-tauri/src/game_anim_demo.rs", root), "utf8");
 const poseRs = readFileSync(new URL("src-tauri/src/game_pose.rs", root), "utf8");
 for (const token of ["CHARACTER_ACTION_POSES_PROMPT", "pub fn pose_spec_for_actions", "待机 idle", "走路 walk", "奔跑 run", "跳跃 jump", "普攻 / 劈砍 attack", "技能 / 大招 skill", "受击 hurt", "死亡 death", "怪物 / NPC", "主手固定", "PosePlan", "plan_for_actions", "命中帧 = 第 5 格", "2×2 = 4 帧循环", "4×3 = 12 帧单次"]) {
@@ -569,4 +570,17 @@ for (const token of ["gen-action-run", "gen-action-slide", "gen-action-hero-shoo
 assert.ok(libRs.includes("genre_requires_battle_actions"), "跑酷 / 塔防等不再强制要求劈砍 / 技能动作");
 assert.ok(skillRs.includes("genre_action_prompt_block") && skillRs.includes("genre_requires_battle_actions"), "提示词与代码核对应按类型定制动作");
 assert.ok(lib.includes("mod game_pose"), "lib.rs 应注册 game_pose");
+// v2.33.164：角色身份一致性（参考立绘 + 配色一致性质检 + 换立绘动作失效）
+assert.ok(visualRs.includes("IDENTITY_MIN_SIMILARITY") && visualRs.includes("palette_signature") && visualRs.includes("palette_similarity"), "game_visual 应有配色签名与一致度阈值");
+assert.ok(libRs.includes("identity_reference_for") && libRs.includes("identity_prompt_block") && libRs.includes("supports_reference_image") && libRs.includes("reference_data_url"), "资产库应有身份参考查找与参考图请求支持");
+assert.ok(libRs.includes("角色一致性不通过") && libRs.includes("身份一致锁定"), "生成质检应带角色一致性校验与身份锁定提示");
+assert.ok(libRs.includes("payload[\"image\"]") || libRs.includes('payload["image"]'), "Seedream 4.0 请求应带 image 参考图");
+assert.ok(libRs.includes("identity_side_of_master") && libRs.includes("身份参考立绘「{}」已更新"), "重新生成主立绘应把同角色动作标记待重生成");
+assert.ok(libRs.includes("pub identity_ref: String") && libRs.includes("pub identity_score: f32"), "资产表应记录 identityRef / identityScore");
+assert.ok(libRs.includes("VISUAL_RULE_VERSION"), "老项目应按规则版本自动补跑一致性/清晰度质检");
+assert.ok(main.includes("a.identityRef") && main.includes("一致度"), "资产详情应显示身份参考与一致度");
+assert.ok(gj.includes("identityRef: String(r.identityRef"), "前端归一应保留 identityRef");
+const ident = normalizeLibraryAsset({ id: "a", identityRef: "gen-character-hero", identityScore: 0.83 });
+assert.equal(ident.identityRef, "gen-character-hero");
+assert.equal(ident.identityScore, 0.83);
 console.log("game-asset-library: all assertions passed");

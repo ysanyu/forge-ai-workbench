@@ -214,6 +214,90 @@ pub fn image_is_opaque(project_dir: &Path, rel: &str) -> Option<bool> {
     Some(transparent * 100 < total)
 }
 
+/// 角色一致性（动作素材 vs 身份参考立绘）配色余弦相似度下限。
+/// 实测：同一角色不同动作素材约 0.7~0.9；被重新设计成另一角色（主角蓝披风 vs 暗色剑士、
+/// 机器人 vs 人类）约 0.2~0.5 → 0.52 可拦住「不是同一个人」。
+pub const IDENTITY_MIN_SIMILARITY: f32 = 0.52;
+
+fn rgb_to_hsv_bin(r: u8, g: u8, b: u8) -> Option<(usize, usize, usize)> {
+    let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let v = max;
+    let s = if max <= 0.0 { 0.0 } else { (max - min) / max };
+    // 跳过白 / 浅灰背景与纯黑描边，只看角色本体配色
+    if v > 0.94 && s < 0.06 {
+        return None;
+    }
+    if v < 0.06 && s < 0.05 {
+        return None;
+    }
+    let d = max - min;
+    let h = if d <= 0.00001 {
+        0.0
+    } else if (max - rf).abs() < 1e-6 {
+        ((gf - bf) / d).rem_euclid(6.0)
+    } else if (max - gf).abs() < 1e-6 {
+        (bf - rf) / d + 2.0
+    } else {
+        (rf - gf) / d + 4.0
+    } / 6.0;
+    let hb = ((h.rem_euclid(1.0)) * 12.0).floor() as usize % 12;
+    let vb = ((v * 3.0).floor() as usize).min(2);
+    let sb = if s < 0.25 { 0 } else { 1 };
+    Some((hb, vb, sb))
+}
+
+/// 计算角色本体配色直方图签名（12 色相 × 3 明度 × 2 饱和度 = 72 维，L2 归一化）。
+pub fn palette_signature(project_dir: &Path, rel: &str) -> Option<Vec<f32>> {
+    if !is_bitmap(rel) {
+        return None;
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return None;
+    }
+    let img = crate::game_anim_demo::decode_any(&path).ok()?;
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < 8 || h < 8 {
+        return None;
+    }
+    let step = (w.max(h) / 128).max(1);
+    let mut hist = vec![0f32; 12 * 3 * 2];
+    let mut kept = 0usize;
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let i = (y * w + x) * 4;
+            if img.px[i + 3] < 24 {
+                continue;
+            }
+            if let Some((hb, vb, sb)) = rgb_to_hsv_bin(img.px[i], img.px[i + 1], img.px[i + 2]) {
+                hist[(hb * 3 + vb) * 2 + sb] += 1.0;
+                kept += 1;
+            }
+        }
+    }
+    if kept < 30 {
+        return None;
+    }
+    let norm = hist.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm <= 0.0 {
+        return None;
+    }
+    for v in hist.iter_mut() {
+        *v /= norm;
+    }
+    Some(hist)
+}
+
+/// 两张素材的角色配色余弦相似度（0~1；加载失败返回 None）。
+pub fn palette_similarity(project_dir: &Path, rel_a: &str, rel_b: &str) -> Option<f32> {
+    let a = palette_signature(project_dir, rel_a)?;
+    let b = palette_signature(project_dir, rel_b)?;
+    Some(a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>().clamp(0.0, 1.0))
+}
+
 /// 逐格检查精灵图（按帧计划网格 rows × cols）：
 /// - 空格：某一格几乎没有内容（说明没按计划画满 / 只画了部分帧 / 被标题或空白占位）；
 /// - 重复：整张图明显不同的姿态太少（没有体现待机呼吸 / 走路换脚 / 前摇 → 命中 → 收招）。
@@ -904,6 +988,65 @@ function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows };
         let three = "renderer.toneMapping = THREE.ACESFilmicToneMapping; composer.addPass(new UnrealBloomPass());";
         let c3 = visual_code_checks(three, "3d", &[]);
         assert!(c3.iter().find(|c| c.id == "noCinematicPost").unwrap().ok);
+    }
+
+    #[test]
+    fn palette_similarity_separates_same_character_from_different() {
+        let root = std::env::temp_dir().join(format!("forge-identity-test-{}", uuid::Uuid::new_v4()));
+        let previews = root.join(crate::game_asset_library::ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        let encode = |name: &str, w: u32, h: u32, draw: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let c = draw(x, y);
+                    let i = ((y * w + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&c);
+                }
+            }
+            let mut bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut bytes, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut wtr = enc.write_header().unwrap();
+                wtr.write_image_data(&px).unwrap();
+            }
+            fs::write(previews.join(name), bytes).unwrap();
+        };
+        let hero_palette = |x: u32, y: u32, w: u32, h: u32| {
+            let fx = x as f32 / w as f32;
+            let fy = y as f32 / h as f32;
+            if fx < 0.45 && fy < 0.5 {
+                [30, 80, 200, 255]
+            } else if fy < 0.3 {
+                [230, 190, 60, 255]
+            } else if fx > 0.7 {
+                [245, 245, 250, 255]
+            } else if fy > 0.8 {
+                [60, 45, 35, 255]
+            } else {
+                [200, 160, 130, 255]
+            }
+        };
+        // 参考立绘 + 同角色动作（配色相同、分布略变）
+        encode("ref.png", 128, 128, &|x, y| hero_palette(x, y, 128, 128));
+        encode("same.png", 128, 128, &|x, y| {
+            let c = hero_palette(127 - x, (y + 20) % 128, 128, 128);
+            c
+        });
+        // 不同角色（红 / 绿 / 紫配色）
+        encode("other.png", 128, 128, &|x, y| {
+            let fx = x as f32 / 128.0;
+            let fy = y as f32 / 128.0;
+            if fx < 0.4 { [220, 50, 40, 255] } else if fy < 0.5 { [40, 200, 80, 255] } else { [130, 40, 190, 255] }
+        });
+        let same = palette_similarity(&root, ".forge/game-asset-previews/ref.png", ".forge/game-asset-previews/same.png").unwrap();
+        let other = palette_similarity(&root, ".forge/game-asset-previews/ref.png", ".forge/game-asset-previews/other.png").unwrap();
+        assert!(same > IDENTITY_MIN_SIMILARITY, "same={same}");
+        assert!(same > 0.9, "same={same}");
+        assert!(other < IDENTITY_MIN_SIMILARITY, "other={other}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

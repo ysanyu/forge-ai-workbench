@@ -5,6 +5,28 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.164] - 2026-12-24
+
+### 新增
+-
+
+### 修复
+-
+
+## [2.33.164] - 2026-12-24
+
+### 修复
+- **角色 / 动作资产一致性真正落地（参考图 + 一致性质检）**：
+  - find-skills 调研（2dimg2motion identity lock / baseline 参考、meowa approved master、layer 同一角色同帧身份）——提示词不是身份来源，必须把主立绘作为视觉参考传给图像模型。
+  - **参考图生图**：`doubao_generate_image` 支持 Seedream 4.0 `image` 参考图（data URL），`supports_reference_image` 识别 Seedream 4 / Ark；通道不认 `image`（400）自动退回纯文本重试。
+  - **动作自动绑定主立绘**：`identity_reference_for` 主角动作 / 技能 → `gen-character-hero`，敌人 / 怪物动作 → `gen-character-enemy`（优先 `-raw` 原图）；生成提示追加身份锁定块（参考图是唯一身份来源，只改姿态不换发型 / 服装 / 配色 / 武器，禁止「同系列另一角色」）；主角 / 敌人立绘提示词收紧为单一角色单一姿势，明确作为全部动作的唯一身份参考图。
+  - **配色一致性质检**：新增 `palette_signature` / `palette_similarity`（角色本体 HSV 直方图余弦），`IDENTITY_MIN_SIMILARITY = 0.52`；低于阈值写阻断项并拼失败原因打回重出（最多 4 次），仍不过关标阻断不伪装通过。
+  - **记录 / 展示 / 联动**：`LibraryAsset / View` 新增 `identityRef` / `identityScore`，资产详情显示身份参考与一致度；`visual_version = 2` 老项目首次读取自动补跑并回写；重新生成主角 / 敌人主立绘后同侧动作资产自动标记待重生成并备注原因。
+  - 已对「地下城与勇士」现资产补跑质检：主角待机 24%、主角自动攻击 39%、敌人受击 24%、敌人死亡 27% 被判阻断并回写资产库；重新生成这些动作时将以主立绘为参考图重出。
+
+### 测试
+- Rust 新增 `palette_similarity_separates_same_character_from_different`、`identity_reference_is_passed_and_mismatch_is_rejected`；`cargo test --lib` 917 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js`、`npm run build` 通过。
+
 ## [2.33.163] - 2026-12-24
 
 ### 新增
