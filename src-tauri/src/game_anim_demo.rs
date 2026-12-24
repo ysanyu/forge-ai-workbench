@@ -424,7 +424,12 @@ pub fn build_animation_demo(
     }
     let mut img = decode_any(&src)?;
     let bg = border_bg(&img);
-    erase_watermark(&mut img, bg);
+    // 已经透明抠图的素材：水印已在抠图时去掉，不能再次抹右下角（否则会裁掉右下格的脚 / 姿态）
+    let total_px = (img.w as usize * img.h as usize).max(1);
+    let alpha_px = img.px.chunks_exact(4).filter(|p| p[3] < 250).count();
+    if alpha_px * 100 <= total_px {
+        erase_watermark(&mut img, bg);
+    }
 
     let mut crops: Vec<FrameCrop> = Vec::new();
     let mut rows_used = 0u32;

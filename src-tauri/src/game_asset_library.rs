@@ -1041,7 +1041,7 @@ fn doubao_prompt_with_actions(
     let cat = normalize_category(category);
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
         base.push('\n');
-        base.push_str(&crate::game_pose::pose_spec_for_actions(actions, name, usage));
+        base.push_str(&crate::game_pose::pose_spec_for_actions_with_type(actions, name, usage, anim_type));
     } else if matches!(cat.as_str(), "character" | "prop") {
         base.push_str("\n构图：单一主体、单一姿势完整居中，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无文字 / 无水印），生成后自动抠成透明 PNG。");
     }
@@ -1189,7 +1189,7 @@ fn visual_retry_feedback(attempt: u32, issues: &[String]) -> String {
         issues.iter().map(|s| format!("- {}", s)).collect::<Vec<_>>().join("\n")
     };
     format!(
-        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；透明底或单一纯色干净背景（无烟雾 / 无暗角）；精灵图严格 4 列 × 2 行 = 8 帧等距网格，每格一个完整动作帧、不跨格不空帧；不要文字 / 水印。",
+        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；纯白或单一纯色干净背景（无烟雾 / 无暗角 / 无地面投影）；精灵图严格按提示词里的「动作姿态计划」列 × 行等距网格，逐格画出不同姿态（不能空格、不能多格一样、不能裁切角色 / 武器）、不跨格；不要文字 / 水印 / 标题 / 设定板排版。",
         attempt, list
     )
 }
@@ -1247,7 +1247,16 @@ where
                 }
             }
         }
-        let ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
+        let mut ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
+        // 逐格帧计划质检：动画 / 特效精灵图必须按计划网格逐格有姿态且相邻格有变化
+        if normalize_category(category) == "animation" && normalize_anim_type(anim_type) != "video" {
+            let plan = crate::game_pose::plan_for_actions(actions, name, usage, anim_type);
+            let cell_issues = crate::game_visual::sprite_sheet_cell_issues(project_dir, &rel, plan.rows, plan.cols);
+            if !cell_issues.is_empty() {
+                ins.issues.extend(cell_issues);
+                ins.blocking = true;
+            }
+        }
         let outcome = ArtifactOutcome {
             rel,
             attempts: attempt,
@@ -2603,11 +2612,14 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
             } else {
                 String::new()
             };
+            let plan = crate::game_pose::plan_for_actions(&a.actions, &a.name, &a.usage, &a.anim_type);
+            let plan_txt = format!("；帧计划：{}", crate::game_pose::plan_brief(&plan));
             format!(
-                "；形态 {}；动作 {}{}{}",
+                "；形态 {}；动作 {}{}{}{}",
                 anim_type_label(&a.anim_type),
                 if a.actions.trim().is_empty() { "未标注" } else { a.actions.trim() },
                 grid,
+                plan_txt,
                 vid
             )
         } else if !a.video.trim().is_empty() {
@@ -2768,7 +2780,8 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
                     String::new()
                 };
                 let grid = if a.demo_rows > 0 && a.demo_cols > 0 {
-                    format!("；实测网格 {} 行 × {} 列", a.demo_rows, a.demo_cols)
+                    let plan = crate::game_pose::plan_for_actions(&a.actions, &a.name, &a.usage, &a.anim_type);
+                    format!("；实测网格 {} 行 × {} 列；帧计划：{}", a.demo_rows, a.demo_cols, crate::game_pose::plan_summary(&plan))
                 } else {
                     String::new()
                 };
@@ -3307,9 +3320,15 @@ pub fn generate_assets_with_doubao(
             } else {
                 old_videos.get(d.id).cloned().unwrap_or_default()
             };
-            // 动画 / 动作资产（非视频形态）：从精灵图自动切帧生成循环演示动图（APNG）
+            // 动画 / 动作资产（非视频形态）：按动作帧计划（PosePlan）的网格 / fps 切帧生成演示动图（APNG）
             let demo = if d.category == "animation" && normalize_anim_type(d.anim_type) != "video" {
-                build_demo_for_asset(project_dir, d.id, &preview, &DemoOptions::default())
+                let plan = crate::game_pose::plan_for_actions(&d.actions, &d.name, &d.usage, d.anim_type);
+                let opts = DemoOptions {
+                    rows: Some(plan.rows),
+                    cols: Some(plan.cols),
+                    fps: Some(plan.fps),
+                };
+                build_demo_for_asset(project_dir, d.id, &preview, &opts)
             } else {
                 None
             };
@@ -3407,10 +3426,19 @@ pub fn regenerate_asset_with_doubao(
     // 动画资产重新生成后，按当前登记的 grid / fps 重新切帧生成演示动图
     let demo_opts = {
         let a = &file.assets[pos];
-        DemoOptions {
-            rows: (a.demo_rows > 0).then_some(a.demo_rows),
-            cols: (a.demo_cols > 0).then_some(a.demo_cols),
-            fps: (a.demo_fps > 0).then_some(a.demo_fps),
+        if doubao.is_some() {
+            let plan = crate::game_pose::plan_for_actions(&actions, &asset_name, &usage, &anim_type);
+            DemoOptions {
+                rows: Some(plan.rows),
+                cols: Some(plan.cols),
+                fps: Some(plan.fps),
+            }
+        } else {
+            DemoOptions {
+                rows: (a.demo_rows > 0).then_some(a.demo_rows),
+                cols: (a.demo_cols > 0).then_some(a.demo_cols),
+                fps: (a.demo_fps > 0).then_some(a.demo_fps),
+            }
         }
     };
     let demo_source = {
@@ -4997,20 +5025,30 @@ mod tests {
     fn good_sprite_sheet() -> Vec<u8> {
         let (w, h) = (1024u32, 1024u32);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        // 2 行 × 4 列，每格中央画高对比棋盘，四周透明留白（便于按网格检测与清晰度评分）
+        // 2 行 × 4 列，每格中央画高对比棋盘 + 随格号移动的暗带（模拟不同姿态，便于逐格差异质检）
         for row in 0..2u32 {
             for col in 0..4u32 {
+                let idx = row * 4 + col;
                 let x0 = col * 256 + 38;
                 let y0 = row * 512 + 66;
                 for y in y0..y0 + 380 {
                     for x in x0..x0 + 180 {
                         let checker = ((x / 4) + (y / 4)) % 2 == 0;
                         let v = if checker { 250u8 } else { 20u8 };
+                        // 每格用一条不同位置的竖向暗带 + 不同高度的亮块制造姿态差异
+                        let band_x = x0 + 12 + idx * 19;
+                        let mut c = [v, v, 255u8, 255u8];
+                        if x >= band_x && x < band_x + 14 {
+                            c = [15, 15, 15, 255];
+                        }
+                        if y >= y0 + 30 + (idx % 4) * 60 && y < y0 + 30 + (idx % 4) * 60 + 34 && x < x0 + 120 {
+                            c = [255, 230, 80, 255];
+                        }
                         let i = ((y * w + x) * 4) as usize;
-                        px[i] = v;
-                        px[i + 1] = v;
-                        px[i + 2] = 255;
-                        px[i + 3] = 255;
+                        px[i] = c[0];
+                        px[i + 1] = c[1];
+                        px[i + 2] = c[2];
+                        px[i + 3] = c[3];
                     }
                 }
             }

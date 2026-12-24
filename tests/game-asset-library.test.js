@@ -535,8 +535,9 @@ assert.ok(libRs.includes("还没有透明底") && libRs.includes("没有任何�
 assert.ok(main.includes('id="alCutoutAll"') && main.includes('invoke("asset_library_cutout_all"'), "资产页应有透明底抠图按钮");
 assert.ok(libRs.includes("role=\"img\"") || true, "");
 assert.ok(main.includes("a.cutout"), "资产详情应显示 cutout 透明版本信息");
+const demoRs = readFileSync(new URL("src-tauri/src/game_anim_demo.rs", root), "utf8");
 const poseRs = readFileSync(new URL("src-tauri/src/game_pose.rs", root), "utf8");
-for (const token of ["CHARACTER_ACTION_POSES_PROMPT", "pub fn pose_spec_for_actions", "待机 idle", "走路 walk", "奔跑 run", "跳跃 jump", "普攻 / 劈砍", "释放技能 / 大招", "受击 hurt", "死亡 death", "怪物 / NPC", "主手固定"]) {
+for (const token of ["CHARACTER_ACTION_POSES_PROMPT", "pub fn pose_spec_for_actions", "待机 idle", "走路 walk", "奔跑 run", "跳跃 jump", "普攻 / 劈砍 attack", "技能 / 大招 skill", "受击 hurt", "死亡 death", "怪物 / NPC", "主手固定", "PosePlan", "plan_for_actions", "命中帧 = 第 5 格", "2×2 = 4 帧循环", "4×3 = 12 帧单次"]) {
   assert.ok(poseRs.includes(token), `game_pose.rs 缺少 ${token}`);
 }
 assert.ok(skillRs.includes("CHARACTER_ACTION_POSES_PROMPT"), "技能机制提示词应注入角色动作姿态规范");
@@ -547,4 +548,15 @@ assert.ok(generator.includes("透明底与环境融合") && generator.includes("
 assert.ok(smoke.includes("asset_library_cutout_all") && smoke.includes("角色素材透明底抠图") && smoke.includes("角色动作状态机与姿态"), "冒烟应覆盖透明底抠图与新增核对项");
 const cutAsset = normalizeLibraryAsset({ id: "x", category: "character", file: ".forge/game-asset-previews/x.png", cutout: ".forge/game-asset-previews/x-cut.png" });
 assert.equal(cutAsset.cutout, ".forge/game-asset-previews/x-cut.png");
+// v2.33.161：姿态规范逐格帧计划落地（不再出现超出格数的帧区间）
+for (const token of ["pub struct PosePlan", "pub fn plan_for_actions", "pub fn plan_prompt", "pub fn plan_brief", "enemy_attack_hurt_plan", "4×3 = 12 帧单次", "命中帧：第 {} 格"]) {
+  assert.ok(poseRs.includes(token), `game_pose.rs 缺少 ${token}`);
+}
+assert.ok(libRs.includes("pose_spec_for_actions_with_type"), "生图提示词应按形态使用逐格姿态计划");
+assert.ok(libRs.includes("sprite_sheet_cell_issues"), "生成后应逐格检查空单元格 / 重复姿态并打回重出");
+assert.ok(visualRs.includes("pub fn sprite_sheet_cell_issues"), "game_visual 应提供精灵图逐格质检");
+assert.ok(libRs.includes("rows: Some(plan.rows)") && libRs.includes("cols: Some(plan.cols)"), "演示动图 / 重生成应按 PosePlan 网格切帧");
+assert.ok(libRs.includes("帧计划："), "资产 / UI 提示词应带帧计划与命中帧");
+assert.ok(demoRs.includes("alpha_px * 100 <= total_px"), "已透明素材重建演示动图时不应重复抹水印");
+assert.ok(smoke.includes("角色动作状态机与姿态"), "冒烟应保留姿态核对项");
 console.log("game-asset-library: all assertions passed");

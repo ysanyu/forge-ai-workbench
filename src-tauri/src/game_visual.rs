@@ -214,6 +214,124 @@ pub fn image_is_opaque(project_dir: &Path, rel: &str) -> Option<bool> {
     Some(transparent * 100 < total)
 }
 
+/// 逐格检查精灵图（按帧计划网格 rows × cols）：
+/// - 空格：某一格几乎没有内容（说明没按计划画满 / 只画了部分帧 / 被标题或空白占位）；
+/// - 重复：整张图明显不同的姿态太少（没有体现待机呼吸 / 走路换脚 / 前摇 → 命中 → 收招）。
+pub fn sprite_sheet_cell_issues(project_dir: &Path, rel: &str, rows: u32, cols: u32) -> Vec<String> {
+    let mut issues = Vec::new();
+    if !is_bitmap(rel) {
+        return issues;
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return issues;
+    }
+    let Ok(img) = crate::game_anim_demo::decode_any(&path) else {
+        return issues;
+    };
+    let rows = rows.max(1);
+    let cols = cols.max(1);
+    let frames = rows * cols;
+    if frames < 2 || img.w < cols * 8 || img.h < rows * 8 {
+        return issues;
+    }
+    let w = img.w as usize;
+    let h = img.h as usize;
+    let total_px = (w * h).max(1);
+    let alpha_px = img.px.chunks_exact(4).filter(|p| p[3] < 250).count();
+    let transparent = alpha_px * 100 > total_px;
+    let bg = crate::game_anim_demo::border_bg(&img);
+    // 每个格子的 16×16 亮度 / 内容强度签名（既能看出有没有画，也能看出姿态是否真的不同）
+    let mut masks: Vec<Vec<f32>> = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let x0 = (w * c as usize) / cols as usize;
+            let x1 = (w * (c as usize + 1)) / cols as usize;
+            let y0 = (h * r as usize) / rows as usize;
+            let y1 = (h * (r as usize + 1)) / rows as usize;
+            let cw = x1.saturating_sub(x0);
+            let ch = y1.saturating_sub(y0);
+            let idx = r * cols + c + 1;
+            if cw < 4 || ch < 4 {
+                issues.push(format!("第 {} 格尺寸过小：无法按 {} 列 × {} 行排帧", idx, cols, rows));
+                continue;
+            }
+            let sx = (cw / 48).max(1);
+            let sy = (ch / 48).max(1);
+            let mut sig_sum = vec![0f32; 16 * 16];
+            let mut sig_cnt = vec![0f32; 16 * 16];
+            let mut occupied = 0usize;
+            let mut samples = 0usize;
+            for y in (y0..y1).step_by(sy) {
+                for x in (x0..x1).step_by(sx) {
+                    let i = (y * w + x) * 4;
+                    let r_c = img.px[i] as f32;
+                    let g_c = img.px[i + 1] as f32;
+                    let b_c = img.px[i + 2] as f32;
+                    let diff = (0..3)
+                        .map(|k| (img.px[i + k] as i32 - bg[k] as i32).abs())
+                        .max()
+                        .unwrap_or(0);
+                    let is_content = if transparent { img.px[i + 3] >= 24 } else { diff > 40 };
+                    samples += 1;
+                    let gx = (((x - x0) * 16) / cw).min(15);
+                    let gy = (((y - y0) * 16) / ch).min(15);
+                    let bin = gy * 16 + gx;
+                    sig_cnt[bin] += 1.0;
+                    if is_content {
+                        occupied += 1;
+                        // 透明图用 RGB 亮度；不透明图用与背景色差，都能反映姿态轮廓和内部色块变化
+                        let value = if transparent {
+                            0.299 * r_c + 0.587 * g_c + 0.114 * b_c
+                        } else {
+                            diff as f32
+                        };
+                        sig_sum[bin] += value;
+                    }
+                }
+            }
+            let occ = occupied as f64 / samples.max(1) as f64;
+            let sig: Vec<f32> = (0..256)
+                .map(|b| if sig_cnt[b] > 0.0 { sig_sum[b] / sig_cnt[b] } else { 0.0 })
+                .collect();
+            masks.push(sig);
+            if occ < 0.01 {
+                issues.push(format!(
+                    "第 {} 行第 {} 列（第 {} 格）是空的：帧计划要求每格画一个完整姿态，不能留空 / 纯背景 / 被标题或设定板占位",
+                    r + 1,
+                    c + 1,
+                    idx
+                ));
+            }
+        }
+    }
+    if masks.len() == frames as usize {
+        let mut reps: Vec<&Vec<f32>> = Vec::new();
+        let mut dup_count = 0usize;
+        for m in &masks {
+            let is_dup = reps.iter().any(|r| {
+                let sum: f32 = r.iter().zip(m.iter()).map(|(a, b)| (a - b).abs()).sum();
+                (sum / 256.0) < 6.0
+            });
+            if is_dup {
+                dup_count += 1;
+            } else {
+                reps.push(m);
+            }
+        }
+        let min_distinct = (frames / 3).max(2) as usize;
+        if reps.len() < min_distinct {
+            issues.push(format!(
+                "整张图只有 {} 种不同姿态（共 {} 格，其中 {} 格与前面几乎相同）：看不出动作节拍变化（待机呼吸 / 走路换脚 / 奔跑腾空 / 前摇 → 命中 → 收招）；请按帧计划逐格画不同姿态（静止保持格除外），不要重复同一姿势",
+                reps.len(),
+                frames,
+                dup_count
+            ));
+        }
+    }
+    issues
+}
+
 /// 对生成的位图做一次只读自动质检（分辨率 / 清晰度 / 透明底 / 精灵图网格）。
 pub fn inspect_asset_image(
     project_dir: &Path,
@@ -786,6 +904,58 @@ function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows };
         let three = "renderer.toneMapping = THREE.ACESFilmicToneMapping; composer.addPass(new UnrealBloomPass());";
         let c3 = visual_code_checks(three, "3d", &[]);
         assert!(c3.iter().find(|c| c.id == "noCinematicPost").unwrap().ok);
+    }
+
+    #[test]
+    fn sprite_sheet_cell_issues_flag_empty_and_identical_cells() {
+        let root = std::env::temp_dir().join(format!("forge-cells-test-{}", uuid::Uuid::new_v4()));
+        let previews = root.join(crate::game_asset_library::ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        let encode = |name: &str, draw: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let (w, h) = (64u32, 64u32);
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let c = draw(x, y);
+                    let i = ((y * w + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&c);
+                }
+            }
+            let mut bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut bytes, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut wtr = enc.write_header().unwrap();
+                wtr.write_image_data(&px).unwrap();
+            }
+            fs::write(previews.join(name), bytes).unwrap();
+        };
+        // 2×2 四格完全相同的块（每格中央同位置同形状）→ 重复姿态
+        let same = encode("same.png", &|x, y| {
+            let (px, py) = (x % 32, y % 32);
+            if (8..24).contains(&px) && (8..24).contains(&py) { [220, 60, 40, 255] } else { [0, 0, 0, 0] }
+        });
+        let _ = same;
+        let issues = sprite_sheet_cell_issues(&root, ".forge/game-asset-previews/same.png", 2, 2);
+        assert!(issues.iter().any(|s| s.contains("不同姿态")), "{:?}", issues);
+        // 左上格放亮块、右下格空着 + 其余格亮块不同位置 → 空格被报出来
+        encode("empty.png", &|x, y| {
+            let c = (x / 32) + (y / 32) * 2; // 0..3 cell
+            if c == 1 {
+                return [0, 0, 0, 0];
+            }
+            let (px, py) = (x % 32, y % 32);
+            let band = (c as u32) * 4 + 4;
+            if (band..band + 5).contains(&px) && (6..26).contains(&py) {
+                [250, 240, 80, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let issues2 = sprite_sheet_cell_issues(&root, ".forge/game-asset-previews/empty.png", 2, 2);
+        assert!(issues2.iter().any(|s| s.contains("是空的")), "{:?}", issues2);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
