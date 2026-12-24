@@ -398,6 +398,9 @@ pub struct LibraryAsset {
     /// 视觉一致性质检结论摘要（本地网关多模态模型：同角色 / 不是同一角色 + 置信度 + 理由；未运行为空）。
     #[serde(default)]
     pub identity_judge: String,
+    /// 视觉画面质检结论摘要（网格是否符合计划 / 动作节拍是否清楚 / 特效是否混入人物）。
+    #[serde(default)]
+    pub action_judge: String,
     /// 生成后自动画面质检提醒（分辨率 / 模糊 / 透明底 / 精灵图实测网格）。
     #[serde(default)]
     pub visual_issues: Vec<String>,
@@ -590,6 +593,8 @@ pub struct LibraryAssetView {
     pub identity_head_score: f32,
     #[serde(default)]
     pub identity_judge: String,
+    #[serde(default)]
+    pub action_judge: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1027,7 +1032,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         "character" => "单一角色、单一姿势的全身立绘（不要多姿势 / 多角度 / 分格 / 设定集），居中构图、主体占画面 70~80%、轮廓锐利边缘清晰，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无烟雾 / 无光晕外溢 / 无暗角），不要景深 / 柔焦 / 模糊，适合自动抠成透明底用于 2D 横版游戏",
         "scene" => "单张完整的横向 16:9 宽幅场景原画 / 关卡背景（不要分格、不要多联画、不要重复排列同一建筑），远近层次清晰、主体对比度高、不要整幅景深模糊，适合 2D 横版游戏 cover 铺满",
         "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）按等距网格整齐排在一张图上，每个部件等大、四周留 8% 空隙、不跨格不粘连、边缘锐利、无光晕溢出、无透视变形、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
-        "animation" => "游戏动作帧精灵图：严格固定网格 4 列 × 2 行（共 8 帧），每格等大、每格只放一个完整动作帧、角色大小与位置一致、脚底基线固定、不跨格不裁切武器披风尾巴、不多画少画；纯白或单一纯色干净背景（无地面投影 / 无场景 / 无渐变 / 无烟雾，生成后自动抠成透明 PNG）；动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲 / 武器），不要换成另一个角色；不要水印 / 文字 / 模糊；特效序列帧同样按 4 列 × 2 行排列刀光 / 斩击弧线 / 冲击波逐帧变化，适合按网格切分播放",
+        "animation" => "游戏动作帧 / 特效序列精灵图：严格按下方「动作姿态计划」规定的列 × 行网格排满（格子总数与计划帧数一致，不能多画 / 少画 / 合并帧 / 改行列），每格等大、每格只放一个完整帧、不跨格不裁切武器披风尾巴；纯白或单一纯色干净背景（无地面投影 / 无场景 / 无渐变 / 无烟雾，生成后自动抠成透明 PNG）；不要水印 / 文字 / 模糊；适合按网格切分播放",
         "audio" => "音效 / 音乐封面图标，主体明确、轮廓清晰，适合游戏内提示与资产列表展示",
         _ => "道具图标，单一主体居中占画面 70%，透明底或纯色干净背景，轮廓锐利、无光晕溢出，适合 2D 游戏拾取与装备展示",
     };
@@ -1042,7 +1047,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
     }
     let is_anim = normalize_category(category) == "animation";
     if is_anim {
-        out.push_str("高质量游戏动作素材，4 列 × 2 行等距网格、连续帧姿态变化清晰、节奏连贯，角色或特效轮廓统一且边缘锐利；不要景深 / 运动模糊 / 强泛光；画面中不要出现任何文字、数字、水印、logo 或边框。");
+        out.push_str("高质量游戏动作素材，严格按动作姿态计划的等距网格排满、连续帧姿态变化清晰、节奏连贯，角色或特效轮廓统一且边缘锐利；不要景深 / 运动模糊 / 强泛光；画面中不要出现任何文字、数字、水印、logo 或边框。");
     } else if is_ui {
         // 界面类资产会被 UI 设计稿 / HUD 直接引用裁切，禁用文字与整幅单图构图，避免生成带文字 / 水印的整张拼图
         out.push_str("高质量游戏界面素材，细节精致但不过曝、各部件边缘锐利清晰、彼此独立不粘连、无光晕溢出；画面中不要出现任何文字、数字、水印、logo 或界面文字，不要画成单幅完整场景、整页界面截图或带透视的 3D 渲染。");
@@ -1066,6 +1071,12 @@ fn doubao_prompt_with_actions(
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
         base.push('\n');
         base.push_str(&crate::game_pose::pose_spec_for_actions_with_type(actions, name, usage, anim_type));
+        if normalize_anim_type(anim_type) == "effect" {
+            // 特效序列帧：禁止把角色画进特效格（实测模型会画成持剑角色挥砍图）
+            base.push_str("\n纯特效序列帧硬性要求：画面里只允许刀光 / 斩击弧线 / 冲击波 / 粒子 / 能量残影的阶段变化，禁止出现任何人物、角色身体、手、脸或握持武器的人；每格只画对应阶段的特效本体，格子数严格等于计划帧数。");
+        } else {
+            base.push_str("\n角色动作硬性要求：动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲 / 武器、同画风），不要换成另一个角色；动作节拍必须按上面的逐格计划画清楚，不能多格几乎一样或只是站着举武器。");
+        }
     } else if cat == "character" {
         base.push_str("\n构图：单一角色、单一姿势（待机站姿）完整居中，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无文字 / 无水印），生成后自动抠成透明 PNG；这张立绘会作为该角色所有动作 / 技能精灵图（以及敌人 / 怪物动作）的唯一身份参考图——其他动作必须与它是同一个人，所以不要画多姿势 / 多角度 / 分格 / 设定集，也不要夸张遮挡脸的发型或姿势。");
     } else if cat == "prop" {
@@ -1462,19 +1473,64 @@ impl IdentityVerdict {
     }
 }
 
-/// 解析视觉判定返回的 JSON（模型可能夹带解释 / 代码块，取第一个 { 到最后一个 }）。
-fn parse_identity_verdict(text: &str) -> Option<IdentityVerdict> {
+/// 取文本里第一个 `{` 到最后一个 `}` 之间的 JSON 对象（模型可能夹带解释 / 代码块）。
+fn extract_json_object(text: &str) -> Option<&str> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     if end <= start {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text[start..=end]).ok()?;
-    let same = v.get("same")?.as_bool()?;
+    Some(&text[start..=end])
+}
+
+fn json_bool_field(v: &serde_json::Value, keys: &[&str]) -> Option<bool> {
+    for k in keys {
+        match v.get(*k) {
+            Some(serde_json::Value::Bool(b)) => return Some(*b),
+            Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "是" => return Some(true),
+                "false" | "no" | "否" => return Some(false),
+                _ => {}
+            },
+            Some(serde_json::Value::Number(n)) => {
+                if let Some(i) = n.as_i64() {
+                    return Some(i != 0);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn json_u32_field(v: &serde_json::Value, keys: &[&str]) -> Option<u32> {
+    for k in keys {
+        if let Some(n) = v.get(*k) {
+            if let Some(i) = n.as_u64() {
+                return Some(i as u32);
+            }
+            if let Some(f) = n.as_f64() {
+                return Some(f.round().max(0.0) as u32);
+            }
+            if let Some(s) = n.as_str() {
+                let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(i) = digits.parse::<u32>() {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 解析视觉判定返回的 JSON（容忍字符串布尔、百分比置信度、代码块 / 夹带解释）。
+fn parse_identity_verdict(text: &str) -> Option<IdentityVerdict> {
+    let v: serde_json::Value = serde_json::from_str(extract_json_object(text)?).ok()?;
+    let same = json_bool_field(&v, &["same"])?;
     let raw = v
         .get("confidence")
-        .and_then(|c| c.as_f64())
-        .unwrap_or(if same { 0.8 } else { 0.8 });
+        .and_then(|c| c.as_f64().or_else(|| c.as_str().and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok())))
+        .unwrap_or(0.8);
     let confidence = if raw > 1.0 { (raw / 100.0).clamp(0.0, 1.0) } else { raw.clamp(0.0, 1.0) } as f32;
     let reason = v
         .get("reason")
@@ -1521,6 +1577,45 @@ fn judge_image_data_url(path: &Path, max_side: u32) -> Option<String> {
     Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
+/// 调本地网关多模态模型（`/v1/chat/completions`），返回 assistant 文本内容。
+/// 仅本地网关可用；推理模型偶发把 token 全花在思考上导致 content 为空，空内容自动重试 1 次。
+fn gateway_chat_content(cfg: &DoubaoConfig, content: serde_json::Value) -> Option<String> {
+    if !is_local_gateway(cfg) {
+        return None;
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .ok()?;
+    let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "model": VISION_JUDGE_MODEL,
+        "temperature": 0,
+        "max_tokens": 4096,
+        "messages": [{"role": "user", "content": content}]
+    });
+    for _ in 0..2 {
+        let resp = client
+            .post(&url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", cfg.api_key))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&payload)
+            .send()
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = resp.text().ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if let Some(c) = v.pointer("/choices/0/message/content").and_then(|c| c.as_str()) {
+            if !c.trim().is_empty() {
+                return Some(c.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// 本地网关多模态视觉判定：动作精灵图与参考立绘是不是同一个角色。
 /// 仅本地网关（`/v1/chat/completions` 有视觉文本模型）尝试；失败 / 非本地通道返回 None，
 /// 调用方退回配色 + 头部区域相似度的确定性质检。
@@ -1536,38 +1631,138 @@ fn vision_identity_verdict(
     let ref_url = judge_image_data_url(&project_dir.join(&reference.rel), 512)?;
     let act_url = judge_image_data_url(&project_dir.join(action_rel), 512)?;
     let prompt = "你是游戏美术质检员。第一张图是主角 / 敌人的身份参考立绘，第二张图是待检查的动作精灵图（可能包含多帧网格）。请判断第二张图里的角色与第一张立绘是不是同一个人：逐项对比脸型、发型发色、头饰 / 头盔、服装 / 盔甲结构、标志性配饰 / 武器、画风、性别与年龄感；不要因为动作姿势不同就判不同人，也不要因为主色相近就判同一人。只输出一个 JSON 对象，不要输出其他文字：{\"same\":true 或 false,\"confidence\":0 到 1 之间的小数,\"reason\":\"不超过 40 字的中文理由\"}";
-    let payload = serde_json::json!({
-        "model": VISION_JUDGE_MODEL,
-        "temperature": 0,
-        "max_tokens": 2048,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": ref_url}},
-                {"type": "image_url", "image_url": {"url": act_url}},
-            ]
-        }]
-    });
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .ok()?;
-    let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", cfg.api_key))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&payload)
-        .send()
-        .ok()?;
-    if !resp.status().is_success() {
+    let content = serde_json::json!([
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": ref_url}},
+        {"type": "image_url", "image_url": {"url": act_url}},
+    ]);
+    let text = gateway_chat_content(cfg, content)?;
+    parse_identity_verdict(&text)
+}
+
+/* ------------------------------------------------------------------ */
+/* 画面质检（视觉模型）：网格 / 动作节拍 / 特效不能混入人物                 */
+/* ------------------------------------------------------------------ */
+
+/// 动作精灵图 / 特效序列帧的视觉画面质检结论（单图判定）。
+#[derive(Debug, Clone)]
+struct ActionQcVerdict {
+    rows: u32,
+    cols: u32,
+    frames: u32,
+    grid_ok: bool,
+    has_character: bool,
+    action_ok: bool,
+    reason: String,
+}
+
+impl ActionQcVerdict {
+    /// 对照片计划 / 资产类型折成阻断问题（空数组 = 通过）。
+    fn evaluate(&self, plan: &crate::game_pose::PosePlan, is_effect: bool) -> Vec<String> {
+        let mut issues = Vec::new();
+        let reason = if self.reason.trim().is_empty() {
+            "未给理由".to_string()
+        } else {
+            clip_chars(&self.reason, 60)
+        };
+        let counts_known = self.rows > 0 && self.cols > 0;
+        let grid_bad = if counts_known {
+            self.rows != plan.rows
+                || self.cols != plan.cols
+                || (self.frames > 0 && self.frames != plan.frames)
+        } else {
+            !self.grid_ok
+        };
+        if grid_bad {
+            issues.push(format!(
+                "画面质检不通过：精灵图网格不符——必须严格 {} 列 × {} 行（共 {} 帧，每格一个完整帧、不并排两人、不裁切），实际约 {} 行 × {} 列 / {} 帧（{}）；请按动作姿态计划重画，格子数不多不少",
+                plan.cols, plan.rows, plan.frames, self.rows, self.cols, self.frames, reason
+            ));
+        }
+        if is_effect && self.has_character {
+            issues.push(format!(
+                "画面质检不通过：特效序列帧里出现了人物 / 角色本体（{}）——特效资产只允许刀光 / 斩击弧线 / 冲击波 / 粒子逐帧变化，不能画持剑角色；请只画纯特效",
+                reason
+            ));
+        }
+        if !self.action_ok {
+            issues.push(format!(
+                "画面质检不通过：动作节拍不达标（{}）——必须按逐格帧计划「{}」把关键姿态画清楚（受击要有冲击 / 后仰 / 硬直 / 回弹，技能要有明显蓄力 → 释放 → 大特效 → 收招，死亡要失衡 → 倒下 → 落地 → 静止，攻击要有起手 → 挥砍命中 → 收招，待机是细微呼吸循环），不能多格几乎一样或只是站着举武器",
+                reason, plan.label
+            ));
+        }
+        issues
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "画面质检 {}：{} 行 × {} 列 / {} 帧 · {}{}（{}）",
+            if self.grid_ok { "网格符合" } else { "网格不符" },
+            self.rows,
+            self.cols,
+            self.frames,
+            if self.action_ok { "动作节拍清楚" } else { "动作节拍不达标" },
+            if self.has_character { " · 含人物" } else { " · 无人物" },
+            clip_chars(&self.reason, 40)
+        )
+    }
+}
+
+fn parse_action_qc(text: &str) -> Option<ActionQcVerdict> {
+    let v: serde_json::Value = serde_json::from_str(extract_json_object(text)?).ok()?;
+    let grid_ok = json_bool_field(&v, &["grid_ok", "gridOk"])?;
+    let action_ok = json_bool_field(&v, &["action_ok", "actionOk"])?;
+    let has_character = json_bool_field(&v, &["has_character", "hasCharacter"]).unwrap_or(false);
+    let reason = v
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(ActionQcVerdict {
+        rows: json_u32_field(&v, &["rows"]).unwrap_or(0),
+        cols: json_u32_field(&v, &["cols"]).unwrap_or(0),
+        frames: json_u32_field(&v, &["frames"]).unwrap_or(0),
+        grid_ok,
+        has_character,
+        action_ok,
+        reason,
+    })
+}
+
+/// 视觉画面质检：把生成的动作 / 特效精灵图发给本地网关多模态模型，
+/// 判定实际网格是否符合 PosePlan、动作节拍是否清楚（特效还要判断有没有混入人物角色）。
+/// 仅本地网关可用；不可用 / 失败返回 None（调用方退回确定性网格 / 帧格 / 身份质检）。
+fn vision_action_qc(
+    cfg: &DoubaoConfig,
+    project_dir: &Path,
+    action_rel: &str,
+    plan: &crate::game_pose::PosePlan,
+    is_effect: bool,
+) -> Option<ActionQcVerdict> {
+    if !is_local_gateway(cfg) {
         return None;
     }
-    let text = resp.text().ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let content = v.pointer("/choices/0/message/content").and_then(|c| c.as_str())?;
-    parse_identity_verdict(content)
+    let img_url = judge_image_data_url(&project_dir.join(action_rel), 512)?;
+    let kind = if is_effect { "特效序列帧" } else { "角色动作精灵图" };
+    let detail = crate::game_pose::plan_prompt(plan);
+    let rule = if is_effect {
+        "特效帧只允许纯刀光 / 斩击弧线 / 冲击波 / 粒子 / 能量残影的阶段变化，画面里不能出现完整人物 / 角色身体 / 手 / 持剑者（has_character 表示是否出现人物角色）；各格特效要有阶段变化（起手细弧 → 展开 → 命中爆点 → 消散）"
+    } else if plan.action == "idle" {
+        "待机动作允许各格只有细微呼吸差别（甚至接近静止站姿，游戏运行时会用轻微上下浮动补足）；只要各格都是同一个完整角色、不空格、不裁切错位，就判 action_ok=true，不要因为姿态变化小就判不通过"
+    } else {
+        "每格应为同一个角色的完整动作帧，逐格姿态要体现上面的帧计划与关键节拍（受击要有冲击 / 后仰 / 硬直 / 回弹；技能要有明显蓄力 → 释放 → 大特效 → 收招；死亡要失衡 → 倒下 → 落地 → 静止；攻击要有起手 → 挥砍命中 → 收招）。判定从宽：只要主要节拍大体可辨、不是多格几乎一样的复制 / 全程站桩举武器，就判 action_ok=true；不要因为轻微裁切、特效不够炫或个别帧姿势不够标准就判 false"
+    };
+    let prompt = format!(
+        "你是游戏美术质检员。这是刚生成的游戏{kind}（动作：{}）。\n预期规格：{} 列 × {} 行（共 {} 帧）；{detail}\n质检要求：\n1. 实际排布必须正好 {} 行 × {} 列、共 {} 帧（数一数实际画了几个角色 / 几格特效），每格恰好一个完整帧，不能多画 / 少画 / 并排两个人 / 跨格；grid_ok 主要看行列与帧数是否等于预期（边缘轻微裁切不算网格不符）；\n2. {rule}；\n3. 只输出一个 JSON 对象，不要输出其他文字：{{\"rows\":实际行数(整数),\"cols\":实际列数(整数),\"frames\":实际有内容的帧数(整数),\"grid_ok\":true/false,\"has_character\":true/false,\"action_ok\":true/false,\"reason\":\"不超过 50 字的中文理由\"}}",
+        plan.label, plan.cols, plan.rows, plan.frames, plan.rows, plan.cols, plan.frames
+    );
+    let content = serde_json::json!([
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": img_url}},
+    ]);
+    let text = gateway_chat_content(cfg, content)?;
+    parse_action_qc(&text)
 }
 
 /// 一次角色一致性质检的结果（动作精灵图 vs 主角 / 敌人身份参考立绘）。
@@ -1698,6 +1893,7 @@ struct ArtifactOutcome {
     identity_score: f32,
     identity_head_score: f32,
     identity_judge: String,
+    action_judge: String,
 }
 
 /// 是否是需要透明底抠图的位图分类（角色 / 道具 / 动作 / 特效；场景 / UI 拼图 / 音效封面不抠）。
@@ -1717,14 +1913,14 @@ fn visual_retry_feedback(attempt: u32, issues: &[String]) -> String {
         issues.iter().map(|s| format!("- {}", s)).collect::<Vec<_>>().join("\n")
     };
     format!(
-        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；纯白或单一纯色干净背景（无烟雾 / 无暗角 / 无地面投影）；精灵图严格按提示词里的「动作姿态计划」列 × 行等距网格，逐格画出不同姿态（不能空格、不能多格一样、不能裁切角色 / 武器）、不跨格；不要文字 / 水印 / 标题 / 设定板排版。若提示里有身份参考图，角色必须与参考图是同一个人（发型 / 服装 / 配色 / 武器一致），不要重新设计角色。",
+        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；纯白或单一纯色干净背景（无烟雾 / 无暗角 / 无地面投影）；精灵图严格按提示词里的「动作姿态计划」列 × 行等距网格，逐格画出不同姿态（不能空格、不能多格一样、不能多画少画、不能裁切角色 / 武器）、不跨格；动作节拍必须清楚（受击要有后仰 / 硬直，技能要有蓄力 → 释放 → 大特效，死亡要倒下 → 静止，攻击要有起手 → 命中 → 收招，待机是细微呼吸），不能只是站着举武器；若提示是特效序列帧，只画纯刀光 / 冲击波 / 粒子，禁止出现人物角色；不要文字 / 水印 / 标题 / 设定板排版。若提示里有身份参考图，角色必须与参考图是同一个人（发型 / 服装 / 配色 / 武器 / 画风一致），不要重新设计角色。",
         attempt, list
     )
 }
 
 /// 生成一张图并自动质检：不过关（分辨率过低 / 过糊 / 没有可用动作帧 / 逐格空格或重复姿态 / 与身份参考图不一致）
 /// 就打回按失败原因重出，最多 `MAX_VISUAL_ATTEMPTS` 次；仍不过关时保留最后一版并把阻断项写进结果（不会伪装成通过）。
-fn generate_checked_asset<F, J>(
+fn generate_checked_asset<F, J, Q>(
     project_dir: &Path,
     id: &str,
     name: &str,
@@ -1735,10 +1931,12 @@ fn generate_checked_asset<F, J>(
     actions: &str,
     mut generate: F,
     mut judge: J,
+    mut action_qc: Q,
 ) -> Result<ArtifactOutcome, String>
 where
     F: FnMut(&str, Option<&[u8]>) -> Result<Vec<u8>, String>,
     J: FnMut(&IdentityReference, &str) -> Option<IdentityVerdict>,
+    Q: FnMut(&str, &crate::game_pose::PosePlan) -> Option<ActionQcVerdict>,
 {
     // 角色动作类资产：自动以主角 / 敌人立绘作为身份参考图（强调只改动作不重设计角色）
     let identity = identity_reference_for(project_dir, id, name, usage, category, anim_type);
@@ -1782,19 +1980,32 @@ where
                 }
             }
         }
-        let mut ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
         let plan = if normalize_category(category) == "animation" && normalize_anim_type(anim_type) != "video" {
-            let plan = crate::game_pose::plan_for_actions(actions, name, usage, anim_type);
-            // 逐格帧计划质检：动画 / 特效精灵图必须按计划网格逐格有姿态且相邻格有变化
-            let cell_issues = crate::game_visual::sprite_sheet_cell_issues(project_dir, &rel, plan.rows, plan.cols);
+            Some(crate::game_pose::plan_for_actions(actions, name, usage, anim_type))
+        } else {
+            None
+        };
+        let mut ins = crate::game_visual::inspect_asset_image_with_plan(
+            project_dir,
+            &rel,
+            category,
+            anim_type,
+            plan.as_ref().map(|p| (p.rows, p.cols)),
+        );
+        if let Some(p) = &plan {
+            // 逐格帧计划质检：动画 / 特效精灵图必须按计划网格逐格有姿态且相邻格有变化（待机允许接近静止的细微呼吸）
+            let cell_issues = crate::game_visual::sprite_sheet_cell_issues_opt(
+                project_dir,
+                &rel,
+                p.rows,
+                p.cols,
+                p.action == "idle",
+            );
             if !cell_issues.is_empty() {
                 ins.issues.extend(cell_issues);
                 ins.blocking = true;
             }
-            Some(plan)
-        } else {
-            None
-        };
+        }
         // 角色身份一致性质检：动作 / 技能精灵图必须与主角 / 敌人立绘是同一角色
         // （本地网关用视觉判定；其它通道 / 判定不可用时退回整身配色 + 头部 / 发型区域相似度）
         let mut identity_ref = String::new();
@@ -1826,6 +2037,28 @@ where
                 }
             }
         }
+        // 画面质检（视觉模型）：网格是否符合计划 / 动作节拍是否清楚 / 特效是否混入人物角色
+        // 每次生成必过：不过关就拼失败原因打回重出（重新抽卡）；视觉模型不可用时退回确定性网格校验
+        let mut action_judge = String::new();
+        if let Some(p) = &plan {
+            let is_effect = normalize_anim_type(anim_type) == "effect";
+            if let Some(v) = action_qc(&rel, p) {
+                action_judge = v.summary();
+                let grid_confirmed = v.grid_ok && v.rows == p.rows && v.cols == p.cols;
+                if grid_confirmed {
+                    // 视觉判定网格正确时，去掉像素检测器误报的计划网格提醒
+                    ins.issues.retain(|it| !(it.contains("实测网格") && it.contains("动作姿态计划要求")));
+                }
+                let qc_issues = v.evaluate(p, is_effect);
+                if !qc_issues.is_empty() {
+                    ins.issues.extend(qc_issues);
+                    ins.blocking = true;
+                }
+            } else if let Some(issue) = crate::game_visual::plan_grid_issue(project_dir, &rel, p.rows, p.cols) {
+                ins.issues.push(issue);
+                ins.blocking = true;
+            }
+        }
         let outcome = ArtifactOutcome {
             rel: rel.clone(),
             attempts: attempt,
@@ -1836,6 +2069,7 @@ where
             identity_score,
             identity_head_score,
             identity_judge,
+            action_judge,
         };
         if outcome.passed {
             return Ok(outcome);
@@ -1868,6 +2102,7 @@ fn write_doubao_asset(
         actions,
         |prompt, reference| doubao_generate_image(cfg, prompt, reference),
         |r, rel| vision_identity_verdict(cfg, project_dir, r, rel),
+        |rel, plan| vision_action_qc(cfg, project_dir, rel, plan, normalize_anim_type(anim_type) == "effect"),
     )
 }
 
@@ -3617,9 +3852,9 @@ fn demo_preview(project_dir: &Path, raw: &str) -> (String, bool, String, u32) {
     (rel, true, url, frames)
 }
 
-/// 画面质检规则版本（3 = 清晰度 / 网格 + 角色一致性（视觉判定 + 整身配色 / 头部区域相似度）；
+/// 画面质检规则版本（4 = 清晰度 / 姿态计划网格 + 角色一致性 + 视觉画面质检；
 /// 老资产首次读取状态自动补跑）。
-const VISUAL_RULE_VERSION: u32 = 3;
+const VISUAL_RULE_VERSION: u32 = 4;
 
 fn needs_visual_refresh(a: &LibraryAsset) -> bool {
     !a.file.trim().is_empty() && (!a.visual_checked || a.visual_version < VISUAL_RULE_VERSION)
@@ -3641,15 +3876,36 @@ fn identity_side_of_master(id: &str, name: &str, usage: &str) -> Option<&'static
 /// `doubao` 有值且是本地网关时，角色动作资产在确定性质检通过后再追加视觉一致性质检
 /// （两张图是不是同一个角色）；确定性质检已拦下时不再花时间调用视觉模型。
 fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset, doubao: Option<&DoubaoConfig>) {
-    let ins = crate::game_visual::inspect_asset_image(project_dir, &a.file, &a.category, &a.anim_type);
+    let is_sheet =
+        normalize_category(&a.category) == "animation" && normalize_anim_type(&a.anim_type) != "video";
+    let plan = if is_sheet {
+        Some(crate::game_pose::plan_for_actions(&a.actions, &a.name, &a.usage, &a.anim_type))
+    } else {
+        None
+    };
+    let ins = crate::game_visual::inspect_asset_image_with_plan(
+        project_dir,
+        &a.file,
+        &a.category,
+        &a.anim_type,
+        plan.as_ref().map(|p| (p.rows, p.cols)),
+    );
     let mut issues = ins.issues;
     let mut blocking = ins.blocking;
-    if normalize_category(&a.category) == "animation" && normalize_anim_type(&a.anim_type) != "video" {
+    if let Some(plan) = &plan {
         if ins.grid_frames > 1 && (a.demo_rows == 0 || a.demo_cols == 0) {
             a.demo_rows = ins.grid_rows;
             a.demo_cols = ins.grid_cols;
         }
-        let plan = crate::game_pose::plan_for_actions(&a.actions, &a.name, &a.usage, &a.anim_type);
+        // 姿态计划网格校验：实测网格与计划不符（多画 / 少画 / 合并帧）直接阻断
+        if let Some(grid_issue) = crate::game_visual::plan_grid_issue(project_dir, &a.file, plan.rows, plan.cols) {
+            if !issues.iter().any(|s| s.contains("画面质检不通过：精灵图实测网格")
+                || s.contains("画面质检不通过：没有识别出多个动作帧"))
+            {
+                issues.push(grid_issue);
+            }
+            blocking = true;
+        }
         let (rows, cols) = if a.demo_rows > 0 && a.demo_cols > 0 {
             (a.demo_rows, a.demo_cols)
         } else {
@@ -3670,7 +3926,7 @@ fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset, doubao: Option
         );
         // 确定性质检通过 + 本地网关可用 → 再用视觉判定确认一次（防止同色系不同角色被放行）
         if let (Some(first), Some(cfg)) = (check.as_ref(), doubao) {
-            if first.passed && is_local_gateway(cfg) {
+            if first.passed && !blocking && is_local_gateway(cfg) {
                 let verdict = identity_reference_for(project_dir, &a.id, &a.name, &a.usage, &a.category, &a.anim_type)
                     .and_then(|r| vision_identity_verdict(cfg, project_dir, &r, &a.file));
                 if verdict.is_some() {
@@ -3854,6 +4110,7 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         identity_score: a.identity_score,
         identity_head_score: a.identity_head_score,
         identity_judge: a.identity_judge.clone(),
+        action_judge: a.action_judge.clone(),
     }
 }
 
@@ -4119,6 +4376,7 @@ pub fn generate_assets_with_doubao(
                 identity_score: outcome.identity_score,
                 identity_head_score: outcome.identity_head_score,
                 identity_judge: outcome.identity_judge.clone(),
+                action_judge: outcome.action_judge.clone(),
                 visual_issues: outcome.issues.clone(),
                 visual_blocking: !outcome.passed,
                 visual_checked: true,
@@ -4247,6 +4505,7 @@ pub fn regenerate_asset_with_doubao(
         a.identity_score = outcome.identity_score;
         a.identity_head_score = outcome.identity_head_score;
         a.identity_judge = outcome.identity_judge.clone();
+        a.action_judge = outcome.action_judge.clone();
         a.visual_issues = outcome.issues.clone();
         a.visual_blocking = !outcome.passed;
         a.visual_checked = true;
@@ -5740,6 +5999,7 @@ mod tests {
                 Ok(match_bytes.clone())
             },
             |_, _| None,
+            |_, _| None,
         )
         .unwrap();
         assert!(seen_ref, "生成主角动作时必须把主角立绘作为 reference 传入图像模型");
@@ -5763,6 +6023,7 @@ mod tests {
                 calls += 1;
                 Ok(other_bytes.clone())
             },
+            |_, _| None,
             |_, _| None,
         )
         .unwrap();
@@ -5805,6 +6066,7 @@ mod tests {
                     reason: "黑发变金发、画风不符".into(),
                 })
             },
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(judge_calls, MAX_VISUAL_ATTEMPTS as usize, "视觉判定不一致应打回重出直到上限");
@@ -5834,6 +6096,7 @@ mod tests {
                     reason: "脸型发型盔甲一致".into(),
                 })
             },
+            |_, _| None,
         )
         .unwrap();
         assert!(judged_ok.passed, "{:?}", judged_ok.issues);
@@ -5876,6 +6139,159 @@ mod tests {
         assert!(v2.same && (v2.confidence - 0.95).abs() < 1e-4);
         assert!(parse_identity_verdict("不是 JSON").is_none());
         assert!(parse_identity_verdict("{\"confidence\":0.5}").is_none());
+        // 字符串布尔 / 百分比写法也容忍
+        let v3 = parse_identity_verdict("{\"same\":\"false\",\"confidence\":\"88%\",\"reason\":\"画风不同\"}").unwrap();
+        assert!(!v3.same && (v3.confidence - 0.88).abs() < 1e-4);
+        // 画面质检 JSON 解析（网格 / 动作 / 是否含人物）
+        let q = parse_action_qc("```json\n{\"rows\":\"2\",\"cols\":4,\"frames\":8,\"grid_ok\":\"true\",\"has_character\":true,\"action_ok\":false,\"reason\":\"受击没有后仰\"}\n```").unwrap();
+        assert_eq!((q.rows, q.cols, q.frames), (2, 4, 8));
+        assert!(q.grid_ok && q.has_character && !q.action_ok);
+        assert!(q.reason.contains("后仰"));
+        assert!(parse_action_qc("{\"rows\":2}").is_none());
+    }
+
+    #[test]
+    fn action_qc_blocks_bad_grid_action_and_character_in_effect_then_rerolls() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "qc-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let style = library_state(&dir).unwrap().style.unwrap();
+        let good = good_sprite_sheet();
+
+        // 1) 计划网格不符（计划 2×4=8 帧，视觉判定 2×3=6 帧）→ 打回重出直到上限
+        let mut calls = 0usize;
+        let bad_grid = generate_checked_asset(
+            &dir,
+            "gen-action-hero-attack",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "挥砍动作",
+            &style,
+            "spritesheet",
+            "attack, slash",
+            |_prompt: &str, _reference: Option<&[u8]>| {
+                calls += 1;
+                Ok(good.clone())
+            },
+            |_, _| None,
+            |_, plan| {
+                Some(ActionQcVerdict {
+                    rows: 2,
+                    cols: 3,
+                    frames: 6,
+                    grid_ok: false,
+                    has_character: true,
+                    action_ok: false,
+                    reason: "实际 3 列 6 帧，命中帧缺失".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, MAX_VISUAL_ATTEMPTS as usize, "网格不符应打回重新抽卡");
+        assert!(!bad_grid.passed);
+        assert!(bad_grid.issues.iter().any(|s| s.contains("画面质检不通过：精灵图网格不符")), "{:?}", bad_grid.issues);
+        assert!(bad_grid.action_judge.contains("网格不符"), "{}", bad_grid.action_judge);
+
+        // 2) 动作节拍不达标（受击像格挡）→ 阻断并写入问题
+        let bad_action = generate_checked_asset(
+            &dir,
+            "gen-action-enemy-hurt",
+            "敌人受击动作",
+            "animation",
+            "敌人受击",
+            &style,
+            "spritesheet",
+            "hurt",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
+            |_, _| None,
+            |_, plan| {
+                Some(ActionQcVerdict {
+                    rows: plan.rows,
+                    cols: plan.cols,
+                    frames: plan.frames,
+                    grid_ok: true,
+                    has_character: true,
+                    action_ok: false,
+                    reason: "四帧都是举剑格挡，没有受击后仰".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(!bad_action.passed);
+        assert!(bad_action.issues.iter().any(|s| s.contains("动作节拍不达标")), "{:?}", bad_action.issues);
+
+        // 3) 特效帧混入人物角色 → 阻断；纯特效通过并记录 actionJudge
+        let bad_fx = generate_checked_asset(
+            &dir,
+            "gen-fx-slash",
+            "劈砍 / 技能特效",
+            "animation",
+            "刀光特效",
+            &style,
+            "effect",
+            "slash, hit",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
+            |_, _| None,
+            |_, plan| {
+                Some(ActionQcVerdict {
+                    rows: plan.rows,
+                    cols: plan.cols,
+                    frames: plan.frames,
+                    grid_ok: true,
+                    has_character: true,
+                    action_ok: true,
+                    reason: "每格都画了持剑角色".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(!bad_fx.passed);
+        assert!(bad_fx.issues.iter().any(|s| s.contains("特效序列帧里出现了人物")), "{:?}", bad_fx.issues);
+
+        let good_fx = generate_checked_asset(
+            &dir,
+            "gen-fx-slash",
+            "劈砍 / 技能特效",
+            "animation",
+            "刀光特效",
+            &style,
+            "effect",
+            "slash, hit",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
+            |_, _| None,
+            |_, plan| {
+                Some(ActionQcVerdict {
+                    rows: plan.rows,
+                    cols: plan.cols,
+                    frames: plan.frames,
+                    grid_ok: true,
+                    has_character: false,
+                    action_ok: true,
+                    reason: "8 帧纯刀光阶段变化清楚".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(good_fx.passed, "{:?}", good_fx.issues);
+        assert!(good_fx.action_judge.contains("网格符合") && good_fx.action_judge.contains("无人物"), "{}", good_fx.action_judge);
+
+        // 4) 视觉质检不可用（None）→ 退回确定性计划网格校验：计划 2×4 vs 合成图 2×4 通过
+        let fallback = generate_checked_asset(
+            &dir,
+            "gen-action-hero-attack",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "挥砍动作",
+            &style,
+            "spritesheet",
+            "attack, slash",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
+            |_, _| None,
+            |_, _| None,
+        )
+        .unwrap();
+        assert!(fallback.passed, "{:?}", fallback.issues);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -6150,6 +6566,7 @@ mod tests {
                 Ok(if calls == 1 { bad.clone() } else { good.clone() })
             },
             |_, _| None,
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(calls, 2, "第一版被质检打回，应自动重出第二次");
@@ -6179,6 +6596,7 @@ mod tests {
                 Ok(bad.clone())
             },
             |_, _| None,
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(calls2 as u32, MAX_VISUAL_ATTEMPTS);
@@ -6187,5 +6605,6 @@ mod tests {
         assert!(note_with_attempts("由豆包图像模型生成", &outcome2).contains("仍未通过"));
         let _ = fs::remove_dir_all(root);
     }
+
 
 }

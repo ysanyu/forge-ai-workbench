@@ -594,4 +594,13 @@ assert.ok(gj.includes("identityHeadScore") && gj.includes("identityJudge"), "前
 const ident2 = normalizeLibraryAsset({ id: "b", identityRef: "gen-character-hero", identityScore: 0.79, identityHeadScore: 0.58, identityJudge: "视觉判定 不是同一角色（90%）：金发" });
 assert.equal(ident2.identityHeadScore, 0.58);
 assert.ok(ident2.identityJudge.includes("不是同一角色"));
+// v2.33.166：生成后必过质检（姿态计划网格 / 动作节拍 / 特效禁人物），不过关重新抽卡
+assert.ok(libRs.includes("vision_action_qc") && libRs.includes("ActionQcVerdict") && libRs.includes("fn parse_action_qc"), "应有视觉画面质检（网格 / 动作节拍 / 特效人物）");
+assert.ok(libRs.includes("画面质检不通过：精灵图网格不符") && libRs.includes("画面质检不通过：动作节拍不达标") && libRs.includes("特效序列帧里出现了人物"), "画面质检不过关应生成阻断问题并打回重出");
+assert.ok(libRs.includes("纯特效序列帧硬性要求") && libRs.includes("禁止出现任何人物"), "特效资产生图提示词应禁止出现人物角色");
+assert.ok(libRs.includes("pub action_judge: String") && libRs.includes("plan_grid_issue"), "资产表应记录画面质检摘要，且视觉不可用时退回计划网格校验");
+assert.ok(visualRs.includes("pub fn inspect_asset_image_with_plan") && visualRs.includes("pub fn plan_grid_issue"), "图像质检应支持按 PosePlan 计划网格校验");
+assert.ok(libRs.includes("const VISUAL_RULE_VERSION: u32 = 4"), "画面质检规则版本应升到 4");
+assert.ok(main.includes("a.actionJudge"), "资产详情应显示画面质检摘要");
+assert.ok(gj.includes("actionJudge") && normalizeLibraryAsset({ id: "c", actionJudge: "画面质检 网格符合" }).actionJudge.includes("网格符合"), "前端归一应保留 actionJudge");
 console.log("game-asset-library: all assertions passed");

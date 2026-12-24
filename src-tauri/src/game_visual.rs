@@ -519,6 +519,17 @@ pub fn head_similarity(project_dir: &Path, ref_rel: &str, action_rel: &str, rows
 /// - 空格：某一格几乎没有内容（说明没按计划画满 / 只画了部分帧 / 被标题或空白占位）；
 /// - 重复：整张图明显不同的姿态太少（没有体现待机呼吸 / 走路换脚 / 前摇 → 命中 → 收招）。
 pub fn sprite_sheet_cell_issues(project_dir: &Path, rel: &str, rows: u32, cols: u32) -> Vec<String> {
+    sprite_sheet_cell_issues_opt(project_dir, rel, rows, cols, false)
+}
+
+/// 同 `sprite_sheet_cell_issues`；`allow_static = true`（待机 idle）时允许各格姿态接近静止，只查空格。
+pub fn sprite_sheet_cell_issues_opt(
+    project_dir: &Path,
+    rel: &str,
+    rows: u32,
+    cols: u32,
+    allow_static: bool,
+) -> Vec<String> {
     let mut issues = Vec::new();
     if !is_bitmap(rel) {
         return issues;
@@ -606,7 +617,7 @@ pub fn sprite_sheet_cell_issues(project_dir: &Path, rel: &str, rows: u32, cols: 
             }
         }
     }
-    if masks.len() == frames as usize {
+    if !allow_static && masks.len() == frames as usize {
         let mut reps: Vec<&Vec<f32>> = Vec::new();
         let mut dup_count = 0usize;
         for m in &masks {
@@ -634,11 +645,24 @@ pub fn sprite_sheet_cell_issues(project_dir: &Path, rel: &str, rows: u32, cols: 
 }
 
 /// 对生成的位图做一次只读自动质检（分辨率 / 清晰度 / 透明底 / 精灵图网格）。
+/// 通用检查（不知道计划网格）：精灵图网格默认按 4 列 × 2 行提示，仅作参考提醒。
 pub fn inspect_asset_image(
     project_dir: &Path,
     rel: &str,
     category: &str,
     anim_type: &str,
+) -> VisualInspection {
+    inspect_asset_image_with_plan(project_dir, rel, category, anim_type, None)
+}
+
+/// 同 `inspect_asset_image`，但按 PosePlan 的计划网格校验精灵图排布
+/// （`plan_grid = Some((rows, cols))`：实测网格与计划不符时给出明确问题）。
+pub fn inspect_asset_image_with_plan(
+    project_dir: &Path,
+    rel: &str,
+    category: &str,
+    anim_type: &str,
+    plan_grid: Option<(u32, u32)>,
 ) -> VisualInspection {
     let mut out = VisualInspection::default();
     if !is_bitmap(rel) {
@@ -689,13 +713,20 @@ pub fn inspect_asset_image(
         out.grid_frames = frames;
         if frames <= 1 {
             out.issues.push(
-                "没有识别出多个动作帧（实测 1×1）：精灵图必须按固定网格排帧（约定 4 列 × 2 行 = 8 帧，每格一个完整动作帧、背景统一纯色），请重生成或手动指定网格"
+                "没有识别出多个动作帧（实测 1×1）：精灵图必须按动作姿态计划的固定网格排帧（每格一个完整动作帧、背景统一纯色），请重生成或手动指定网格"
                     .to_string(),
             );
             out.blocking = true;
+        } else if let Some((pr, pc)) = plan_grid {
+            if (rows, cols) != (pr, pc) {
+                out.issues.push(format!(
+                    "精灵图实测网格为 {} 行 × {} 列（共 {} 帧），与动作姿态计划要求的 {} 行 × {} 列（共 {} 帧）不一致：必须严格按计划网格逐格画满（不能多画 / 少画 / 合并帧 / 并排两人）",
+                    rows, cols, frames, pr, pc, pr * pc
+                ));
+            }
         } else if (rows, cols) != (2, 4) {
             out.issues.push(format!(
-                "精灵图实测网格为 {} 行 × {} 列（共 {} 帧），与约定 4 列 × 2 行不一致：演示动图与代码切帧已按实测网格记录（{}×{}），如需标准网格请重生成；代码禁止再硬猜 5×5",
+                "精灵图实测网格为 {} 行 × {} 列（共 {} 帧），与默认约定 4 列 × 2 行不一致：演示动图与代码切帧会按实测网格记录（{}×{}），如需标准网格请重生成；代码禁止再硬猜 5×5",
                 rows, cols, frames, rows, cols
             ));
         }
@@ -707,6 +738,32 @@ pub fn inspect_asset_image(
         );
     }
     out
+}
+
+/// 计划网格不符的阻断问题（用自动识别实测网格对比 PosePlan；视觉判定不可用时的确定性质检）。
+pub fn plan_grid_issue(project_dir: &Path, rel: &str, plan_rows: u32, plan_cols: u32) -> Option<String> {
+    if !is_bitmap(rel) {
+        return None;
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return None;
+    }
+    let img = crate::game_anim_demo::decode_any(&path).ok()?;
+    let (rows, cols, frames) = detect_sprite_grid(&img);
+    if frames <= 1 {
+        return Some(format!(
+            "画面质检不通过：没有识别出多个动作帧（实测 1×1）——必须严格按动作姿态计划画成 {} 列 × {} 行（共 {} 帧），每格一个完整帧",
+            plan_cols, plan_rows, plan_rows * plan_cols
+        ));
+    }
+    if rows != plan_rows || cols != plan_cols {
+        return Some(format!(
+            "画面质检不通过：精灵图实测网格为 {} 行 × {} 列（共 {} 帧），与动作姿态计划要求的 {} 行 × {} 列（共 {} 帧）不一致——必须严格按计划网格逐格画满，不能多画 / 少画 / 合并帧 / 并排两人；请按计划重新出图",
+            rows, cols, frames, plan_rows, plan_cols, plan_rows * plan_cols
+        ));
+    }
+    None
 }
 
 /* ------------------------------------------------------------------ */
@@ -1422,4 +1479,5 @@ function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows };
         assert!(blond_palette > IDENTITY_MIN_SIMILARITY, "blond_palette={blond_palette}");
         let _ = fs::remove_dir_all(root);
     }
+
 }
