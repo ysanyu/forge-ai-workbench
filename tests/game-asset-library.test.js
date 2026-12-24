@@ -624,4 +624,12 @@ assert.ok(main.includes("motion_atlas_list") && main.includes("motion_atlas_set_
 assert.ok(visualRs.includes("pub fn sprite_sheet_edge_issues") && libRs.includes("sprite_sheet_edge_issues"), "生成 / 补跑质感应拦截内容贴格边被裁切");
 assert.ok(libRs.includes("安全空白") && libRs.includes("不要画任何分隔线"), "动作提示词应要求安全边距 / 不画网格线");
 assert.ok(cutoutRs.includes("POCKET_TOL") && cutoutRs.includes("POCKET_MIN_PX"), "抠图应清理被包围的白色背景空洞");
+// v2.33.169：骨架运动库接入资产生成（资产可选骨架运动重新生成，空 = AI 自生成）
+assert.ok(atlasRs.includes("pub fn motion_ref_prompt") && atlasRs.includes("pub fn exists") && atlasRs.includes("pub fn motion_name"), "图鉴应提供按 id 的强制骨架运动参考提示词");
+assert.ok(libRs.includes("pub motion_ref: String") && libRs.includes("fn regenerate_asset_with_motion") && libRs.includes("motion_ref_prompt"), "资产表应记录 motionRef，重生成可按指定骨架运动生成");
+assert.ok(libRs.includes("old_motion_refs") && libRs.includes("motion_arg"), "批量重生成应保留各资产已选骨架运动");
+assert.ok(commands.includes("pub async fn asset_library_regenerate_with_motion") && lib.includes("commands::asset_library_regenerate_with_motion"), "应注册按骨架运动重新生成命令");
+assert.ok(main.includes('data-al-motion="${esc(a.id)}"') && main.includes("data-al-regen-motion") && main.includes('invoke("asset_library_regenerate_with_motion"'), "资产详情应有骨架运动下拉与按所选骨架运动重新生成按钮");
+assert.ok(css.includes(".al-motion-box") && css.includes(".al-motion-row"), "资产页应有骨架运动区块样式");
+assert.ok(gj.includes("motionRef") && normalizeLibraryAsset({ id: "m", motionRef: "attack_slash" }).motionRef === "attack_slash", "前端归一应保留 motionRef");
 console.log("game-asset-library: all assertions passed");

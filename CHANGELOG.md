@@ -5,6 +5,23 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.169] - 2026-12-25
+
+### 新增
+- **骨架运动库接入资产生成（AI 自生成 / 运动库二选一）**：
+  - `LibraryAsset / View` 新增 `motionRef`（该资产绑定的骨架运动 id；空 = AI 自生成 / 跟随项目图鉴默认参考）；
+  - 生成 / 重生成提示词：资产指定了 `motionRef` 时注入「用户指定骨架运动，必须按此骨架动作重画」强参考（`motion_atlas::motion_ref_prompt`），否则沿用项目级已选参考（`.forge/motion-refs.json`）或纯 AI 自生成；
+  - 新命令 `asset_library_regenerate_with_motion`（`regenerate_asset_with_motion`）：按用户所选骨架运动重新生成单个资产（`motion_id` 空串 = 切回 AI 自生成并清空绑定；`None` = 沿用已保存骨架运动；未知 id 明确报错）；仍走完整生成期质检（网格 / 动作节拍 / 身份一致性 / 格边裁切），不过关自动重新抽卡；
+  - 批量「按当前风格全部重生成」保留各资产已选的 `motionRef`；
+  - 资产页动画资产详情新增「骨架运动参考（运动库）」区块：下拉列出图鉴 21 个动作（按基础移动 / 战斗动作 / 技能施法 / 受击状态分组，显示帧数 / fps / 循环）+「按所选骨架运动重新生成」按钮，并显示当前绑定的骨架运动；详情元信息同步显示「骨架运动 xxx」；
+  - 图鉴新增 `exists` / `motion_name` / `motion_ref_prompt`（强制参考提示词）。
+
+### 修复
+- 实测：对「炫酷打斗」`gen-action-hero-attack` 指定骨架运动 `attack_slash` 重新生成，一次流程通过（8 帧 2×4，守备 → 蓄力举剑 → 挥砍 → 跟随 → 命中突刺 → 收招 → 回守备），`motionRef=attack_slash` 已回写，身份判定同角色 99%，已同步游戏 `frontend/public/assets/`。
+
+### 测试
+- Rust 新增 `motion_ref_prompt_by_id_is_forced_reference_and_unknown_is_none`、`forced_motion_ref_is_injected_into_generation_prompt`、`asset_motion_ref_is_saved_switched_and_can_be_cleared`；`cargo test --lib` 929 passed / 0 failed / 6 ignored；`tests/game-asset-library.test.js`、`npm run build` 通过。
+
 ## [2.33.168] - 2026-12-25
 
 ### 新增

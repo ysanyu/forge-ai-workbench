@@ -514,6 +514,28 @@ fn valid_ids() -> Vec<&'static str> {
     motions().into_iter().map(|m| m.id).collect()
 }
 
+/// 图鉴里是否存在该骨架运动 id。
+pub fn exists(id: &str) -> bool {
+    valid_ids().contains(&id.trim())
+}
+
+/// 骨架运动中文名（不存在的 id 返回 None）。
+pub fn motion_name(id: &str) -> Option<String> {
+    motions().into_iter().find(|m| m.id == id.trim()).map(|m| m.name.to_string())
+}
+
+/// 用户为某个资产生成 / 重生成指定的骨架运动参考提示词（强约束：必须按此骨架动作重画）。
+pub fn motion_ref_prompt(id: &str) -> Option<String> {
+    let def = motions().into_iter().find(|m| m.id == id.trim())?;
+    Some(format!(
+        "\n\n【骨架运动参考（用户指定：{}；{}，必须按此骨架动作重画）】\n动作拆解：{}\n关键姿态顺序（按顺序对应各格）：{}\n要求：精灵图的逐格姿态、肢体摆动方向、重心（髋部）前后 / 上下移动与命中时机都按此骨架运动安排；保持角色立绘的外观一致，不要画成火柴人。\n",
+        def.name,
+        def.id,
+        def.description,
+        def.key_notes.join(" → ")
+    ))
+}
+
 /// 读取项目已选骨架运动 id 列表（过滤掉图鉴里不存在的 id）。
 pub fn selected_ids(project_dir: &Path) -> Vec<String> {
     let Ok(raw) = fs::read_to_string(project_dir.join(MOTION_REFS_REL)) else {
@@ -624,6 +646,16 @@ mod tests {
         let kf = &idle.keyframes[0];
         assert!(kf[0][1] < kf[2][1], "头应在髋上方: head={:?} hip={:?}", kf[0], kf[2]);
         assert!(kf[11][1] > kf[2][1], "脚踝应在髋下方: ankle={:?} hip={:?}", kf[11], kf[2]);
+    }
+
+    #[test]
+    fn motion_ref_prompt_by_id_is_forced_reference_and_unknown_is_none() {
+        assert!(exists("attack_slash") && exists("run"));
+        assert!(!exists("not-exist"));
+        assert_eq!(motion_name("attack_slash").as_deref(), Some("挥砍 / 普攻"));
+        let p = motion_ref_prompt("attack_slash").unwrap();
+        assert!(p.contains("用户指定") && p.contains("必须按此骨架动作重画") && p.contains("蓄力") && p.contains("命中帧"));
+        assert!(motion_ref_prompt("not-exist").is_none());
     }
 
     #[test]

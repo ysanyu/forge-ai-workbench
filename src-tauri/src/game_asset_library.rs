@@ -386,6 +386,9 @@ pub struct LibraryAsset {
     /// 自动透明抠图后的 PNG 路径（生成资产会原地透明化并指向自身；手动素材另存 `<id>-cut.png`）。
     #[serde(default)]
     pub cutout: String,
+    /// 用户为该资产指定的骨架运动参考 id（工具箱「骨架运动图鉴」；空 = AI 自生成 / 跟随项目已选）。
+    #[serde(default)]
+    pub motion_ref: String,
     /// 身份参考立绘 id（主角→gen-character-hero / 敌人→gen-character-enemy）。
     #[serde(default)]
     pub identity_ref: String,
@@ -584,6 +587,9 @@ pub struct LibraryAssetView {
     /// 透明背景抠图版本（生成资产 = 自身 file；手动素材 = `<id>-cut.png`）。
     #[serde(default)]
     pub cutout: String,
+    /// 该资产绑定的骨架运动参考（工具箱图鉴 id；空 = AI 自生成）。
+    #[serde(default)]
+    pub motion_ref: String,
     /// 身份参考立绘与一致度（整身配色 / 头部发型 / 视觉判定摘要）。
     #[serde(default)]
     pub identity_ref: String,
@@ -1066,14 +1072,23 @@ fn doubao_prompt_with_actions(
     usage: &str,
     anim_type: &str,
     actions: &str,
+    motion_id: Option<&str>,
 ) -> String {
     let mut base = doubao_prompt(style, name, category, usage);
     let cat = normalize_category(category);
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
         base.push('\n');
         base.push_str(&crate::game_pose::pose_spec_for_actions_with_type(actions, name, usage, anim_type));
-        // 工具箱「骨架运动图鉴」已选动作 → 火柴人骨架运动参考（姿态顺序 / 重心移动）
-        base.push_str(&crate::motion_atlas::selected_refs_prompt(project_dir));
+        // 骨架运动参考：资产单独指定了骨架运动 → 用强制参考；否则用项目级已选（工具箱「骨架运动图鉴」）
+        let forced = motion_id
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .and_then(crate::motion_atlas::motion_ref_prompt);
+        if let Some(p) = forced {
+            base.push_str(&p);
+        } else {
+            base.push_str(&crate::motion_atlas::selected_refs_prompt(project_dir));
+        }
         if normalize_anim_type(anim_type) == "effect" {
             // 特效序列帧：禁止把角色画进特效格（实测模型会画成持剑角色挥砍图）
             base.push_str("\n纯特效序列帧硬性要求：画面里只允许刀光 / 斩击弧线 / 冲击波 / 粒子 / 能量残影的阶段变化，禁止出现任何人物、角色身体、手、脸或握持武器的人；每格只画对应阶段的特效本体，格子数严格等于计划帧数。");
@@ -1934,6 +1949,7 @@ fn generate_checked_asset<F, J, Q>(
     style: &AssetStyle,
     anim_type: &str,
     actions: &str,
+    motion_id: Option<&str>,
     mut generate: F,
     mut judge: J,
     mut action_qc: Q,
@@ -1945,7 +1961,7 @@ where
 {
     // 角色动作类资产：自动以主角 / 敌人立绘作为身份参考图（强调只改动作不重设计角色）
     let identity = identity_reference_for(project_dir, id, name, usage, category, anim_type);
-    let mut base = doubao_prompt_with_actions(project_dir, style, name, category, usage, anim_type, actions);
+    let mut base = doubao_prompt_with_actions(project_dir, style, name, category, usage, anim_type, actions, motion_id);
     if let Some(r) = &identity {
         base.push_str(&identity_prompt_block(r));
     }
@@ -2101,6 +2117,7 @@ fn write_doubao_asset(
     cfg: &DoubaoConfig,
     anim_type: &str,
     actions: &str,
+    motion_id: Option<&str>,
 ) -> Result<ArtifactOutcome, String> {
     generate_checked_asset(
         project_dir,
@@ -2111,6 +2128,7 @@ fn write_doubao_asset(
         style,
         anim_type,
         actions,
+        motion_id,
         |prompt, reference| doubao_generate_image(cfg, prompt, reference),
         |r, rel| vision_identity_verdict(cfg, project_dir, r, rel),
         |rel, plan| vision_action_qc(cfg, project_dir, rel, plan, normalize_anim_type(anim_type) == "effect"),
@@ -2127,6 +2145,7 @@ fn write_asset_artifact(
     style: &AssetStyle,
     anim_type: &str,
     actions: &str,
+    motion_id: Option<&str>,
 ) -> Result<ArtifactOutcome, String> {
     // 视频形态的动画资产：缩略图用 SVG 占位（真正内容由用户导入 mp4 / webm / mov），
     // 不走图像模型生成，也不覆盖已导入的 video 字段。
@@ -2141,7 +2160,7 @@ fn write_asset_artifact(
         });
     }
     if let Some(cfg) = doubao {
-        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg, anim_type, actions)
+        return write_doubao_asset(project_dir, id, name, category, usage, style, cfg, anim_type, actions, motion_id)
             .map_err(|e| format!("「{}」资产生成未完成：{}", name, e));
     }
     let rel = write_asset_preview(project_dir, id, name, category, style)?;
@@ -4123,6 +4142,7 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         visual_issues: a.visual_issues.clone(),
         visual_blocking: a.visual_blocking,
         cutout: if a.cutout.trim().is_empty() { a.file.clone() } else { a.cutout.clone() },
+        motion_ref: a.motion_ref.clone(),
         identity_ref: a.identity_ref.clone(),
         identity_score: a.identity_score,
         identity_head_score: a.identity_head_score,
@@ -4327,6 +4347,11 @@ pub fn generate_assets_with_doubao(
         .iter()
         .map(|a| (a.id.clone(), a.video.clone()))
         .collect();
+    let old_motion_refs: std::collections::HashMap<String, String> = file
+        .assets
+        .iter()
+        .map(|a| (a.id.clone(), a.motion_ref.clone()))
+        .collect();
     let mut kept: Vec<LibraryAsset> = file
         .assets
         .iter()
@@ -4340,6 +4365,8 @@ pub fn generate_assets_with_doubao(
     let mut generated: Vec<LibraryAsset> = Vec::new();
     for d in drafts {
         if let Some(style_check) = Some(&style) {
+            let motion_ref = old_motion_refs.get(d.id).cloned().unwrap_or_default();
+            let motion_arg = if motion_ref.trim().is_empty() { None } else { Some(motion_ref.as_str()) };
             let outcome = write_asset_artifact(
                 project_dir,
                 doubao,
@@ -4350,6 +4377,7 @@ pub fn generate_assets_with_doubao(
                 style_check,
                 d.anim_type,
                 &d.actions,
+                motion_arg,
             )?;
             let preview = outcome.rel.clone();
             let now2 = now.clone();
@@ -4389,6 +4417,7 @@ pub fn generate_assets_with_doubao(
                 anim_type: normalize_anim_type(d.anim_type),
                 actions: d.actions.to_string(),
                 cutout: outcome.cutout.clone(),
+                motion_ref: motion_ref.clone(),
                 identity_ref: outcome.identity_ref.clone(),
                 identity_score: outcome.identity_score,
                 identity_head_score: outcome.identity_head_score,
@@ -4435,6 +4464,19 @@ pub fn regenerate_asset_with_doubao(
     id: &str,
     doubao: Option<&DoubaoConfig>,
 ) -> Result<AssetLibraryState, String> {
+    regenerate_asset_with_motion(project_dir, id, doubao, None)
+}
+
+/// 重新生成单个资产；`motion_id`：
+/// - `None` = 沿用资产已有的骨架运动参考（asset.motionRef）；
+/// - `Some("")` = 清空骨架运动参考（AI 自生成 / 跟随项目图鉴）；
+/// - `Some(id)` = 指定工具箱「骨架运动图鉴」里的骨架动作，按该动作强制参考重画。
+pub fn regenerate_asset_with_motion(
+    project_dir: &Path,
+    id: &str,
+    doubao: Option<&DoubaoConfig>,
+    motion_id: Option<&str>,
+) -> Result<AssetLibraryState, String> {
     let meta = require_minigame(project_dir)?;
     let mut file = read_library_file(project_dir)?.unwrap_or_default();
     let Some(style) = file.style.clone() else {
@@ -4447,7 +4489,7 @@ pub fn regenerate_asset_with_doubao(
             target_id
         ));
     };
-    let (asset_name, category, usage, anim_type, actions) = {
+    let (asset_name, category, usage, anim_type, actions, stored_motion) = {
         let a = &file.assets[pos];
         (
             a.name.clone(),
@@ -4455,8 +4497,20 @@ pub fn regenerate_asset_with_doubao(
             a.usage.clone(),
             normalize_anim_type(&a.anim_type),
             a.actions.clone(),
+            a.motion_ref.clone(),
         )
     };
+    let next_motion = match motion_id {
+        Some(m) => m.trim().to_string(),
+        None => stored_motion,
+    };
+    if !next_motion.is_empty() && !crate::motion_atlas::exists(&next_motion) {
+        return Err(format!(
+            "不认识的骨架运动「{}」：请从工具箱「骨架运动图鉴」里选择一个动作后再重新生成。",
+            next_motion
+        ));
+    }
+    let motion_arg = if next_motion.is_empty() { None } else { Some(next_motion.as_str()) };
     let outcome = write_asset_artifact(
         project_dir,
         doubao,
@@ -4467,6 +4521,7 @@ pub fn regenerate_asset_with_doubao(
         &style,
         &anim_type,
         &actions,
+        motion_arg,
     )?;
     let preview = outcome.rel.clone();
     // 动画资产重新生成后，按当前登记的 grid / fps 重新切帧生成演示动图
@@ -4518,6 +4573,7 @@ pub fn regenerate_asset_with_doubao(
         a.stale = false;
         a.confirmed = false;
         a.cutout = outcome.cutout.clone();
+        a.motion_ref = next_motion.clone();
         a.identity_ref = outcome.identity_ref.clone();
         a.identity_score = outcome.identity_score;
         a.identity_head_score = outcome.identity_head_score;
@@ -6026,6 +6082,7 @@ mod tests {
             &library_state(&dir).unwrap().style.unwrap(),
             "spritesheet",
             "attack, slash",
+            None,
             |prompt: &str, reference: Option<&[u8]>| {
                 seen_prompt = prompt.to_string();
                 seen_ref = reference.map(|b| b.len() > 200 && b.starts_with(&[0x89, b'P', b'N', b'G'])).unwrap_or(false);
@@ -6052,6 +6109,7 @@ mod tests {
             &library_state(&dir).unwrap().style.unwrap(),
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| {
                 calls += 1;
                 Ok(other_bytes.clone())
@@ -6090,6 +6148,7 @@ mod tests {
             &style_now,
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(match_bytes.clone()),
             |_, _| {
                 judge_calls += 1;
@@ -6121,6 +6180,7 @@ mod tests {
             &style_now,
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(match_bytes.clone()),
             |_, _| {
                 Some(IdentityVerdict {
@@ -6202,6 +6262,7 @@ mod tests {
             &style,
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| {
                 calls += 1;
                 Ok(good.clone())
@@ -6235,6 +6296,7 @@ mod tests {
             &style,
             "spritesheet",
             "hurt",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
             |_, _| None,
             |_, plan| {
@@ -6263,6 +6325,7 @@ mod tests {
             &style,
             "effect",
             "slash, hit",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
             |_, _| None,
             |_, plan| {
@@ -6290,6 +6353,7 @@ mod tests {
             &style,
             "effect",
             "slash, hit",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
             |_, _| None,
             |_, plan| {
@@ -6318,6 +6382,7 @@ mod tests {
             &style,
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| Ok(good.clone()),
             |_, _| None,
             |_, _| None,
@@ -6593,6 +6658,7 @@ mod tests {
             &style,
             "spritesheet",
             "attack, slash",
+            None,
             |prompt: &str, _reference: Option<&[u8]>| {
                 prompts.push(prompt.to_string());
                 calls += 1;
@@ -6624,6 +6690,7 @@ mod tests {
             &style,
             "spritesheet",
             "attack, slash",
+            None,
             |_prompt: &str, _reference: Option<&[u8]>| {
                 calls2 += 1;
                 Ok(bad.clone())
@@ -6640,5 +6707,97 @@ mod tests {
     }
 
 
+
+
+    #[test]
+    fn forced_motion_ref_is_injected_into_generation_prompt() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "motion-prompt-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let style = library_state(&dir).unwrap().style.unwrap();
+        let good = good_sprite_sheet();
+        let mut captured = String::new();
+        let outcome = generate_checked_asset(
+            &dir,
+            "gen-action-hero-attack",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "主角挥砍动作",
+            &style,
+            "spritesheet",
+            "attack, slash",
+            Some("attack_slash"),
+            |prompt: &str, _reference: Option<&[u8]>| {
+                captured = prompt.to_string();
+                Ok(good.clone())
+            },
+            |_, _| None,
+            |_, plan| {
+                Some(ActionQcVerdict {
+                    rows: plan.rows,
+                    cols: plan.cols,
+                    frames: plan.frames,
+                    grid_ok: true,
+                    has_character: true,
+                    action_ok: true,
+                    reason: "ok".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(outcome.passed, "{:?}", outcome.issues);
+        assert!(
+            captured.contains("用户指定") && captured.contains("挥砍 / 普攻") && captured.contains("必须按此骨架动作重画"),
+            "{}",
+            captured
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asset_motion_ref_is_saved_switched_and_can_be_cleared() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "motion-ref-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let previews = dir.join(ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        let mut file = read_library_file(&dir).unwrap().unwrap_or_default();
+        file.assets.push(LibraryAsset {
+            id: "gen-action-hero-attack".into(),
+            category: "animation".into(),
+            name: "主角攻击动作".into(),
+            source: "generated".into(),
+            usage: "攻击".into(),
+            file: format!("{}/gen-action-hero-attack.svg", ASSET_PREVIEW_DIR_REL),
+            anim_type: "spritesheet".into(),
+            actions: "attack, slash".into(),
+            motion_ref: String::new(),
+            ..Default::default()
+        });
+        write_library_file(&dir, &mut file).unwrap();
+
+        // 不认识的骨架运动 → 明确报错，不改资产
+        let err = regenerate_asset_with_motion(&dir, "gen-action-hero-attack", None, Some("not-exist")).unwrap_err();
+        assert!(err.contains("不认识的骨架运动"), "{}", err);
+
+        // 指定图鉴骨架运动 → 记录 motionRef（并出现在资产视图）
+        let saved = regenerate_asset_with_motion(&dir, "gen-action-hero-attack", None, Some("attack_slash")).unwrap();
+        let a = saved.assets.iter().find(|a| a.id == "gen-action-hero-attack").unwrap();
+        assert_eq!(a.motion_ref, "attack_slash");
+        assert!(saved.assets.iter().any(|x| x.id == "gen-action-hero-attack" && x.motion_ref == "attack_slash"));
+
+        // 不传 motion_id（普通重新生成）→ 沿用已保存的骨架运动
+        let kept = regenerate_asset_with_doubao(&dir, "gen-action-hero-attack", None).unwrap();
+        assert_eq!(kept.assets.iter().find(|a| a.id == "gen-action-hero-attack").unwrap().motion_ref, "attack_slash");
+
+        // 切换为另一个骨架运动
+        let switched = regenerate_asset_with_motion(&dir, "gen-action-hero-attack", None, Some("dash_strike")).unwrap();
+        assert_eq!(switched.assets.iter().find(|a| a.id == "gen-action-hero-attack").unwrap().motion_ref, "dash_strike");
+
+        // 清空 → AI 自生成 / 跟随项目图鉴
+        let cleared = regenerate_asset_with_motion(&dir, "gen-action-hero-attack", None, Some("  ")).unwrap();
+        assert_eq!(cleared.assets.iter().find(|a| a.id == "gen-action-hero-attack").unwrap().motion_ref, "");
+        let _ = fs::remove_dir_all(root);
+    }
 
 }

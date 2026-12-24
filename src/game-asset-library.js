@@ -126,6 +126,7 @@ export function normalizeLibraryAsset(raw, index = 0) {
     animType: normalizeAnimType(r.animType),
     animTypeLabel: animTypeLabel(r.animType),
     actions: String(r.actions ?? ""),
+    motionRef: String(r.motionRef ?? ""),
     cutout: String(r.cutout ?? ""),
     identityRef: String(r.identityRef ?? ""),
     identityScore: Math.max(0, Math.min(1, Number(r.identityScore) || 0)),

@@ -4725,6 +4725,42 @@ pub async fn asset_library_regenerate(
     .map_err(|e| format!("重新生成美术资产异常：{}；请重试。", e))?
 }
 
+/// 按指定的骨架运动（工具箱「骨架运动图鉴」动作 id）重新生成单个资产；
+/// `motion_id` 留空 = 清空骨架运动参考（AI 自生成 / 跟随项目已选）。
+#[tauri::command]
+pub async fn asset_library_regenerate_with_motion(
+    app: tauri::AppHandle,
+    project: String,
+    id: String,
+    motion_id: Option<String>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        let state = crate::game_asset_library::regenerate_asset_with_motion(
+            &dir,
+            &id,
+            doubao.as_ref(),
+            motion_id.as_deref(),
+        )?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!(
+                "按骨架运动重新生成资产：{}（{}）",
+                id,
+                motion_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("AI 自生成")
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("按骨架运动重新生成资产异常：{}；请重试。", e))?
+}
+
 /// 登记或更新手动资产（名称 / 分类 / 来源 / 用途 / 关联数值卡或角色配置 / 项目内文件）。
 #[tauri::command]
 pub async fn asset_library_save_asset(

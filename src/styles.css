@@ -9055,3 +9055,11 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   .sk-side { width: auto; flex: none; }
   .sk-list { max-height: 220px; }
 }
+
+/* ---------- 资产页：骨架运动参考（运动库） ---------- */
+.al-motion-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.al-motion-box .al-video-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.al-motion-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.al-motion-select { flex: 1; min-width: 220px; height: 30px; }
+.al-motion-note { font-size: 11px; color: var(--muted); }
+.al-motion-note b { color: var(--text); font-weight: 600; }

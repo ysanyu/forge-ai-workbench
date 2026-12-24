@@ -5410,6 +5410,7 @@ function assetDemoBlockHtml(a) {
 }
 
 function assetDetailHtml(lib, st) {
+  const atlas = st.motionAtlas || { motions: [], categories: [] };
   const isNew = st.selected === "__new__";
   const a = isNew
     ? {
@@ -5446,6 +5447,30 @@ function assetDetailHtml(lib, st) {
     ? `<label class="al-field"><span>动画形态</span><select data-al-field="animType">${animOpts}</select></label>
         <label class="al-field"><span>动作名（逗号分隔）</span><input type="text" data-al-field="actions" value="${esc(a.actions || "")}" spellcheck="false" placeholder="如 idle, run, attack, slash, skill, ult" /></label>`
     : "";
+  const atlasMotions = Array.isArray(atlas && atlas.motions) ? atlas.motions : [];
+  const motionName = (id) => atlasMotions.find((m) => m.id === id)?.name || id;
+  const motionOpts = (() => {
+    const cur = a.motionRef || "";
+    const groups = (atlas && Array.isArray(atlas.categories) ? atlas.categories : []).map((c) => {
+      const items = atlasMotions.filter((m) => m.category === c.key);
+      if (!items.length) return "";
+      return `<optgroup label="${esc(c.label)}">${items.map((m) => `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.name)}（${m.frames} 帧 · ${m.fps}fps · ${m.looping ? "循环" : "单次"}）</option>`).join("")}</optgroup>`;
+    }).join("");
+    return `<option value="" ${cur ? "" : "selected"}>AI 自生成 / 跟随图鉴（不指定）</option>${groups}${!atlasMotions.length ? '<option value="" disabled>（骨架运动图鉴加载中…）</option>' : ""}`;
+  })();
+  const motionBlock = !isNew && a.category === "animation" && a.animType !== "video"
+    ? `<section class="al-motion-box" data-al-motion-box="${esc(a.id)}">
+        <div class="al-video-head">
+          <b>${icon("play", 13)} 骨架运动参考（运动库）</b>
+          <span class="field-hint">默认由 AI 自生成动作；觉得动作不对时，可选工具箱「骨架运动图鉴」里的骨架动作重新生成（仍会过网格 / 动作 / 身份 / 裁切质检，不过关自动重抽）</span>
+        </div>
+        <div class="al-motion-row">
+          <select data-al-motion="${esc(a.id)}" class="al-motion-select" title="选择骨架运动参考；留空 = AI 自生成">${motionOpts}</select>
+          <button type="button" class="btn-sm primary" data-al-regen-motion="${esc(a.id)}">${icon("refresh-cw", 13)} 按所选骨架运动重新生成</button>
+        </div>
+        <div class="al-motion-note">当前骨架运动：${a.motionRef ? `<b>${esc(motionName(a.motionRef))}</b>（${esc(a.motionRef)}）` : "AI 自生成 / 未指定（可在工具箱「骨架运动图鉴」勾选项目默认参考）"}</div>
+      </section>`
+    : "";
   const fileValue = isNew || !a.file || a.file.startsWith(lib.previewDir) ? "" : a.file;
   const actions = isNew
     ? ""
@@ -5470,13 +5495,14 @@ function assetDetailHtml(lib, st) {
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
             ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
           </div>
-          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""}${a.cutout && a.cutout !== a.file ? ` · 透明底 ${esc(a.cutout)}` : a.cutout ? " · 透明底已处理" : ""}${a.identityRef ? ` · 身份参考 ${esc(a.identityRef)}（配色一致度 ${Math.round((a.identityScore || 0) * 100)}% · 头部相似度 ${Math.round((a.identityHeadScore || 0) * 100)}%${a.identityJudge ? ` · ${esc(a.identityJudge)}` : ""}）` : ""}${a.actionJudge ? ` · ${esc(a.actionJudge)}` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""}${a.cutout && a.cutout !== a.file ? ` · 透明底 ${esc(a.cutout)}` : a.cutout ? " · 透明底已处理" : ""}${a.identityRef ? ` · 身份参考 ${esc(a.identityRef)}（配色一致度 ${Math.round((a.identityScore || 0) * 100)}% · 头部相似度 ${Math.round((a.identityHeadScore || 0) * 100)}%${a.identityJudge ? ` · ${esc(a.identityJudge)}` : ""}）` : ""}${a.motionRef ? ` · 骨架运动 ${esc(motionName(a.motionRef))}` : ""}${a.actionJudge ? ` · ${esc(a.actionJudge)}` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
           ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
       </div>
       ${demoBlock}
       ${videoBlock}
+      ${motionBlock}
       ${visualBlock}
       <div class="al-form">
         <label class="al-field"><span>名称</span><input type="text" data-al-field="name" value="${esc(a.name)}" spellcheck="false" maxlength="80" placeholder="如 主角 - 跳跃帧" /></label>
@@ -5562,6 +5588,16 @@ async function renderAssets(container) {
     await loadAssetDoubaoStatus(st);
     if (S.active?.path === path && S.tab === "assets") renderAssets(container);
     return;
+  }
+  if (!st.motionAtlas && !st.motionAtlasLoading) {
+    st.motionAtlasLoading = true;
+    invoke("motion_atlas_list")
+      .then((d) => { st.motionAtlas = d && Array.isArray(d.motions) ? d : { motions: [], categories: [] }; })
+      .catch(() => { st.motionAtlas = { motions: [], categories: [] }; })
+      .finally(() => {
+        st.motionAtlasLoading = false;
+        if (S.active?.path === path && S.tab === "assets") renderAssets(container);
+      });
   }
   const lib = st.data || normalizeAssetLibraryState({});
   const doubao = st.doubao || { configured: false, provider: "doubao", model: "", defaultModel: "", baseUrl: "", defaultBaseUrl: "" };
@@ -6020,6 +6056,27 @@ async function renderAssets(container) {
     if (item) {
       st.selected = item.dataset.alPick || "";
       if (alive()) renderAssets(container);
+      return;
+    }
+    const regenMotion = ev.target.closest && ev.target.closest("[data-al-regen-motion]");
+    if (regenMotion) {
+      if (!doubao.configured) {
+        toast("请先配置豆包 API Key，才能按骨架运动重新生成美术资产", "info");
+        openDoubaoSettings();
+        return;
+      }
+      const id = regenMotion.dataset.alRegenMotion || "";
+      const sel = root?.querySelector(`[data-al-motion="${CSS.escape(id)}"]`);
+      const motionId = sel ? String(sel.value || "") : "";
+      const m = (st.motionAtlas?.motions || []).find((x) => x.id === motionId);
+      void runAssetAction(
+        "regen-motion",
+        () => invoke("asset_library_regenerate_with_motion", { project: path, id, motionId }),
+        motionId
+          ? `已按骨架运动「${m?.name || motionId}」重新生成该资产（生成期质检 / 重抽照常执行）`
+          : "已切回 AI 自生成重新生成该资产",
+        { select: id, checkpoint: `按骨架运动重新生成：${id}`, failPrefix: "按骨架运动重新生成失败" }
+      );
       return;
     }
     const regen = ev.target.closest && ev.target.closest("[data-al-regenerate]");

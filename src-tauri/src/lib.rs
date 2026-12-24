@@ -253,6 +253,7 @@ pub fn run() {
             commands::asset_library_doubao_status,
             commands::asset_library_set_doubao,
             commands::asset_library_state,
+            commands::asset_library_regenerate_with_motion,
             commands::asset_library_set_style,
             commands::asset_library_generate,
             commands::asset_library_regenerate,
