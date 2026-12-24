@@ -44,11 +44,12 @@ pub fn skill_mechanism_prompt_block(project_dir: &Path) -> String {
     let engine = crate::generator::normalize_game_engine(&meta.frontend);
     let (_, label, _, _) = SKILL_CHECK_DEF;
     format!(
-        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n原型 / 设计稿硬性要求：必须写清人物设定（主角与敌人的外观、体型、配色、武器）、每个英雄技能的运动轨迹（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与时长）以及对应的特效提示词（形状、颜色、层数、时长、是否发光），并展示命中与受击反馈；原型与最终代码要共用同一套人物 / 技能 / 特效设定。\n{}\n{}\n\n{}",
+        "\n\n---\n【小游戏技能机制与英雄动作（专项检查「{label}」，仅本机）】\n{}\n{}\n硬性要求：技能 / 劈砍必须由英雄动作关键帧驱动（精灵图按固定网格逐帧取单帧，或骨骼 clip 播放），并按 前摇 → 命中 → 收招 分段；命中帧同帧触发伤害判定、独立特效层（刀光 / 冲击波 / 粒子）与音效，配 hitstop / 受击闪烁 / 屏幕震动 / 伤害飘字；不要用整张精灵图铺满当技能特效或背景，也不要用静态图代替动作；精灵图不能带文字 / 水印，格子要等宽等高、动作连续。\n原型 / 设计稿硬性要求：必须写清人物设定（主角与敌人的外观、体型、配色、武器）、每个英雄技能的运动轨迹（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与时长）以及对应的特效提示词（形状、颜色、层数、时长、是否发光），并展示命中与受击反馈；原型与最终代码要共用同一套人物 / 技能 / 特效设定。\n{}\n{}\n\n{}\n{}",
         SKILL_MECHANISM_PROMPT,
         engine_note(engine),
         RUNTIME_CODE_REQUIREMENTS,
         crate::game_pose::CHARACTER_ACTION_POSES_PROMPT,
+        crate::game_pose::genre_action_prompt_block(project_dir),
         label = label,
     )
 }
@@ -145,7 +146,7 @@ pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作
 10. 角色去贴纸感：角色 / 怪物 / 道具 / 特效用透明底 PNG 素材（资产 `file` 或 `cutout` 透明版本）按正常 alpha 直接叠加；禁止用 radial-gradient 遮罩 + AdditiveBlending / mix-blend-mode: screen / multiply 把带白 / 灰 / 黑底的整张立绘叠亮或硬盖；主角立绘 / 劈砍 / 技能帧必须是同一角色；每个普通怪与精英怪都要真实绘制可见立绘（不能只剩名字和血条）；脚底加半透明椭圆接触阴影并站在同一地面线；待机有轻微呼吸 / 浮动，动作状态切帧。
 11. 精灵图切帧按资产库实测网格：读取每个动画资产的 demoRows × demoCols（测得的行列数，如 2×6 / 1×9）或 frameWidth / frameHeight 建立帧矩形，每个动作独立帧表；禁止所有动作硬编码 5×5 猜测，否则会错格 / 空帧 / 敌人立绘消失。
 12. 透明底与环境融合：角色 / 怪物 / 道具 / 特效只加载透明底 PNG（不要整张带白 / 灰底的贴图进画面）；每个角色 / 怪物脚底加半透明椭圆接触阴影（落在同一地面线、z-index 在角色下方）+ 柔和投影（drop-shadow / 阴影节点），角色受光方向与环境一致，不能出现白色 / 灰色矩形块。
-13. 动作状态机与姿态：角色 / 怪物至少具备 待机 idle / 移动 walk・run / 跳跃 jump / 攻击 attack・slash / 技能 skill・ult / 受击 hurt / 死亡 death / 闪避 dodge 中的核心状态（按玩法取舍，至少覆盖待机、移动、攻击、受击、死亡）；按姿态规范切帧（待机小幅呼吸；走路接触→下沉→过渡→上升；奔跑前倾 + 腾空帧；攻击前摇 → 命中帧 → 收招；技能起手蓄力 → 释放 → 收招；受击后仰回弹；死亡倒下停留）；攻击 / 技能期间锁定移动输入、可缓冲下一输入 / 收招后可取消连招；命中 / 发射事件绑定命中帧（hitframe / eventframe），不按动画起始时间硬算；角色按脚底锚点定位、朝目标水平翻转围绕锚点。
+13. 动作状态机与姿态：角色 / 怪物至少具备 待机 idle / 移动 walk・run / 跳跃 jump / 攻击 attack・slash / 技能 skill・ult / 受击 hurt / 死亡 death / 闪避 dodge 中的核心状态（按玩法取舍：横版动作至少覆盖待机、移动、攻击、受击、死亡；其它类型按类型动作清单——射击 aim/shoot/reload、跑酷 run/jump/slide、塔防 enemy walk/hurt/death + tower fire/upgrade、消除 clear/spawn、经营 work/interact，不硬塞与玩法无关的动作）；按姿态规范切帧（待机小幅呼吸；走路接触→下沉→过渡→上升；奔跑前倾 + 腾空帧；攻击前摇 → 命中帧 → 收招；技能起手蓄力 → 释放 → 收招；受击后仰回弹；死亡倒下停留）；攻击 / 技能期间锁定移动输入、可缓冲下一输入 / 收招后可取消连招；命中 / 发射事件绑定命中帧（hitframe / eventframe），不按动画起始时间硬算；角色按脚底锚点定位、朝目标水平翻转围绕锚点。
 代码里必须出现：加载精灵图并按实测网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放、hitstop / 闪白 / 震动反馈、角色脚底接触阴影与原图分辨率加载；不能只有静态站姿、纯 CSS 贴图或 3D 电影后处理洗糊的 2D 画面。"#;
 
 /// 代码动作落地核对：逐项检查前端源码是否真实加载动画资产并在代码里体现技能动作 / 特效 / 受击 / 音效。
@@ -440,18 +441,32 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
             "命中帧", "事件帧",
         ],
     );
-    let pose_ok = states_found.len() >= 4 && event_bound;
+    let genre = crate::game_pose::project_genre(project_dir);
+    let battle_like = crate::game_pose::genre_requires_battle_actions(genre);
+    let min_states = if battle_like { 4 } else { 2 };
+    let pose_ok = if battle_like {
+        states_found.len() >= min_states && event_bound
+    } else {
+        states_found.len() >= min_states
+    };
     checks.push(CodeActionCheck {
         id: "actionPoses".into(),
         label: "角色动作状态机与姿态".into(),
         ok: pose_ok,
         detail: if pose_ok {
-            format!("源码里有角色动作状态（{}）与命中 / 事件帧绑定", states_found.join(" / "))
-        } else if states_found.len() < 4 {
             format!(
-                "源码里只找到 {} 个动作状态（{}）：角色 / 怪物至少覆盖待机 / 移动 / 跳跃或闪避 / 攻击 / 技能 / 受击 / 死亡中的核心状态并按姿态规范切帧",
+                "源码里有动作状态（{}）{}（类型 {}）",
+                states_found.join(" / "),
+                if battle_like { "与命中 / 事件帧绑定" } else { "，按类型动作清单落地" },
+                genre
+            )
+        } else if states_found.len() < min_states {
+            format!(
+                "源码里只找到 {} 个动作状态（{}）：{} 至少覆盖 {} 个核心动作状态并按姿态规范切帧",
                 states_found.len(),
-                if states_found.is_empty() { "无".to_string() } else { states_found.join(" / ") }
+                if states_found.is_empty() { "无".to_string() } else { states_found.join(" / ") },
+                genre,
+                min_states
             )
         } else {
             "源码里没有把命中 / 发射事件绑定到命中帧（hitframe / eventframe / hitDelay 等），按动画起始时间硬算会与动作不同步".to_string()

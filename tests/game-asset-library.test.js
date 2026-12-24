@@ -559,4 +559,14 @@ assert.ok(libRs.includes("rows: Some(plan.rows)") && libRs.includes("cols: Some(
 assert.ok(libRs.includes("帧计划："), "资产 / UI 提示词应带帧计划与命中帧");
 assert.ok(demoRs.includes("alpha_px * 100 <= total_px"), "已透明素材重建演示动图时不应重复抹水印");
 assert.ok(smoke.includes("角色动作状态机与姿态"), "冒烟应保留姿态核对项");
+// v2.33.162：PosePlan 按小游戏类型定制动作（跑酷 / 射击 / 塔防 / 消除 / 解谜 / 经营 / 放置）
+for (const token of ["pub fn project_genre", "pub fn genre_action_profile", "pub fn genre_action_prompt_block", "pub fn slide_plan", "pub fn shoot_plan", "pub fn reload_plan", "pub fn fire_plan", "pub fn upgrade_plan", "pub fn clear_plan", "pub fn work_plan", "pub fn interact_plan", "pub fn squash_plan", "enemy_shoot_hurt_plan", "genre_action_profile", "不把泛称"]) {
+  assert.ok(poseRs.includes(token), `game_pose.rs 缺少 ${token}`);
+}
+for (const token of ["gen-action-run", "gen-action-slide", "gen-action-hero-shoot", "gen-action-hero-reload", "gen-action-tower-fire", "gen-action-tower-upgrade", "gen-action-tile-clear", "gen-action-hero-work", "fn plan_assets_for", "genre_animation_drafts", "genre_action_prompt_block"]) {
+  assert.ok(libRs.includes(token), `game_asset_library.rs 缺少类型定制 ${token}`);
+}
+assert.ok(libRs.includes("genre_requires_battle_actions"), "跑酷 / 塔防等不再强制要求劈砍 / 技能动作");
+assert.ok(skillRs.includes("genre_action_prompt_block") && skillRs.includes("genre_requires_battle_actions"), "提示词与代码核对应按类型定制动作");
+assert.ok(lib.includes("mod game_pose"), "lib.rs 应注册 game_pose");
 console.log("game-asset-library: all assertions passed");

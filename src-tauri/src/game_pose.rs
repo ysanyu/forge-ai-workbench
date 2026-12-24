@@ -289,6 +289,88 @@ fn hay_has(hay: &str, keys: &[&str]) -> bool {
     keys.iter().any(|k| hay.contains(k))
 }
 
+pub fn slide_plan() -> PosePlan {
+    plan("slide", "滑铲 / 下蹲 slide", 2, 2, 14, false, 0, &["站立预备", "下蹲压低", "滑铲前冲", "起身回位"])
+}
+
+pub fn aim_plan() -> PosePlan {
+    plan("aim", "瞄准 aim", 2, 2, 10, true, 0, &["举枪瞄准", "微调准星", "稳定瞄准", "呼吸回正"])
+}
+
+pub fn shoot_plan() -> PosePlan {
+    plan(
+        "shoot",
+        "射击 / 开火 shoot",
+        2,
+        4,
+        16,
+        false,
+        3,
+        &[
+            "举枪瞄准", "扣扳机预备", "开火瞬间（枪口闪光 / 后坐启动）", "后坐峰值",
+            "回正枪口", "二次瞄准", "收枪", "回待机",
+        ],
+    )
+}
+
+pub fn reload_plan() -> PosePlan {
+    plan("reload", "换弹 / 装填 reload", 2, 2, 12, false, 0, &["收枪", "退弹匣 / 取弹", "装填上膛", "回位瞄准"])
+}
+
+pub fn cast_plan() -> PosePlan {
+    plan(
+        "cast",
+        "施法 / 技能 cast",
+        2,
+        4,
+        12,
+        false,
+        5,
+        &["起手吟唱", "聚气下沉", "法阵 / 蓄力峰值", "施法推出", "技能释放最大帧（命中点）", "命中 / 持续", "收招", "回待机"],
+    )
+}
+
+pub fn interact_plan() -> PosePlan {
+    plan("interact", "交互 / 采集 interact", 2, 2, 12, false, 0, &["接近预备", "伸手交互", "操作 / 采集", "收回待机"])
+}
+
+pub fn work_plan() -> PosePlan {
+    plan("work", "工作 / 生产 work", 2, 2, 10, true, 0, &["准备工具", "操作 / 挥动", "产出 / 敲击", "回位"])
+}
+
+pub fn clear_plan() -> PosePlan {
+    plan("clear", "消除 / 清除 clear", 2, 2, 16, false, 3, &["正常待机", "选中放大", "爆闪 / 命中帧", "消散消失"])
+}
+
+pub fn squash_plan() -> PosePlan {
+    plan("squash", "按压 / 点击 squash", 2, 2, 14, false, 0, &["正常待机", "按压变形", "回弹拉伸", "恢复待机"])
+}
+
+pub fn fire_plan() -> PosePlan {
+    plan("fire", "炮塔 / 发射 fire", 2, 2, 14, false, 3, &["待机", "锁定 / 蓄能预警", "开火 / 炮口闪光", "后坐回正"])
+}
+
+pub fn upgrade_plan() -> PosePlan {
+    plan("upgrade", "建造 / 升级 upgrade", 2, 2, 12, false, 0, &["待机", "升级光效启动", "光效峰值", "升级完成"])
+}
+
+pub fn enemy_shoot_hurt_plan() -> PosePlan {
+    plan(
+        "enemyShootHurt",
+        "敌人射击 + 受击",
+        3,
+        4,
+        14,
+        false,
+        3,
+        &[
+            "待机瞄准", "蓄能 / 压枪", "开火 / 发射（命中帧）", "后坐",
+            "回正枪口", "装填 / 微调", "二次瞄准", "回待机",
+            "受击冲击", "后仰 / 侧扭", "受击回弹", "受击恢复",
+        ],
+    )
+}
+
 /// 按资产动作 / 名称 / 用途 / 形态挑选精确的逐格帧计划。
 pub fn plan_for_actions(actions: &str, name: &str, usage: &str, anim_type: &str) -> PosePlan {
     let hay = format!("{} {} {}", actions, name, usage).to_lowercase();
@@ -296,6 +378,15 @@ pub fn plan_for_actions(actions: &str, name: &str, usage: &str, anim_type: &str)
     if at == "effect" {
         return effect_plan();
     }
+    let has_reload = hay_has(&hay, &["reload", "换弹", "装填", "上膛"]);
+    let has_shoot = hay_has(&hay, &["shoot", "射击", "开火", "开炮", "发射", "枪", "gun", "bullet", "子弹", "弹幕"]);
+    let has_aim = hay_has(&hay, &["aim", "瞄准", "举枪"]);
+    let has_fire = hay_has(&hay, &["炮塔", "tower", "cannon", "加农", "炮击"]);
+    let has_upgrade = hay_has(&hay, &["upgrade", "升级", "建造", "build"]);
+    let has_slide = hay_has(&hay, &["slide", "滑铲", "下蹲", "duck"]);
+    let has_interact = hay_has(&hay, &["interact", "交互", "采集", "拾取", "开门", "对话", "use"]);
+    let has_work = hay_has(&hay, &["work", "工作", "生产", "挖掘", "采集工作", "打工"]);
+    let has_clear = hay_has(&hay, &["clear", "消除", "清除", "爆破", "爆闪", "match"]);
     let has_attack = hay_has(&hay, &["attack", "slash", "劈砍", "攻击", "普攻", "挥砍"]);
     let has_skill = hay_has(&hay, &["skill", "ult", "技能", "大招", "觉醒"]);
     let has_hurt = hay_has(&hay, &["hurt", "受击", "受伤", "被打"]);
@@ -308,11 +399,40 @@ pub fn plan_for_actions(actions: &str, name: &str, usage: &str, anim_type: &str)
     let has_block = hay_has(&hay, &["block", "格挡", "防御"]);
     let has_spawn = hay_has(&hay, &["spawn", "born", "出生", "登场"]);
     let has_victory = hay_has(&hay, &["victory", "胜利", "欢呼"]);
+    let has_squash = hay_has(&hay, &["squash", "按压", "点击", "tap", "弹压"]);
+    let has_cast = hay_has(&hay, &["cast", "施法", "吟唱"]);
+    let enemy_ctx = hay_has(&hay, &["敌人", "怪物", "enemy", "monster"]);
+    // 敌人射击 + 受击：4×3 = 12 帧（前 8 帧射击、后 4 帧受击）
+    if has_shoot && has_hurt && enemy_ctx {
+        return enemy_shoot_hurt_plan();
+    }
     // 敌人攻击 + 受击：合并为 4×3 = 12 帧（前 8 帧攻击、后 4 帧受击）
-    if has_attack && has_hurt && hay_has(&hay, &["敌人", "怪物", "enemy", "monster"]) {
+    if has_attack && has_hurt && enemy_ctx {
         return enemy_attack_hurt_plan();
     }
-    if has_skill {
+    if has_reload {
+        reload_plan()
+    } else if has_upgrade {
+        upgrade_plan()
+    } else if has_fire {
+        fire_plan()
+    } else if has_shoot {
+        shoot_plan()
+    } else if has_aim {
+        aim_plan()
+    } else if has_slide {
+        slide_plan()
+    } else if has_clear {
+        clear_plan()
+    } else if has_squash {
+        squash_plan()
+    } else if has_work {
+        work_plan()
+    } else if has_interact {
+        interact_plan()
+    } else if has_cast {
+        cast_plan()
+    } else if has_skill {
         skill_plan()
     } else if has_attack {
         attack_plan()
@@ -430,7 +550,161 @@ pub fn pose_prompt_block(project_dir: &Path) -> String {
     if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
         return String::new();
     }
-    format!("\n\n---\n{}\n", CHARACTER_ACTION_POSES_PROMPT)
+    format!(
+        "\n\n---\n{}\n{}",
+        CHARACTER_ACTION_POSES_PROMPT,
+        genre_action_prompt_block(project_dir)
+    )
+}
+
+/* ------------------------------------------------------------------ */
+/* 按小游戏类型定制动作清单                                             */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreActionProfile {
+    pub genre: String,
+    pub label: String,
+    /// 该类型核心动作（建议都有独立帧表或程序姿态）。
+    pub core_actions: String,
+    /// 可选动作（玩法需要时再加）。
+    pub optional_actions: String,
+    /// 不需要硬做的动作（避免浪费生图 / 错配动作）。
+    pub not_needed: String,
+    /// 落地提示。
+    pub guidance: String,
+}
+
+/// 识别项目的小游戏类型（项目名 / 描述 / 玩法设计卡；不把泛称「小游戏」当休闲类型）。
+pub fn project_genre(project_dir: &Path) -> &'static str {
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    let design = std::fs::read_to_string(project_dir.join(".forge/game-design.md")).unwrap_or_default();
+    let raw = format!("{} {} {}", meta.name, meta.description, design);
+    let text = raw.replace("小游戏", " ");
+    let g = crate::game_special::detect_genre(&text);
+    if g != "generic" && g != "casual" {
+        return g;
+    }
+    let lower = text.to_lowercase();
+    // 只有具备强休闲特征词时才按休闲处理；泛称「小游戏」按通用 / 横版默认
+    if ["休闲", "casual", "轻松", "躲避", "吃金币", "点击"].iter().any(|k| lower.contains(k)) {
+        return "casual";
+    }
+    "generic"
+}
+
+/// 各小游戏类型的动作定制清单。
+pub fn genre_action_profile(genre: &str) -> GenreActionProfile {
+    let (label, core, optional, not_needed, guidance) = match genre {
+        "runner" => (
+            "跑酷 / 无尽跑",
+            "主角：奔跑 run、跳跃 jump、滑铲 / 下蹲 slide、闪避 / 冲刺 dodge、受击 / 撞障碍 hurt；障碍 / 道具：静止或简单 spin",
+            "如果跑酷带攻击：普攻 attack；复活 / 无敌：idle 或胜利",
+            "不需要多段技能 / 大招精灵图、不需要格挡 block、不需要敌人受击 / 死亡精灵图（障碍物撞飞由特效完成）",
+            "动作重点是 run 循环 → jump 起落 → slide 压低过障碍；碰撞与得分特效用独立 effect 帧（hit / clear），角色只按脚本姿态切帧。",
+        ),
+        "shooter" => (
+            "射击 / 弹幕",
+            "主角：idle、run、aim 瞄准、shoot / fire 开火（命中帧=第 3 格）、reload 换弹、dodge 翻滚、hurt、death；敌人：shoot / fire + hurt（合并表）+ death",
+            "近战副武器 attack / slash、skill / ult、jump（横版射击）",
+            "不需要走路 / 奔跑两套（run 可兼用）；没有近战玩法就不做劈砍 attack / block",
+            "子弹、枪口闪光、弹幕命中用独立特效层；射击动作按 shoot / fire 帧计划，开火帧与子弹生成同步。",
+        ),
+        "tower_defense" => (
+            "塔防",
+            "敌人：walk 行进、hurt 受击、death 死亡（可加 fly / hover 用 idle 代替走）；炮塔：fire 开火（锁定预警 → 炮口闪光 → 后坐回正）、upgrade 升级光效；弹道 / 爆炸用 effect 帧",
+            "英雄 / 指挥官 idle（头像或场上单位）、敌人 boss 技能 cast",
+            "不需要玩家主角 walk / run / jump / attack / skill 精灵图；炮塔不做受击 / 死亡（被打爆用特效）",
+            "塔防重点是敌人成队行进 + 炮塔 fire 锁定 → 开火 → 回正 + upgrade 升级；动作帧与波次、射程、攻击间隔无关，数值仍读数值卡。",
+        ),
+        "match" => (
+            "消除 / 三消",
+            "棋盘元素：normal 待机（静态图标即可）、clear 消除（选中放大 → 爆闪 → 消散）、spawn 掉落 / 出现；连击 / 消除特效 effect",
+            "特殊道具特效（炸弹 / 彩虹球）、棋盘装饰 idle",
+            "不需要主角 / 敌人 humanoid walk / run / jump / attack / hurt / death / skill 精灵图（有剧情角色另加 idle / interact）",
+            "消除类不靠角色动作，重点是元素 clear 帧 + 下落缓动 + 连击特效；角色立绘可只做头像 / 主题插画。",
+        ),
+        "puzzle" => (
+            "解谜 / 益智",
+            "主角：idle、interact 交互 / 推拉 / 拾取；机关 / 道具：idle、clear / 开启状态、spawn 出现",
+            "walk / run（俯视或横版移动）、slide、victory、hurt（陷阱）",
+            "不需要连续攻击 attack / skill / 死亡精灵图（除非有战斗解谜）；不需要格挡 / 闪避",
+            "解谜重点是 interact 伸手 → 操作 → 收回与机关状态变化（clear / spawn / upgrade 帧）；镜头静止，动作节奏可慢一些。",
+        ),
+        "sim" => (
+            "模拟经营",
+            "角色 / 员工：idle、walk、work 工作 / 生产、interact 交互（接待 / 烹饪 / 收银）；升级 / 建造阶段可用 upgrade 帧",
+            "run、carry 搬运（可用 hand prop 叠在 work / walk）、顾客 idle / interact",
+            "不需要攻击 attack / skill / 受击 hurt / 死亡 death 精灵图（有战斗玩法再另加）",
+            "经营类重点是 work 循环（准备 → 操作 → 产出）+ interact 接待；建筑 / 地块升级用 upgrade 光效帧，不产出战斗动作。",
+        ),
+        "idle" => (
+            "放置 / 挂机",
+            "主角（如自动战斗）：idle、attack、skill；敌人：walk（可选）、hurt、death；自动战斗可复用 attack / skill 表",
+            "run、dodge、block、victory",
+            "不需要玩家手动 jump / slide / aim 等操作型动作；不需要逐帧换弹 reload",
+            "挂机类角色多在原地循环：idle 呼吸 + 自动攻击 / 技能循环 + 怪物受击 / 死亡；升级反馈用 upgrade / 光效帧，不依赖复杂移动。",
+        ),
+        "rpg" => (
+            "冒险 / 角色扮演",
+            "主角：idle、walk、run、jump（可选）、attack、cast / skill、hurt、death、interact；敌人 / NPC：idle、walk、attack 或 cast、hurt、death、interact",
+            "dodge、block、spawn 登场、victory",
+            "不需要枪械 shoot / reload（除非有远程武器）",
+            "RPG 重点覆盖待机 / 走路 / 攻击 / 施法 / 受击 / 死亡 / 交互；敌人与 NPC 至少 idle / walk / hurt / death。",
+        ),
+        "platformer" => (
+            "平台跳跃",
+            "主角：idle、run、jump、attack、skill、hurt、death、dodge；敌人：walk、attack、hurt、death",
+            "block、slide、spawn",
+            "不需要枪械 shoot / reload、炮塔 fire",
+            "平台跳跃重点是 run / jump / 下劈或攻击三套帧表，脚底基线与跳跃阶段要清楚。",
+        ),
+        "casual" => (
+            "休闲",
+            "主角 / 可点对象：idle、squash 按压 / 点击、clear 消失 / 得分、spawn 出现；有移动时加 run / jump",
+            "attack / skill / hurt / death（有战斗 / 失败表现时）",
+            "不需要复杂连招、多段技能、逐帧换弹、格挡",
+            "休闲类以点击反馈 / 按压形变 / 消失得分 / 出现为主；一个 idle + squash + clear 就能覆盖大多数交互。",
+        ),
+        _ => (
+            "通用 / 横版动作（默认）",
+            "主角：idle、walk、run、jump、attack、skill、hurt、death、dodge / block；敌人：idle / walk、attack、hurt、death；特效：slash / hit effect",
+            "spawn、victory、spawn / interact",
+            "如果玩法不是横版战斗，请按实际玩法替换（射击→aim / shoot、跑酷→slide、消除→clear、经营→work 等）",
+            "默认按横版动作 / 平台战斗给完整动作表；其它玩法按上面类型定制，不硬塞不需要的动作。",
+        ),
+    };
+    GenreActionProfile {
+        genre: genre.to_string(),
+        label: label.to_string(),
+        core_actions: core.to_string(),
+        optional_actions: optional.to_string(),
+        not_needed: not_needed.to_string(),
+        guidance: guidance.to_string(),
+    }
+}
+
+/// 给设计卡 / 资产 / UI / 代码提示词注入按类型定制的动作清单（仅小游戏；非小游戏返回空串）。
+pub fn genre_action_prompt_block(project_dir: &Path) -> String {
+    let meta = crate::generator::read_meta(project_dir).unwrap_or_default();
+    if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
+        return String::new();
+    }
+    let genre = project_genre(project_dir);
+    let p = genre_action_profile(genre);
+    format!(
+        "【按小游戏类型定制的动作清单（识别类型：{}）】\n- 核心动作：{}\n- 可选动作：{}\n- 不需要硬做：{}\n- 落地提示：{}\n说明：以上按当前玩法识别，实际项目可按需增减；每个动作按对应的逐格帧计划（PosePlan）生成（射击→shoot / reload，跑酷→run / jump / slide，塔防→fire / upgrade，消除→clear / spawn，经营→work / interact，战斗→attack / skill），不要为了凑动作表生成与玩法无关的动作。\n",
+        p.label, p.core_actions, p.optional_actions, p.not_needed, p.guidance
+    )
+}
+
+/// 该类型是否需要「主角攻击 / 技能」这类默认战斗动作。
+pub fn genre_requires_battle_actions(genre: &str) -> bool {
+    matches!(
+        genre,
+        "generic" | "platformer" | "rpg" | "casual" | "idle"
+    )
 }
 
 #[cfg(test)]
@@ -477,6 +751,60 @@ mod tests {
         for want in ["2×2 = 4 帧循环", "4×2 = 8 帧循环", "4×2 = 8 帧单次", "4×3 = 12 帧单次", "命中帧 = 第 5 格"] {
             assert!(CHARACTER_ACTION_POSES_PROMPT.contains(want), "缺少 {}: {}", want, CHARACTER_ACTION_POSES_PROMPT);
         }
+    }
+
+    #[test]
+    fn extra_action_plans_and_genre_profiles_are_tailored() {
+        let cases: Vec<(&str, &str, (u32, u32), u32)> = vec![
+            ("slide", "主角滑铲", (2, 2), 0),
+            ("aim", "主角瞄准", (2, 2), 0),
+            ("shoot", "主角射击", (4, 2), 3),
+            ("reload", "主角换弹", (2, 2), 0),
+            ("fire", "炮塔开火", (2, 2), 3),
+            ("upgrade", "炮塔升级", (2, 2), 0),
+            ("clear", "消除元素", (2, 2), 3),
+            ("work", "员工工作", (2, 2), 0),
+            ("interact", "主角交互", (2, 2), 0),
+            ("squash", "点击按钮", (2, 2), 0),
+        ];
+        for (actions, name, (cols, rows), hit) in cases {
+            let p = plan_for_actions(actions, name, "", "spritesheet");
+            assert_eq!((p.cols, p.rows, p.frames), (cols, rows, cols * rows), "{}", actions);
+            assert_eq!(p.hit_frame, hit, "{}", actions);
+        }
+        let esh = plan_for_actions("shoot, hurt", "敌人射击 / 受击动作", "敌人", "spritesheet");
+        assert_eq!((esh.cols, esh.rows, esh.frames, esh.hit_frame), (4, 3, 12, 3));
+        assert!(esh.cells[8].contains("受击冲击"), "{:?}", esh.cells);
+
+        // 类型识别：泛称「小游戏」不误判为休闲；强关键词按对应类型
+        let root = std::env::temp_dir().join(format!("forge-genre-test-{}", uuid::Uuid::new_v4()));
+        let mk = |name: &str, desc: &str| {
+            let d = root.join(name);
+            fs::create_dir_all(d.join(".forge")).unwrap();
+            fs::write(d.join(".forge/project.json"), serde_json::json!({"name": name, "kind": "minigame", "frontend": "phaser", "orientation": "landscape", "description": desc}).to_string()).unwrap();
+            d
+        };
+        let generic = mk("g", "小游戏美术资产库测试");
+        assert_eq!(project_genre(&generic), "generic");
+        assert_eq!(project_genre(&mk("r", "横版跑酷：躲避障碍吃金币")), "runner");
+        assert_eq!(project_genre(&mk("t", "塔防：建炮塔守基地")), "tower_defense");
+        assert_eq!(project_genre(&mk("s", "射击弹幕：打飞机")), "shooter");
+        assert_eq!(project_genre(&mk("m", "消除三消玩法")), "match");
+        assert_eq!(project_genre(&mk("sm", "模拟经营农场")), "sim");
+        assert_eq!(project_genre(&mk("c", "休闲点击小游戏")), "casual");
+        // 配置清单：不同类型给不同核心 / 不需要动作
+        let run = genre_action_profile("runner");
+        assert!(run.core_actions.contains("奔跑") && run.core_actions.contains("滑铲"));
+        assert!(run.not_needed.contains("技能"));
+        let tower = genre_action_profile("tower_defense");
+        assert!(tower.core_actions.contains("fire") && tower.not_needed.contains("不需要玩家主角"));
+        let matchp = genre_action_profile("match");
+        assert!(matchp.core_actions.contains("clear") && matchp.not_needed.contains("不需要主角"));
+        let block = genre_action_prompt_block(&root.join("r"));
+        assert!(block.contains("按小游戏类型定制的动作清单") && block.contains("跑酷"), "{}", block);
+        assert!(!genre_requires_battle_actions("runner") && !genre_requires_battle_actions("tower_defense"));
+        assert!(genre_requires_battle_actions("platformer") && genre_requires_battle_actions("generic"));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

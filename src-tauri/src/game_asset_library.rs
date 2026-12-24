@@ -2255,6 +2255,87 @@ fn draft(
     }
 }
 
+/// 按小游戏类型生成动作类资产计划：
+/// - 横版动作 / 平台 / RPG / 休闲 / 通用：沿用默认完整动作表；
+/// - 跑酷 / 射击 / 塔防 / 消除 / 解谜 / 模拟经营 / 放置：按类型替换成对应的动作表（不硬塞劈砍 / 技能）。
+fn genre_animation_drafts(genre: &str) -> Vec<PlanDraft> {
+    let d = |id: &'static str, name: &'static str, usage: &'static str, anim_type: &'static str, actions: &'static str| {
+        draft(id, "animation", name, usage, "玩法设计卡：动作与反馈".into(), anim_type, actions)
+    };
+    match genre {
+        "runner" => vec![
+            d("gen-action-run", "主角奔跑动作", "跑酷循环奔跑（4×2 8 帧）：落地接触 → 下压 → 蹬离抬膝 → 腾空", "spritesheet", "run"),
+            d("gen-action-jump", "主角跳跃动作", "起跳蓄力 → 蹬地 → 滞空 → 下落 → 落地缓冲（4×2 8 帧）", "spritesheet", "jump"),
+            d("gen-action-slide", "主角滑铲 / 下蹲动作", "下蹲压低滑过障碍再起身（2×2 4 帧）", "spritesheet", "slide"),
+            d("gen-action-dodge", "主角闪避 / 冲刺动作", "高速冲刺残影与回位（2×2 4 帧）", "spritesheet", "dodge"),
+            d("gen-action-hurt", "主角受击 / 撞障碍动作", "撞击冲击 → 后仰 / 缩身 → 回弹 → 恢复（2×2 4 帧）", "spritesheet", "hurt"),
+            d("gen-fx-run-hit", "撞击 / 得分特效", "障碍撞击火花与吃金币 / 得分爆闪序列帧（4×2 8 帧）", "effect", "hit, clear"),
+        ],
+        "shooter" => vec![
+            d("gen-action-hero-aim", "主角瞄准动作", "举枪瞄准、微调准星与回正（2×2 4 帧循环）", "spritesheet", "aim"),
+            d("gen-action-hero-shoot", "主角射击 / 开火动作", "举枪 → 预备 → 开火瞬间（命中帧第 3 格）→ 后坐 → 回正（4×2 8 帧）", "spritesheet", "shoot"),
+            d("gen-action-hero-reload", "主角换弹动作", "收枪 → 退弹匣 → 装填上膛 → 回位瞄准（2×2 4 帧）", "spritesheet", "reload"),
+            d("gen-action-hero-run", "主角移动 / 奔跑动作", "射击游戏移动 / 奔跑循环（4×2 8 帧）", "spritesheet", "run"),
+            d("gen-action-hero-dodge", "主角闪避翻滚动作", "翻滚 / 冲刺残影与回位（2×2 4 帧）", "spritesheet", "dodge"),
+            d("gen-action-hero-hurt", "主角受击动作", "受击冲击 → 后仰 → 回弹 → 恢复（2×2 4 帧）", "spritesheet", "hurt"),
+            d("gen-action-hero-death", "主角死亡动作", "失衡 → 倒下 → 落地 → 静止停留（4×2 8 帧）", "spritesheet", "death"),
+            d("gen-action-enemy-shoot", "敌人射击 / 受击动作", "敌人瞄准 → 开火（命中帧）→ 后坐 + 受击 4 帧（4×3 12 帧）", "spritesheet", "shoot, hurt"),
+            d("gen-fx-bullet-hit", "子弹命中 / 爆炸特效", "子弹命中火花、爆炸与消散序列帧（4×2 8 帧）", "effect", "hit, clear"),
+        ],
+        "tower_defense" => vec![
+            d("gen-action-enemy-walk", "敌人行进动作", "敌人沿路径行走 / 飞行循环（4×2 8 帧循环）", "spritesheet", "walk"),
+            d("gen-action-enemy-hurt", "敌人受击动作", "被炮塔命中时受击冲击 → 后仰 → 回弹 → 恢复（2×2 4 帧）", "spritesheet", "hurt"),
+            d("gen-action-enemy-death", "敌人死亡动作", "倒下 → 落地 → 消散停留（4×2 8 帧）", "spritesheet", "death"),
+            d("gen-action-tower-fire", "炮塔开火动作", "炮塔待机 → 锁定预警 → 开火炮口闪光（命中帧第 3 格）→ 后坐回正（2×2 4 帧）", "spritesheet", "fire"),
+            d("gen-action-tower-upgrade", "炮塔建造 / 升级动作", "待机 → 升级光效启动 → 峰值 → 升级完成（2×2 4 帧）", "spritesheet", "upgrade"),
+            d("gen-fx-tower-hit", "炮击命中 / 爆炸特效", "炮弹命中爆炸、范围扩散与消散序列帧（4×2 8 帧）", "effect", "hit, clear"),
+        ],
+        "match" => vec![
+            d("gen-action-tile-idle", "棋盘元素待机 / 选中", "消除元素默认外观与选中放大反馈（2×2 4 帧循环）", "spritesheet", "idle"),
+            d("gen-action-tile-clear", "消除元素爆闪消失", "选中放大 → 爆闪命中帧（第 3 格）→ 消散（2×2 4 帧）", "spritesheet", "clear"),
+            d("gen-action-tile-spawn", "元素掉落 / 出现", "新元素从上方落入棋盘并回弹出现（4×2 8 帧）", "spritesheet", "spawn"),
+            d("gen-fx-combo", "连击 / 消除特效", "连击数字、消除爆闪与清屏冲击波序列帧（4×2 8 帧）", "effect", "clear, hit"),
+        ],
+        "puzzle" => vec![
+            d("gen-action-hero-idle", "主角待机动作", "解谜场景主角待机呼吸（2×2 4 帧循环）", "spritesheet", "idle"),
+            d("gen-action-hero-interact", "主角交互 / 推拉拾取动作", "伸手 → 操作 / 推拉 / 拾取 → 收回（2×2 4 帧）", "spritesheet", "interact"),
+            d("gen-action-prop-clear", "机关开启 / 状态变化", "机关 / 箱子开启：待机 → 选中 → 开启峰值 → 完成（2×2 4 帧）", "spritesheet", "clear"),
+            d("gen-fx-puzzle", "解谜成功 / 机关特效", "机关触发、解锁与通关闪光序列帧（4×2 8 帧）", "effect", "hit, clear"),
+        ],
+        "sim" => vec![
+            d("gen-action-hero-idle", "角色 / 员工待机动作", "经营场景员工 / 顾客待机呼吸（2×2 4 帧循环）", "spritesheet", "idle"),
+            d("gen-action-hero-walk", "角色 / 员工走路动作", "员工 / 顾客走路循环（4×2 8 帧）", "spritesheet", "walk"),
+            d("gen-action-hero-work", "工作 / 生产动作", "准备工具 → 操作 → 产出敲击 → 回位（2×2 4 帧循环）", "spritesheet", "work"),
+            d("gen-action-hero-interact", "接待 / 交互动作", "伸手接待 / 收银 / 交付 → 收回（2×2 4 帧）", "spritesheet", "interact"),
+            d("gen-action-building-upgrade", "建筑 / 地块升级动作", "待机 → 升级光效启动 → 峰值 → 升级完成（2×2 4 帧）", "spritesheet", "upgrade"),
+            d("gen-fx-service", "产出 / 升级特效", "产出得分、升级完成与庆祝特效序列帧（4×2 8 帧）", "effect", "hit, clear"),
+        ],
+        "idle" => vec![
+            d("gen-action-hero-idle", "主角待机动作", "挂机场景主角待机呼吸（2×2 4 帧循环）", "spritesheet", "idle"),
+            d("gen-action-hero-attack", "主角自动攻击动作", "自动战斗中主角普攻（命中帧第 5 格，4×2 8 帧）", "spritesheet", "attack, slash"),
+            d("gen-action-hero-skill", "主角自动技能 / 大招动作", "自动战斗技能释放（命中帧第 5 格，4×2 8 帧）", "spritesheet", "skill, ult"),
+            d("gen-action-enemy-hurt", "敌人受击动作", "敌人受击冲击 → 后仰 → 回弹 → 恢复（2×2 4 帧）", "spritesheet", "hurt"),
+            d("gen-action-enemy-death", "敌人死亡动作", "倒下 → 落地 → 静止停留（4×2 8 帧）", "spritesheet", "death"),
+            d("gen-fx-slash", "劈砍 / 技能特效", "刀光弧线与技能命中特效序列帧（4×2 8 帧）", "effect", "slash, hit"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn plan_assets_for(keys: &HashSet<String>, genre: &str) -> Vec<PlanDraft> {
+    let base = plan_assets(keys);
+    let custom = genre_animation_drafts(genre);
+    if custom.is_empty() {
+        return base;
+    }
+    let mut out: Vec<PlanDraft> = base
+        .into_iter()
+        .filter(|d| d.category != "animation")
+        .collect();
+    out.extend(custom);
+    out
+}
+
 fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
     vec![
         draft(
@@ -2556,7 +2637,9 @@ pub fn action_asset_issues(project_dir: &Path, file: &LibraryFile) -> Vec<String
             missing_demo.join("、")
         ));
     }
-    if has_core_character {
+    let genre = crate::game_pose::project_genre(project_dir);
+    let require_battle = crate::game_pose::genre_requires_battle_actions(genre);
+    if has_core_character && require_battle {
         let has_attack = action_anims
             .iter()
             .any(|a| asset_covers_any(a, &["attack", "slash", "劈砍", "斩", "攻击"]));
@@ -2656,7 +2739,7 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
     out
 }
 
-fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> String {
+fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, project_dir: &Path) -> String {
     let mut out = String::from(
         "【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n",
     );
@@ -2678,6 +2761,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     out.push('\n');
     out.push_str(crate::game_visual::CHARACTER_DEPTH_PROMPT);
     out.push('\n');
+    out.push_str(&crate::game_pose::genre_action_prompt_block(project_dir));
     out.push_str("【透明底与环境融合（硬性）】角色 / 怪物 / 动作 / 特效 / 道具使用透明底 PNG（生成后 Forge 自动抠图并写回 file / cutout；手动素材优先引用 `cutout` 透明版本）；禁止把白 / 灰 / 黑底整图直接贴进界面或游戏；按正常 alpha 叠加，不要用 mix-blend-mode multiply / screen 硬盖；每个角色 / 怪物脚底要有半透明椭圆接触阴影 + 柔和投影（drop-shadow 或阴影节点）落在同一地面，背景与环境光向一致，让角色融入场景。精灵图一个动作一张表（4×2 = 8 帧约定），姿态按动作名覆盖待机 / 走路 / 奔跑 / 跳跃 / 普攻 / 技能 / 受击 / 死亡，写清前摇 → 命中 → 收招与命中帧，脚底基线 / 角色身份 / 武器手固定。\n");
     out.push_str("【资产库专属硬性要求】普通怪与精英怪都要有可见立绘（敌人立绘不能被普通怪只剩血条；精英怪可放大 / 变色调区分）；主角立绘 / 劈砍 / 技能精灵图必须是同一角色设计；精灵图请用固定网格（推荐 4 列 × 2 行 = 8 帧），资产生成后自动质检会记录实测网格，代码切帧以实测网格（demoRows × demoCols）为准。\n");
     out.push_str(
@@ -2718,7 +2802,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) 
     out
 }
 
-fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> String {
+fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, project_dir: &Path) -> String {
     let mut out = String::from(
         "【小游戏 UI 生成令牌（风格 → 资产 → UI，与资产库共用同一套设计令牌）】\n",
     );
@@ -2818,6 +2902,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta) -> 
             );
         }
     }
+    out.push_str(&crate::game_pose::genre_action_prompt_block(project_dir));
     out.push_str("【画面清晰度与角色立体感（UI 设计稿硬性）】\n");
     out.push_str(crate::game_visual::VISUAL_CLARITY_PROMPT);
     out.push('\n');
@@ -2844,7 +2929,7 @@ pub fn asset_prompt_block(project_dir: &Path) -> String {
     if file.style.is_none() && file.assets.is_empty() {
         return String::new();
     }
-    format!("\n\n---\n{}", build_asset_prompt(&file, &meta))
+    format!("\n\n---\n{}", build_asset_prompt(&file, &meta, project_dir))
 }
 
 /// 给 UI 设计稿生成提示词注入风格 + 已确认资产（非小游戏 / 未选风格返回空串）。
@@ -2859,7 +2944,7 @@ pub fn ui_prompt_block(project_dir: &Path) -> String {
     if file.style.is_none() && file.assets.is_empty() {
         return String::new();
     }
-    build_ui_prompt(&file, &meta)
+    build_ui_prompt(&file, &meta, project_dir)
 }
 
 /// 生成 UI 前的硬门槛：小游戏项目必须先完成「风格 → 资产 → 全部确认」。
@@ -2879,7 +2964,7 @@ pub fn ui_generation_block(project_dir: &Path) -> Result<String, String> {
             flow.gate_message
         ));
     }
-    Ok(format!("\n\n---\n{}", build_ui_prompt(&file, &meta)))
+    Ok(format!("\n\n---\n{}", build_ui_prompt(&file, &meta, project_dir)))
 }
 
 // ---------------- 状态与操作 ----------------
@@ -3153,8 +3238,8 @@ fn build_state(
         stale,
         unconfirmed,
         flow,
-        asset_prompt: build_asset_prompt(file, meta),
-        ui_prompt: build_ui_prompt(file, meta),
+        asset_prompt: build_asset_prompt(file, meta, project_dir),
+        ui_prompt: build_ui_prompt(file, meta, project_dir),
         ui_issues,
         action_issues,
         visual_issues,
@@ -3269,7 +3354,8 @@ pub fn generate_assets_with_doubao(
     };
 
     let keys = balance_keys(project_dir);
-    let drafts: Vec<PlanDraft> = plan_assets(&keys)
+    let genre = crate::game_pose::project_genre(project_dir);
+    let drafts: Vec<PlanDraft> = plan_assets_for(&keys, genre)
         .into_iter()
         .filter(|d| wanted_cats.contains(&d.category))
         .collect();
@@ -4934,6 +5020,55 @@ mod tests {
         fs::write(design_dir.join("battle.html"), &fixed).unwrap();
         let issues2 = validate_ui_design_assets_with_file(&dir, &lib_file);
         assert!(issues2.is_empty(), "{:?}", issues2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn genre_tailored_asset_plan_for_runner_and_tower_defense() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "runner-game");
+        fs::write(
+            dir.join(".forge/project.json"),
+            r#"{"name":"runner-game","kind":"minigame","frontend":"phaser","orientation":"landscape","description":"横版跑酷：躲避障碍吃金币"}"#,
+        )
+        .unwrap();
+        set_style(&dir, "editorial", None).unwrap();
+        let gen = generate_assets(&dir, None, None, None).unwrap();
+        let anim_ids: Vec<&str> = gen.assets.iter().filter(|a| a.category == "animation").map(|a| a.id.as_str()).collect();
+        for want in ["gen-action-run", "gen-action-jump", "gen-action-slide", "gen-action-dodge", "gen-action-hurt", "gen-fx-run-hit"] {
+            assert!(anim_ids.contains(&want), "跑酷动作计划缺少 {}: {:?}", want, anim_ids);
+        }
+        assert!(!anim_ids.contains(&"gen-action-hero-attack") && !anim_ids.contains(&"gen-action-skill"), "{:?}", anim_ids);
+        assert!(gen.asset_prompt.contains("按小游戏类型定制的动作清单") && gen.asset_prompt.contains("跑酷"), "{}", gen.asset_prompt);
+        assert!(gen.asset_prompt.contains("滑铲"), "{}", gen.asset_prompt);
+        // 跑酷没有劈砍 / 技能资产也不应报「缺少劈砍 / 技能动作资产」
+        let confirmed = confirm_assets(&dir, None, true).unwrap();
+        assert!(
+            confirmed.action_issues.iter().all(|s| !s.contains("缺少「劈砍 / 攻击」动作资产") && !s.contains("缺少「技能」动作资产")),
+            "跑酷不应要求攻击 / 技能动作: {:?}",
+            confirmed.action_issues
+        );
+        // 塔防动作计划：敌人行进受击死亡 + 炮塔开火升级 + 爆炸特效
+        let td = make_game_dir(&root, "td-game");
+        fs::write(
+            td.join(".forge/project.json"),
+            r#"{"name":"td-game","kind":"minigame","frontend":"phaser","orientation":"landscape","description":"塔防：建炮塔守基地"}"#,
+        )
+        .unwrap();
+        set_style(&td, "editorial", None).unwrap();
+        let td_gen = generate_assets(&td, None, None, None).unwrap();
+        let td_ids: Vec<&str> = td_gen.assets.iter().filter(|a| a.category == "animation").map(|a| a.id.as_str()).collect();
+        for want in ["gen-action-enemy-walk", "gen-action-enemy-hurt", "gen-action-enemy-death", "gen-action-tower-fire", "gen-action-tower-upgrade", "gen-fx-tower-hit"] {
+            assert!(td_ids.contains(&want), "塔防动作计划缺少 {}: {:?}", want, td_ids);
+        }
+        assert!(!td_ids.contains(&"gen-action-skill"), "{:?}", td_ids);
+        assert!(td_gen.asset_prompt.contains("塔防") && td_gen.asset_prompt.contains("炮塔"), "{}", td_gen.asset_prompt);
+        // 默认通用计划仍保留原有攻击 / 技能（不破坏横版动作默认）
+        let plain = make_game_dir(&root, "plain-game");
+        set_style(&plain, "editorial", None).unwrap();
+        let plain_gen = generate_assets(&plain, None, None, None).unwrap();
+        assert!(plain_gen.assets.iter().any(|a| a.id == "gen-action-hero-attack"));
+        assert!(plain_gen.assets.iter().any(|a| a.id == "gen-action-skill"));
         let _ = fs::remove_dir_all(root);
     }
 

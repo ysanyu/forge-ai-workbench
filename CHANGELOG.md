@@ -5,6 +5,26 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.162] - 2026-12-24
+
+### 新增
+-
+
+### 修复
+-
+
+## [2.33.162] - 2026-12-24
+
+### 新增
+- **PosePlan 通用化 + 按小游戏类型定制动作**：
+  - `game_pose` 扩展动作计划库：滑铲 / 下蹲 slide、瞄准 aim、射击 shoot（4×2 8 帧，命中第 3 格）、换弹 reload、施法 cast（命中第 5 格）、交互 / 采集 interact、工作 / 生产 work（循环）、消除 / 清除 clear（命中第 3 格）、按压 / 点击 squash、炮塔开火 fire（命中第 3 格）、建造 / 升级 upgrade、敌人射击 + 受击（4×3 12 帧）；`plan_for_actions` 按动作 / 名称 / 用途自动匹配，任何动作名都能落到明确逐格帧计划。
+  - 新增 `project_genre` 类型识别（读项目名 / 描述 / 玩法设计卡；泛称「小游戏」不误判为休闲）与 11 类 `GenreActionProfile`（核心动作 / 可选动作 / 不需要硬做 / 落地提示）：跑酷、射击、塔防、消除、解谜、模拟经营、放置、冒险 RPG、平台跳跃、休闲、通用；`genre_action_prompt_block` 注入资产 / UI / 技能 / 代码提示词。
+  - 动作资产清单按类型定制（`plan_assets_for` / `genre_animation_drafts`）：跑酷 run / jump / slide / dodge / hurt + 撞击特效；射击 aim / shoot / reload / run / dodge / hurt / death + 敌人射击受击 + 子弹命中特效；塔防 敌人 walk / hurt / death + 塔 fire / upgrade + 炮击特效；消除 元素 idle / clear / spawn + 连击特效；解谜 idle / interact / 机关 clear + 特效；模拟经营 idle / walk / work / interact / 升级 + 产出特效；放置 idle / attack / skill + 敌人 hurt / death + 技能特效；默认 / 平台跳跃 / RPG / 休闲沿用原完整战斗动作表。
+  - `action_asset_issues` 与代码核对 `actionPoses` 按类型放宽：非战斗类型不再强制要求劈砍 / 技能动作；`RUNTIME_CODE_REQUIREMENTS` 补充各类型动作建议。
+
+### 测试
+- Rust 新增 `extra_action_plans_and_genre_profiles_are_tailored`、`genre_tailored_asset_plan_for_runner_and_tower_defense`；`cargo test --lib` 914 passed / 0 failed / 6 ignored；前端 `tests/game-asset-library.test.js` 补类型定制守卫。
+
 ## [2.33.161] - 2026-12-24
 
 ### 新增
