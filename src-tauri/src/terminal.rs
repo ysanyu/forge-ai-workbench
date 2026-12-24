@@ -426,27 +426,251 @@ fn read_scripts(pkg_path: &Path) -> Option<(String, String)> {
     None
 }
 
-/// 在 PATH / 常见目录 / macOS .app 包里找 Godot 4 可执行文件。
-fn godot_binary() -> Option<PathBuf> {
-    if let Ok(p) = which::which("godot") {
-        return Some(p);
+/// 检查一个候选可执行文件 `--version` 是否 Godot 4.x（输出如 `4.3.stable.official...`）。
+fn godot_is_v4(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
     }
-    if let Some(p) = crate::path_ext::candidate_paths("godot").into_iter().next() {
-        return Some(p);
+    let out = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+    let Ok(o) = out else { return false };
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // 找第一行以数字开头的版本号，主版本必须是 4
+    text.lines()
+        .map(str::trim)
+        .find(|l| l.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+        .and_then(|l| l.split('.').next())
+        .map(|m| m == "4")
+        .unwrap_or(false)
+}
+
+fn is_executable_file(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut extra: Vec<PathBuf> = vec![
-        PathBuf::from("/Applications/Godot.app/Contents/MacOS/Godot"),
-        PathBuf::from("/Applications/Godot_mono.app/Contents/MacOS/Godot"),
-    ];
-    if let Some(h) = home {
-        extra.push(h.join("Applications/Godot.app/Contents/MacOS/Godot"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
     }
-    extra.into_iter().find(|p| p.is_file())
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// 在 macOS .app 包里找可执行文件（Contents/MacOS/Godot 等）。
+fn godot_in_app(app: &Path) -> Option<PathBuf> {
+    let macos = app.join("Contents/MacOS");
+    if !macos.is_dir() {
+        return None;
+    }
+    for name in ["Godot", "godot", "Godot_mono"] {
+        let p = macos.join(name);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    let mut fallback: Vec<PathBuf> = std::fs::read_dir(&macos)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            p.is_file() && !n.contains('.') && is_executable_file(p)
+        })
+        .collect();
+    fallback.sort();
+    fallback.into_iter().next()
+}
+
+/// 扫描一个目录（最多向下 3 层，只进入名字含 godot 的目录 / .app）找 Godot 4 可执行文件。
+fn scan_godot_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 || out.len() >= 24 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !name.contains("godot") {
+            continue;
+        }
+        if p.is_dir() {
+            if name.ends_with(".app") {
+                if let Some(exe) = godot_in_app(&p) {
+                    out.push(exe);
+                }
+            } else {
+                // 已解压的文件夹（如 Godot_v4.3-stable_macos.universal 或 Caskroom/godot/4.3）
+                scan_godot_dir(&p, depth + 1, out);
+            }
+        } else if p.is_file() {
+            if is_executable_file(&p) {
+                out.push(p);
+            } else if cfg!(windows) && name.ends_with(".exe") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// 把用户配置的路径（可为 .app、解压目录、可执行文件本身；支持 ~ 开头）解析成可执行文件。
+fn resolve_godot_configured(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if expanded.is_file() {
+        return Some(expanded);
+    }
+    if expanded.is_dir() {
+        let lower = expanded.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+        if lower.ends_with(".app") {
+            if let Some(exe) = godot_in_app(&expanded) {
+                return Some(exe);
+            }
+        }
+        let mut found = Vec::new();
+        scan_godot_dir(&expanded, 0, &mut found);
+        if let Some(first) = found.into_iter().next() {
+            return Some(first);
+        }
+        // 目录本身就是已解压的 Godot 目录（例如 Godot_v4.3-stable_macos.universal 文件夹内有二进制）
+        if let Ok(entries) = std::fs::read_dir(&expanded) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file() && is_executable_file(&p) {
+                    let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+                    if n.contains("godot") || lower.contains("godot") {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 在 PATH / 常见目录 / .app 包 / 下载目录 / Homebrew Caskroom / 环境变量 / 用户配置里找 Godot 4。
+pub fn godot_binary(configured: Option<&str>) -> Option<PathBuf> {
+    // 1) 用户配置优先
+    if let Some(cfg) = configured {
+        if let Some(p) = resolve_godot_configured(cfg) {
+            return Some(p);
+        }
+    }
+    // 2) 环境变量
+    for key in ["GODOT_PATH", "GODOT4_PATH", "GODOT_BIN", "GODOT4"] {
+        if let Ok(v) = std::env::var(key) {
+            if let Some(p) = resolve_godot_configured(&v) {
+                return Some(p);
+            }
+        }
+    }
+    // 3) PATH / 常见 bin 目录（godot / godot4 / Godot）
+    for name in ["godot4", "godot", "Godot"] {
+        if let Ok(p) = which::which(name) {
+            if godot_is_v4(&p) {
+                return Some(p);
+            }
+        }
+    }
+    for name in ["godot4", "godot"] {
+        for p in crate::path_ext::candidate_paths(name) {
+            if godot_is_v4(&p) {
+                return Some(p);
+            }
+        }
+    }
+    // 4) 常见安装 / 解压目录（只收集名字含 godot 的条目）
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        roots.push(PathBuf::from("/Applications"));
+        roots.push(PathBuf::from("/opt/homebrew/Caskroom/godot"));
+        roots.push(PathBuf::from("/opt/homebrew/Caskroom/godot-mono"));
+        roots.push(PathBuf::from("/usr/local/Caskroom/godot"));
+        if let Some(h) = &home {
+            roots.push(h.join("Applications"));
+            roots.push(h.join("Downloads"));
+            roots.push(h.join("Desktop"));
+            roots.push(h.join("Library/Application Support/Godot"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"] {
+            if let Ok(base) = std::env::var(key) {
+                let b = PathBuf::from(base);
+                roots.push(b.join("Godot"));
+                roots.push(b.join("Programs/Godot"));
+            }
+        }
+        if let Some(h) = &home {
+            roots.push(h.join("Downloads"));
+            roots.push(h.join("Desktop"));
+            roots.push(h.join("scoop/apps/godot"));
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    {
+        if let Some(h) = &home {
+            roots.push(h.join("Applications"));
+            roots.push(h.join("Downloads"));
+            roots.push(h.join(".local/bin"));
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for root in &roots {
+        if root.is_dir() {
+            scan_godot_dir(root, 0, &mut candidates);
+        }
+    }
+    // 一个目录名里多个版本：优先大版本号在前的（字符串排序反向，4.3 > 4.2 > 4.1）
+    candidates.sort();
+    candidates.reverse();
+    for c in candidates {
+        if godot_is_v4(&c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// 供设置页「自动检测」/ bootstrap 使用。
+pub fn detect_godot_4() -> Option<String> {
+    godot_binary(None).map(|p| p.to_string_lossy().to_string())
 }
 
 /// Godot 工程没有 package.json：直接给出 `godot --path frontend` 启动计划。
-fn godot_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
+fn godot_run_plan(root: &Path, configured: Option<&str>) -> Result<Option<RunPlan>, String> {
     let rel = if root.join("frontend/project.godot").is_file() {
         "frontend"
     } else if root.join("project.godot").is_file() {
@@ -454,9 +678,15 @@ fn godot_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
     } else {
         return Ok(None);
     };
-    let bin = godot_binary().ok_or_else(|| {
-        "未找到 Godot 4。请先安装 Godot 4 并确保 `godot` 命令在 PATH 中，或把 Godot.app 安装到 /Applications。"
-            .to_string()
+    let bin = godot_binary(configured).ok_or_else(|| {
+        let url = if cfg!(target_os = "macos") {
+            "https://godotengine.org/download/macos_ios/"
+        } else {
+            "https://godotengine.org/download/windows/"
+        };
+        format!(
+            "未找到 Godot 4。本机还没有安装 Godot 4（不是工程问题）：请到 {url} 下载 Godot 4（macOS 下载 macOS Universal 解压后把 Godot.app 拖进 /Applications；Windows 解压后把 Godot.exe 加入 PATH）。安装后回代码页再点「一键启动」；也可以把 Godot.app / Godot.exe 放到任意位置，然后在 Forge「设置 → 开发者工具 → Godot 4 路径」里填入路径（或设置环境变量 GODOT_PATH）。"
+        )
     })?;
     let start = if rel == "." {
         format!("\"{}\" --path .", bin.display())
@@ -594,11 +824,16 @@ fn talos_run_plan(root: &Path) -> Result<Option<RunPlan>, String> {
     }))
 }
 
-/// 检测项目可启动的前端/Node 工程，给出依赖安装与启动命令。
+/// 检测项目可启动的前端/Node 工程，给出依赖安装与启动命令（使用自动探测的 Godot 路径）。
 pub fn run_plan(project: &Path, key: &str) -> Result<RunPlan, String> {
+    run_plan_with(project, key, None)
+}
+
+/// 同 `run_plan`，可传入用户配置的 Godot 4 路径（`.app` / 解压目录 / 可执行文件）。
+pub fn run_plan_with(project: &Path, key: &str, godot_path: Option<&str>) -> Result<RunPlan, String> {
     let root = std::fs::canonicalize(project)
         .map_err(|e| format!("无法定位项目目录 {}: {}", project.display(), e))?;
-    if let Some(plan) = godot_run_plan(&root)? {
+    if let Some(plan) = godot_run_plan(&root, godot_path)? {
         return Ok(plan);
     }
     if let Some(plan) = laya_run_plan(&root)? {
@@ -792,6 +1027,35 @@ mod tests {
         let again = run_plan(&d, "x").unwrap();
         assert!(!again.command.contains("venv"), "{}", again.command);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn godot_configured_path_is_detected_and_used_for_run_plan() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp();
+        let fake = d.join("Godot_fake");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '4.3.stable.official.fake'; else echo run \"$@\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // 用户配置路径（或环境变量）优先：不需要安装到 /Applications / PATH
+        let found = godot_binary(Some(&fake.to_string_lossy())).expect("配置的 Godot 路径应被识别");
+        assert_eq!(found, fake);
+        assert!(godot_is_v4(&fake), "fake 输出应被识别为 Godot 4");
+        // 指向目录（含可执行文件）也应能解析
+        let dir_found = godot_binary(Some(&d.to_string_lossy()));
+        assert_eq!(dir_found.as_deref(), Some(d.join("Godot_fake").as_path()));
+        // Godot 工程 + 配置路径 → 启动计划使用该二进制
+        let fe = d.join("frontend");
+        std::fs::create_dir_all(&fe).unwrap();
+        std::fs::write(fe.join("project.godot"), "config_version=5\n").unwrap();
+        let plan = run_plan_with(&d, "g", Some(&fake.to_string_lossy())).unwrap();
+        assert_eq!(plan.manager, "godot");
+        assert!(plan.command.contains("Godot_fake") && plan.command.contains("--path frontend"), "{}", plan.command);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

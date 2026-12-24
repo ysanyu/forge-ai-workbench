@@ -68,6 +68,9 @@ pub struct Config {
     /// HBuilderX 路径（CLI / .app / exe 均可）。只存本机，留空自动探测。
     #[serde(default)]
     pub hbuilderx_path: Option<String>,
+    /// Godot 4 路径（.app / 解压目录 / 可执行文件均可）。只存本机，留空自动探测。
+    #[serde(default)]
+    pub godot_path: Option<String>,
     /// 工具库 · 短视频解析服务（Redfox）API Key。只存本机配置文件，绝不回传前端。
     #[serde(default)]
     pub tool_redfox_key: Option<String>,
@@ -385,6 +388,7 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"activeProject":"/tmp/p"}"#).unwrap();
         assert!(c.wechat_devtools_path.is_none());
         assert!(c.hbuilderx_path.is_none());
+        assert!(c.godot_path.is_none());
     }
 
     #[test]

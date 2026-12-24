@@ -147,6 +147,14 @@ pub fn bootstrap(
             .map(str::to_string)
             .or_else(config::detect_hbuilderx)
             .unwrap_or_default(),
+        "godotPath": c
+            .godot_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(crate::terminal::detect_godot_4)
+            .unwrap_or_default(),
         // 对话验收闭环：默认开启，超时默认 180 秒
         "verifyAuto": c.verify_auto.unwrap_or(true),
         "verifyTimeoutSecs": c.verify_timeout_secs.unwrap_or(180).clamp(10, 1800),
@@ -3866,6 +3874,7 @@ pub fn detect_developer_tools() -> serde_json::Value {
     serde_json::json!({
         "wechatDevtoolsPath": config::detect_wechat_devtools().unwrap_or_default(),
         "hbuilderxPath": config::detect_hbuilderx().unwrap_or_default(),
+        "godotPath": crate::terminal::detect_godot_4().unwrap_or_default(),
     })
 }
 
@@ -3915,6 +3924,7 @@ pub fn update_settings(
     theme: Option<String>,
     wechat_devtools_path: Option<String>,
     hbuilderx_path: Option<String>,
+    godot_path: Option<String>,
     recording_shortcut: Option<String>,
     verify_auto: Option<bool>,
     verify_timeout_secs: Option<u64>,
@@ -3936,6 +3946,10 @@ pub fn update_settings(
     if let Some(p) = hbuilderx_path {
         let t = p.trim();
         c.hbuilderx_path = if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    if let Some(p) = godot_path {
+        let t = p.trim();
+        c.godot_path = if t.is_empty() { None } else { Some(t.to_string()) };
     }
     if let Some(sc) = recording_shortcut {
         let applied = crate::status_bar::set_shortcut(&app, &sc)?;
@@ -5499,7 +5513,8 @@ pub async fn terminal_run_plan(
     let key = project.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
-        crate::terminal::run_plan(&dir, &key)
+        let c = cfg(&app2);
+        crate::terminal::run_plan_with(&dir, &key, c.godot_path.as_deref())
     })
     .await
     .map_err(|e| format!("生成启动计划异常: {}", e))?

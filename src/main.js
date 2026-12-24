@@ -37978,7 +37978,11 @@ function openSettings() {
             <input type="text" id="setHbuilderx" placeholder="HBuilderX 路径（留空自动检测）" value="${esc(S.boot.hbuilderxPath || "")}" />
             <button class="btn-sm" id="detectHbuilderx">自动检测</button>
           </div>
-          <div class="field-hint">小程序用微信开发者工具、uni-app 用 HBuilderX；路径只保存在本机配置，留空时自动探测常见安装位置</div>
+          <div class="dir-row" style="margin-top:8px">
+            <input type="text" id="setGodotPath" placeholder="Godot 4 路径（.app / 可执行文件，留空自动检测）" value="${esc(S.boot.godotPath || "")}" />
+            <button class="btn-sm" id="detectGodot">自动检测</button>
+          </div>
+          <div class="field-hint">小程序用微信开发者工具、uni-app 用 HBuilderX、Godot 小游戏用 Godot 4；路径只保存在本机配置，留空时自动探测常见安装位置（PATH、/Applications、~/Applications、下载目录、Homebrew Caskroom 等）</div>
         </div>
 
         <div class="field">
@@ -38210,6 +38214,17 @@ function openSettings() {
       toast(`检测失败: ${e}`, "error");
     }
   };
+  document.getElementById("detectGodot").onclick = async () => {
+    try {
+      const d = await invoke("detect_developer_tools");
+      if (d?.godotPath) {
+        document.getElementById("setGodotPath").value = d.godotPath;
+        toast(`已检测到 Godot 4：${d.godotPath}`, "success");
+      } else toast("本机没有找到 Godot 4；请先到 godotengine.org 下载安装，或手动填写 Godot.app / 可执行文件路径", "info");
+    } catch (e) {
+      toast(`检测失败: ${e}`, "error");
+    }
+  };
 
   document.getElementById("saveSettings").onclick = async () => {
     try {
@@ -38219,6 +38234,7 @@ function openSettings() {
         theme: themeMode,
         wechatDevtoolsPath: document.getElementById("setWechatDevtools").value.trim(),
         hbuilderxPath: document.getElementById("setHbuilderx").value.trim(),
+        godotPath: document.getElementById("setGodotPath")?.value.trim() || "",
         recordingShortcut: document.getElementById("setRecordShortcut")?.dataset.accel || "",
         verifyAuto: !!document.getElementById("setVerifyAuto")?.checked,
         verifyTimeoutSecs: Math.max(10, Math.min(1800, Number(document.getElementById("setVerifyTimeout")?.value) || 180)),

@@ -5,6 +5,24 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.163] - 2026-12-24
+
+### 新增
+-
+
+### 修复
+-
+
+## [2.33.163] - 2026-12-24
+
+### 修复
+- **Godot 4 检测扩展 + 可配置路径**：`terminal::godot_binary` 支持用户配置路径（`.app` / 解压目录 / 可执行文件，支持 `~/`）与环境变量 `GODOT_PATH` / `GODOT4_PATH` / `GODOT_BIN` / `GODOT4`；PATH 同时查 `godot4` / `godot` / `Godot`；自动扫描 `/Applications`、`~/Applications`、`~/Downloads`、`~/Desktop`、Homebrew Caskroom（`godot` / `godot-mono`）、Windows Godot / Scoop 目录，支持版本化 `Godot*.app` 与解压后的可执行文件，并用 `--version` 校验主版本为 4（排除 Godot 3）；新增 `detect_godot_4` 与 `run_plan_with(project, key, godot_path)`。
+- **设置页新增 Godot 4 路径**：`config.rs` 新增 `godot_path`（只存本机配置）；设置 → 开发者工具新增输入框与「自动检测」；`bootstrap` / `detect_developer_tools` 返回 `godotPath`，`update_settings` 保存，`terminal_run_plan` 优先使用配置路径。
+- **缺引擎提示可操作化**：说明需下载官方 Godot 4（按平台给下载链接与 macOS 解压到 /Applications / Windows 加 PATH 步骤），并提示可在 Forge 设置填 Godot.app / 可执行文件路径或设 `GODOT_PATH`。
+
+### 测试
+- Rust 新增 `godot_configured_path_is_detected_and_used_for_run_plan`（假 Godot 4.3 脚本：配置路径 / 目录解析 / 版本校验 / 启动计划）；`cargo test --lib` 915 passed / 0 failed / 6 ignored；前端 `npm run build` 通过。
+
 ## [2.33.162] - 2026-12-24
 
 ### 新增
