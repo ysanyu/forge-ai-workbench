@@ -1059,6 +1059,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
 
 /// 资产生图完整提示词：基础风格提示词 + 动作姿态规范（动画类按动作名追加对应节拍）。
 fn doubao_prompt_with_actions(
+    project_dir: &Path,
     style: &AssetStyle,
     name: &str,
     category: &str,
@@ -1071,12 +1072,16 @@ fn doubao_prompt_with_actions(
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
         base.push('\n');
         base.push_str(&crate::game_pose::pose_spec_for_actions_with_type(actions, name, usage, anim_type));
+        // 工具箱「骨架运动图鉴」已选动作 → 火柴人骨架运动参考（姿态顺序 / 重心移动）
+        base.push_str(&crate::motion_atlas::selected_refs_prompt(project_dir));
         if normalize_anim_type(anim_type) == "effect" {
             // 特效序列帧：禁止把角色画进特效格（实测模型会画成持剑角色挥砍图）
             base.push_str("\n纯特效序列帧硬性要求：画面里只允许刀光 / 斩击弧线 / 冲击波 / 粒子 / 能量残影的阶段变化，禁止出现任何人物、角色身体、手、脸或握持武器的人；每格只画对应阶段的特效本体，格子数严格等于计划帧数。");
         } else {
             base.push_str("\n角色动作硬性要求：动作角色必须与主角 / 敌人立绘保持同一角色设计（同发型、同配色、同服装 / 盔甲 / 武器、同画风），不要换成另一个角色；动作节拍必须按上面的逐格计划画清楚，不能多格几乎一样或只是站着举武器。");
         }
+        // 构图安全区与连贯性（实测：人物 / 武器 / 刀光越出格子会被网格切帧裁掉，呈现「人物不完整」）
+        base.push_str("\n构图安全区与连贯性（硬性）：每一格里的角色 / 武器 / 披风 / 盾牌 / 刀光 / 特效必须完整落在本格内并居中，四周至少留 8% 纯背景安全空白（头顶、脚底、左右都不贴边、不越格、不跨格）；所有帧角色大小一致、脚底基线一致、统一面朝画面右侧（朝左由游戏翻转精灵实现，不要画反向帧），帧与帧之间重心不要左右漂移；格子之间不要画任何分隔线 / 网格线 / 边框 / 文字。");
     } else if cat == "character" {
         base.push_str("\n构图：单一角色、单一姿势（待机站姿）完整居中，纯白或单一纯色干净背景（无渐变 / 无地面阴影 / 无文字 / 无水印），生成后自动抠成透明 PNG；这张立绘会作为该角色所有动作 / 技能精灵图（以及敌人 / 怪物动作）的唯一身份参考图——其他动作必须与它是同一个人，所以不要画多姿势 / 多角度 / 分格 / 设定集，也不要夸张遮挡脸的发型或姿势。");
     } else if cat == "prop" {
@@ -1913,7 +1918,7 @@ fn visual_retry_feedback(attempt: u32, issues: &[String]) -> String {
         issues.iter().map(|s| format!("- {}", s)).collect::<Vec<_>>().join("\n")
     };
     format!(
-        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；纯白或单一纯色干净背景（无烟雾 / 无暗角 / 无地面投影）；精灵图严格按提示词里的「动作姿态计划」列 × 行等距网格，逐格画出不同姿态（不能空格、不能多格一样、不能多画少画、不能裁切角色 / 武器）、不跨格；动作节拍必须清楚（受击要有后仰 / 硬直，技能要有蓄力 → 释放 → 大特效，死亡要倒下 → 静止，攻击要有起手 → 命中 → 收招，待机是细微呼吸），不能只是站着举武器；若提示是特效序列帧，只画纯刀光 / 冲击波 / 粒子，禁止出现人物角色；不要文字 / 水印 / 标题 / 设定板排版。若提示里有身份参考图，角色必须与参考图是同一个人（发型 / 服装 / 配色 / 武器 / 画风一致），不要重新设计角色。",
+        "【上一版画面质检未通过（第 {} 次打回重出），请严格按以下问题修正后重新出图】\n{}\n修正要求：1024×1024 高分辨率；主体边缘锐利、不要景深 / 柔焦 / 大面积泛光；纯白或单一纯色干净背景（无烟雾 / 无暗角 / 无地面投影）；精灵图严格按提示词里的「动作姿态计划」列 × 行等距网格，逐格画出不同姿态（不能空格、不能多格一样、不能多画少画、不能裁切角色 / 武器）、不跨格；动作节拍必须清楚（受击要有后仰 / 硬直，技能要有蓄力 → 释放 → 大特效，死亡要倒下 → 静止，攻击要有起手 → 命中 → 收招，待机是细微呼吸），不能只是站着举武器；若提示是特效序列帧，只画纯刀光 / 冲击波 / 粒子，禁止出现人物角色；每格角色 / 武器 / 披风 / 刀光 / 特效必须完整居中并留至少 8% 纯背景安全边距，不贴格边、不跨格、不画网格线 / 分隔线（否则按网格切帧会被裁掉）；所有帧统一面朝画面右侧、脚底基线一致、大小一致、重心不左右漂移；不要文字 / 水印 / 标题 / 设定板排版。若提示里有身份参考图，角色必须与参考图是同一个人（发型 / 服装 / 配色 / 武器 / 画风一致），不要重新设计角色。",
         attempt, list
     )
 }
@@ -1940,7 +1945,7 @@ where
 {
     // 角色动作类资产：自动以主角 / 敌人立绘作为身份参考图（强调只改动作不重设计角色）
     let identity = identity_reference_for(project_dir, id, name, usage, category, anim_type);
-    let mut base = doubao_prompt_with_actions(style, name, category, usage, anim_type, actions);
+    let mut base = doubao_prompt_with_actions(project_dir, style, name, category, usage, anim_type, actions);
     if let Some(r) = &identity {
         base.push_str(&identity_prompt_block(r));
     }
@@ -2003,6 +2008,12 @@ where
             );
             if !cell_issues.is_empty() {
                 ins.issues.extend(cell_issues);
+                ins.blocking = true;
+            }
+            // 格边裁切质检：内容贴到格子边缘会被网格切帧裁掉（人物 / 武器 / 特效不完整）
+            let edge_issues = crate::game_visual::sprite_sheet_edge_issues(project_dir, &rel, p.rows, p.cols);
+            if !edge_issues.is_empty() {
+                ins.issues.extend(edge_issues);
                 ins.blocking = true;
             }
         }
@@ -3897,7 +3908,13 @@ fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset, doubao: Option
             a.demo_rows = ins.grid_rows;
             a.demo_cols = ins.grid_cols;
         }
-        // 姿态计划网格校验：实测网格与计划不符（多画 / 少画 / 合并帧）直接阻断
+        // 格边裁切质检：内容贴格边会被网格切帧裁掉
+        let edge_issues = crate::game_visual::sprite_sheet_edge_issues(project_dir, &a.file, plan.rows, plan.cols);
+        if !edge_issues.is_empty() {
+            issues.extend(edge_issues);
+            blocking = true;
+        }
+        // 姿态网格校验：实测网格与计划不符（多画 / 少画 / 合并帧）直接阻断
         if let Some(grid_issue) = crate::game_visual::plan_grid_issue(project_dir, &a.file, plan.rows, plan.cols) {
             if !issues.iter().any(|s| s.contains("画面质检不通过：精灵图实测网格")
                 || s.contains("画面质检不通过：没有识别出多个动作帧"))
@@ -5128,6 +5145,22 @@ pub fn cutout_all_assets(project_dir: &Path) -> Result<AssetLibraryState, String
         if let Ok(out) = crate::game_cutout::cutout_asset_file(project_dir, &id, &file_rel, in_place) {
             if !out.skipped {
                 file.assets[i].cutout = out.output_rel;
+            } else if in_place {
+                // 已是透明图：若保留了 -raw 原图，用最新抠图规则（含清理被包围的白色背景空洞）重抠一遍
+                let raw_path = project_dir.join(format!(
+                    "{}/{}-raw.png",
+                    ASSET_PREVIEW_DIR_REL,
+                    safe_id_part(&id)
+                ));
+                if raw_path.is_file() {
+                    if let Ok(img) = crate::game_anim_demo::decode_any(&raw_path) {
+                        if let Some((bytes, _removed)) = crate::game_cutout::cutout_to_transparent(&img) {
+                            if fs::write(project_dir.join(&file_rel), &bytes).is_ok() {
+                                file.assets[i].cutout = file_rel.clone();
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -6605,6 +6638,7 @@ mod tests {
         assert!(note_with_attempts("由豆包图像模型生成", &outcome2).contains("仍未通过"));
         let _ = fs::remove_dir_all(root);
     }
+
 
 
 }

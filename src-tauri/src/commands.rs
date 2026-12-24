@@ -4946,6 +4946,53 @@ pub async fn game_action_code_check(
     .map_err(|e| format!("核对代码动作落地异常：{}；请重试。", e))?
 }
 
+/// 读取工具箱「骨架运动图鉴」：火柴人骨架动作目录（关键帧关节坐标 + 动作提示词 + 参考体系）。
+#[tauri::command]
+pub fn motion_atlas_list() -> crate::motion_atlas::MotionAtlas {
+    crate::motion_atlas::atlas()
+}
+
+/// 读取项目已选的骨架运动参考（`.forge/motion-refs.json`）。
+#[tauri::command]
+pub async fn motion_atlas_state(
+    app: tauri::AppHandle,
+    project: Option<String>,
+) -> Result<Vec<String>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(project) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let dir = project_dir(&app2, project)?;
+        Ok(crate::motion_atlas::selected_ids(&dir))
+    })
+    .await
+    .map_err(|e| format!("读取骨架运动参考异常：{}；请重试。", e))?
+}
+
+/// 保存项目已选的骨架运动参考（用于生成英雄动作 / 技能帧时注入火柴人骨架运动提示词）。
+#[tauri::command]
+pub async fn motion_atlas_set_refs(
+    app: tauri::AppHandle,
+    project: String,
+    motion_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let saved = crate::motion_atlas::set_selected(&dir, &motion_ids)?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!("保存骨架运动参考：{}", if saved.is_empty() { "清空".to_string() } else { saved.join(", ") }),
+        );
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| format!("保存骨架运动参考异常：{}；请重试。", e))?
+}
+
 /// 代码动作核对缺失项回填提示词（只生成本地文本，不自动发送）。
 #[tauri::command]
 pub fn game_action_code_fix_prompt(report: crate::game_skill::CodeActionReport) -> Result<String, String> {

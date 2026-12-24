@@ -3584,6 +3584,8 @@ function renderApp() {
         mountCreatorToolPage(host);
       } else if (S.toolPage === "disk") {
         mountDiskToolPage(host);
+      } else if (S.toolPage === "skeleton") {
+        mountSkeletonAtlasPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -28019,6 +28021,24 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">技能 / 工具嗅探</span>
           <span class="toolbox-desc">find-skills 搜社区技能与工具，补充 Forge 工具卡 / 技术帖选题</span>
         </button>
+        <button class="toolbox-card" id="toolboxSkeleton" type="button" data-tool="skeleton" title="打开骨架运动图鉴：火柴人骨骼动作参考（待机 / 走跑跳 / 攻击 / 技能 / 受击 / 死亡），可播放并用于生成英雄动作">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxSkeletonGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#a78bfa"/><stop offset="1" stop-color="#38bdf8"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxSkeletonGrad)"/>
+              <circle cx="58" cy="23" r="8" fill="#fff" fill-opacity=".94"/>
+              <path d="M58 31V50M58 50L46 64M58 50L70 61M58 50L49 36M58 45L74 38M58 47L42 52" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M30 66c8-7 16-8 24-3" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 4" stroke-opacity=".7"/>
+              <circle cx="58" cy="23" r="12" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.6"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">骨架运动图鉴</span>
+          <span class="toolbox-desc">火柴人骨骼动作参考（待机 / 走跑跳 / 攻击 / 技能 / 受击 / 死亡），可用于生成英雄动作</span>
+        </button>
         <button class="toolbox-card" id="toolboxDisk" type="button" data-tool="disk" title="打开磁盘空间：逐项说明文件用途与能否删除，勾选后二次确认清理">
           <span class="toolbox-art" aria-hidden="true">
             <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -28083,6 +28103,324 @@ function bindToolboxPage() {
     S.toolPage = "disk";
     renderApp();
   });
+  document.getElementById("toolboxSkeleton")?.addEventListener("click", () => {
+    S.toolPage = "skeleton";
+    renderApp();
+  });
+}
+
+/* ---------------- 工具箱：骨架运动图鉴（火柴人骨骼动作参考） ---------------- */
+let SK_ATLAS_SESSION = 0;
+
+function mountSkeletonAtlasPage(host) {
+  const session = ++SK_ATLAS_SESSION;
+  const projectPath = (S.active && S.active.path) || "";
+  const st = {
+    data: null, loading: true, error: "",
+    activeId: "", cat: "all", query: "",
+    playing: true, speed: 1, t: 0,
+    selected: new Set(), saving: false,
+    lastTs: 0, raf: 0,
+  };
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "skeleton" && session === SK_ATLAS_SESSION;
+  const motion = () => (st.data?.motions || []).find((m) => m.id === st.activeId) || null;
+  const durOf = (m) => Math.max(0.12, (m?.frames || 4) / Math.max(6, m?.fps || 10));
+  const catLabel = (key) => ({ all: "全部" }[key] || (st.data?.categories || []).find((c) => c.key === key)?.label || key);
+  const filtered = () => {
+    const q = st.query.trim().toLowerCase();
+    return (st.data?.motions || []).filter((m) => {
+      if (st.cat !== "all" && m.category !== st.cat) return false;
+      if (!q) return true;
+      return `${m.name} ${m.id} ${m.description} ${(m.actions || []).join(" ")}`.toLowerCase().includes(q);
+    });
+  };
+
+  host.innerHTML = `
+    <div class="vt-page" id="skeletonPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="skBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("play", 19)}<span>骨架运动图鉴</span></div>
+          <div class="vt-page-subtitle">成熟游戏动作参考（Mixamo 动作分类 · OpenPose 关键点 · 动画十二法则）整理成火柴人骨骼关键帧：可播放预览，选中后生成英雄动作 / 技能帧时自动作为骨架姿态参考。</div>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack">
+        <div class="sk-layout">
+          <aside class="sk-side">
+            <div class="sk-filter">
+              <input id="skSearch" type="search" placeholder="搜索动作，例如 挥砍 / 跳跃 / 受击" />
+              <select id="skCat"></select>
+            </div>
+            <div class="sk-list" id="skList"><div class="sk-loading"><span class="spinner"></span> 正在加载骨架运动图鉴…</div></div>
+            <details class="sk-refs" id="skRefs"><summary>参考体系（市面上成熟动作 / 骨骼标准）</summary><ul id="skRefList"></ul></details>
+          </aside>
+          <section class="sk-main">
+            <div class="sk-stage-head">
+              <b id="skName">—</b>
+              <span id="skMeta"></span>
+            </div>
+            <div class="sk-stage"><canvas id="skCanvas" width="520" height="520"></canvas></div>
+            <div class="sk-controls">
+              <button class="btn-sm" id="skPlay" type="button">${icon("square", 12)} 暂停</button>
+              <button class="btn-sm" id="skPrev" type="button">${icon("chevron-left", 12)} 上一帧</button>
+              <button class="btn-sm" id="skNext" type="button">下一帧 ${icon("chevron-right", 12)}</button>
+              <label class="sk-speed">速度 <input id="skSpeed" type="range" min="0.25" max="2" step="0.25" value="1" /><span id="skSpeedVal">1×</span></label>
+              <span class="sk-frame" id="skFrameInfo">—</span>
+            </div>
+            <div class="sk-info">
+              <div class="sk-desc" id="skDesc">选择左侧动作查看火柴人关键帧演示。</div>
+              <div class="sk-notes" id="skNotes"></div>
+              <div class="sk-actions-row">
+                <button class="btn-sm" id="skCopy" type="button" disabled>${icon("copy", 12)} 复制动作提示词</button>
+                <button class="btn-sm primary" id="skUse" type="button" disabled>${icon("sparkles", 12)} 用于本项目英雄动作</button>
+                <span class="sk-use-hint" id="skUseHint"></span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>`;
+
+  const $ = (sel) => host.querySelector(sel);
+  const canvas = $("#skCanvas");
+  const ctx = canvas.getContext("2d");
+
+  const BONES = [
+    [0, 1, "#fef3c7", 5], [1, 2, "#fde68a", 5],
+    [6, 7, "#64748b", 5], [7, 8, "#64748b", 5],
+    [12, 13, "#4ade80", 5], [13, 14, "#4ade80", 5],
+    [2, 12, "#fbbf24", 4], [2, 9, "#fbbf24", 4],
+    [1, 6, "#94a3b8", 4],
+    [1, 3, "#93c5fd", 6], [3, 4, "#93c5fd", 6], [4, 5, "#93c5fd", 6],
+    [9, 10, "#86efac", 6], [10, 11, "#86efac", 6],
+  ];
+
+  const lerpPose = (m, t) => {
+    const keys = m.keyframes || [];
+    if (!keys.length) return [];
+    const dur = durOf(m);
+    const cycle = st.playing ? ((st.t % dur) + dur) % dur : Math.min(dur, Math.max(0, st.t));
+    const p = dur > 0 ? cycle / dur : 0;
+    const fpos = m.frames > 1 ? p * (m.frames - 1) : 0;
+    const i = Math.min(keys.length - 1, Math.floor(fpos));
+    const j = Math.min(keys.length - 1, i + 1);
+    const frac = Math.min(1, Math.max(0, fpos - i));
+    const a = keys[i], b = keys[j];
+    return a.map((pt, k) => [
+      pt[0] + ((b[k]?.[0] ?? pt[0]) - pt[0]) * frac,
+      pt[1] + ((b[k]?.[1] ?? pt[1]) - pt[1]) * frac,
+    ]);
+  };
+
+  const draw = () => {
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#101524");
+    bg.addColorStop(1, "#0b101c");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    // 网格 / 地面
+    ctx.strokeStyle = "rgba(148,163,184,.10)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 8; i += 1) {
+      ctx.beginPath(); ctx.moveTo((W * i) / 8, 0); ctx.lineTo((W * i) / 8, H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, (H * i) / 8); ctx.lineTo(W, (H * i) / 8); ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(148,163,184,.35)";
+    ctx.beginPath(); ctx.moveTo(24, H * 0.90); ctx.lineTo(W - 24, H * 0.90); ctx.stroke();
+    const m = motion();
+    ctx.fillStyle = "rgba(148,163,184,.75)";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.fillText("面朝右 →（游戏内朝左由 facing 翻转）", 24, 26);
+    if (!m) return;
+    const joints = lerpPose(m, st.t);
+    if (!joints.length) return;
+    const pad = 46;
+    const sx = (x) => pad + x * (W - pad * 2);
+    const sy = (y) => pad + y * (H - pad * 2) * 0.92;
+    const P = joints.map(([x, y]) => [sx(x), sy(y)]);
+    // 重心轨迹（最近半圈关键帧的髋部轨迹）
+    const keys = m.keyframes || [];
+    ctx.strokeStyle = "rgba(167,139,250,.35)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    keys.forEach((kf, i) => {
+      const x = sx(kf[2][0]), y = sy(kf[2][1]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 脚底影子
+    const footX = (P[11][0] + P[14][0]) / 2;
+    const footY = Math.max(P[11][1], P[14][1]);
+    ctx.fillStyle = "rgba(0,0,0,.38)";
+    ctx.beginPath(); ctx.ellipse(footX, Math.min(footY + 6, H * 0.90), 62, 12, 0, 0, Math.PI * 2); ctx.fill();
+    // 骨骼
+    for (const [a, b, color, width] of BONES) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(P[a][0], P[a][1]); ctx.lineTo(P[b][0], P[b][1]); ctx.stroke();
+    }
+    // 关节
+    P.forEach(([x, y], idx) => {
+      ctx.fillStyle = idx === 0 ? "#fef3c7" : (idx === 2 ? "#fbbf24" : "rgba(255,255,255,.85)");
+      ctx.beginPath(); ctx.arc(x, y, idx === 0 ? 15 : (idx === 2 ? 6.5 : 4), 0, Math.PI * 2); ctx.fill();
+    });
+    // 头部轮廓
+    ctx.strokeStyle = "rgba(254,243,199,.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(P[0][0], P[0][1], 16, 0, Math.PI * 2); ctx.stroke();
+    // 朝向小箭头（手部方向提示）
+    ctx.fillStyle = "#a78bfa";
+    ctx.beginPath();
+    ctx.moveTo(P[5][0] + 10, P[5][1]); ctx.lineTo(P[5][0] + 2, P[5][1] - 5); ctx.lineTo(P[5][0] + 2, P[5][1] + 5);
+    ctx.closePath(); ctx.fill();
+  };
+
+  const renderInfo = () => {
+    const m = motion();
+    if (!m) return;
+    $("#skName").textContent = m.name;
+    $("#skMeta").textContent = `${m.categoryLabel} · ${m.frames} 关键帧 · ${m.fps} fps · ${m.looping ? "循环" : "单次"} · ${m.id}`;
+    $("#skDesc").textContent = m.description;
+    $("#skNotes").innerHTML = (m.keyNotes || []).map((k, i) => `<span class="sk-note"><i>${i + 1}</i>${esc(k)}</span>`).join("")
+      + `<div class="sk-source">参考：${esc(m.source || "")}${m.actions?.length ? ` · 适用 Forge 动作：${m.actions.map((a) => `<code>${esc(a)}</code>`).join(" ")}` : ""}</div>`;
+    const selected = st.selected.has(m.id);
+    const useBtn = $("#skUse");
+    useBtn.disabled = st.saving || !projectPath;
+    useBtn.classList.toggle("primary", !selected);
+    useBtn.innerHTML = selected ? `${icon("check", 12)} 已用于本项目英雄动作（点击取消）` : `${icon("sparkles", 12)} 用于本项目英雄动作`;
+    const hint = $("#skUseHint");
+    if (!projectPath) hint.textContent = "先在左侧选中一个小游戏项目，才能把动作参考写入项目";
+    else if (st.selected.size) hint.textContent = `已选 ${st.selected.size} / ${st.data?.maxRefs || 6} 个：${[...st.selected].join("、")}`;
+    else hint.textContent = `项目：${projectPath.split(/[\\/]/).pop()}`;
+    $("#skCopy").disabled = false;
+  };
+
+  const renderList = () => {
+    const list = filtered();
+    const box = $("#skList");
+    if (!list.length) {
+      box.innerHTML = `<div class="sk-empty">没有匹配的动作，换个关键词试试</div>`;
+      return;
+    }
+    box.innerHTML = list.map((m) => `
+      <button type="button" class="sk-item ${m.id === st.activeId ? "active" : ""}" data-sk-id="${esc(m.id)}">
+        <span class="sk-item-main"><b>${esc(m.name)}</b><span>${esc(m.categoryLabel)} · ${m.frames} 帧 · ${m.fps}fps · ${m.looping ? "循环" : "单次"}</span></span>
+        ${st.selected.has(m.id) ? `<span class="sk-item-badge">${icon("check", 11)} 已选</span>` : ""}
+      </button>`).join("");
+    box.querySelectorAll("[data-sk-id]").forEach((btn) => btn.addEventListener("click", () => {
+      st.activeId = btn.dataset.skId;
+      st.t = 0; st.playing = true;
+      $("#skPlay").innerHTML = `${icon("square", 12)} 暂停`;
+      renderList(); renderInfo();
+    }));
+  };
+
+  const tick = (ts) => {
+    if (!alive()) return;
+    const dt = Math.min(120, Math.max(0, ts - (st.lastTs || ts)));
+    st.lastTs = ts;
+    const m = motion();
+    if (m) {
+      const dur = durOf(m);
+      if (st.playing) st.t = (st.t + (dt / 1000) * st.speed) % dur;
+      draw();
+      const f = m.frames > 1 ? Math.min(m.frames, Math.round((st.t / dur) * (m.frames - 1)) + 1) : 1;
+      const el = $("#skFrameInfo");
+      if (el) el.textContent = `第 ${f} / ${m.frames} 帧 · ${m.fps} fps · ${m.looping ? "循环" : "单次"} · ${st.playing ? "播放中" : "已暂停"}`;
+    }
+    st.raf = requestAnimationFrame(tick);
+  };
+
+  $("#skBack").addEventListener("click", () => backToToolbox());
+  $("#skSearch").addEventListener("input", (e) => { st.query = e.target.value || ""; renderList(); });
+  $("#skCat").addEventListener("change", (e) => { st.cat = e.target.value; renderList(); });
+  $("#skPlay").addEventListener("click", () => {
+    st.playing = !st.playing;
+    $("#skPlay").innerHTML = st.playing ? `${icon("square", 12)} 暂停` : `${icon("play", 12)} 播放`;
+  });
+  const stepFrame = (delta) => {
+    const m = motion();
+    if (!m) return;
+    st.playing = false;
+    $("#skPlay").innerHTML = `${icon("play", 12)} 播放`;
+    const dur = durOf(m);
+    const cur = Math.round((st.t / dur) * (m.frames - 1));
+    const next = Math.max(0, Math.min(m.frames - 1, cur + delta));
+    st.t = (next / Math.max(1, m.frames - 1)) * dur;
+  };
+  $("#skPrev").addEventListener("click", () => stepFrame(-1));
+  $("#skNext").addEventListener("click", () => stepFrame(1));
+  $("#skSpeed").addEventListener("input", (e) => {
+    st.speed = Number(e.target.value) || 1;
+    $("#skSpeedVal").textContent = `${st.speed}×`;
+  });
+  $("#skCopy").addEventListener("click", async () => {
+    const m = motion();
+    if (!m) return;
+    try {
+      await navigator.clipboard.writeText(m.prompt || "");
+      toast(`已复制「${m.name}」骨架运动提示词`, "success");
+    } catch (_) {
+      toast("复制失败：请检查剪贴板权限", "error");
+    }
+  });
+  $("#skUse").addEventListener("click", async () => {
+    const m = motion();
+    if (!m || !projectPath || st.saving) return;
+    const next = new Set(st.selected);
+    if (next.has(m.id)) next.delete(m.id);
+    else {
+      if (next.size >= (st.data?.maxRefs || 6)) {
+        toast(`最多选 ${st.data?.maxRefs || 6} 个骨架运动参考，请先取消一个已选动作`, "info");
+        return;
+      }
+      next.add(m.id);
+    }
+    st.saving = true;
+    renderInfo();
+    try {
+      const saved = await invoke("motion_atlas_set_refs", { project: projectPath, motionIds: [...next] });
+      st.selected = new Set(Array.isArray(saved) ? saved : [...next]);
+      toast(saved?.length ? `已写入项目骨架运动参考：${saved.join("、")}（生成英雄动作时自动注入提示词）` : "已清空项目骨架运动参考", "success");
+    } catch (e) {
+      toast(`保存骨架运动参考失败：${String(e).split("\n")[0]}`, "error");
+    } finally {
+      st.saving = false;
+      if (alive()) { renderList(); renderInfo(); }
+    }
+  });
+
+  invoke("motion_atlas_list")
+    .then(async (data) => {
+      if (!alive()) return;
+      st.data = data || { motions: [], categories: [] };
+      st.loading = false;
+      $("#skCat").innerHTML = [`<option value="all">全部（${st.data.motions.length}）</option>`]
+        .concat((st.data.categories || []).map((c) => `<option value="${esc(c.key)}">${esc(c.label)}（${c.count}）</option>`))
+        .join("");
+      $("#skRefList").innerHTML = (st.data.references || []).map((r) => `<li>${esc(r)}</li>`).join("");
+      st.activeId = st.data.motions[0]?.id || "";
+      try {
+        const sel = projectPath ? await invoke("motion_atlas_state", { project: projectPath }) : [];
+        st.selected = new Set(Array.isArray(sel) ? sel : []);
+      } catch (_) {
+        st.selected = new Set();
+      }
+      if (!alive()) return;
+      renderList(); renderInfo();
+      st.lastTs = performance.now();
+      st.raf = requestAnimationFrame(tick);
+    })
+    .catch((e) => {
+      if (!alive()) return;
+      st.loading = false;
+      $("#skList").innerHTML = `<div class="sk-empty">读取骨架运动图鉴失败：${esc(String(e).split("\n")[0])}</div>`;
+    });
 }
 
 /** 工具应用内「返回工具库」：只回到上一层工具箱，不退出工具库 */

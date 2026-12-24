@@ -55,6 +55,8 @@ mod game_pose;
 mod game_render;
 mod game_skill;
 mod game_visual;
+mod game_physics;
+mod motion_atlas;
 mod game_special;
 mod game_anim_demo;
 mod game_asset_library;
@@ -244,6 +246,9 @@ pub fn run() {
             commands::game_special_set_genre,
             commands::game_special_fail_prompt,
             commands::game_action_code_check,
+            commands::motion_atlas_list,
+            commands::motion_atlas_state,
+            commands::motion_atlas_set_refs,
             commands::game_action_code_fix_prompt,
             commands::asset_library_doubao_status,
             commands::asset_library_set_doubao,

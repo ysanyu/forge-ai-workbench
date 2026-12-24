@@ -195,6 +195,50 @@ pub fn cutout_to_transparent(img: &ImageRgba) -> Option<(Vec<u8>, usize)> {
     if removed * 100 < (total as f32 * MIN_REMOVED_PCT) as usize || removed >= total - 16 {
         return None;
     }
+    // 1.5) 被角色包围的同色背景空洞（手臂 / 武器 / 披风之间残留的纯白块）：按连通块清掉与背景几乎同色且面积够大的区域。
+    //      容差收紧到 POCKET_TOL（纯白底），小面积（眼睛高光 / 小花纹）保留。
+    const POCKET_TOL: i32 = 8;
+    const POCKET_MIN_PX: usize = 160;
+    let mut pvis = vec![false; total];
+    for i in 0..total {
+        if pvis[i] || alpha[i] == 0 || is_bg(i) > POCKET_TOL {
+            continue;
+        }
+        let mut comp: Vec<usize> = Vec::new();
+        let mut st: Vec<usize> = vec![i];
+        pvis[i] = true;
+        while let Some(c) = st.pop() {
+            comp.push(c);
+            let x = c % w;
+            let y = c / w;
+            let mut push = |ni: usize| {
+                if !pvis[ni] && alpha[ni] != 0 && is_bg(ni) <= POCKET_TOL {
+                    pvis[ni] = true;
+                    st.push(ni);
+                }
+            };
+            if x > 0 {
+                push(c - 1);
+            }
+            if x + 1 < w {
+                push(c + 1);
+            }
+            if y > 0 {
+                push(c - w);
+            }
+            if y + 1 < h {
+                push(c + w);
+            }
+        }
+        if comp.len() >= POCKET_MIN_PX {
+            for c in comp {
+                if alpha[c] != 0 {
+                    alpha[c] = 0;
+                    removed += 1;
+                }
+            }
+        }
+    }
     // 2) 边缘羽化：与已透明像素相邻的过渡像素按与背景差值给半透明，最多迭代 3 圈
     for _ in 0..3 {
         let mut changes: Vec<(usize, u8)> = Vec::new();
@@ -376,6 +420,35 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn removes_enclosed_white_pockets_but_keeps_small_highlights() {
+        // 白底 + 蓝色身子（中间挖一个 24×24 白色空洞 = 手臂 / 武器之间的背景残留）
+        let img = img_from(
+            |x, y| {
+                if (12..52).contains(&x) && (12..52).contains(&y) {
+                    if (26..44).contains(&x) && (24..42).contains(&y) {
+                        [255, 255, 255, 255]
+                    } else if (18..22).contains(&x) && (18..22).contains(&y) {
+                        [255, 255, 255, 255] // 4×4 眼睛高光（16 px）要保留
+                    } else {
+                        [30, 40, 190, 255]
+                    }
+                } else {
+                    [255, 255, 255, 255]
+                }
+            },
+            64,
+            64,
+        );
+        let (bytes, _) = cutout_to_transparent(&img).expect("uniform bg should cut");
+        let out = decode_rgba(&bytes);
+        let alpha_at = |x: u32, y: u32| out.px[((y * out.w + x) * 4 + 3) as usize];
+        assert_eq!(alpha_at(0, 0), 0, "外部白底应透明");
+        assert_eq!(alpha_at(34, 32), 0, "被包围的 18×18 白色空洞应被清掉");
+        assert!(alpha_at(20, 20) > 200, "4×4 白色高光应保留");
+        assert_eq!(alpha_at(14, 14), 255, "蓝色主体应保留");
+    }
 
     #[test]
     fn cuts_uniform_white_and_gray_background_but_keeps_subject() {

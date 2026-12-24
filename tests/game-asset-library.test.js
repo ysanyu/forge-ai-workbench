@@ -535,6 +535,8 @@ assert.ok(libRs.includes("还没有透明底") && libRs.includes("没有任何�
 assert.ok(main.includes('id="alCutoutAll"') && main.includes('invoke("asset_library_cutout_all"'), "资产页应有透明底抠图按钮");
 assert.ok(libRs.includes("role=\"img\"") || true, "");
 assert.ok(main.includes("a.cutout"), "资产详情应显示 cutout 透明版本信息");
+const physRs = readFileSync(new URL("src-tauri/src/game_physics.rs", root), "utf8");
+const atlasRs = readFileSync(new URL("src-tauri/src/motion_atlas.rs", root), "utf8");
 const gj = readFileSync(new URL("src/game-asset-library.js", root), "utf8");
 const demoRs = readFileSync(new URL("src-tauri/src/game_anim_demo.rs", root), "utf8");
 const poseRs = readFileSync(new URL("src-tauri/src/game_pose.rs", root), "utf8");
@@ -606,4 +608,20 @@ assert.ok(gj.includes("actionJudge") && normalizeLibraryAsset({ id: "c", actionJ
 // 全局设置页也能配置生图（通道 / Key / 模型 / Base URL），保存时写回 asset_library_set_doubao
 assert.ok(main.includes("图像生成（小游戏美术资产生图）") && main.includes("setImgProvider") && main.includes("setImgKey") && main.includes("setImgModel") && main.includes("setImgBase"), "设置页应有图像生成（生图）设置");
 assert.ok(main.includes("asset_library_doubao_status") && main.includes("asset_library_set_doubao"), "设置页应读取并保存生图配置");
+// v2.33.168：方向物理与真实物理引擎（提示词 + 代码核对）
+assert.ok(physRs.includes("PHYSICS_DIRECTION_PROMPT") && physRs.includes("pub fn physics_prompt_block") && physRs.includes("pub fn physics_code_checks"), "game_physics 应有方向物理提示词与代码核对");
+assert.ok(physRs.includes("matter-js") && physRs.includes("this.physics.add") && physRs.includes("CharacterBody2D") && physRs.includes("facing"), "物理引擎说明应覆盖 Phaser / 2D 物理库 / Godot 与朝向");
+assert.ok(physRs.includes("physicsEngine") && physRs.includes("directionalHitbox") && physRs.includes("trajectoryPhysics"), "代码核对应包含真实物理引擎 / 方向判定 / 轨迹物理量");
+assert.ok(generator.includes("physics_prompt_block") && skillRs.includes("physics_code_checks") && skillRs.includes("真实物理引擎"), "玩法设计卡提示词与代码核对应接入方向物理");
+// 骨架运动图鉴（工具箱）
+assert.ok(lib.includes("mod motion_atlas"), "lib.rs 应注册 motion_atlas");
+assert.ok(atlasRs.includes("pub fn atlas") && atlasRs.includes("pub fn selected_refs_prompt") && atlasRs.includes("JOINT_NAMES"), "motion_atlas 应提供图鉴、关键帧与英雄动作参考提示词");
+assert.ok(atlasRs.includes("Mixamo") && atlasRs.includes("OpenPose") && atlasRs.includes("动画十二法则"), "图鉴应标注成熟动作参考体系");
+assert.ok(libRs.includes("selected_refs_prompt") && libRs.includes("motion_atlas::"), "资产动作提示词应注入已选骨架运动参考");
+assert.ok(main.includes("骨架运动图鉴") && main.includes("mountSkeletonAtlasPage") && main.includes("toolboxSkeleton"), "工具箱应有骨架运动图鉴入口与页面");
+assert.ok(main.includes("motion_atlas_list") && main.includes("motion_atlas_set_refs"), "图鉴页应读取图鉴并保存项目骨架运动参考");
+// 格边裁切质检 + 包围白块清理
+assert.ok(visualRs.includes("pub fn sprite_sheet_edge_issues") && libRs.includes("sprite_sheet_edge_issues"), "生成 / 补跑质感应拦截内容贴格边被裁切");
+assert.ok(libRs.includes("安全空白") && libRs.includes("不要画任何分隔线"), "动作提示词应要求安全边距 / 不画网格线");
+assert.ok(cutoutRs.includes("POCKET_TOL") && cutoutRs.includes("POCKET_MIN_PX"), "抠图应清理被包围的白色背景空洞");
 console.log("game-asset-library: all assertions passed");

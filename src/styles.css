@@ -9014,3 +9014,44 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .os-log-line { white-space: pre-wrap; word-break: break-word; }
 .os-log-wait { display: flex; align-items: center; gap: 6px; color: #8fa6d6; margin-top: 4px; }
 .os-hint { flex: 1; text-align: left; font-size: 12px; color: var(--muted); }
+
+/* ---------- 工具箱：骨架运动图鉴（火柴人骨骼动作参考） ---------- */
+.sk-layout { flex: 1; min-height: 0; display: flex; gap: 16px; overflow: hidden; }
+.sk-side { width: 320px; flex-shrink: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.sk-filter { display: flex; gap: 8px; flex-shrink: 0; }
+.sk-filter input { flex: 1; min-width: 0; }
+.sk-filter select { flex-shrink: 0; }
+.sk-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
+.sk-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--text); cursor: pointer; font: inherit; }
+.sk-item:hover { border-color: var(--accent); }
+.sk-item.active { border-color: var(--accent); background: var(--accent-soft, var(--panel)); }
+.sk-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sk-item-main b { font-size: 13px; }
+.sk-item-main span { font-size: 11px; color: var(--muted); }
+.sk-item-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--green); flex-shrink: 0; }
+.sk-refs { flex-shrink: 0; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--panel-2); max-height: 140px; overflow-y: auto; }
+.sk-refs summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.sk-refs ul { margin: 8px 0 0 16px; padding: 0; font-size: 11px; color: var(--muted); line-height: 1.65; }
+.sk-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding-right: 3px; }
+.sk-stage-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
+.sk-stage-head b { font-size: 16px; }
+.sk-stage-head span { font-size: 12px; color: var(--muted); }
+.sk-stage { flex-shrink: 0; background: #0b101c; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; display: flex; justify-content: center; }
+.sk-stage canvas { width: 100%; max-width: 520px; height: auto; display: block; }
+.sk-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.sk-speed { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.sk-frame { font-size: 12px; color: var(--muted); margin-left: auto; }
+.sk-info { flex-shrink: 0; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--panel-2); display: flex; flex-direction: column; gap: 8px; }
+.sk-desc { font-size: 13px; line-height: 1.6; }
+.sk-notes { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-note { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); }
+.sk-note i { font-style: normal; color: var(--accent); font-weight: 600; }
+.sk-source { width: 100%; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.sk-actions-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-use-hint { font-size: 11px; color: var(--muted); }
+.sk-empty, .sk-loading { padding: 20px; text-align: center; font-size: 12px; color: var(--muted); }
+@media (max-width: 980px) {
+  .sk-layout { flex-direction: column; overflow-y: auto; }
+  .sk-side { width: auto; flex: none; }
+  .sk-list { max-height: 220px; }
+}

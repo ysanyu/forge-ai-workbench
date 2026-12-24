@@ -740,6 +740,110 @@ pub fn inspect_asset_image_with_plan(
     out
 }
 
+/// 逐格检查精灵图内容是否贴到格子边缘（按网格切帧时会被裁掉：武器 / 披风 / 刀光 / 特效不完整）。
+/// 返回问题文案（空 = 各格内容都在安全区内）。
+pub fn sprite_sheet_edge_issues(project_dir: &Path, rel: &str, rows: u32, cols: u32) -> Vec<String> {
+    if !is_bitmap(rel) {
+        return Vec::new();
+    }
+    let path = project_dir.join(rel);
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(img) = crate::game_anim_demo::decode_any(&path) else {
+        return Vec::new();
+    };
+    let rows = rows.max(1) as usize;
+    let cols = cols.max(1) as usize;
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < cols * 8 || h < rows * 8 {
+        return Vec::new();
+    }
+    let tbg = image_has_transparent_bg(&img);
+    let bg = crate::game_anim_demo::border_bg(&img);
+    let ring = 3usize;
+    // 贴边内容占该格内容的比例阈值：轻微 1~2px 的披风 / 刀尖擦边（<0.9%）不算裁切，
+    // 人物 / 武器 / 刀光真的被格边切开（实测 1.2%~3.1%）才判被裁切。
+    let min_ratio = 0.009f32;
+    let mut hit_cells: Vec<String> = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let x0 = w * c / cols;
+            let x1 = w * (c + 1) / cols;
+            let y0 = h * r / rows;
+            let y1 = h * (r + 1) / rows;
+            if x1.saturating_sub(x0) < ring * 2 + 2 || y1.saturating_sub(y0) < ring * 2 + 2 {
+                continue;
+            }
+            let mut total = 0usize;
+            let mut left = 0usize;
+            let mut right = 0usize;
+            let mut top = 0usize;
+            let mut bottom = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if is_bg_px(img_pixel(&img, x, y), tbg, bg) {
+                        continue;
+                    }
+                    total += 1;
+                    let in_l = x < x0 + ring;
+                    let in_r = x >= x1 - ring;
+                    let in_t = y < y0 + ring;
+                    let in_b = y >= y1 - ring;
+                    if in_l {
+                        left += 1;
+                    }
+                    if in_r {
+                        right += 1;
+                    }
+                    if in_t {
+                        top += 1;
+                    }
+                    if in_b {
+                        bottom += 1;
+                    }
+                }
+            }
+            if total < 80 {
+                continue;
+            }
+            let ring_total = left + right + top + bottom;
+            if (ring_total as f32) / (total as f32) < min_ratio {
+                continue;
+            }
+            let side_min = ((total as f32) * 0.003).max(6.0) as usize;
+            let mut sides: Vec<&str> = Vec::new();
+            if left >= side_min {
+                sides.push("左");
+            }
+            if right >= side_min {
+                sides.push("右");
+            }
+            if top >= side_min {
+                sides.push("上");
+            }
+            if bottom >= side_min {
+                sides.push("下");
+            }
+            if sides.is_empty() {
+                sides.push("边缘");
+            }
+            hit_cells.push(format!("第 {} 格（{}）", r * cols + c + 1, sides.join("/")));
+        }
+    }
+    if hit_cells.is_empty() {
+        Vec::new()
+    } else {
+        let shown: Vec<String> = hit_cells.iter().take(8).cloned().collect();
+        vec![format!(
+            "画面质检不通过：精灵图有 {} 个格子内容贴到格边缘（{}）：按网格切帧时角色 / 武器 / 披风 / 刀光 / 特效会被切掉、人物不完整；每格内容必须居中并完整落在格内，四周至少留 8% 纯背景安全空白，不贴边、不跨格、不画网格线",
+            hit_cells.len(),
+            shown.join("、")
+        )]
+    }
+}
+
 /// 计划网格不符的阻断问题（用自动识别实测网格对比 PosePlan；视觉判定不可用时的确定性质检）。
 pub fn plan_grid_issue(project_dir: &Path, rel: &str, plan_rows: u32, plan_cols: u32) -> Option<String> {
     if !is_bitmap(rel) {
@@ -1480,4 +1584,47 @@ function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows };
         let _ = fs::remove_dir_all(root);
     }
 
+
+    #[test]
+    fn sprite_sheet_edge_issues_flag_clipped_cells_but_pass_centered_frames() {
+        let root = std::env::temp_dir().join(format!("forge-edge-test-{}", uuid::Uuid::new_v4()));
+        let previews = root.join(crate::game_asset_library::ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        let write_png = |name: &str, draw: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let (w, h) = (128u32, 128u32);
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let c = draw(x, y);
+                    let i = ((y * w + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&c);
+                }
+            }
+            let mut bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut bytes, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut wtr = enc.write_header().unwrap();
+                wtr.write_image_data(&px).unwrap();
+            }
+            fs::write(previews.join(name), bytes).unwrap();
+        };
+        // 2×2 网格（每格 64×64）：居中留白 → 通过；贴满格边 → 判被裁切
+        write_png("centered.png", &|x, y| {
+            let (lx, ly) = (x % 64, y % 64);
+            if (12..52).contains(&lx) && (8..56).contains(&ly) { [40, 70, 160, 255] } else { [0, 0, 0, 0] }
+        });
+        write_png("clipped.png", &|x, y| {
+            let (lx, ly) = (x % 64, y % 64);
+            if (0..64).contains(&lx) && (6..58).contains(&ly) { [40, 70, 160, 255] } else { [0, 0, 0, 0] }
+        });
+        let ok_rel = ".forge/game-asset-previews/centered.png";
+        let bad_rel = ".forge/game-asset-previews/clipped.png";
+        assert!(sprite_sheet_edge_issues(&root, ok_rel, 2, 2).is_empty());
+        let issues = sprite_sheet_edge_issues(&root, bad_rel, 2, 2);
+        assert!(!issues.is_empty());
+        assert!(issues[0].contains("贴到格边缘") && issues[0].contains("安全空白"), "{}", issues[0]);
+        let _ = fs::remove_dir_all(root);
+    }
 }

@@ -805,6 +805,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_render::render_quality_prompt_block(project_dir));
     // 技能机制与英雄动作（技能 = 英雄动作关键帧 + 独立特效层 + 命中反馈，不是整张精灵图贴图）
     out.push_str(&crate::game_skill::skill_mechanism_prompt_block(project_dir));
+    // 方向物理与真实物理引擎（重力 / 碰撞 / 冲量 / 朝向 / 弹道 / 击退）
+    out.push_str(&crate::game_physics::physics_prompt_block(project_dir));
     out
 }
 

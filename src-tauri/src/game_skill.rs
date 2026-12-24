@@ -147,6 +147,7 @@ pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作
 11. 精灵图切帧按资产库实测网格：读取每个动画资产的 demoRows × demoCols（测得的行列数，如 2×6 / 1×9）或 frameWidth / frameHeight 建立帧矩形，每个动作独立帧表；禁止所有动作硬编码 5×5 猜测，否则会错格 / 空帧 / 敌人立绘消失。
 12. 透明底与环境融合：角色 / 怪物 / 道具 / 特效只加载透明底 PNG（不要整张带白 / 灰底的贴图进画面）；每个角色 / 怪物脚底加半透明椭圆接触阴影（落在同一地面线、z-index 在角色下方）+ 柔和投影（drop-shadow / 阴影节点），角色受光方向与环境一致，不能出现白色 / 灰色矩形块。
 13. 动作状态机与姿态：角色 / 怪物至少具备 待机 idle / 移动 walk・run / 跳跃 jump / 攻击 attack・slash / 技能 skill・ult / 受击 hurt / 死亡 death / 闪避 dodge 中的核心状态（按玩法取舍：横版动作至少覆盖待机、移动、攻击、受击、死亡；其它类型按类型动作清单——射击 aim/shoot/reload、跑酷 run/jump/slide、塔防 enemy walk/hurt/death + tower fire/upgrade、消除 clear/spawn、经营 work/interact，不硬塞与玩法无关的动作）；按姿态规范切帧（待机小幅呼吸；走路接触→下沉→过渡→上升；奔跑前倾 + 腾空帧；攻击前摇 → 命中帧 → 收招；技能起手蓄力 → 释放 → 收招；受击后仰回弹；死亡倒下停留）；攻击 / 技能期间锁定移动输入、可缓冲下一输入 / 收招后可取消连招；命中 / 发射事件绑定命中帧（hitframe / eventframe），不按动画起始时间硬算；角色按脚底锚点定位、朝目标水平翻转围绕锚点。
+14. 方向物理与真实物理引擎：接入真实物理引擎或引擎内置物理（Phaser Arcade/Matter、matter-js/planck.js/rapier/cannon-es、Godot CharacterBody2D/RigidBody2D 等）负责重力、碰撞、速度与冲量；维护唯一 facing 朝向并翻转角色渲染；攻击命中框 / 刀光 / 投射物速度 / 击退方向都按 facing 或方向向量计算；跳跃 / 下落 / 击退 / 弹道用重力、初速度、冲量、阻尼 + dt 表达，不手写假物理、不瞬移。
 代码里必须出现：加载精灵图并按实测网格切帧（或骨骼 clip）播放英雄技能动作、独立特效层绘制、怪物受击动作切换、音效播放、hitstop / 闪白 / 震动反馈、角色脚底接触阴影与原图分辨率加载；不能只有静态站姿、纯 CSS 贴图或 3D 电影后处理洗糊的 2D 画面。"#;
 
 /// 代码动作落地核对：逐项检查前端源码是否真实加载动画资产并在代码里体现技能动作 / 特效 / 受击 / 音效。
@@ -400,6 +401,16 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
             hint: vc.hint,
         });
     }
+    // 方向物理与真实物理引擎（物理引擎 / facing 翻转 / 方向判定 / 轨迹物理量 / dt 步进）
+    for pc in crate::game_physics::physics_code_checks(&code, engine) {
+        checks.push(CodeActionCheck {
+            id: pc.id,
+            label: pc.label,
+            ok: pc.ok,
+            detail: pc.detail,
+            hint: pc.hint,
+        });
+    }
     // 13) 角色 / 动作素材透明底（没有透明通道会露出白 / 灰贴图块）
     let transparent_ok = opaque_assets.is_empty();
     checks.push(CodeActionCheck {
@@ -591,14 +602,20 @@ mod tests {
 const SFX = 'assets/gen-audio-sfx.mp3'; const SKILL_SHEET = 'assets/gen-action-skill.png';
 const FX_SLASH = 'assets/gen-fx-slash.png'; const ENEMY_HURT = 'assets/gen-action-enemy-attack.png';
 const audio = new Audio(SFX);
+import Matter from 'matter-js';
+const physicsEngine = Matter.Engine.create();
+const gravity = 2200;
+let facing = 1;
+function physicsStep(dt) { const delta = dt / 1000; Matter.Engine.update(physicsEngine, dt); vy += gravity * delta; facing = input.left ? -1 : input.right ? 1 : facing; hero.scale.x = facing; }
 function playSkill() {
   playSkillFrame(SKILL_SHEET, 3);          // 英雄技能动作帧（网格单帧）
-  spawnSkillFx(FX_SLASH);                  // 独立技能特效层
+  spawnSkillFx(FX_SLASH, hero.x + facing * 60); // 独立技能特效层（按 facing 镜像）
   hitstop(90); cameraShake(8);
-  for (const e of enemiesInRange()) { e.playFrame(ENEMY_HURT); e.flash(); e.knockback(); e.hp -= 40; showFloatingText('-40'); }
+  for (const e of enemiesInRange(hero.x + facing * 120)) { e.playFrame(ENEMY_HURT); e.flash(); e.knockback(facing * 240); e.hp -= 40; showFloatingText('-40'); }
   audio.play();                            // 技能音效
 }
-function onEnemyHurt(e) { e.hurt = true; e.flash(); playSfx('hurt'); }
+function jump() { vy = -Math.sqrt(2 * gravity * 120); } // jump 抛物线
+function onEnemyHurt(e, dir) { e.hurt = true; e.flash(); e.velocity.x = dir * 220; playSfx('hurt'); } // knockback 方向
 function drawShadow(ctx, x, y) { ctx.ellipse(x, y + 96, 48, 9, 0, 0, Math.PI * 2); } // contact shadow
 const states = ['idle', 'walk', 'run', 'jump', 'attack', 'slash', 'skill', 'ult', 'hurt', 'dead', 'dodge'];
 const HIT_FRAME = 3; // hitframe event binding

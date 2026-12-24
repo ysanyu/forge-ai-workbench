@@ -5,6 +5,32 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.168] - 2026-12-25
+
+### 新增
+- **方向物理与真实物理引擎（find-skills 调研 + 代码核对）**：新增 `src-tauri/src/game_physics.rs`，把「真实物理引擎 + 朝向 facing + 移动轨迹 / 击退 / 弹道 / 重力」写进玩法设计卡 / 对话 / 原型 / 代码提示词，并接入 `game_action_code_check` 五项核对：
+  - `physicsEngine` 真实物理引擎：Phaser `this.physics.add`（Arcade / Matter）、Three / Pixi / Laya / Canvas 接入 `matter-js` / `planck.js`（3D 用 `cannon-es` / `rapier`）、Godot `CharacterBody2D` / `RigidBody2D`；禁止手写 `x += speed * dt` 假物理；
+  - `facing` 单一朝向状态 + 角色渲染翻转（`scale.x = facing` / `setFlipX` / `ctx.scale`），阴影 / 血条不翻转；
+  - `directionalHitbox` 攻击命中框 / 刀光 / 投射物速度 / 击退方向都按 facing 或方向向量计算；
+  - `trajectoryPhysics` 跳跃 / 下落用重力 g + 起跳初速形成抛物线，击退 / 击飞用冲量或速度 + 阻尼，投射物用速度向量；
+  - `deltaTime` 运动 / 物理步进乘 `dt` / `delta`（固定步长或时间步，不按帧数硬算）。
+  - 各引擎给出具体落地写法（Phaser / Three / Pixi / Godot / Laya / Canvas）；`RUNTIME_CODE_REQUIREMENTS` 增补第 14 条「方向物理与真实物理引擎」。
+- **工具箱「骨架运动图鉴」（火柴人骨骼动作参考）**：新增 `src-tauri/src/motion_atlas.rs` 与命令 `motion_atlas_list` / `motion_atlas_state` / `motion_atlas_set_refs`；工具箱首页新增「骨架运动图鉴」功能卡片（8 个功能入口之一）与独立页面：
+  - 21 个动作（基础移动 idle / walk / run / jump / fall / land / crouch / dodge_roll；战斗 attack_slash / attack_heavy / attack_thrust / attack_spin / block；技能 cast_charge / skill_release / dash_strike / shoot；状态 hurt / knockdown / death / victory），每个动作有关键姿态拆解、fps、循环 / 单次、适用 Forge 动作、来源参考；
+  - 15 关节火柴人骨架（OpenPose / COCO-18 简化）+ 前向运动学解算关键帧关节坐标；页面 Canvas 实时播放（可暂停 / 单帧步进 / 0.25×~2× 速度 / 显示重心轨迹与面朝右提示）；
+  - 「复制动作提示词」与「用于本项目英雄动作」：选中的骨架运动写入项目 `.forge/motion-refs.json`（最多 6 个），生成英雄动作 / 技能精灵图时自动把骨架运动参考（关键姿态顺序 + 重心移动）拼进生图提示词；
+  - 参考体系标注：OpenPose / DWPose 关键点、Mixamo 动作库、CMU MoCap / AMASS / HumanML3D、Spine / DragonBones / Godot Skeleton2D、动画十二法则，以及 find-skills 查到的社区技能（awesome-copilot@game-engine、claude-skills@game-developer、build-rigged-game-assets、blender-animation、meowa-skills@game-assets）。
+- **精灵图格边裁切质检**：`game_visual::sprite_sheet_edge_issues` 逐格统计外圈 3px 内的内容占比（≥0.9% 判被裁切），拦截「角色 / 武器 / 披风 / 刀光越出格子被网格切掉」；生成 / 重生成 / 补跑均阻断并打回重新抽卡；提示词要求每格居中、四周至少 8% 纯背景安全边距、不贴格边、不画网格线 / 分隔线、统一面朝右、帧间重心不漂移；生成重抽提示同步强化。
+- **抠图清理被包围的白色背景空洞**：`game_cutout` 在边框洪水填充后新增「被角色包围、与背景几乎同色（容差 8）且面积 ≥160px 的连通块」清理（手臂 / 武器 / 披风之间残留的纯白块），保留小面积白色高光；`cutout_all_assets` 对已透明但保留 `-raw.png` 的生成资产用新规则从原图重抠。
+- **炫酷打斗试玩 / 技能动图连贯性修复**：试玩定位到技能 / 普攻 / 特效精灵图内容贴格边被 4×2 切帧裁切（人物不完整）与抠图残留白块；用新流程重生成 `hero-skill` / `fx-slash`（保留通过边距质检的 `hero-idle` / `hero-attack` / `enemy-hurt` / `enemy-death`）、`cutout_all_assets` 清理全部角色 / 动作素材白块并同步 `frontend/public/assets/`；重玩确认人物完整、白块消失、8 帧动作连贯（蓄力 → 挥砍 → 命中光爆 → 收招）。
+
+### 修复
+- 生成 / 补跑画面质检新增格边裁切阻断；`game_pose` 姿态规范补充「安全边距 / 不画网格线 / 统一面朝右 / 重心不漂移」；`doubao_prompt_with_actions` 注入已选骨架运动参考。
+- 修正 `tests/acceptance-report.test.js` 里 BigInt 哈希写法（0xcbf… 需 BigInt 字面量）与工具箱入口数量断言（7 个功能入口）。
+
+### 测试
+- Rust 新增 `game_physics` 2 条（提示词覆盖真实物理引擎 / 方向规则；假物理被拦、真实物理通过）、`motion_atlas` 2 条（21 动作关节全部在画面内且头在髋上 / 脚在髋下、项目参考读写与过滤）、`sprite_sheet_edge_issues` 1 条、`removes_enclosed_white_pockets_but_keeps_small_highlights` 1 条；`cargo test --lib` 926 passed / 0 failed / 6 ignored；`tests/game-asset-library.test.js`、`tests/acceptance-report.test.js`、`tests/entry-import.test.js`、`npm run build` 通过。
+
 ## [2.33.167] - 2026-12-24
 
 ### 新增

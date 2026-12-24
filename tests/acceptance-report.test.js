@@ -52,7 +52,7 @@ assert.ok(!main.includes('navigator.clipboard.writeText(prompt)'), "重跑应走
 // 4) 工具箱首页不得新增质检卡片，入口只在任务中心 / 工具页
 const toolbox = main.slice(main.indexOf("function toolboxPageHtml"), main.indexOf("function bindToolboxPage"));
 assert.ok(!toolbox.includes("quality-report"), "工具箱首页不得新增验收清单卡片");
-assert.ok((toolbox.match(/data-tool=/g) || []).length === 5, "工具箱首页必须保持 5 个功能性入口");
+assert.ok((toolbox.match(/data-tool=/g) || []).length === 7, "工具箱首页保持功能入口：短视频 / Blender / Sculta / UP 主 / 技能嗅探 / 磁盘空间 / 骨架运动图鉴");
 
 // 5) CSS：报告卡片 / 阻断标签 / 证据摘要 / 通过状态样式，变量已存在
 for (const token of ['.qr-grid', '.qr-sev.error', '.qr-evidence', '.qr-sev.pass', '.qr-split', '.qr-banner']) {
@@ -70,14 +70,14 @@ for (const token of [
 
 // 7) 纯逻辑镜像：稳定 id 与结论计算
 function stableId(parts) {
-  let hash = 0xcbf29ce484222325;
+  let hash = 0xcbf29ce484222325n;
   for (const part of parts) {
     for (const b of Buffer.from(part, "utf8")) {
-      hash ^= b;
-      hash = BigInt.asUintN(64, BigInt(hash) * 0x100000001b3n);
+      hash ^= BigInt(b);
+      hash = BigInt.asUintN(64, hash * 0x100000001b3n);
     }
-    hash ^= 0xff;
-    hash = BigInt.asUintN(64, BigInt(hash) * 0x100000001b3n);
+    hash ^= 0xffn;
+    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
   }
   return `qr-${hash.toString(16).padStart(16, "0")}`;
 }
