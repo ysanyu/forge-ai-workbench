@@ -603,4 +603,7 @@ assert.ok(visualRs.includes("pub fn inspect_asset_image_with_plan") && visualRs.
 assert.ok(libRs.includes("const VISUAL_RULE_VERSION: u32 = 4"), "画面质检规则版本应升到 4");
 assert.ok(main.includes("a.actionJudge"), "资产详情应显示画面质检摘要");
 assert.ok(gj.includes("actionJudge") && normalizeLibraryAsset({ id: "c", actionJudge: "画面质检 网格符合" }).actionJudge.includes("网格符合"), "前端归一应保留 actionJudge");
+// 全局设置页也能配置生图（通道 / Key / 模型 / Base URL），保存时写回 asset_library_set_doubao
+assert.ok(main.includes("图像生成（小游戏美术资产生图）") && main.includes("setImgProvider") && main.includes("setImgKey") && main.includes("setImgModel") && main.includes("setImgBase"), "设置页应有图像生成（生图）设置");
+assert.ok(main.includes("asset_library_doubao_status") && main.includes("asset_library_set_doubao"), "设置页应读取并保存生图配置");
 console.log("game-asset-library: all assertions passed");

@@ -37985,6 +37985,28 @@ function openSettings() {
           <div class="field-hint">小程序用微信开发者工具、uni-app 用 HBuilderX、Godot 小游戏用 Godot 4；路径只保存在本机配置，留空时自动探测常见安装位置（PATH、/Applications、~/Applications、下载目录、Homebrew Caskroom 等）</div>
         </div>
 
+        <div class="field" id="setImgField">
+          <label>图像生成（小游戏美术资产生图）</label>
+          <div class="field-hint" id="setImgStatus" style="margin-bottom:8px">读取当前生图配置…</div>
+          <div class="dir-row">
+            <select id="setImgProvider">
+              <option value="doubao">豆包 API（火山方舟 Seedream）</option>
+              <option value="local">本地代理网关（OpenAI 兼容 /v1）</option>
+            </select>
+          </div>
+          <div class="dir-row" style="margin-top:8px">
+            <input type="text" id="setImgKey" autocomplete="off" spellcheck="false" placeholder="粘贴 API Key（只存本机 forge-config.json）" />
+            <button class="btn-sm" id="setImgClear" type="button" hidden>清除 Key</button>
+          </div>
+          <div class="dir-row" style="margin-top:8px">
+            <input type="text" id="setImgModel" placeholder="模型名（豆包 doubao-seedream-4-0-250828 / 本地 cn:hunyuan-image-alpha）" />
+          </div>
+          <div class="dir-row" id="setImgBaseField" style="margin-top:8px" hidden>
+            <input type="text" id="setImgBase" placeholder="http://127.0.0.1:7863/v1" />
+          </div>
+          <div class="field-hint">小游戏「美术资产」生成真实图片的通道（豆包 / 本地代理网关 wb2api 等）；Key 只存本机 0600 配置，界面与日志不显示。本地网关动作参考图会自动用 <code>-edit</code> 图生图模型（如 cn:hunyuan-image-alpha-edit），方舟 Seedream 4 走 <code>image</code> 字段；未配置时不会用 SVG 模板冒充 AI 资产。修改后点右下角「保存」生效（资产页「豆包生图设置」仍可单独改）。</div>
+        </div>
+
         <div class="field">
           <label>环境状态</label>
           <div class="env-card">
@@ -38226,6 +38248,73 @@ function openSettings() {
     }
   };
 
+  // 图像生成（生图）设置：读取当前状态回填，改动后随「保存」写入本机配置
+  let imgStatus = null;
+  let imgTouched = false;
+  const imgProviderEl = overlay.querySelector("#setImgProvider");
+  const imgKeyEl = overlay.querySelector("#setImgKey");
+  const imgModelEl = overlay.querySelector("#setImgModel");
+  const imgBaseEl = overlay.querySelector("#setImgBase");
+  const imgBaseField = overlay.querySelector("#setImgBaseField");
+  const imgStatusEl = overlay.querySelector("#setImgStatus");
+  const imgClearBtn = overlay.querySelector("#setImgClear");
+  const setImgStatusText = (s) => {
+    if (!imgStatusEl || !s) return;
+    const providerLabel = s.provider === "local" ? "本地代理网关" : "豆包 Seedream";
+    imgStatusEl.innerHTML = s.configured
+      ? `<span style="color:var(--green)">${icon("circle-check", 12)} 已配置 · ${esc(providerLabel)} · <code>${esc(s.model || "")}</code></span>`
+      : `<span style="color:var(--muted)">未配置 · ${esc(providerLabel)} · <code>${esc(s.model || (IMAGE_GEN_DEFAULTS[s.provider] || IMAGE_GEN_DEFAULTS.local).model)}</code>（生成美术资产前需先配置）</span>`;
+  };
+  const syncImgFields = (resetValues) => {
+    const p = imgProviderEl?.value === "local" ? "local" : "doubao";
+    if (imgBaseField) imgBaseField.hidden = p !== "local";
+    if (resetValues) {
+      if (imgModelEl) imgModelEl.value = IMAGE_GEN_DEFAULTS[p].model;
+      if (imgBaseEl) imgBaseEl.value = IMAGE_GEN_DEFAULTS[p].baseUrl;
+    }
+  };
+  imgProviderEl?.addEventListener("change", () => { imgTouched = true; syncImgFields(true); });
+  [imgKeyEl, imgModelEl, imgBaseEl].forEach((el) => el?.addEventListener("input", () => { imgTouched = true; }));
+  invoke("asset_library_doubao_status")
+    .then((r) => {
+      const s = normalizeImageGenStatus(r);
+      imgStatus = s;
+      if (imgProviderEl) imgProviderEl.value = s.provider;
+      if (imgModelEl) imgModelEl.value = s.model || IMAGE_GEN_DEFAULTS[s.provider].model;
+      if (imgBaseEl) imgBaseEl.value = s.baseUrl || IMAGE_GEN_DEFAULTS[s.provider].baseUrl;
+      if (imgKeyEl) imgKeyEl.placeholder = s.configured ? "已配置（留空保持不变）" : "粘贴 API Key（只存本机 forge-config.json）";
+      if (imgClearBtn) imgClearBtn.hidden = !s.configured;
+      syncImgFields(false);
+      setImgStatusText(s);
+    })
+    .catch(() => {
+      const s = normalizeImageGenStatus(null);
+      if (imgProviderEl) imgProviderEl.value = s.provider;
+      if (imgModelEl) imgModelEl.value = s.model;
+      if (imgBaseEl) imgBaseEl.value = s.baseUrl;
+      syncImgFields(false);
+      setImgStatusText({ ...s, configured: false });
+    });
+  imgClearBtn?.addEventListener("click", async () => {
+    const provider = imgProviderEl?.value === "local" ? "local" : "doubao";
+    try {
+      const res = await invoke("asset_library_set_doubao", {
+        apiKey: "",
+        model: String(imgModelEl?.value || "").trim(),
+        provider,
+        baseUrl: String(imgBaseEl?.value || "").trim(),
+      });
+      assetLibraryByPath.forEach((c) => { c.doubao = null; });
+      imgStatus = normalizeImageGenStatus(res);
+      if (imgKeyEl) imgKeyEl.value = "";
+      if (imgClearBtn) imgClearBtn.hidden = true;
+      setImgStatusText(imgStatus);
+      toast("已清除生图 API Key", "success");
+    } catch (e) {
+      toast(`清除生图 Key 失败：${String(e).split("\n")[0]}`, "error");
+    }
+  });
+
   document.getElementById("saveSettings").onclick = async () => {
     try {
       await invoke("update_settings", {
@@ -38244,6 +38333,17 @@ function openSettings() {
         designPreset: defaultDesignPresetId(),
       });
       S.boot = await invoke("bootstrap");
+      if (imgTouched) {
+        const provider = imgProviderEl?.value === "local" ? "local" : "doubao";
+        const key = String(imgKeyEl?.value || "").trim();
+        await invoke("asset_library_set_doubao", {
+          apiKey: key || null,
+          model: String(imgModelEl?.value || "").trim(),
+          provider,
+          baseUrl: String(imgBaseEl?.value || "").trim(),
+        });
+        assetLibraryByPath.forEach((c) => { c.doubao = null; });
+      }
       close();
       toast("设置已保存", "success");
     } catch (e) {

@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.167] - 2026-12-24
+
+### 新增
+- **全局设置新增「图像生成（生图）」配置**：设置弹窗里直接选择生成通道（豆包 API / 火山方舟 Seedream 或本地代理网关）、填 API Key、模型名、本地网关 Base URL；打开即读取当前生图配置状态（已配置 / 未配置 · 通道 · 模型），改动后随「保存」写入本机 0600 配置，资产页缓存的生图状态同步失效；未改动不写回。已配置时 Key 留空保持不变，另有「清除 Key」按钮；提示说明本地网关动作参考图自动走 `-edit` 图生图模型、Seedream 4 走 `image` 字段。
+
+### 修复
+- 之前生图设置（通道 / Key / 模型 / Base URL）只在项目「资产」页的「豆包生图设置」弹窗里，全局「设置」找不到入口；现在设置页可直接配置，「资产」页按钮仍可单独修改。
+
+### 测试
+- `tests/game-asset-library.test.js` 补设置页生图配置守卫；`tests/entry-import.test.js` / `tests/state-placeholder.test.js`、`npm run build` 通过。
+
 ## [2.33.166] - 2026-12-24
 
 ### 新增
