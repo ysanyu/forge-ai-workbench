@@ -5468,7 +5468,7 @@ function assetDetailHtml(lib, st) {
             <b data-al-detail-name>${esc(isNew ? "登记新资产" : a.name)}</b>
             ${isNew ? '<span class="al-badge warn">新登记</span>' : assetBadgeHtml(a)}
           </div>
-          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""}${a.cutout && a.cutout !== a.file ? ` · 透明底 ${esc(a.cutout)}` : a.cutout ? " · 透明底已处理" : ""}${a.identityRef ? ` · 身份参考 ${esc(a.identityRef)}（一致度 ${Math.round((a.identityScore || 0) * 100)}%）` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
+          <div class="al-detail-meta">${isNew ? "手动登记" : `${esc(a.categoryLabel)}${a.category === "animation" ? ` · ${esc(animTypeLabel(a.animType))}` : ""} · ${esc(a.sourceLabel)} · ${esc(a.presetId || "无风格")}${a.demoRows > 0 && a.demoCols > 0 ? ` · 实测网格 ${a.demoRows}×${a.demoCols}` : ""}${a.cutout && a.cutout !== a.file ? ` · 透明底 ${esc(a.cutout)}` : a.cutout ? " · 透明底已处理" : ""}${a.identityRef ? ` · 身份参考 ${esc(a.identityRef)}（配色一致度 ${Math.round((a.identityScore || 0) * 100)}% · 头部相似度 ${Math.round((a.identityHeadScore || 0) * 100)}%${a.identityJudge ? ` · ${esc(a.identityJudge)}` : ""}）` : ""} · 更新 ${esc(a.updatedAt || "—")}`}</div>
           ${isNew ? "" : `<div class="al-detail-path" title="${esc(a.absPath || a.file || "")}"><code>${esc(a.file || a.absPath || "—")}</code></div>`}
           ${actions ? `<div class="al-detail-actions">${actions}</div>` : ""}
         </div>
@@ -5752,7 +5752,7 @@ async function renderAssets(container) {
         <div class="field">
           <label for="dbModel">模型名</label>
           <input id="dbModel" type="text" value="${esc(initModel)}" placeholder="${esc(initDef.model)}" />
-          <div class="field-hint">豆包默认 doubao-seedream-4-0-250828；本地网关默认 cn:hunyuan-image-alpha（可改成本地代理支持的图像模型）</div>
+          <div class="field-hint">豆包默认 doubao-seedream-4-0-250828；本地网关默认 cn:hunyuan-image-alpha（可改成本地代理支持的图像模型）。角色 / 敌人动作会带上主立绘作参考图：本地网关自动用 <code>-edit</code> 图生图模型（如 cn:hunyuan-image-alpha-edit），方舟 Seedream 4 走 <code>image</code> 字段</div>
         </div>
         <div class="field" id="dbBaseField" ${initProvider === "local" ? "" : "hidden"}>
           <label for="dbBase">本地代理 Base URL</label>

@@ -389,9 +389,15 @@ pub struct LibraryAsset {
     /// 身份参考立绘 id（主角→gen-character-hero / 敌人→gen-character-enemy）。
     #[serde(default)]
     pub identity_ref: String,
-    /// 与身份参考立绘的配色相似度（0~1；低于阈值会被打回重出）。
+    /// 与身份参考立绘的整身配色 / 服装相似度（0~1；低于阈值会被打回重出）。
     #[serde(default)]
     pub identity_score: f32,
+    /// 与身份参考立绘的头部 / 发型 / 头盔区域相似度中位数（0~1；配色相近但不同角色会被它拦下）。
+    #[serde(default)]
+    pub identity_head_score: f32,
+    /// 视觉一致性质检结论摘要（本地网关多模态模型：同角色 / 不是同一角色 + 置信度 + 理由；未运行为空）。
+    #[serde(default)]
+    pub identity_judge: String,
     /// 生成后自动画面质检提醒（分辨率 / 模糊 / 透明底 / 精灵图实测网格）。
     #[serde(default)]
     pub visual_issues: Vec<String>,
@@ -575,11 +581,15 @@ pub struct LibraryAssetView {
     /// 透明背景抠图版本（生成资产 = 自身 file；手动素材 = `<id>-cut.png`）。
     #[serde(default)]
     pub cutout: String,
-    /// 身份参考立绘与配色一致度。
+    /// 身份参考立绘与一致度（整身配色 / 头部发型 / 视觉判定摘要）。
     #[serde(default)]
     pub identity_ref: String,
     #[serde(default)]
     pub identity_score: f32,
+    #[serde(default)]
+    pub identity_head_score: f32,
+    #[serde(default)]
+    pub identity_judge: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1112,6 +1122,43 @@ fn supports_reference_image(cfg: &DoubaoConfig) -> bool {
         || ((base.contains("volces.com") || base.contains("ark.cn")) && m.contains("seedream"))
 }
 
+fn is_local_gateway(cfg: &DoubaoConfig) -> bool {
+    let b = cfg.base_url.to_ascii_lowercase();
+    b.contains("127.0.0.1") || b.contains("localhost") || b.contains("0.0.0.0") || b.contains("[::1]")
+}
+
+/// 参考图传入方式：不同图像通道的图生图能力不一样，不能只用纯文本提示词「求」模型守住角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReferenceMode {
+    /// 通道不支持参考图（只能纯文本生图 + 文字身份锁定）。
+    None,
+    /// Seedream 4 / 方舟：`/images/generations` 的 `image` 字段。
+    Inline,
+    /// 本地代理网关：`/images/edits` 图生图（模型自动用 `-edit` 变体，参考图走 `image` data URL）。
+    EditEndpoint,
+}
+
+fn reference_mode(cfg: &DoubaoConfig) -> ReferenceMode {
+    if supports_reference_image(cfg) {
+        ReferenceMode::Inline
+    } else if is_local_gateway(cfg) {
+        ReferenceMode::EditEndpoint
+    } else {
+        ReferenceMode::None
+    }
+}
+
+/// 本地网关图生图模型名：默认 `cn:hunyuan-image-alpha` → `cn:hunyuan-image-alpha-edit`；
+/// 配置里已经写了 `-edit` 模型的直接用。
+fn edit_model_for(cfg: &DoubaoConfig) -> String {
+    let m = cfg.model.trim();
+    if m.to_ascii_lowercase().contains("edit") {
+        m.to_string()
+    } else {
+        format!("{}-edit", m)
+    }
+}
+
 fn reference_data_url(bytes: &[u8]) -> Option<String> {
     let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         "image/png"
@@ -1135,22 +1182,24 @@ fn doubao_error_from_code(code: u16, text: &str) -> String {
     }
 }
 
-fn doubao_generate_image_once(
+fn doubao_image_request(
     client: &reqwest::blocking::Client,
     cfg: &DoubaoConfig,
+    model: &str,
+    endpoint: &str,
     prompt: &str,
     image: Option<&str>,
 ) -> Result<Vec<u8>, (u16, String)> {
-    let url = format!("{}/images/generations", cfg.base_url.trim_end_matches('/'));
+    let url = format!("{}{}", cfg.base_url.trim_end_matches('/'), endpoint);
     let mut payload = serde_json::json!({
-        "model": cfg.model,
+        "model": model,
         "prompt": prompt,
         "size": "1024x1024",
         "response_format": "url",
         "watermark": false,
     });
     if let Some(img) = image {
-        // Seedream 4.0 参考图（图生图 / 身份参考）：支持 data URL
+        // 参考图（身份参考 / 图生图）：Seedream 4.0 `image` 字段或本地网关 `/images/edits` 的 `image` data URL
         payload["image"] = serde_json::Value::String(img.to_string());
     }
     let resp = client
@@ -1159,40 +1208,40 @@ fn doubao_generate_image_once(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .json(&payload)
         .send()
-        .map_err(|e| (0u16, format!("请求豆包图像生成服务失败：{}。请检查本机网络后重试。", e)))?;
+        .map_err(|e| (0u16, format!("请求图像生成服务失败：{}。请检查本机网络后重试。", e)))?;
     let status = resp.status();
-    let text = resp.text().map_err(|e| (0u16, format!("读取豆包返回失败：{}", e)))?;
+    let text = resp.text().map_err(|e| (0u16, format!("读取图像生成返回失败：{}", e)))?;
     if !status.is_success() {
         return Err((status.as_u16(), text));
     }
     let v: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| (0u16, format!("豆包返回不是合法 JSON：{}", e)))?;
+        .map_err(|e| (0u16, format!("图像生成返回不是合法 JSON：{}", e)))?;
     let item = v
         .get("data")
         .and_then(|d| d.as_array())
         .and_then(|arr| arr.first())
-        .ok_or_else(|| (0u16, "豆包没有返回生成图片：请检查模型名是否支持图像生成".to_string()))?;
+        .ok_or_else(|| (0u16, "图像生成没有返回图片：请检查模型名是否支持图像生成".to_string()))?;
     if let Some(b64) = item.get("b64_json").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
         let bytes = STANDARD
             .decode(b64.trim())
-            .map_err(|e| (0u16, format!("解码豆包 b64_json 图片失败：{}", e)))?;
+            .map_err(|e| (0u16, format!("解码图像 b64_json 失败：{}", e)))?;
         if bytes.len() > 1000 {
             return Ok(bytes);
         }
-        return Err((0u16, "豆包返回的图片数据过短".into()));
+        return Err((0u16, "图像生成返回的图片数据过短".into()));
     }
     let image_url = item
         .get("url")
         .and_then(|x| x.as_str())
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| (0u16, "豆包返回里没有图片 URL 或 b64_json".to_string()))?;
+        .ok_or_else(|| (0u16, "图像生成返回里没有图片 URL 或 b64_json".to_string()))?;
     let img_resp = client
         .get(image_url)
         .send()
-        .map_err(|e| (0u16, format!("下载豆包生成图片失败：{}", e)))?;
+        .map_err(|e| (0u16, format!("下载生成图片失败：{}", e)))?;
     let st2 = img_resp.status();
     if !st2.is_success() {
-        return Err((0u16, format!("下载豆包生成图片失败（HTTP {}）", st2.as_u16())));
+        return Err((0u16, format!("下载生成图片失败（HTTP {}）", st2.as_u16())));
     }
     let ct = img_resp
         .headers()
@@ -1202,36 +1251,56 @@ fn doubao_generate_image_once(
     let bytes = img_resp
         .bytes()
         .map(|b| b.to_vec())
-        .map_err(|e| (0u16, format!("读取豆包生成图片失败：{}", e)))?;
+        .map_err(|e| (0u16, format!("读取生成图片失败：{}", e)))?;
     if bytes.len() < 1000 {
-        return Err((0u16, "豆包生成图片内容为空或过短".into()));
+        return Err((0u16, "图像生成内容为空或过短".into()));
     }
-    let ext = image_ext_from_bytes(&bytes, ct.as_deref());
-    if ext == "png" && !bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        // 有些 CDN 会忽略 content-type；仍保存，但必须保证不是空数据
-    }
+    let _ext = image_ext_from_bytes(&bytes, ct.as_deref());
     Ok(bytes)
 }
 
-/// 生成图片：支持 Seedream 4.0 参考图（身份参考）；若通道不认 `image` 字段（HTTP 400）自动退回纯文本重试。
+/// 生成图片：
+/// - Seedream 4.0：参考图走 `/images/generations` 的 `image` 字段（HTTP 400 自动退回纯文本重试）；
+/// - 本地代理网关：参考图走 `/images/edits` 图生图（模型自动推导 `-edit` 变体），失败时退回纯文生图；
+/// - 其它通道：纯文本生图（后面仍会做身份一致性质检）。
 fn doubao_generate_image(cfg: &DoubaoConfig, prompt: &str, reference: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()
-        .map_err(|e| format!("初始化豆包请求客户端失败：{}", e))?;
-    let image_url = reference
-        .filter(|_| supports_reference_image(cfg))
-        .and_then(reference_data_url);
-    match doubao_generate_image_once(&client, cfg, prompt, image_url.as_deref()) {
-        Ok(bytes) => Ok(bytes),
-        Err((code, text)) => {
-            // 通道 / 模型不支持参考图字段时，退回纯文本生图（后面仍会做配色一致性质检）
-            if image_url.is_some() && code == 400 {
-                return doubao_generate_image_once(&client, cfg, prompt, None)
-                    .map_err(|(c2, t2)| doubao_error_from_code(c2, &t2));
+        .map_err(|e| format!("初始化图像生成请求客户端失败：{}", e))?;
+    let ref_data = reference.and_then(reference_data_url);
+    match (reference_mode(cfg), ref_data) {
+        (ReferenceMode::Inline, Some(img)) => {
+            match doubao_image_request(&client, cfg, &cfg.model, "/images/generations", prompt, Some(&img)) {
+                Ok(bytes) => Ok(bytes),
+                Err((code, text)) => {
+                    // 通道 / 模型不支持参考图字段时，退回纯文本生图（后面仍会做一致性质检）
+                    if code == 400 {
+                        doubao_image_request(&client, cfg, &cfg.model, "/images/generations", prompt, None)
+                            .map_err(|(c2, t2)| doubao_error_from_code(c2, &t2))
+                    } else {
+                        Err(doubao_error_from_code(code, &text))
+                    }
+                }
             }
-            Err(doubao_error_from_code(code, &text))
         }
+        (ReferenceMode::EditEndpoint, Some(img)) => {
+            let edit_model = edit_model_for(cfg);
+            match doubao_image_request(&client, cfg, &edit_model, "/images/edits", prompt, Some(&img)) {
+                Ok(bytes) => Ok(bytes),
+                Err((code, text)) => {
+                    // 本地网关没有图生图接口 / 没有 -edit 模型 → 退回纯文生图（仍做一致性质检）
+                    if matches!(code, 400 | 404 | 405 | 415 | 422) {
+                        doubao_image_request(&client, cfg, &cfg.model, "/images/generations", prompt, None)
+                            .map_err(|(c2, t2)| doubao_error_from_code(c2, &t2))
+                    } else {
+                        Err(doubao_error_from_code(code, &text))
+                    }
+                }
+            }
+        }
+        _ => doubao_image_request(&client, cfg, &cfg.model, "/images/generations", prompt, None)
+            .map_err(|(code, text)| doubao_error_from_code(code, &text)),
     }
 }
 
@@ -1362,9 +1431,256 @@ fn identity_reference_for(
 /// 身份一致提示词：参考图是唯一身份来源，只改动作姿态不重设计角色。
 fn identity_prompt_block(r: &IdentityReference) -> String {
     format!(
-        "\n\n【身份一致锁定（参考角色立绘：{}；参考图支持时会随请求附带）】\n必须以参考立绘里的角色为唯一身份来源：新图必须是同一个角色——脸型、发型发色、肤色、服装 / 盔甲结构、主配色、标志性配饰、武器外观与长度、体型比例、描边风格全部一致；只改变动作姿态与帧格布局。禁止重新设计角色、换衣服 / 配色 / 武器、变成「同系列另一个角色」；参考图里的排版 / 多姿势 / 背景不要照搬，只取角色外观。若无法完全复刻，优先保住主配色 + 发型 + 武器这三个身份特征。",
+        "\n\n【身份一致锁定（参考角色立绘：{}；参考图已随请求附带，图生图时是底图 / 身份来源）】\n必须以随请求附带的参考立绘里的角色为唯一身份来源：新图必须是同一个角色——脸型、发型发色、头饰 / 头盔、肤色、性别与年龄感、服装 / 盔甲结构、披风与护肩、主配色、标志性配饰、武器外观与长度（参考图有盾牌等装备要保留）、体型比例、描边与上色画风（写实厚涂 / 动漫赛璐璐不能换）全部一致；只改变动作姿态与帧格布局，把参考图的角色逐格重画成动作帧。禁止重新设计角色、换画风、换衣服 / 配色 / 武器、加参考图没有的头盔 / 王冠 / 翅膀、变成「同系列另一个角色」；参考图里的排版 / 姿势 / 背景不要照搬，只取角色外观。若无法完全复刻，优先保住画风 + 发型发色 + 盔甲主配色 + 武器这四个身份特征。",
         r.id
     )
+}
+
+/* ------------------------------------------------------------------ */
+/* 视觉一致性质检（本地网关多模态模型：两张图是不是同一个角色）            */
+/* ------------------------------------------------------------------ */
+
+/// 本地网关视觉判定使用的多模态文本模型（WorkBuddy 网关内置）。
+const VISION_JUDGE_MODEL: &str = "cn:fast-model";
+
+/// 视觉一致性质检结论。
+#[derive(Debug, Clone)]
+struct IdentityVerdict {
+    same: bool,
+    confidence: f32,
+    reason: String,
+}
+
+impl IdentityVerdict {
+    fn summary(&self) -> String {
+        format!(
+            "{}（{:.0}%）：{}",
+            if self.same { "同角色" } else { "不是同一角色" },
+            self.confidence * 100.0,
+            clip_chars(&self.reason, 60)
+        )
+    }
+}
+
+/// 解析视觉判定返回的 JSON（模型可能夹带解释 / 代码块，取第一个 { 到最后一个 }）。
+fn parse_identity_verdict(text: &str) -> Option<IdentityVerdict> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let same = v.get("same")?.as_bool()?;
+    let raw = v
+        .get("confidence")
+        .and_then(|c| c.as_f64())
+        .unwrap_or(if same { 0.8 } else { 0.8 });
+    let confidence = if raw > 1.0 { (raw / 100.0).clamp(0.0, 1.0) } else { raw.clamp(0.0, 1.0) } as f32;
+    let reason = v
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(IdentityVerdict { same, confidence, reason })
+}
+
+/// 把项目内图片最近邻缩到最长边 ≤ `max_side`、合成白底后编码成 PNG data URL，供视觉判定使用。
+fn judge_image_data_url(path: &Path, max_side: u32) -> Option<String> {
+    let img = crate::game_anim_demo::decode_any(path).ok()?;
+    let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let long = w.max(h);
+    let step = ((long + max_side - 1) / max_side).max(1);
+    let nw = (w / step).max(1);
+    let nh = (h / step).max(1);
+    let mut px = vec![0u8; (nw * nh * 3) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let sx = ((x * step + step / 2).min(w - 1)) as usize;
+            let sy = ((y * step + step / 2).min(h - 1)) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            let a = img.px[i + 3] as u32;
+            let blend = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a)) / 255).min(255) as u8 };
+            let o = ((y * nw + x) * 3) as usize;
+            px[o] = blend(img.px[i]);
+            px[o + 1] = blend(img.px[i + 1]);
+            px[o + 2] = blend(img.px[i + 2]);
+        }
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, nw, nh);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wtr = enc.write_header().ok()?;
+        wtr.write_image_data(&px).ok()?;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+/// 本地网关多模态视觉判定：动作精灵图与参考立绘是不是同一个角色。
+/// 仅本地网关（`/v1/chat/completions` 有视觉文本模型）尝试；失败 / 非本地通道返回 None，
+/// 调用方退回配色 + 头部区域相似度的确定性质检。
+fn vision_identity_verdict(
+    cfg: &DoubaoConfig,
+    project_dir: &Path,
+    reference: &IdentityReference,
+    action_rel: &str,
+) -> Option<IdentityVerdict> {
+    if !is_local_gateway(cfg) {
+        return None;
+    }
+    let ref_url = judge_image_data_url(&project_dir.join(&reference.rel), 512)?;
+    let act_url = judge_image_data_url(&project_dir.join(action_rel), 512)?;
+    let prompt = "你是游戏美术质检员。第一张图是主角 / 敌人的身份参考立绘，第二张图是待检查的动作精灵图（可能包含多帧网格）。请判断第二张图里的角色与第一张立绘是不是同一个人：逐项对比脸型、发型发色、头饰 / 头盔、服装 / 盔甲结构、标志性配饰 / 武器、画风、性别与年龄感；不要因为动作姿势不同就判不同人，也不要因为主色相近就判同一人。只输出一个 JSON 对象，不要输出其他文字：{\"same\":true 或 false,\"confidence\":0 到 1 之间的小数,\"reason\":\"不超过 40 字的中文理由\"}";
+    let payload = serde_json::json!({
+        "model": VISION_JUDGE_MODEL,
+        "temperature": 0,
+        "max_tokens": 2048,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": ref_url}},
+                {"type": "image_url", "image_url": {"url": act_url}},
+            ]
+        }]
+    });
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .ok()?;
+    let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", cfg.api_key))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&payload)
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let content = v.pointer("/choices/0/message/content").and_then(|c| c.as_str())?;
+    parse_identity_verdict(content)
+}
+
+/// 一次角色一致性质检的结果（动作精灵图 vs 主角 / 敌人身份参考立绘）。
+#[derive(Debug, Clone, Default)]
+struct IdentityCheck {
+    ref_id: String,
+    /// 整身配色 / 服装余弦相似度（0~1）。
+    palette: f32,
+    /// 头部 / 发型 / 头盔区域相似度中位数（0~1）。
+    head: f32,
+    /// 视觉判定结论（本地网关可用时）。
+    judge: Option<IdentityVerdict>,
+    issues: Vec<String>,
+    passed: bool,
+}
+
+impl IdentityCheck {
+    fn judge_summary(&self) -> String {
+        self.judge
+            .as_ref()
+            .map(|v| format!("视觉判定 {}", v.summary()))
+            .unwrap_or_default()
+    }
+}
+
+/// 统一的身份一致性门禁：
+/// - 本地网关：视觉判定说了算（同角色通过 / 不是同一角色打回）；
+/// - 其它通道或视觉判定不可用：退回「整身配色 + 头部区域」双阈值确定性质检。
+fn identity_gate(
+    project_dir: &Path,
+    id: &str,
+    name: &str,
+    usage: &str,
+    category: &str,
+    anim_type: &str,
+    file_rel: &str,
+    rows: u32,
+    cols: u32,
+    doubao: Option<&DoubaoConfig>,
+) -> Option<IdentityCheck> {
+    let verdict = doubao.and_then(|cfg| {
+        let r = identity_reference_for(project_dir, id, name, usage, category, anim_type)?;
+        vision_identity_verdict(cfg, project_dir, &r, file_rel)
+    });
+    identity_gate_with_judge(project_dir, id, name, usage, category, anim_type, file_rel, rows, cols, verdict)
+}
+
+fn identity_gate_with_judge(
+    project_dir: &Path,
+    id: &str,
+    name: &str,
+    usage: &str,
+    category: &str,
+    anim_type: &str,
+    file_rel: &str,
+    rows: u32,
+    cols: u32,
+    judge: Option<IdentityVerdict>,
+) -> Option<IdentityCheck> {
+    let r = identity_reference_for(project_dir, id, name, usage, category, anim_type)?;
+    let palette_opt = crate::game_visual::palette_similarity(project_dir, &r.rel, file_rel);
+    let head_opt = crate::game_visual::head_similarity(project_dir, &r.rel, file_rel, rows, cols);
+    let palette = palette_opt.unwrap_or(0.0);
+    let head = head_opt.unwrap_or(0.0);
+    let mut issues: Vec<String> = Vec::new();
+    let mut passed = true;
+    match &judge {
+        Some(v) if !v.same => {
+            passed = false;
+            issues.push(format!(
+                "角色一致性不通过：视觉质检判定动作图与身份参考立绘「{}」不是同一个角色（{}；{:.0}% 置信度；整身配色相似度 {:.0}%、头部 / 发型相似度 {:.0}%）——脸型、发型发色、服装盔甲、武器与画风必须与参考立绘一致，不能重新设计角色；请严格照着参考图里的同一角色重画",
+                r.id,
+                clip_chars(&v.reason, 60),
+                v.confidence * 100.0,
+                palette * 100.0,
+                head * 100.0
+            ));
+        }
+        Some(_) => {}
+        None => {
+            if let Some(p) = palette_opt {
+                if p < crate::game_visual::IDENTITY_MIN_SIMILARITY {
+                    passed = false;
+                    issues.push(format!(
+                        "角色一致性不通过：与身份参考立绘「{}」的配色 / 服装相似度只有 {:.0}%（低于 {:.0}%），看起来不是同一个角色（可能被重新设计成同系列另一角色）；必须按参考图保持同一角色（同发型、服装、配色、武器）重画",
+                        r.id,
+                        p * 100.0,
+                        crate::game_visual::IDENTITY_MIN_SIMILARITY * 100.0
+                    ));
+                }
+            }
+            if let Some(h) = head_opt {
+                if h < crate::game_visual::IDENTITY_HEAD_MIN_SIMILARITY {
+                    passed = false;
+                    issues.push(format!(
+                        "角色一致性不通过：与身份参考立绘「{}」的头部 / 发型 / 头盔区域相似度只有 {:.0}%（低于 {:.0}%），虽然整身配色接近（{:.0}%）但脸型 / 发型 / 画风看起来不是同一个角色；必须按参考图保持同一角色重画",
+                        r.id,
+                        h * 100.0,
+                        crate::game_visual::IDENTITY_HEAD_MIN_SIMILARITY * 100.0,
+                        palette * 100.0
+                    ));
+                }
+            }
+        }
+    }
+    Some(IdentityCheck {
+        ref_id: r.id.clone(),
+        palette,
+        head,
+        judge,
+        issues,
+        passed,
+    })
 }
 
 
@@ -1380,6 +1696,8 @@ struct ArtifactOutcome {
     cutout: String,
     identity_ref: String,
     identity_score: f32,
+    identity_head_score: f32,
+    identity_judge: String,
 }
 
 /// 是否是需要透明底抠图的位图分类（角色 / 道具 / 动作 / 特效；场景 / UI 拼图 / 音效封面不抠）。
@@ -1406,7 +1724,7 @@ fn visual_retry_feedback(attempt: u32, issues: &[String]) -> String {
 
 /// 生成一张图并自动质检：不过关（分辨率过低 / 过糊 / 没有可用动作帧 / 逐格空格或重复姿态 / 与身份参考图不一致）
 /// 就打回按失败原因重出，最多 `MAX_VISUAL_ATTEMPTS` 次；仍不过关时保留最后一版并把阻断项写进结果（不会伪装成通过）。
-fn generate_checked_asset<F>(
+fn generate_checked_asset<F, J>(
     project_dir: &Path,
     id: &str,
     name: &str,
@@ -1416,9 +1734,11 @@ fn generate_checked_asset<F>(
     anim_type: &str,
     actions: &str,
     mut generate: F,
+    mut judge: J,
 ) -> Result<ArtifactOutcome, String>
 where
     F: FnMut(&str, Option<&[u8]>) -> Result<Vec<u8>, String>,
+    J: FnMut(&IdentityReference, &str) -> Option<IdentityVerdict>,
 {
     // 角色动作类资产：自动以主角 / 敌人立绘作为身份参考图（强调只改动作不重设计角色）
     let identity = identity_reference_for(project_dir, id, name, usage, category, anim_type);
@@ -1463,41 +1783,59 @@ where
             }
         }
         let mut ins = crate::game_visual::inspect_asset_image(project_dir, &rel, category, anim_type);
-        // 逐格帧计划质检：动画 / 特效精灵图必须按计划网格逐格有姿态且相邻格有变化
-        if normalize_category(category) == "animation" && normalize_anim_type(anim_type) != "video" {
+        let plan = if normalize_category(category) == "animation" && normalize_anim_type(anim_type) != "video" {
             let plan = crate::game_pose::plan_for_actions(actions, name, usage, anim_type);
+            // 逐格帧计划质检：动画 / 特效精灵图必须按计划网格逐格有姿态且相邻格有变化
             let cell_issues = crate::game_visual::sprite_sheet_cell_issues(project_dir, &rel, plan.rows, plan.cols);
             if !cell_issues.is_empty() {
                 ins.issues.extend(cell_issues);
                 ins.blocking = true;
             }
-        }
-        // 角色身份一致性质检：动作 / 技能精灵图必须与主角 / 敌人立绘是同一角色（配色 / 服装相似度）
+            Some(plan)
+        } else {
+            None
+        };
+        // 角色身份一致性质检：动作 / 技能精灵图必须与主角 / 敌人立绘是同一角色
+        // （本地网关用视觉判定；其它通道 / 判定不可用时退回整身配色 + 头部 / 发型区域相似度）
         let mut identity_ref = String::new();
         let mut identity_score = 0f32;
+        let mut identity_head_score = 0f32;
+        let mut identity_judge = String::new();
         if let Some(r) = &identity {
-            if let Some(score) = crate::game_visual::palette_similarity(project_dir, &r.rel, &rel) {
-                identity_ref = r.id.clone();
-                identity_score = score;
-                if score < crate::game_visual::IDENTITY_MIN_SIMILARITY {
-                    ins.issues.push(format!(
-                        "角色一致性不通过：与身份参考立绘「{}」的配色 / 服装相似度只有 {:.0}%（低于 {:.0}%），看起来不是同一个角色（可能被重新设计成同系列另一角色）；必须按参考图保持同一角色（同发型、服装、配色、武器）重画",
-                        r.id,
-                        score * 100.0,
-                        crate::game_visual::IDENTITY_MIN_SIMILARITY * 100.0
-                    ));
+            let (rows, cols) = plan.as_ref().map(|p| (p.rows, p.cols)).unwrap_or((1, 1));
+            let verdict = judge(r, &rel);
+            if let Some(check) = identity_gate_with_judge(
+                project_dir,
+                id,
+                name,
+                usage,
+                category,
+                anim_type,
+                &rel,
+                rows,
+                cols,
+                verdict,
+            ) {
+                identity_ref = check.ref_id.clone();
+                identity_score = check.palette;
+                identity_head_score = check.head;
+                identity_judge = check.judge_summary();
+                if !check.issues.is_empty() {
+                    ins.issues.extend(check.issues.clone());
                     ins.blocking = true;
                 }
             }
         }
         let outcome = ArtifactOutcome {
-            rel,
+            rel: rel.clone(),
             attempts: attempt,
             passed: !ins.blocking,
             issues: ins.issues.clone(),
             cutout,
             identity_ref,
             identity_score,
+            identity_head_score,
+            identity_judge,
         };
         if outcome.passed {
             return Ok(outcome);
@@ -1529,6 +1867,7 @@ fn write_doubao_asset(
         anim_type,
         actions,
         |prompt, reference| doubao_generate_image(cfg, prompt, reference),
+        |r, rel| vision_identity_verdict(cfg, project_dir, r, rel),
     )
 }
 
@@ -2956,7 +3295,17 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
             format!("；透明底抠图 `{}`（优先使用）", a.cutout)
         };
         let ident = if !a.identity_ref.trim().is_empty() {
-            format!("；身份参考 {}（一致度 {:.0}%）", a.identity_ref, a.identity_score * 100.0)
+            format!(
+                "；身份参考 {}（配色一致度 {:.0}% / 头部相似度 {:.0}%{}）",
+                a.identity_ref,
+                a.identity_score * 100.0,
+                a.identity_head_score * 100.0,
+                if a.identity_judge.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("；{}", a.identity_judge)
+                }
+            )
         } else {
             String::new()
         };
@@ -3268,8 +3617,9 @@ fn demo_preview(project_dir: &Path, raw: &str) -> (String, bool, String, u32) {
     (rel, true, url, frames)
 }
 
-/// 画面质检规则版本（2 = 清晰度 / 网格 + 角色一致性；老资产首次读取状态自动补跑）。
-const VISUAL_RULE_VERSION: u32 = 2;
+/// 画面质检规则版本（3 = 清晰度 / 网格 + 角色一致性（视觉判定 + 整身配色 / 头部区域相似度）；
+/// 老资产首次读取状态自动补跑）。
+const VISUAL_RULE_VERSION: u32 = 3;
 
 fn needs_visual_refresh(a: &LibraryAsset) -> bool {
     !a.file.trim().is_empty() && (!a.visual_checked || a.visual_version < VISUAL_RULE_VERSION)
@@ -3287,22 +3637,10 @@ fn identity_side_of_master(id: &str, name: &str, usage: &str) -> Option<&'static
     None
 }
 
-/// 角色动作资产与身份参考立绘的一致性相似度（不写文件；不适用返回 None）。
-fn identity_check_score(project_dir: &Path, a: &LibraryAsset) -> Option<(String, f32)> {
-    if normalize_category(&a.category) != "animation" {
-        return None;
-    }
-    let at = normalize_anim_type(&a.anim_type);
-    if at == "video" || at == "effect" {
-        return None;
-    }
-    let r = identity_reference_for(project_dir, &a.id, &a.name, &a.usage, &a.category, &a.anim_type)?;
-    let score = crate::game_visual::palette_similarity(project_dir, &r.rel, &a.file)?;
-    Some((r.id, score))
-}
-
 /// 对单个资产跑一次自动画面质检（只读图片，不删改用户文件），回写问题 / 实测网格 / 身份一致度。
-fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset) {
+/// `doubao` 有值且是本地网关时，角色动作资产在确定性质检通过后再追加视觉一致性质检
+/// （两张图是不是同一个角色）；确定性质检已拦下时不再花时间调用视觉模型。
+fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset, doubao: Option<&DoubaoConfig>) {
     let ins = crate::game_visual::inspect_asset_image(project_dir, &a.file, &a.category, &a.anim_type);
     let mut issues = ins.issues;
     let mut blocking = ins.blocking;
@@ -3311,19 +3649,53 @@ fn refresh_visual_check(project_dir: &Path, a: &mut LibraryAsset) {
             a.demo_rows = ins.grid_rows;
             a.demo_cols = ins.grid_cols;
         }
-        // 角色一致性：动作素材必须是主角 / 敌人立绘同一个人（配色 / 服装相似度）
-        if let Some((ref_id, score)) = identity_check_score(project_dir, a) {
-            a.identity_ref = ref_id.clone();
-            a.identity_score = score;
-            if score < crate::game_visual::IDENTITY_MIN_SIMILARITY
-                && !issues.iter().any(|s| s.contains("角色一致性"))
-            {
-                issues.push(format!(
-                    "角色一致性不通过：与身份参考立绘「{}」的配色 / 服装相似度只有 {:.0}%（低于 {:.0}%），看起来不是同一个角色（可能被重新设计成同系列另一角色）；请用参考图重新生成该动作，或先重新生成主角 / 敌人立绘",
-                    ref_id,
-                    score * 100.0,
-                    crate::game_visual::IDENTITY_MIN_SIMILARITY * 100.0
-                ));
+        let plan = crate::game_pose::plan_for_actions(&a.actions, &a.name, &a.usage, &a.anim_type);
+        let (rows, cols) = if a.demo_rows > 0 && a.demo_cols > 0 {
+            (a.demo_rows, a.demo_cols)
+        } else {
+            (plan.rows, plan.cols)
+        };
+        // 角色一致性：动作素材必须是主角 / 敌人立绘同一个人（整身配色 + 头部 / 发型区域）
+        let mut check = identity_gate(
+            project_dir,
+            &a.id,
+            &a.name,
+            &a.usage,
+            &a.category,
+            &a.anim_type,
+            &a.file,
+            rows,
+            cols,
+            None,
+        );
+        // 确定性质检通过 + 本地网关可用 → 再用视觉判定确认一次（防止同色系不同角色被放行）
+        if let (Some(first), Some(cfg)) = (check.as_ref(), doubao) {
+            if first.passed && is_local_gateway(cfg) {
+                let verdict = identity_reference_for(project_dir, &a.id, &a.name, &a.usage, &a.category, &a.anim_type)
+                    .and_then(|r| vision_identity_verdict(cfg, project_dir, &r, &a.file));
+                if verdict.is_some() {
+                    check = identity_gate_with_judge(
+                        project_dir,
+                        &a.id,
+                        &a.name,
+                        &a.usage,
+                        &a.category,
+                        &a.anim_type,
+                        &a.file,
+                        rows,
+                        cols,
+                        verdict,
+                    );
+                }
+            }
+        }
+        if let Some(check) = check {
+            a.identity_ref = check.ref_id.clone();
+            a.identity_score = check.palette;
+            a.identity_head_score = check.head;
+            a.identity_judge = check.judge_summary();
+            if !check.passed && !issues.iter().any(|s| s.contains("角色一致性")) {
+                issues.extend(check.issues);
                 blocking = true;
             }
         }
@@ -3480,6 +3852,8 @@ fn view_asset(project_dir: &Path, a: &LibraryAsset) -> LibraryAssetView {
         cutout: if a.cutout.trim().is_empty() { a.file.clone() } else { a.cutout.clone() },
         identity_ref: a.identity_ref.clone(),
         identity_score: a.identity_score,
+        identity_head_score: a.identity_head_score,
+        identity_judge: a.identity_judge.clone(),
     }
 }
 
@@ -3549,6 +3923,14 @@ fn build_state(
 /// 读取美术资产库状态（不存在时返回空库 + 默认令牌提示，不落盘）。
 /// 老项目（资产还没有 `visualChecked`）首次读取时自动补跑一轮只读画面质检，并回写结果。
 pub fn library_state(project_dir: &Path) -> Result<AssetLibraryState, String> {
+    library_state_with_doubao(project_dir, None)
+}
+
+/// 同 `library_state`，但带上图像生成配置：本地网关可用时，老资产补跑的一致性质检会追加视觉判定。
+pub fn library_state_with_doubao(
+    project_dir: &Path,
+    doubao: Option<&DoubaoConfig>,
+) -> Result<AssetLibraryState, String> {
     let meta = require_minigame(project_dir)?;
     let mut file = read_library_file(project_dir)?.unwrap_or_default();
     let pending = file.assets.iter().any(needs_visual_refresh);
@@ -3558,7 +3940,7 @@ pub fn library_state(project_dir: &Path) -> Result<AssetLibraryState, String> {
                 continue;
             }
             let mut a = file.assets[i].clone();
-            refresh_visual_check(project_dir, &mut a);
+            refresh_visual_check(project_dir, &mut a, doubao);
             file.assets[i] = a;
         }
         let _ = write_library_file(project_dir, &mut file);
@@ -3735,6 +4117,8 @@ pub fn generate_assets_with_doubao(
                 cutout: outcome.cutout.clone(),
                 identity_ref: outcome.identity_ref.clone(),
                 identity_score: outcome.identity_score,
+                identity_head_score: outcome.identity_head_score,
+                identity_judge: outcome.identity_judge.clone(),
                 visual_issues: outcome.issues.clone(),
                 visual_blocking: !outcome.passed,
                 visual_checked: true,
@@ -3861,6 +4245,8 @@ pub fn regenerate_asset_with_doubao(
         a.cutout = outcome.cutout.clone();
         a.identity_ref = outcome.identity_ref.clone();
         a.identity_score = outcome.identity_score;
+        a.identity_head_score = outcome.identity_head_score;
+        a.identity_judge = outcome.identity_judge.clone();
         a.visual_issues = outcome.issues.clone();
         a.visual_blocking = !outcome.passed;
         a.visual_checked = true;
@@ -4061,7 +4447,7 @@ pub fn rebuild_asset_demo(
     }
     {
         let mut fresh = file.assets[pos].clone();
-        refresh_visual_check(project_dir, &mut fresh);
+        refresh_visual_check(project_dir, &mut fresh, None);
         file.assets[pos] = fresh;
     }
     write_library_file(project_dir, &mut file)?;
@@ -4314,7 +4700,7 @@ pub fn save_asset(project_dir: &Path, input: AssetInput) -> Result<AssetLibraryS
             }
         }
     }
-    refresh_visual_check(project_dir, &mut asset);
+    refresh_visual_check(project_dir, &mut asset, None);
 
     match existing_pos {
         Some(pos) => file.assets[pos] = asset,
@@ -4408,7 +4794,7 @@ pub fn confirm_ready_assets(project_dir: &Path) -> Result<AssetLibraryState, Str
     for i in 0..file.assets.len() {
         if needs_visual_refresh(&file.assets[i]) {
             let mut a = file.assets[i].clone();
-            refresh_visual_check(project_dir, &mut a);
+            refresh_visual_check(project_dir, &mut a, None);
             file.assets[i] = a;
         }
     }
@@ -4487,7 +4873,7 @@ pub fn cutout_all_assets(project_dir: &Path) -> Result<AssetLibraryState, String
         }
     }
     for a in file.assets.iter_mut() {
-        refresh_visual_check(project_dir, a);
+        refresh_visual_check(project_dir, a, None);
     }
     write_library_file(project_dir, &mut file)?;
     Ok(build_state(project_dir, &meta, &file))
@@ -5353,6 +5739,7 @@ mod tests {
                 seen_ref = reference.map(|b| b.len() > 200 && b.starts_with(&[0x89, b'P', b'N', b'G'])).unwrap_or(false);
                 Ok(match_bytes.clone())
             },
+            |_, _| None,
         )
         .unwrap();
         assert!(seen_ref, "生成主角动作时必须把主角立绘作为 reference 传入图像模型");
@@ -5376,6 +5763,7 @@ mod tests {
                 calls += 1;
                 Ok(other_bytes.clone())
             },
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(calls, MAX_VISUAL_ATTEMPTS as usize, "不一致应打回重出直到上限");
@@ -5395,7 +5783,99 @@ mod tests {
         }));
         let data = reference_data_url(&match_bytes).unwrap();
         assert!(data.starts_with("data:image/png;base64,"));
+
+        // 4) 视觉判定「不是同一角色」：即使整身配色 / 头部相似度都过关也打回，并记录判定摘要
+        let mut judge_calls = 0usize;
+        let style_now = library_state(&dir).unwrap().style.unwrap();
+        let judged_bad = generate_checked_asset(
+            &dir,
+            "gen-action-hero-attack",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "主角挥砍动作",
+            &style_now,
+            "spritesheet",
+            "attack, slash",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(match_bytes.clone()),
+            |_, _| {
+                judge_calls += 1;
+                Some(IdentityVerdict {
+                    same: false,
+                    confidence: 0.9,
+                    reason: "黑发变金发、画风不符".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(judge_calls, MAX_VISUAL_ATTEMPTS as usize, "视觉判定不一致应打回重出直到上限");
+        assert!(!judged_bad.passed, "{:?}", judged_bad.issues);
+        assert!(
+            judged_bad.issues.iter().any(|s| s.contains("视觉质检判定") && s.contains("不是同一个角色")),
+            "{:?}",
+            judged_bad.issues
+        );
+        assert!(judged_bad.identity_judge.contains("不是同一角色"), "{}", judged_bad.identity_judge);
+
+        // 5) 视觉判定「同角色」：放行并记录判定摘要
+        let judged_ok = generate_checked_asset(
+            &dir,
+            "gen-action-hero-attack",
+            "主角劈砍 / 攻击动作",
+            "animation",
+            "主角挥砍动作",
+            &style_now,
+            "spritesheet",
+            "attack, slash",
+            |_prompt: &str, _reference: Option<&[u8]>| Ok(match_bytes.clone()),
+            |_, _| {
+                Some(IdentityVerdict {
+                    same: true,
+                    confidence: 0.97,
+                    reason: "脸型发型盔甲一致".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(judged_ok.passed, "{:?}", judged_ok.issues);
+        assert!(judged_ok.identity_judge.contains("同角色") && judged_ok.identity_judge.contains("97%"), "{}", judged_ok.identity_judge);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn local_gateway_reference_uses_edits_endpoint_and_verdict_parser() {
+        let local = DoubaoConfig {
+            api_key: "k".into(),
+            model: DEFAULT_LOCAL_IMAGE_MODEL.into(),
+            base_url: DEFAULT_LOCAL_IMAGE_BASE_URL.into(),
+        };
+        assert_eq!(reference_mode(&local), ReferenceMode::EditEndpoint);
+        assert_eq!(edit_model_for(&local), "cn:hunyuan-image-alpha-edit");
+        let local_edit = DoubaoConfig {
+            model: "cn:hunyuan-image-alpha-edit".into(),
+            ..local.clone()
+        };
+        assert_eq!(reference_mode(&local_edit), ReferenceMode::EditEndpoint);
+        assert_eq!(edit_model_for(&local_edit), "cn:hunyuan-image-alpha-edit");
+        let ark = DoubaoConfig {
+            api_key: "k".into(),
+            model: DEFAULT_DOUBAO_MODEL.into(),
+            base_url: DEFAULT_DOUBAO_BASE_URL.into(),
+        };
+        assert_eq!(reference_mode(&ark), ReferenceMode::Inline);
+        let remote = DoubaoConfig {
+            api_key: "k".into(),
+            model: "gpt-image-1".into(),
+            base_url: "https://api.example.com/v1".into(),
+        };
+        assert_eq!(reference_mode(&remote), ReferenceMode::None);
+        // 视觉判定 JSON 解析：代码块 / 夹带解释 / 百分比置信度 / 非法返回
+        let v = parse_identity_verdict("```json\n{\"same\": false, \"confidence\": 0.9, \"reason\": \"黑发变金发\"}\n```").unwrap();
+        assert!(!v.same && (v.confidence - 0.9).abs() < 1e-4 && v.reason == "黑发变金发");
+        assert!(v.summary().contains("不是同一角色") && v.summary().contains("90%"));
+        let v2 = parse_identity_verdict("判断如下：{\"same\":true,\"confidence\":95,\"reason\":\"同一人\"}").unwrap();
+        assert!(v2.same && (v2.confidence - 0.95).abs() < 1e-4);
+        assert!(parse_identity_verdict("不是 JSON").is_none());
+        assert!(parse_identity_verdict("{\"confidence\":0.5}").is_none());
     }
 
     #[test]
@@ -5669,6 +6149,7 @@ mod tests {
                 calls += 1;
                 Ok(if calls == 1 { bad.clone() } else { good.clone() })
             },
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(calls, 2, "第一版被质检打回，应自动重出第二次");
@@ -5697,6 +6178,7 @@ mod tests {
                 calls2 += 1;
                 Ok(bad.clone())
             },
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(calls2 as u32, MAX_VISUAL_ATTEMPTS);
@@ -5705,4 +6187,5 @@ mod tests {
         assert!(note_with_attempts("由豆包图像模型生成", &outcome2).contains("仍未通过"));
         let _ = fs::remove_dir_all(root);
     }
+
 }

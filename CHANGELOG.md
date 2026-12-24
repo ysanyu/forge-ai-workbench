@@ -5,6 +5,25 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.165] - 2026-12-24
+
+### 新增
+- **本地网关图生图参考（角色动作一致性真正生效）**：本地代理网关（wb2api）有 `/v1/images/edits` + `<model>-edit` 图生图能力（默认 `cn:hunyuan-image-alpha` → `cn:hunyuan-image-alpha-edit`）；主角 / 敌人动作生成时自动把主立绘 `-raw` 原图作为 `image` data URL 传给图生图模型（只改姿态不重设计角色），不再只靠文字提示词。Seedream 4 通道继续走 `/images/generations` 的 `image` 字段；图生图不可用（400 / 404 / 405 / 415 / 422）自动退回纯文生图，不影响其它网关。
+- **视觉一致性质检（本地网关多模态模型）**：动作生成 / 老资产补跑时把参考立绘与动作精灵图缩到 512 并合白底，调用本地网关 `/v1/chat/completions`（`cn:fast-model`）判定「是不是同一个角色」并输出 JSON（same / confidence / reason）；判定不是同一角色 → 写阻断项并打回重出（最多 4 次），资产记录 `identityJudge` 摘要（如「视觉判定 同角色（98%）：无头盔黑短发硬朗脸、蓝黑分层甲…」）。非本地网关 / 判定失败自动退回确定性质检。
+- **头部 / 发型 / 头盔区域相似度质检**：`game_visual::head_similarity` 取角色包围盒顶部 28% 区域配色直方图、精灵图逐格取中位数（`IDENTITY_HEAD_MIN_SIMILARITY = 0.70`），拦截「整身配色相近但脸 / 头发 / 画风不同」的同色系异角色；资产记录 `identityHeadScore`，资产详情显示「配色一致度 / 头部相似度 / 视觉判定」。
+- 身份锁定提示词加强：明确参考图已随请求附带为底图 / 身份来源，禁止换画风、加参考图没有的头盔 / 王冠、丢参考图的盾牌等标志性装备。
+
+### 修复
+- **「炫酷打斗」英雄和动作依旧是两个人**：
+  - 根因 1：本机 `imageProvider=local`（本地网关 `cn:hunyuan-image-alpha`），上一版 `supports_reference_image` 只认 Ark / Seedream 4，参考立绘从未传给图像模型；网关日志证实 17 张全是纯文生图。现走 `/images/edits` 图生图。
+  - 根因 2：整身 HSV 配色直方图被同色系盔甲骗过（黑发写实骑士 vs 金发动漫骑士 79%、恶魔立绘 vs 骷髅枪兵 81% 都放行）；新增头部区域相似度 + 视觉判定双门槛。
+  - `VISUAL_RULE_VERSION = 3`：老项目首次读取资产库状态自动补跑新一致性质检（`library_state_with_doubao` 带入图像配置；`asset_library_state` / 一条龙已接入）。
+  - 已用新流程重新生成「炫酷打斗」全部 5 个角色动作（主角待机 / 普攻 / 技能、敌人受击 / 死亡），视觉判定全部「同角色 96%~99%」，配色 / 头部相似度 0.92~0.98（技能 0.84 / 0.53，视觉判定同角色 97%）。
+  - 设置页本地网关模型提示补充说明：角色 / 敌人动作自动用 `-edit` 图生图模型。
+
+### 测试
+- Rust 新增 `head_similarity_catches_same_color_different_character`（同蓝色盔甲、不同发色：整身配色仍 > 0.52 但头部相似度 < 0.70）、`local_gateway_reference_uses_edits_endpoint_and_verdict_parser`（参考模式 / `-edit` 推导 / 视觉判定 JSON 解析）并扩充 `identity_reference_is_passed_and_mismatch_is_rejected`（视觉判定「不是同一角色」即使配色过关也打回、同角色放行并记录摘要）；`cargo test --lib` 919 passed / 0 failed / 6 ignored；`tests/game-asset-library.test.js`、`npm run build` 通过。
+
 ## [2.33.164] - 2026-12-24
 
 ### 新增

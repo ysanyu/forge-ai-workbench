@@ -129,6 +129,8 @@ export function normalizeLibraryAsset(raw, index = 0) {
     cutout: String(r.cutout ?? ""),
     identityRef: String(r.identityRef ?? ""),
     identityScore: Math.max(0, Math.min(1, Number(r.identityScore) || 0)),
+    identityHeadScore: Math.max(0, Math.min(1, Number(r.identityHeadScore) || 0)),
+    identityJudge: String(r.identityJudge ?? ""),
     video: String(r.video ?? ""),
     videoExists: !!r.videoExists,
     videoTooLarge: !!r.videoTooLarge,

@@ -583,4 +583,15 @@ assert.ok(gj.includes("identityRef: String(r.identityRef"), "前端归一应保�
 const ident = normalizeLibraryAsset({ id: "a", identityRef: "gen-character-hero", identityScore: 0.83 });
 assert.equal(ident.identityRef, "gen-character-hero");
 assert.equal(ident.identityScore, 0.83);
+// v2.33.165：本地网关图生图参考图（/images/edits + -edit 模型）+ 头部区域相似度 + 视觉一致性质检
+assert.ok(visualRs.includes("IDENTITY_HEAD_MIN_SIMILARITY") && visualRs.includes("pub fn head_similarity") && visualRs.includes("head_band_signature"), "game_visual 应有头部 / 发型区域相似度质检");
+assert.ok(libRs.includes("ReferenceMode") && libRs.includes("/images/edits") && libRs.includes("fn edit_model_for") && libRs.includes("-edit"), "本地网关动作参考图应走 /images/edits 图生图");
+assert.ok(libRs.includes("fn vision_identity_verdict") && libRs.includes("fn parse_identity_verdict") && libRs.includes("VISION_JUDGE_MODEL") && libRs.includes("image_url"), "应支持本地网关视觉一致性质检（同角色 / 不是同一角色）");
+assert.ok(libRs.includes("pub identity_head_score: f32") && libRs.includes("pub identity_judge: String"), "资产表应记录身份头部相似度与视觉判定摘要");
+assert.ok(libRs.includes("library_state_with_doubao") && libRs.includes("fn identity_gate_with_judge"), "老项目补跑一致性质检应能带图像配置");
+assert.ok(main.includes("identityHeadScore") && main.includes("identityJudge"), "资产详情应显示头部相似度与视觉判定");
+assert.ok(gj.includes("identityHeadScore") && gj.includes("identityJudge"), "前端归一应保留 identityHeadScore / identityJudge");
+const ident2 = normalizeLibraryAsset({ id: "b", identityRef: "gen-character-hero", identityScore: 0.79, identityHeadScore: 0.58, identityJudge: "视觉判定 不是同一角色（90%）：金发" });
+assert.equal(ident2.identityHeadScore, 0.58);
+assert.ok(ident2.identityJudge.includes("不是同一角色"));
 console.log("game-asset-library: all assertions passed");

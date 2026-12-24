@@ -298,6 +298,223 @@ pub fn palette_similarity(project_dir: &Path, rel_a: &str, rel_b: &str) -> Optio
     Some(a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>().clamp(0.0, 1.0))
 }
 
+/// 角色一致性（动作素材 vs 身份参考立绘）头部 / 发型 / 头盔区域配色余弦相似度下限。
+/// 整身配色会被「同色系不同角色」骗过（蓝甲金发骑士 vs 蓝甲黑发骑士整身配色 ≈ 0.7~0.8），
+/// 头部区域（发色 / 头饰 / 头盔 / 脸）才有区分力：同角色实测 0.8~0.95，异角色 0.15~0.66。
+pub const IDENTITY_HEAD_MIN_SIMILARITY: f32 = 0.70;
+/// 头部区域取角色包围盒顶部多少比例（头顶到脸部 / 肩部上沿）。
+const HEAD_BAND_FRAC: f32 = 0.28;
+
+fn img_pixel(img: &crate::game_anim_demo::ImageRgba, x: usize, y: usize) -> [u8; 4] {
+    let i = (y * img.w as usize + x) * 4;
+    [img.px[i], img.px[i + 1], img.px[i + 2], img.px[i + 3]]
+}
+
+/// 四边 / 四角是否基本透明（抠图后的透明 PNG 用 alpha 判背景，白底原图用边框色判背景）。
+fn image_has_transparent_bg(img: &crate::game_anim_demo::ImageRgba) -> bool {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let pts = [
+        (0, 0),
+        (w - 1, 0),
+        (0, h - 1),
+        (w - 1, h - 1),
+        (w / 2, 0),
+        (w / 2, h - 1),
+        (0, h / 2),
+        (w - 1, h / 2),
+    ];
+    let clear = pts.iter().filter(|(x, y)| img_pixel(img, *x, *y)[3] < 24).count();
+    clear >= pts.len() - 2
+}
+
+fn is_bg_px(p: [u8; 4], transparent_bg: bool, bg: [u8; 4]) -> bool {
+    if p[3] < 24 {
+        return true;
+    }
+    if transparent_bg {
+        return false;
+    }
+    let d = (p[0] as i32 - bg[0] as i32).abs()
+        + (p[1] as i32 - bg[1] as i32).abs()
+        + (p[2] as i32 - bg[2] as i32).abs();
+    d <= 40
+}
+
+/// 区域内非背景像素的包围盒（x0, y0, x1, y1，右 / 下开区间）。
+fn content_bbox(
+    img: &crate::game_anim_demo::ImageRgba,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    transparent_bg: bool,
+    bg: [u8; 4],
+) -> Option<(usize, usize, usize, usize)> {
+    let (mut minx, mut miny, mut maxx, mut maxy) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    let mut found = false;
+    let step = 2usize;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            if !is_bg_px(img_pixel(img, x, y), transparent_bg, bg) {
+                found = true;
+                if x < minx {
+                    minx = x;
+                }
+                if x + 1 > maxx {
+                    maxx = x + 1;
+                }
+                if y < miny {
+                    miny = y;
+                }
+                if y + 1 > maxy {
+                    maxy = y + 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    if !found {
+        None
+    } else {
+        Some((minx, miny, maxx.min(x1), maxy.min(y1)))
+    }
+}
+
+/// 矩形区域内非背景像素的配色直方图（与 palette_signature 同一 72 维分箱与归一化）。
+fn rect_palette_signature(
+    img: &crate::game_anim_demo::ImageRgba,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    transparent_bg: bool,
+    bg: [u8; 4],
+) -> Option<Vec<f32>> {
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    if rw < 4 || rh < 2 {
+        return None;
+    }
+    let step = (rw.max(rh) / 128).max(1);
+    let mut hist = vec![0f32; 12 * 3 * 2];
+    let mut kept = 0usize;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let p = img_pixel(img, x, y);
+            if !is_bg_px(p, transparent_bg, bg) {
+                if let Some((hb, vb, sb)) = rgb_to_hsv_bin(p[0], p[1], p[2]) {
+                    hist[(hb * 3 + vb) * 2 + sb] += 1.0;
+                    kept += 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    if kept < 16 {
+        return None;
+    }
+    let norm = hist.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm <= 0.0 {
+        return None;
+    }
+    for v in hist.iter_mut() {
+        *v /= norm;
+    }
+    Some(hist)
+}
+
+/// 区域内角色「头部带」（非背景包围盒顶部 28%：头发 / 头饰 / 头盔 / 脸）的配色签名。
+fn head_band_signature(
+    img: &crate::game_anim_demo::ImageRgba,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    transparent_bg: bool,
+    bg: [u8; 4],
+) -> Option<Vec<f32>> {
+    let (bx0, by0, bx1, by1) = content_bbox(img, x0, y0, x1, y1, transparent_bg, bg)?;
+    let bh = by1.saturating_sub(by0);
+    if bh < 4 || bx1.saturating_sub(bx0) < 4 {
+        return None;
+    }
+    let head_h = (((bh as f32) * HEAD_BAND_FRAC).ceil() as usize).max(1);
+    let hy1 = (by0 + head_h).min(by1);
+    rect_palette_signature(img, bx0, by0, bx1, hy1, transparent_bg, bg)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>().clamp(0.0, 1.0)
+}
+
+/// 动作精灵图每一格与身份参考立绘的「头部 / 发型 / 头盔」区域相似度中位数（0~1）。
+/// 取逐格中位数，避免个别被刀光 / 特效盖住的格子拉低整体判断；不适用返回 None。
+pub fn head_similarity(project_dir: &Path, ref_rel: &str, action_rel: &str, rows: u32, cols: u32) -> Option<f32> {
+    if !is_bitmap(ref_rel) || !is_bitmap(action_rel) {
+        return None;
+    }
+    let ref_path = project_dir.join(ref_rel);
+    let act_path = project_dir.join(action_rel);
+    if !ref_path.is_file() || !act_path.is_file() {
+        return None;
+    }
+    let ref_img = crate::game_anim_demo::decode_any(&ref_path).ok()?;
+    let act_img = crate::game_anim_demo::decode_any(&act_path).ok()?;
+    if ref_img.w < 8 || ref_img.h < 8 || act_img.w < 8 || act_img.h < 8 {
+        return None;
+    }
+    let ref_tbg = image_has_transparent_bg(&ref_img);
+    let ref_bg = crate::game_anim_demo::border_bg(&ref_img);
+    let ref_sig = head_band_signature(
+        &ref_img,
+        0,
+        0,
+        ref_img.w as usize,
+        ref_img.h as usize,
+        ref_tbg,
+        ref_bg,
+    )?;
+    let act_tbg = image_has_transparent_bg(&act_img);
+    let act_bg = crate::game_anim_demo::border_bg(&act_img);
+    let rows = rows.max(1) as usize;
+    let cols = cols.max(1) as usize;
+    let w = act_img.w as usize;
+    let h = act_img.h as usize;
+    let mut scores: Vec<f32> = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let x0 = w * c / cols;
+            let x1 = w * (c + 1) / cols;
+            let y0 = h * r / rows;
+            let y1 = h * (r + 1) / rows;
+            if let Some(sig) = head_band_signature(&act_img, x0, y0, x1, y1, act_tbg, act_bg) {
+                scores.push(cosine(&ref_sig, &sig));
+            }
+        }
+    }
+    if scores.is_empty() {
+        return None;
+    }
+    scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = scores.len();
+    let median = if n % 2 == 1 {
+        scores[n / 2]
+    } else {
+        (scores[n / 2 - 1] + scores[n / 2]) / 2.0
+    };
+    Some(median.clamp(0.0, 1.0))
+}
+
 /// 逐格检查精灵图（按帧计划网格 rows × cols）：
 /// - 空格：某一格几乎没有内容（说明没按计划画满 / 只画了部分帧 / 被标题或空白占位）；
 /// - 重复：整张图明显不同的姿态太少（没有体现待机呼吸 / 走路换脚 / 前摇 → 命中 → 收招）。
@@ -1126,6 +1343,83 @@ function frameOf(asset) { return { cols: asset.demoCols, rows: asset.demoRows };
         // 非位图（SVG）跳过
         let svg = inspect_asset_image(&root, ".forge/game-asset-previews/x.svg", "character", "");
         assert!(svg.issues.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+
+    #[test]
+    fn head_similarity_catches_same_color_different_character() {
+        let root = std::env::temp_dir().join(format!("forge-head-identity-{}", uuid::Uuid::new_v4()));
+        let previews = root.join(crate::game_asset_library::ASSET_PREVIEW_DIR_REL);
+        fs::create_dir_all(&previews).unwrap();
+        let write_png = |name: &str, w: u32, h: u32, draw: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let c = draw(x, y);
+                    let i = ((y * w + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&c);
+                }
+            }
+            let mut bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut bytes, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut wtr = enc.write_header().unwrap();
+                wtr.write_image_data(&px).unwrap();
+            }
+            fs::write(previews.join(name), bytes).unwrap();
+        };
+        // 立绘：透明底，深色头发 + 肤色脸 + 蓝色盔甲身体
+        write_png("gen-character-hero-raw.png", 128, 128, &|x, y| {
+            if !(30..98).contains(&x) || !(10..120).contains(&y) {
+                return [0, 0, 0, 0];
+            }
+            if y < 42 {
+                if (52..76).contains(&x) && (24..42).contains(&y) {
+                    [225, 180, 150, 255]
+                } else {
+                    [50, 35, 25, 255]
+                }
+            } else {
+                [30, 70, 170, 255]
+            }
+        });
+        // 4×2 精灵图：蓝色盔甲身体与立绘一样，只有头发颜色不同（金发 = 同色系不同角色）
+        let sheet = |name: &str, hair: [u8; 3]| {
+            write_png(name, 1024, 1024, &|x, y| {
+                let (lx, ly) = (x % 256, y % 512);
+                if !(60..196).contains(&lx) || !(40..470).contains(&ly) {
+                    return [0, 0, 0, 0];
+                }
+                // 每格不同姿态（手臂位置随格变化）
+                let idx = (x / 256) + (y / 512) * 4;
+                if ly < 160 {
+                    if (86..132).contains(&lx) && ly >= 96 {
+                        [225, 180, 150, 255]
+                    } else {
+                        [hair[0], hair[1], hair[2], 255]
+                    }
+                } else if (idx % 4) as u32 * 8 + 70 < lx && lx < (idx % 4) as u32 * 8 + 96 {
+                    [60, 90, 190, 255]
+                } else {
+                    [30, 70, 170, 255]
+                }
+            });
+        };
+        sheet("action-same-hair.png", [50, 35, 25]);
+        sheet("action-blond-hair.png", [235, 205, 45]);
+        let ref_rel = ".forge/game-asset-previews/gen-character-hero-raw.png";
+        let same_rel = ".forge/game-asset-previews/action-same-hair.png";
+        let blond_rel = ".forge/game-asset-previews/action-blond-hair.png";
+        let same_head = head_similarity(&root, ref_rel, same_rel, 2, 4).unwrap();
+        let blond_head = head_similarity(&root, ref_rel, blond_rel, 2, 4).unwrap();
+        assert!(same_head > IDENTITY_HEAD_MIN_SIMILARITY, "same={same_head}");
+        assert!(blond_head < IDENTITY_HEAD_MIN_SIMILARITY, "blond={blond_head}");
+        // 整身配色两边都接近（蓝色盔甲占主体）——证明只看配色会放行，必须靠头部区域拦下
+        let blond_palette = palette_similarity(&root, ref_rel, blond_rel).unwrap();
+        assert!(blond_palette > IDENTITY_MIN_SIMILARITY, "blond_palette={blond_palette}");
         let _ = fs::remove_dir_all(root);
     }
 }

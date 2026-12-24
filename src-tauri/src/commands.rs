@@ -4642,7 +4642,9 @@ pub async fn asset_library_state(
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = project_dir(&app2, &project)?;
-        crate::game_asset_library::library_state(&dir)
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        crate::game_asset_library::library_state_with_doubao(&dir, doubao.as_ref())
     })
     .await
     .map_err(|e| format!("读取小游戏美术资产库异常：{}；请重试。", e))?
@@ -12846,11 +12848,11 @@ fn onestop_assets_blocking(
         for (id, _) in &blocked {
             let _ = crate::game_asset_library::regenerate_asset_with_doubao(dir, id, doubao.as_ref());
         }
-        state = crate::game_asset_library::library_state(dir)?;
+        state = crate::game_asset_library::library_state_with_doubao(dir, doubao.as_ref())?;
     }
     // 统一补做透明底抠图（包括此前已存在的资产），确保角色 / 道具 / 动作 / 特效都以透明 PNG 进入 UI / 代码
     let _ = crate::game_asset_library::cutout_all_assets(dir);
-    state = crate::game_asset_library::library_state(dir)?;
+    state = crate::game_asset_library::library_state_with_doubao(dir, doubao.as_ref())?;
     let still: Vec<String> = state
         .assets
         .iter()
