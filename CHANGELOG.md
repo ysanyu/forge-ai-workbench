@@ -5,6 +5,31 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.172] - 2026-12-26
+
+### 新增
+- **10 种游戏美术风格固定为内置 AI 美术风格预设**（解析抖音图文作品 RankFlow《用 AI 做游戏，别只说做成茶杯头那样》`v.douyin.com/n_jIz0qkJJg/`，10 张风格卡 → 色板 / 视觉拆解 / 中英文提示词 / 适用品类）：
+  - 写入内置 `src/design-presets.json`（`category: "game-art"`，随应用打包、固定不可被自定义预设覆盖），包含：
+    1. 橡皮管老动画（茶杯头）`cuphead-rubberhose` — 1930s Rubber-Hose Cel（#C82834 / #2E5B9A / #F4DFB0 / #1D1B1A）
+    2. 手绘暗黑哥特（空洞骑士）`hollow-knight-gothic` — Hand-Drawn Gothic Ink（#E4EAF0 / #5B7F9E / #1F344D / #DF7E2E）
+    3. 卡通渲染（塞尔达传说：旷野之息）`zelda-botw-cel` — Cel-Shaded Open World（#7DA65D / #377BB5 / #C69D48 / #DDE8D0）
+    4. 方块体素（我的世界）`minecraft-voxel` — 16×16 Voxel Sandbox（#5D9B3A / #8B5A2B / #7444C4 / #E57A28）
+    5. 田园像素（星露谷物语）`stardew-cozy-pixel` — 16-Bit Cozy Pixel（#E8AD32 / #4D8E34 / #9E3E22 / #2A4E85）
+    6. 水墨写意（大神）`okami-sumi-e` — Sumi-e & Ukiyo-e（#2E9BE6 / #C43628 / #E5DCC7 / #1C1915）
+    7. 发光手绘（奥日与黑暗森林）`ori-luminous` — Luminous Hand-Painted（#CBF5EE / #2FA9B3 / #1B5D55 / #F0B85A）
+    8. 极简光影（风之旅人）`journey-minimal-light` — Minimalist Light（#D8A267 / #BF6736 / #9E2B25 / #F3E4CE）
+    9. 黑白剪影（地狱边境）`limbo-monochrome` — Monochrome Silhouette（#E4E4E4 / #969696 / #4A4A4A / #090909）
+    10. 波普漫画（女神异闻录 5）`persona5-pop-comic` — Pop Comic Collage（#E21836 / #EE96A4 / #FAF7F2 / #0C0708）
+  - 每个预设带完整 `palette`（4 色名称 / 英文名 / 色值）、`breakdown`（3 条视觉拆解）、`bestFor`、`referenceWork`、语义色 / 字体字号 / 间距 / 圆角阴影 / 动效令牌，以及 `prompt` 内的「风格配方」（中文配方 + English prompt + 色板 + 视觉拆解 + 适用品类）。
+  - 资产生图提示词新增 `style_recipe_excerpt`：识别 `【风格配方` 段并完整带出（上限 1100 字，不再被 260 字截断），让 AI 资产生成真正按配方（线条 / 配色 / 质感 / 英文关键词）出图；资产页「AI 美术风格预设」下拉将 `game-art` 预设归入「游戏美术风格（AI 生图预设）」分组，原型 / UI 的设计规范下拉只保留原设计预设，不混入游戏美术风格。
+
+### 修复
+- 内置预设不可被自定义预设覆盖（10 个游戏美术风格同样受内置保护，重复 id 保存会明确报错）。
+
+### 测试
+- Rust 新增 `design_presets::tests::builtin_game_art_presets_are_fixed_styles`（10 个预设 / 四色色板 / 中英文配方 / 令牌）、`game_asset_library::tests::builtin_game_art_style_presets_drive_asset_prompt_and_resist_override`（资产提示词带完整风格配方 + 不可覆盖）；`cargo test --lib` **947 passed / 0 failed / 6 ignored**；新增 `tests/game-art-presets.test.js`，`tests/asset-plan.test.js`、`tests/game-platform.test.js`、`tests/entry-import.test.js`、`tests/game-asset-library.test.js`、`npm run build` 通过；Playwright 实测资产页 AI 美术风格预设分组展示、设计预设下拉不含 game-art。
+
+
 ## [2.33.171] - 2026-12-26
 
 ### 新增

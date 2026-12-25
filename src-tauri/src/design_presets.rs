@@ -714,6 +714,48 @@ mod tests {
     }
 
     #[test]
+    fn builtin_game_art_presets_are_fixed_styles() {
+        let v = builtin();
+        let presets = v["presets"].as_array().expect("presets 应存在");
+        let expected = [
+            ("cuphead-rubberhose", "茶杯红", "#C82834", "rubber-hose"),
+            ("hollow-knight-gothic", "魂火白", "#E4EAF0", "gothic ink"),
+            ("zelda-botw-cel", "草原绿", "#7DA65D", "cel-shaded"),
+            ("minecraft-voxel", "草方块绿", "#5D9B3A", "voxel"),
+            ("stardew-cozy-pixel", "麦田金", "#E8AD32", "16-bit"),
+            ("okami-sumi-e", "天青蓝", "#2E9BE6", "sumi-e"),
+            ("ori-luminous", "灵光白", "#CBF5EE", "luminous"),
+            ("journey-minimal-light", "沙丘金", "#D8A267", "minimalist"),
+            ("limbo-monochrome", "雾白", "#E4E4E4", "monochrome"),
+            ("persona5-pop-comic", "怪盗红", "#E21836", "pop-art"),
+        ];
+        for (id, palette_name, hex, needle) in expected {
+            let p = presets
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap_or_else(|| panic!("缺少内置游戏美术风格预设 {}", id));
+            assert_eq!(p["category"], "game-art", "{}", id);
+            let palette = p["palette"].as_array().expect("palette 应存在");
+            assert_eq!(palette.len(), 4, "{} 应有 4 个色板色", id);
+            assert!(
+                palette.iter().any(|c| c["name"] == palette_name && c["hex"] == hex),
+                "{} 色板缺少 {} {}",
+                id,
+                palette_name,
+                hex
+            );
+            let prompt = p["prompt"].as_str().unwrap_or("");
+            assert!(prompt.contains("【风格配方"), "{} 缺少风格配方", id);
+            assert!(prompt.to_lowercase().contains(needle), "{} 提示词缺少 {}", id, needle);
+            assert!(p["colors"]["semantic"]["primary"].as_str().is_some(), "{} 缺主色令牌", id);
+            assert!(p["typography"]["sizesPx"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "{}", id);
+            let block = preset_prompt(id, None).unwrap();
+            assert!(block.contains("风格配方") && block.contains(palette_name), "{}", block);
+        }
+        assert!(presets.len() >= 13, "内置预设应包含 3 个设计预设 + 10 个游戏美术风格");
+    }
+
+    #[test]
     fn custom_preset_roundtrip_and_cannot_shadow_builtin() {
         let d = std::env::temp_dir().join(format!("forge-dp-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();

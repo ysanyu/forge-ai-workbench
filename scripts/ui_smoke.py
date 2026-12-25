@@ -3506,6 +3506,7 @@ export default router;`],
           presets: [
             { id: "editorial", name: "编辑部极简", description: "克制的文字层级与留白", custom: false },
             { id: "data-dense", name: "高密度工作台", description: "紧凑间距、等宽数字", custom: false },
+            { id: "cuphead-rubberhose", name: "橡皮管老动画（茶杯头）", description: "1930s Rubber-Hose Cel", custom: false, category: "game-art" },
           ],
           rules: {},
         };
@@ -7726,6 +7727,8 @@ def main():
         game_page.click('.tab[data-tab="assets"]')
         game_page.wait_for_selector("#alPreset", timeout=5000)
         assert game_page.evaluate("(window.__alReadCalls || []).length > 0"), "资产页应调用 asset_library_state"
+        # AI 美术风格预设：内置游戏美术风格固定可选（分组显示），不混进原型 / UI 的设计规范下拉
+        assert game_page.eval_on_selector('#alPreset optgroup[label="游戏美术风格（AI 生图预设）"] option[value="cuphead-rubberhose"]', "el => !!el"), "资产页 AI 美术风格预设应包含内置游戏美术风格"
         al_flow_labels = game_page.eval_on_selector_all("#alFlow .al-flow-step", "els => els.map(e => e.textContent.trim())")
         assert len(al_flow_labels) == 4, f"资产流程条应有 4 步: {al_flow_labels}"
         for al_want in ["风格预设", "生成资产", "确认资产", "生成 UI"]:

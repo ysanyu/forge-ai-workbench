@@ -8,13 +8,39 @@
       "typography": {
         "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
         "scaleRatio": 1.25,
-        "sizesPx": [12, 14, 16, 20, 25, 31, 39, 49],
-        "weights": [400, 500, 600],
-        "lineHeight": { "body": 1.6, "heading": 1.2 }
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31,
+          39,
+          49
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
       },
       "spacing": {
         "basePx": 4,
-        "scalePx": [0, 4, 8, 12, 16, 24, 32, 48, 64],
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
         "pagePaddingPx": 24,
         "sectionGapPx": 32
       },
@@ -33,11 +59,21 @@
         "maxColors": 7
       },
       "radiusShadow": {
-        "radiusPx": [0, 6, 12],
-        "shadows": ["0 1px 2px rgba(0,0,0,0.06)", "0 8px 24px rgba(0,0,0,0.08)"]
+        "radiusPx": [
+          0,
+          6,
+          12
+        ],
+        "shadows": [
+          "0 1px 2px rgba(0,0,0,0.06)",
+          "0 8px 24px rgba(0,0,0,0.08)"
+        ]
       },
       "motion": {
-        "durationsMs": [120, 180],
+        "durationsMs": [
+          120,
+          180
+        ],
         "easing": "cubic-bezier(0.2, 0, 0, 1)",
         "rule": "只给交互反馈加过渡，禁止对整页或大量列表项做悬浮位移 / 缩放"
       },
@@ -50,13 +86,40 @@
       "typography": {
         "fontFamily": "-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif",
         "scaleRatio": 1.2,
-        "sizesPx": [12, 14, 16, 19, 23, 28, 34],
-        "weights": [400, 500, 600, 700],
-        "lineHeight": { "body": 1.55, "heading": 1.25 }
+        "sizesPx": [
+          12,
+          14,
+          16,
+          19,
+          23,
+          28,
+          34
+        ],
+        "weights": [
+          400,
+          500,
+          600,
+          700
+        ],
+        "lineHeight": {
+          "body": 1.55,
+          "heading": 1.25
+        }
       },
       "spacing": {
         "basePx": 4,
-        "scalePx": [0, 4, 8, 12, 16, 20, 24, 32, 40, 48],
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          32,
+          40,
+          48
+        ],
         "pagePaddingPx": 16,
         "sectionGapPx": 24
       },
@@ -75,11 +138,23 @@
         "maxColors": 8
       },
       "radiusShadow": {
-        "radiusPx": [8, 12, 16, 999],
-        "shadows": ["0 2px 8px rgba(31,36,48,0.06)", "0 12px 32px rgba(31,36,48,0.10)"]
+        "radiusPx": [
+          8,
+          12,
+          16,
+          999
+        ],
+        "shadows": [
+          "0 2px 8px rgba(31,36,48,0.06)",
+          "0 12px 32px rgba(31,36,48,0.10)"
+        ]
       },
       "motion": {
-        "durationsMs": [150, 220, 280],
+        "durationsMs": [
+          150,
+          220,
+          280
+        ],
         "easing": "ease-out",
         "rule": "卡片悬停只做轻微阴影 / 边框变化，不要整卡上浮超过 2px"
       },
@@ -92,13 +167,38 @@
       "typography": {
         "fontFamily": "Inter, ui-monospace, 'SF Mono', 'PingFang SC', monospace",
         "scaleRatio": 1.2,
-        "sizesPx": [11, 12, 13, 14, 16, 18, 22],
-        "weights": [400, 500, 600],
-        "lineHeight": { "body": 1.45, "heading": 1.25 }
+        "sizesPx": [
+          11,
+          12,
+          13,
+          14,
+          16,
+          18,
+          22
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.45,
+          "heading": 1.25
+        }
       },
       "spacing": {
         "basePx": 2,
-        "scalePx": [0, 2, 4, 8, 12, 16, 20, 24, 32],
+        "scalePx": [
+          0,
+          2,
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          32
+        ],
         "pagePaddingPx": 16,
         "sectionGapPx": 16
       },
@@ -117,22 +217,1124 @@
         "maxColors": 8
       },
       "radiusShadow": {
-        "radiusPx": [4, 6, 8],
-        "shadows": ["0 1px 2px rgba(17,24,39,0.08)"]
+        "radiusPx": [
+          4,
+          6,
+          8
+        ],
+        "shadows": [
+          "0 1px 2px rgba(17,24,39,0.08)"
+        ]
       },
       "motion": {
-        "durationsMs": [90, 120],
+        "durationsMs": [
+          90,
+          120
+        ],
         "easing": "ease-out",
         "rule": "只做 90–120ms 颜色 / 透明度反馈，不做位移动画，避免数据刷新时干扰阅读"
       },
       "prompt": "排版：11/12/13/14/16/18/22px 紧凑字阶，数字使用 tabular-nums，正文 13–14px、行高 1.45；间距按 2pt 刻度（2/4/8/12/16/20/24/32）；配色最多 8 个语义色，分隔线 #e5e7eb；圆角 4/6/8px，单一轻阴影；动效 90–120ms，只做颜色 / 透明度变化。"
+    },
+    {
+      "id": "cuphead-rubberhose",
+      "name": "橡皮管老动画（茶杯头）",
+      "description": "1930s Rubber-Hose Cel · 茶杯头 / Studio MDHR（2017）：1930 年代手绘赛璐璐粗墨线、饼眼与橡皮管弹性形变，高饱和红蓝主角叠暖色水彩远景",
+      "category": "game-art",
+      "styleName": "橡皮管老动画",
+      "styleNameEn": "1930s Rubber-Hose Cel",
+      "referenceWork": "茶杯头 Cuphead · Studio MDHR · 2017",
+      "palette": [
+        {
+          "name": "茶杯红",
+          "nameEn": "Cup Red",
+          "hex": "#C82834"
+        },
+        {
+          "name": "墨水蓝",
+          "nameEn": "Inkwell Blue",
+          "hex": "#2E5B9A"
+        },
+        {
+          "name": "胶片米",
+          "nameEn": "Cel Cream",
+          "hex": "#F4DFB0"
+        },
+        {
+          "name": "描线黑",
+          "nameEn": "Rubber Ink",
+          "hex": "#1D1B1A"
+        }
+      ],
+      "breakdown": [
+        "粗墨线轮廓 Hand-Inked Line",
+        "水彩背景层 Gouache Backdrop",
+        "橡皮管形变 Squash & Stretch"
+      ],
+      "bestFor": "横版射击 / Boss 战 / 复古街机（Run & Gun / Boss Rush / Retro Arcade）",
+      "typography": {
+        "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#F4DFB0",
+          "surface": "#FBF0D7",
+          "text": "#1D1B1A",
+          "muted": "#6E5A3A",
+          "border": "#B9A47B",
+          "primary": "#C82834",
+          "danger": "#C82834",
+          "success": "#4E7A3A",
+          "warning": "#C69D48"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          6,
+          12
+        ],
+        "shadows": [
+          "0 2px 0 rgba(29,27,26,0.85)",
+          "0 10px 24px rgba(29,27,26,0.22)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          120,
+          180
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 120–180ms 弹性过渡（squash & stretch 感），禁止整页悬浮位移 / 缩放"
+      },
+      "prompt": "【风格配方｜橡皮管老动画】（茶杯头 Cuphead · Studio MDHR · 2017 · 1930s Rubber-Hose Cel）\n中文配方：1930年代手绘赛璐璐粗墨线、饼眼与橡皮管弹性形变，高饱和红蓝主角叠暖色水彩远景，收尾加 35mm 老胶片噪点与轻微色散。\nEnglish prompt: 1930s rubber-hose cel animation with crisp hand-inked outlines, pie-cut eyes, and bouncy squash-and-stretch arcs. Pair saturated vermilion red and cobalt blue characters against warm gouache watercolor backdrops, finished with fine 35mm film grain and gentle vintage chromatic bleed.\n色板：茶杯红 #C82834 / 墨水蓝 #2E5B9A / 胶片米 #F4DFB0 / 描线黑 #1D1B1A\n视觉拆解：① 粗墨线轮廓 Hand-Inked Line ② 水彩背景层 Gouache Backdrop ③ 橡皮管形变 Squash & Stretch\n适合品类：横版射击 / Boss 战 / 复古街机（Run & Gun / Boss Rush / Retro Arcade）"
+    },
+    {
+      "id": "hollow-knight-gothic",
+      "name": "手绘暗黑哥特（空洞骑士）",
+      "description": "Hand-Drawn Gothic Ink · 空洞骑士 / Team Cherry（2017）：手绘哥特蚀刻细线、冷靛蓝黑多层洞穴雾景与纯白面具高对比剪影",
+      "category": "game-art",
+      "styleName": "手绘暗黑哥特",
+      "styleNameEn": "Hand-Drawn Gothic Ink",
+      "referenceWork": "空洞骑士 Hollow Knight · Team Cherry · 2017",
+      "palette": [
+        {
+          "name": "魂火白",
+          "nameEn": "Soul Ivory",
+          "hex": "#E4EAF0"
+        },
+        {
+          "name": "泪城蓝",
+          "nameEn": "City Rain",
+          "hex": "#5B7F9E"
+        },
+        {
+          "name": "深渊靛",
+          "nameEn": "Abyss Slate",
+          "hex": "#1F344D"
+        },
+        {
+          "name": "感染橙",
+          "nameEn": "Infection Amber",
+          "hex": "#DF7E2E"
+        }
+      ],
+      "breakdown": [
+        "剪影反差 Mask Contrast",
+        "层叠景深 Layered Fog",
+        "暖光点睛 Amber Accent"
+      ],
+      "bestFor": "类银河恶魔城 / 暗黑探索 / 手绘动作（Metroidvania / Dark Exploration / 2D Action）",
+      "typography": {
+        "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#0E1B2A",
+          "surface": "#1F344D",
+          "text": "#E4EAF0",
+          "muted": "#8FA6BC",
+          "border": "#5B7F9E",
+          "primary": "#DF7E2E",
+          "danger": "#DF7E2E",
+          "success": "#5B7F9E",
+          "warning": "#DF7E2E"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          4,
+          10
+        ],
+        "shadows": [
+          "0 4px 16px rgba(0,0,0,0.45)",
+          "0 16px 40px rgba(0,0,0,0.55)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          140,
+          220
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 140–220ms 雾化淡入淡出，禁止亮色弹跳 / 大位移"
+      },
+      "prompt": "【风格配方｜手绘暗黑哥特】（空洞骑士 Hollow Knight · Team Cherry · 2017 · Hand-Drawn Gothic Ink）\n中文配方：2D 手绘哥特蚀刻细线、冷靛蓝黑多层洞穴雾景、纯白面具高对比剪影，搭配漂浮灵魂微尘与稀疏暖橙点光拉开空间层次。\nEnglish prompt: Hand-drawn 2D gothic ink illustration with layered blue-black cavern fog, delicate etched linework, and stark pale-ivory character silhouettes. Keep the subterranean ruins cool and atmospheric, letting drifting lumafly dust and sparse warm amber highlights carve dramatic depth.\n色板：魂火白 #E4EAF0 / 泪城蓝 #5B7F9E / 深渊靛 #1F344D / 感染橙 #DF7E2E\n视觉拆解：① 剪影反差 Mask Contrast ② 层叠景深 Layered Fog ③ 暖光点睛 Amber Accent\n适合品类：类银河恶魔城 / 暗黑探索 / 手绘动作（Metroidvania / Dark Exploration / 2D Action）"
+    },
+    {
+      "id": "zelda-botw-cel",
+      "name": "卡通渲染（塞尔达传说：旷野之息）",
+      "description": "Cel-Shaded Open World · 塞尔达传说：旷野之息 / Nintendo（2017）：二阶赛璐璐硬边角色着色叠加印象派水彩宽广地貌",
+      "category": "game-art",
+      "styleName": "卡通渲染",
+      "styleNameEn": "Cel-Shaded Open World",
+      "referenceWork": "塞尔达传说：旷野之息 The Legend of Zelda: Breath of the Wild · Nintendo · 2017",
+      "palette": [
+        {
+          "name": "草原绿",
+          "nameEn": "Meadow Green",
+          "hex": "#7DA65D"
+        },
+        {
+          "name": "英杰蓝",
+          "nameEn": "Champion Blue",
+          "hex": "#377BB5"
+        },
+        {
+          "name": "古神庙金",
+          "nameEn": "Shrine Gold",
+          "hex": "#C69D48"
+        },
+        {
+          "name": "晨雾白",
+          "nameEn": "Morning Haze",
+          "hex": "#DDE8D0"
+        }
+      ],
+      "breakdown": [
+        "二阶平涂 Two-Tone Cel",
+        "逆光漫射 Sunlit Rim Bloom",
+        "草海风动 Wind-Swept Grass"
+      ],
+      "bestFor": "开放世界 / 动作冒险 / 自由探索（Open World / Action Adventure / Exploration）",
+      "typography": {
+        "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#F5F8EF",
+          "surface": "#DDE8D0",
+          "text": "#21301F",
+          "muted": "#5E6F54",
+          "border": "#B7C9A4",
+          "primary": "#377BB5",
+          "danger": "#C65A3A",
+          "success": "#7DA65D",
+          "warning": "#C69D48"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          8,
+          14
+        ],
+        "shadows": [
+          "0 2px 6px rgba(33,48,31,0.10)",
+          "0 12px 32px rgba(33,48,31,0.16)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          140,
+          200
+        ],
+        "easing": "ease-out",
+        "rule": "只给交互反馈加 140–200ms 缓和渐变，禁止整页位移动画"
+      },
+      "prompt": "【风格配方｜卡通渲染】（塞尔达传说：旷野之息 The Legend of Zelda: Breath of the Wild · Nintendo · 2017 · Cel-Shaded Open World）\n中文配方：赛璐璐二阶硬边角色着色叠加印象派水彩宽广地貌，高明度草绿与晨雾白拉开空气纵深，微风吹动麦浪草海与金色逆光轮廓。\nEnglish prompt: Cel-shaded open-world adventure blending crisp two-tone character shading with impressionist gouache landscapes. Layer sunlit emerald meadows, soft atmospheric mountain haze, warm golden rim light, and sweeping wind-blown grass beneath expansive skies.\n色板：草原绿 #7DA65D / 英杰蓝 #377BB5 / 古神庙金 #C69D48 / 晨雾白 #DDE8D0\n视觉拆解：① 二阶平涂 Two-Tone Cel ② 逆光漫射 Sunlit Rim Bloom ③ 草海风动 Wind-Swept Grass\n适合品类：开放世界 / 动作冒险 / 自由探索（Open World / Action Adventure / Exploration）"
+    },
+    {
+      "id": "minecraft-voxel",
+      "name": "方块体素（我的世界）",
+      "description": "16×16 Voxel Sandbox · 我的世界 / Mojang（2011）：16×16 像素贴图构建的正交方块体素世界，硬朗阶梯地形与方块火把光",
+      "category": "game-art",
+      "styleName": "方块体素",
+      "styleNameEn": "16×16 Voxel Sandbox",
+      "referenceWork": "我的世界 Minecraft · Mojang · 2011",
+      "palette": [
+        {
+          "name": "草方块绿",
+          "nameEn": "Grass Block",
+          "hex": "#5D9B3A"
+        },
+        {
+          "name": "泥土棕",
+          "nameEn": "Dirt Brown",
+          "hex": "#8B5A2B"
+        },
+        {
+          "name": "下界紫",
+          "nameEn": "Nether Purple",
+          "hex": "#7444C4"
+        },
+        {
+          "name": "岩浆橙",
+          "nameEn": "Lava Orange",
+          "hex": "#E57A28"
+        }
+      ],
+      "breakdown": [
+        "像素贴图 Pixel Textures",
+        "体素地貌 Voxel Terrain",
+        "光色反差 Portal Glow"
+      ],
+      "bestFor": "沙盒建造 / 生存冒险 / 多人联机（Sandbox Craft / Survival Adventure / Multiplayer）",
+      "typography": {
+        "fontFamily": "'SF Mono', ui-monospace, 'PingFang SC', monospace",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          13,
+          14,
+          16,
+          19,
+          23
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.55,
+          "heading": 1.25
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#141815",
+          "surface": "#1F2620",
+          "text": "#E8F0E0",
+          "muted": "#A3B29A",
+          "border": "#3A4A36",
+          "primary": "#5D9B3A",
+          "danger": "#E57A28",
+          "success": "#5D9B3A",
+          "warning": "#E57A28"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          2,
+          4
+        ],
+        "shadows": [
+          "0 2px 0 rgba(0,0,0,0.55)",
+          "0 8px 20px rgba(0,0,0,0.40)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          0,
+          90
+        ],
+        "easing": "steps(2, end)",
+        "rule": "只用 90ms 内状态切换 / 颜色变化，不做位移动画"
+      },
+      "prompt": "【风格配方｜方块体素】（我的世界 Minecraft · Mojang · 2011 · 16×16 Voxel Sandbox）\n中文配方：16×16 像素贴图构建的 3D 方块体素世界，硬朗正交阶梯地形、草木与石堡全部由立方体拼成，配清爽平涂天光与温暖方块火把光。\nEnglish prompt: Iconic 3D voxel block sandbox world crafted from crisp 16x16 pixel-art textures on cubic terrain. Keep edges sharp and orthogonal with grass blocks, stepped stone towers, clean daylight skies, and warm glowing torches or obsidian portal accents.\n色板：草方块绿 #5D9B3A / 泥土棕 #8B5A2B / 下界紫 #7444C4 / 岩浆橙 #E57A28\n视觉拆解：① 像素贴图 Pixel Textures ② 体素地貌 Voxel Terrain ③ 光色反差 Portal Glow\n适合品类：沙盒建造 / 生存冒险 / 多人联机（Sandbox Craft / Survival Adventure / Multiplayer）"
+    },
+    {
+      "id": "stardew-cozy-pixel",
+      "name": "田园像素（星露谷物语）",
+      "description": "16-Bit Cozy Pixel · 星露谷物语 / ConcernedApe（2016）：严格统一 16×16 像素粒度的 16 位俯视角田园像素画，四季暖色盘",
+      "category": "game-art",
+      "styleName": "田园像素",
+      "styleNameEn": "16-Bit Cozy Pixel",
+      "referenceWork": "星露谷物语 Stardew Valley · ConcernedApe · 2016",
+      "palette": [
+        {
+          "name": "麦田金",
+          "nameEn": "Wheat Gold",
+          "hex": "#E8AD32"
+        },
+        {
+          "name": "草甸绿",
+          "nameEn": "Meadow",
+          "hex": "#4D8E34"
+        },
+        {
+          "name": "木屋红",
+          "nameEn": "Barn Red",
+          "hex": "#9E3E22"
+        },
+        {
+          "name": "夜港蓝",
+          "nameEn": "Harbor Blue",
+          "hex": "#2A4E85"
+        }
+      ],
+      "breakdown": [
+        "四季色板 Seasonal Palette",
+        "夜景微光 Warm Nightlight",
+        "冬日留白 Winter Contrast"
+      ],
+      "bestFor": "农场经营 / 生活模拟 / 治愈联机（Farming Sim / Life Sim / Cozy Co-op）",
+      "typography": {
+        "fontFamily": "'SF Mono', ui-monospace, 'PingFang SC', monospace",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          24,
+          30
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.55,
+          "heading": 1.25
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#FFF7E0",
+          "surface": "#F6E8C4",
+          "text": "#3A2A1A",
+          "muted": "#776650",
+          "border": "#C9AF7A",
+          "primary": "#9E3E22",
+          "danger": "#9E3E22",
+          "success": "#4D8E34",
+          "warning": "#E8AD32"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          4,
+          8
+        ],
+        "shadows": [
+          "0 2px 0 rgba(58,42,26,0.22)",
+          "0 8px 20px rgba(58,42,26,0.16)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          120,
+          180
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 120–180ms 轻微颜色 / 阴影变化，不做位移"
+      },
+      "prompt": "【风格配方｜田园像素】（星露谷物语 Stardew Valley · ConcernedApe · 2016 · 16-Bit Cozy Pixel）\n中文配方：16 位俯视角田园像素画，严守统一像素密度，以麦田金、草甸绿与木屋红为主调，四季色板分明，夜晚点缀温暖灯串营造治愈感。\nEnglish prompt: Cozy 16-bit top-down pixel art with strict uniform pixel density, sunlit harvest golds, lush meadow greens, and rustic barn reds. Crisp silhouette readability across four distinct seasons, accented by warm string lights over indigo dusk water.\n色板：麦田金 #E8AD32 / 草甸绿 #4D8E34 / 木屋红 #9E3E22 / 夜港蓝 #2A4E85\n视觉拆解：① 四季色板 Seasonal Palette ② 夜景微光 Warm Nightlight ③ 冬日留白 Winter Contrast\n适合品类：农场经营 / 生活模拟 / 治愈联机（Farming Sim / Life Sim / Cozy Co-op）"
+    },
+    {
+      "id": "okami-sumi-e",
+      "name": "水墨写意（大神）",
+      "description": "Sumi-e & Ukiyo-e · 大神 / Clover Studio（2006）：粗细顿挫的毛笔勾边与宣纸留白，天青风纹与朱砂印记的日式水墨浮世绘",
+      "category": "game-art",
+      "styleName": "水墨写意",
+      "styleNameEn": "Sumi-e & Ukiyo-e",
+      "referenceWork": "大神 Okami · Clover Studio · 2006",
+      "palette": [
+        {
+          "name": "天青蓝",
+          "nameEn": "Sky Azure",
+          "hex": "#2E9BE6"
+        },
+        {
+          "name": "朱砂红",
+          "nameEn": "Vermilion",
+          "hex": "#C43628"
+        },
+        {
+          "name": "宣纸米",
+          "nameEn": "Washi Paper",
+          "hex": "#E5DCC7"
+        },
+        {
+          "name": "松烟墨",
+          "nameEn": "Sumi Ink",
+          "hex": "#1C1915"
+        }
+      ],
+      "breakdown": [
+        "浓淡墨线 Sumi-e Outlines",
+        "笔触神技 Celestial Brush",
+        "金彩浮世 Ukiyo-e Gold"
+      ],
+      "bestFor": "动作冒险 / 东方神话 / 创意解谜（Action Adventure / Mythology / Brush Puzzle）",
+      "typography": {
+        "fontFamily": "'Songti SC', 'Noto Serif SC', Georgia, 'PingFang SC', serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.65,
+          "heading": 1.25
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#E5DCC7",
+          "surface": "#F2EBDC",
+          "text": "#1C1915",
+          "muted": "#6B655A",
+          "border": "#C4B89F",
+          "primary": "#C43628",
+          "danger": "#C43628",
+          "success": "#2E9BE6",
+          "warning": "#C43628"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          4,
+          8
+        ],
+        "shadows": [
+          "0 2px 8px rgba(28,25,21,0.10)",
+          "0 12px 28px rgba(28,25,21,0.16)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          160,
+          240
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 160–240ms 墨晕淡入 / 淡出，禁止弹跳位移"
+      },
+      "prompt": "【风格配方｜水墨写意】（大神 Okami · Clover Studio · 2006 · Sumi-e & Ukiyo-e）\n中文配方：日式水墨浮世绘风格，粗细顿挫的毛笔勾边叠宣纸纤维底纹，大片米白留白中点缀天青风纹与朱砂印记，笔触飞白自然流动。\nEnglish prompt: Japanese sumi-e ink wash and ukiyo-e woodblock art, expressive variable-width brush outlines over aged rice paper. Keep generous warm negative space punctuated by vermilion seals, sky-azure wind swirls, and dry-brush charcoal accents.\n色板：天青蓝 #2E9BE6 / 朱砂红 #C43628 / 宣纸米 #E5DCC7 / 松烟墨 #1C1915\n视觉拆解：① 浓淡墨线 Sumi-e Outlines ② 笔触神技 Celestial Brush ③ 金彩浮世 Ukiyo-e Gold\n适合品类：动作冒险 / 东方神话 / 创意解谜（Action Adventure / Mythology / Brush Puzzle）"
+    },
+    {
+      "id": "ori-luminous",
+      "name": "发光手绘（奥日与黑暗森林）",
+      "description": "Luminous Hand-Painted · 奥日与黑暗森林 / Moon Studios（2015）：深青绿多层视差密林叠体积丁达尔光束与发光主角",
+      "category": "game-art",
+      "styleName": "发光手绘",
+      "styleNameEn": "Luminous Hand-Painted",
+      "referenceWork": "奥日与黑暗森林 Ori and the Blind Forest · Moon Studios · 2015",
+      "palette": [
+        {
+          "name": "灵光白",
+          "nameEn": "Spirit Glow",
+          "hex": "#CBF5EE"
+        },
+        {
+          "name": "湖水青",
+          "nameEn": "Lagoon Teal",
+          "hex": "#2FA9B3"
+        },
+        {
+          "name": "森渊绿",
+          "nameEn": "Forest Deep",
+          "hex": "#1B5D55"
+        },
+        {
+          "name": "萤火金",
+          "nameEn": "Firefly Gold",
+          "hex": "#F0B85A"
+        }
+      ],
+      "breakdown": [
+        "体积光束 Volumetric Rays",
+        "灵光层次 Luminous Layers",
+        "暖光对撞 Warm Glow"
+      ],
+      "bestFor": "类银河恶魔城 / 平台跳跃 / 童话探索（Metroidvania / Platformer / Fairy-Tale Adventure）",
+      "typography": {
+        "fontFamily": "Inter, -apple-system, 'PingFang SC', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#071A1C",
+          "surface": "#0E2B2C",
+          "text": "#CBF5EE",
+          "muted": "#7FB9B6",
+          "border": "#1B5D55",
+          "primary": "#2FA9B3",
+          "danger": "#E06B5A",
+          "success": "#2FA9B3",
+          "warning": "#F0B85A"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          8,
+          16
+        ],
+        "shadows": [
+          "0 4px 18px rgba(0,0,0,0.45)",
+          "0 16px 44px rgba(0,0,0,0.50)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          160,
+          240
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 160–240ms 柔光淡入淡出，禁止整页悬浮位移"
+      },
+      "prompt": "【风格配方｜发光手绘】（奥日与黑暗森林 Ori and the Blind Forest · Moon Studios · 2015 · Luminous Hand-Painted）\n中文配方：2D 手绘童话厚涂密林，深青绿多层视差背景叠体积丁达尔光束与飘浮灵光微粒，高对比纯白发光角色配合暖金萤火点亮画面。\nEnglish prompt: Luminous hand-painted 2D fairy-tale forest with deep teal and emerald parallax layers, soft volumetric god rays, and drifting bioluminescent spores. Anchor the dark mossy canopy with a radiant white spirit silhouette and warm golden firefly bloom.\n色板：灵光白 #CBF5EE / 湖水青 #2FA9B3 / 森渊绿 #1B5D55 / 萤火金 #F0B85A\n视觉拆解：① 体积光束 Volumetric Rays ② 灵光层次 Luminous Layers ③ 暖光对撞 Warm Glow\n适合品类：类银河恶魔城 / 平台跳跃 / 童话探索（Metroidvania / Platformer / Fairy-Tale Adventure）"
+    },
+    {
+      "id": "journey-minimal-light",
+      "name": "极简光影（风之旅人）",
+      "description": "Minimalist Light · 风之旅人 / thatgamecompany（2012）：大块平滑沙丘几何配暖金夕照，仅以猩红长袍与远山圣光聚焦",
+      "category": "game-art",
+      "styleName": "极简光影",
+      "styleNameEn": "Minimalist Light",
+      "referenceWork": "风之旅人 Journey · thatgamecompany · 2012",
+      "palette": [
+        {
+          "name": "沙丘金",
+          "nameEn": "Dune Gold",
+          "hex": "#D8A267"
+        },
+        {
+          "name": "夕照橙",
+          "nameEn": "Sunset Ochre",
+          "hex": "#BF6736"
+        },
+        {
+          "name": "长袍红",
+          "nameEn": "Robe Crimson",
+          "hex": "#9E2B25"
+        },
+        {
+          "name": "晨光白",
+          "nameEn": "Dawn Sand",
+          "hex": "#F3E4CE"
+        }
+      ],
+      "breakdown": [
+        "符号导引 Glyph Path",
+        "大面光色 Big Light Shapes",
+        "冷暖转调 Mood Shift"
+      ],
+      "bestFor": "氛围叙事 / 步行探索 / 禅意陪伴（Atmospheric / Walking Sim / Poetic Co-op）",
+      "typography": {
+        "fontFamily": "'Songti SC', Georgia, 'PingFang SC', serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.65,
+          "heading": 1.25
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#F3E4CE",
+          "surface": "#EBD8B8",
+          "text": "#3B2418",
+          "muted": "#8A6A4E",
+          "border": "#D2B58C",
+          "primary": "#9E2B25",
+          "danger": "#9E2B25",
+          "success": "#BF6736",
+          "warning": "#D8A267"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          10,
+          18
+        ],
+        "shadows": [
+          "0 2px 10px rgba(59,36,24,0.10)",
+          "0 16px 40px rgba(59,36,24,0.16)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          180,
+          260
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 180–260ms 缓慢渐变，禁止位移与弹跳"
+      },
+      "prompt": "【风格配方｜极简光影】（风之旅人 Journey · thatgamecompany · 2012 · Minimalist Light）\n中文配方：极简主义沙漠光影，大块平滑沙丘几何配合暖金夕照与空气薄雾，克制表面纹理，仅以猩红飘动围巾与远山圣光建立视觉焦点。\nEnglish prompt: Minimalist sunlit desert landscape with sweeping smooth sand dunes, soft atmospheric haze, and clean sculptural ruins. Keep textures restrained so warm golden sunlight, subtle sand sparkle, and a single flowing crimson scarf command the entire frame.\n色板：沙丘金 #D8A267 / 夕照橙 #BF6736 / 长袍红 #9E2B25 / 晨光白 #F3E4CE\n视觉拆解：① 符号导引 Glyph Path ② 大面光色 Big Light Shapes ③ 冷暖转调 Mood Shift\n适合品类：氛围叙事 / 步行探索 / 禅意陪伴（Atmospheric / Walking Sim / Poetic Co-op）"
+    },
+    {
+      "id": "limbo-monochrome",
+      "name": "黑白剪影（地狱边境）",
+      "description": "Monochrome Silhouette · 地狱边境 / Playdead（2010）：四阶黑白灰、前景纯黑剪影、浓雾与重度暗角的无台词黑白世界",
+      "category": "game-art",
+      "styleName": "黑白剪影",
+      "styleNameEn": "Monochrome Silhouette",
+      "referenceWork": "地狱边境 Limbo · Playdead · 2010",
+      "palette": [
+        {
+          "name": "雾白",
+          "nameEn": "Fog White",
+          "hex": "#E4E4E4"
+        },
+        {
+          "name": "雾灰",
+          "nameEn": "Mist Grey",
+          "hex": "#969696"
+        },
+        {
+          "name": "炭灰",
+          "nameEn": "Charcoal",
+          "hex": "#4A4A4A"
+        },
+        {
+          "name": "墨黑",
+          "nameEn": "Void Black",
+          "hex": "#090909"
+        }
+      ],
+      "breakdown": [
+        "纯黑剪影 Pure Silhouette",
+        "雾光景深 Fog & Vignette",
+        "留白悬念 Negative Dread"
+      ],
+      "bestFor": "解谜平台 / 心理恐怖 / 无台词叙事（Puzzle Platformer / Psychological Horror / Wordless Story）",
+      "typography": {
+        "fontFamily": "'SF Mono', ui-monospace, 'PingFang SC', monospace",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          25,
+          31
+        ],
+        "weights": [
+          400,
+          500,
+          600
+        ],
+        "lineHeight": {
+          "body": 1.6,
+          "heading": 1.2
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#090909",
+          "surface": "#141414",
+          "text": "#E4E4E4",
+          "muted": "#969696",
+          "border": "#4A4A4A",
+          "primary": "#E4E4E4",
+          "danger": "#E4E4E4",
+          "success": "#969696",
+          "warning": "#969696"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          0,
+          2
+        ],
+        "shadows": [
+          "0 2px 8px rgba(0,0,0,0.80)",
+          "0 12px 32px rgba(0,0,0,0.90)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          120,
+          180
+        ],
+        "easing": "linear",
+        "rule": "只给交互反馈加 120–180ms 明暗渐变，不做彩色提示与位移"
+      },
+      "prompt": "【风格配方｜黑白剪影】（地狱边境 Limbo · Playdead · 2010 · Monochrome Silhouette）\n中文配方：纯黑白灰阶剪影暗黑风，重度 35mm 胶片噪点与四周暗角，前景物体压成实心黑影，中远景层层退入灰白浓雾，仅留两粒发光白眼。\nEnglish prompt: Stark monochrome noir silhouette side-scroller restricted to four shades of black, charcoal, grey, and fog white. Apply heavy 35mm film grain, deep vignette, solid black foreground silhouettes dissolving into misty backlit haze, and two tiny glowing eyes.\n色板：雾白 #E4E4E4 / 雾灰 #969696 / 炭灰 #4A4A4A / 墨黑 #090909\n视觉拆解：① 纯黑剪影 Pure Silhouette ② 雾光景深 Fog & Vignette ③ 留白悬念 Negative Dread\n适合品类：解谜平台 / 心理恐怖 / 无台词叙事（Puzzle Platformer / Psychological Horror / Wordless Story）"
+    },
+    {
+      "id": "persona5-pop-comic",
+      "name": "波普漫画（女神异闻录 5）",
+      "description": "Pop Comic Collage · 女神异闻录 5 皇家版 / ATLUS（2019）：怪盗红、墨黑与纸白三色硬撞，斜切构图 + 撕纸拼贴 + 半调网点",
+      "category": "game-art",
+      "styleName": "波普漫画",
+      "styleNameEn": "Pop Comic Collage",
+      "referenceWork": "女神异闻录 5 皇家版 Persona 5 Royal · ATLUS · 2019",
+      "palette": [
+        {
+          "name": "怪盗红",
+          "nameEn": "Phantom Red",
+          "hex": "#E21836"
+        },
+        {
+          "name": "玫瑰粉",
+          "nameEn": "Rose Pink",
+          "hex": "#EE96A4"
+        },
+        {
+          "name": "纸张白",
+          "nameEn": "Paper White",
+          "hex": "#FAF7F2"
+        },
+        {
+          "name": "墨线黑",
+          "nameEn": "Ink Black",
+          "hex": "#0C0708"
+        }
+      ],
+      "breakdown": [
+        "撕纸拼贴 Torn-Paper UI",
+        "撞色冲击 High-Contrast Pop",
+        "动态速度线 Dynamic Speedlines"
+      ],
+      "bestFor": "回合制 RPG / 都市奇幻 / 风格化叙事（Turn-Based RPG / Urban Fantasy / Stylish JRPG）",
+      "typography": {
+        "fontFamily": "Impact, 'DIN Condensed', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+        "scaleRatio": 1.25,
+        "sizesPx": [
+          12,
+          14,
+          16,
+          20,
+          26,
+          34
+        ],
+        "weights": [
+          400,
+          600,
+          700,
+          900
+        ],
+        "lineHeight": {
+          "body": 1.5,
+          "heading": 1.15
+        }
+      },
+      "spacing": {
+        "basePx": 4,
+        "scalePx": [
+          0,
+          4,
+          8,
+          12,
+          16,
+          24,
+          32,
+          48,
+          64
+        ],
+        "pagePaddingPx": 24,
+        "sectionGapPx": 32
+      },
+      "colors": {
+        "semantic": {
+          "background": "#FAF7F2",
+          "surface": "#FFFFFF",
+          "text": "#0C0708",
+          "muted": "#6B5A5E",
+          "border": "#0C0708",
+          "primary": "#E21836",
+          "danger": "#E21836",
+          "success": "#EE96A4",
+          "warning": "#EE96A4"
+        },
+        "maxColors": 8
+      },
+      "radiusShadow": {
+        "radiusPx": [
+          0,
+          0,
+          4
+        ],
+        "shadows": [
+          "4px 4px 0 #0C0708",
+          "8px 8px 0 rgba(12,7,8,0.90)"
+        ]
+      },
+      "motion": {
+        "durationsMs": [
+          100,
+          150
+        ],
+        "easing": "cubic-bezier(0.2, 0, 0, 1)",
+        "rule": "只给交互反馈加 100–150ms 斜切 / 抖动式快速反馈，禁止整页漂浮"
+      },
+      "prompt": "【风格配方｜波普漫画】（女神异闻录 5 皇家版 Persona 5 Royal · ATLUS · 2019 · Pop Comic Collage）\n中文配方：日式波普漫画拼贴风，怪盗红、墨黑与纸白三色硬撞，斜切镜头叠加撕纸毛边、半调网点与尖锐速度线，充满都市反叛张力。\nEnglish prompt: Stylized Japanese pop-art comic collage driven by stark crimson red, pitch ink black, and crisp paper white. Combine slanted dynamic framing, halftone dot patterns, jagged torn-paper cutouts, and explosive white manga speedlines with bold punk typography.\n色板：怪盗红 #E21836 / 玫瑰粉 #EE96A4 / 纸张白 #FAF7F2 / 墨线黑 #0C0708\n视觉拆解：① 撕纸拼贴 Torn-Paper UI ② 撞色冲击 High-Contrast Pop ③ 动态速度线 Dynamic Speedlines\n适合品类：回合制 RPG / 都市奇幻 / 风格化叙事（Turn-Based RPG / Urban Fantasy / Stylish JRPG）"
     }
   ],
   "rules": {
     "maxFontSizes": 6,
     "minBodyFontPx": 12,
     "maxFontWeights": 4,
-    "spacingScale": [0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64],
+    "spacingScale": [
+      0,
+      2,
+      4,
+      8,
+      12,
+      16,
+      20,
+      24,
+      32,
+      40,
+      48,
+      64
+    ],
     "spacingTolerancePx": 1,
     "maxColors": 8,
     "maxRadiusVariants": 5,
@@ -140,6 +1342,10 @@
     "maxTransitionRules": 12,
     "maxTransitionDurationMs": 400,
     "maxHoverRules": 24,
-    "discouragedPatterns": ["transition: all", "backdrop-filter", "animation-iteration-count: infinite"]
+    "discouragedPatterns": [
+      "transition: all",
+      "backdrop-filter",
+      "animation-iteration-count: infinite"
+    ]
   }
 }

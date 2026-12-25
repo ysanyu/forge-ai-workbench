@@ -1029,6 +1029,17 @@ pub fn validate_asset_svg(svg: &str, style: &AssetStyle, name: &str) -> Result<(
     Ok(())
 }
 
+/// 取美术风格提示词里的「风格配方」段（游戏美术风格预设）：完整保留色板 / 视觉拆解 / 中英文配方，
+/// 截到 design 令牌段（字号刻度）之前；没有风格配方的普通设计预设按原样取前 max 字。
+fn style_recipe_excerpt(prompt: &str, max: usize) -> String {
+    if let Some(pos) = prompt.find("【风格配方") {
+        let tail = &prompt[pos..];
+        let end = tail.find("字号刻度").unwrap_or(tail.len());
+        return tail[..end].trim().chars().take(max).collect();
+    }
+    prompt.chars().take(max).collect()
+}
+
 fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) -> String {
     let style_name = if style.preset_name.trim().is_empty() {
         "游戏美术风格"
@@ -1051,7 +1062,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         if usage.is_empty() { "游戏内美术资产" } else { usage }
     );
     if !style.prompt.trim().is_empty() {
-        let excerpt: String = style.prompt.chars().take(260).collect();
+        let excerpt = style_recipe_excerpt(&style.prompt, 1100);
         out.push_str(&format!("风格设定：{}。", excerpt.replace('\n', " ")));
     }
     let is_anim = normalize_category(category) == "animation";
@@ -7059,6 +7070,40 @@ mod tests {
         let state_plan = st.plan.as_ref().expect("状态应携带资产规划");
         assert_eq!(state_plan.genre, "match");
         assert!(crate::game_asset_plan::counts_summary(state_plan).contains("角色 2"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn builtin_game_art_style_presets_drive_asset_prompt_and_resist_override() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "game-art-preset");
+        let st = set_style(&dir, "cuphead-rubberhose", None).unwrap();
+        let style = st.style.clone().unwrap();
+        assert_eq!(style.tokens.primary, "#C82834");
+        assert_eq!(style.tokens.background, "#F4DFB0");
+        assert!(style.prompt.contains("风格配方"), "{}", style.prompt);
+        let prompt = doubao_prompt(&style, "主角立绘", "character", "单一角色全身立绘");
+        assert!(prompt.contains("1930s rubber-hose cel animation"), "{}", prompt);
+        assert!(prompt.contains("Squash & Stretch") && prompt.contains("#C82834"), "{}", prompt);
+        for id in [
+            "hollow-knight-gothic",
+            "zelda-botw-cel",
+            "minecraft-voxel",
+            "stardew-cozy-pixel",
+            "okami-sumi-e",
+            "ori-luminous",
+            "journey-minimal-light",
+            "limbo-monochrome",
+            "persona5-pop-comic",
+        ] {
+            let s = resolve_style(id, None).unwrap();
+            assert!(!s.tokens.primary.is_empty() && s.prompt.contains("风格配方"), "{}", id);
+            assert!(
+                crate::design_presets::save_custom(&root, serde_json::json!({"id": id, "name": "x"})).is_err(),
+                "内置游戏美术风格 {} 不允许被自定义覆盖",
+                id
+            );
+        }
         let _ = fs::remove_dir_all(root);
     }
 

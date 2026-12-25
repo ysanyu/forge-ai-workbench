@@ -5742,8 +5742,8 @@ async function renderAssets(container) {
             </div>
             <div class="al-left-scroll">
               <div class="al-style-row">
-                <label class="al-style-label" for="alPreset">${icon("palette", 13)} 美术风格预设</label>
-                <select id="alPreset" title="复用设计规范预设：资产与 UI 使用同一套风格令牌">${presetOptionsHtml(styleId)}</select>
+                <label class="al-style-label" for="alPreset">${icon("palette", 13)} AI 美术风格预设</label>
+                <select id="alPreset" title="AI 美术风格预设：内置游戏美术风格（固定不可覆盖）+ 设计规范预设；资产与 UI 使用同一套风格令牌">${presetOptionsHtml(styleId, "asset")}</select>
                 <button type="button" class="btn-sm" id="alApplyStyle" ${busy ? "disabled" : ""}>${icon("check", 13)} 应用风格</button>
                 <button type="button" class="btn-sm" id="alStyleNew">＋ 自定义预设</button>
               </div>
@@ -9997,7 +9997,7 @@ function renderProtoPreview(container) {
       <div class="proto-edit-bar">
         <div class="peb-preset-row">
           <span class="peb-preset-label">${icon("palette", 13)} 设计规范预设</span>
-          <select id="protoPresetSel" data-preset-select>${presetOptionsHtml(P.presetId)}</select>
+          <select id="protoPresetSel" data-preset-select>${presetOptionsHtml(P.presetId, "design")}</select>
           <button class="btn-sm" id="protoPresetNew" type="button">＋ 自定义预设</button>
           <span class="peb-preset-hint">自动拼入 Claude 修改提示词，减少临时手写样式规范</span>
         </div>
@@ -10080,7 +10080,7 @@ function renderProtoPreview(container) {
   });
   void loadDesignPresets().then(() => {
     const sel = document.getElementById("protoPresetSel");
-    if (sel && !sel.options.length) sel.innerHTML = presetOptionsHtml(P.presetId);
+    if (sel && !sel.options.length) sel.innerHTML = presetOptionsHtml(P.presetId, "design");
   });
   renderAuditPanel(S.active?.path);
   renderDesignCheckPanel(S.active?.path, "proto");
@@ -12126,7 +12126,7 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
       <div class="paste-strip" id="uiPasteStrip" hidden></div>
       <div class="ui-preset-row">
         <span class="peb-preset-label">${icon("palette", 13)} 设计规范预设</span>
-        <select id="uiPresetSel" data-preset-select>${presetOptionsHtml(cur.presetId)}</select>
+        <select id="uiPresetSel" data-preset-select>${presetOptionsHtml(cur.presetId, "design")}</select>
         <button class="btn-sm" id="uiPresetNew" type="button">＋ 自定义预设</button>
       </div>
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
@@ -20778,10 +20778,16 @@ async function loadDesignPresets(force = false) {
   }
   return designPresetsData;
 }
-function presetOptionsHtml(selectedId) {
+function presetOptionsHtml(selectedId, scope = "all") {
   const data = designPresetsData || { presets: [] };
   const cur = selectedId || defaultDesignPresetId();
-  return data.presets.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? "selected" : ""}>${esc(p.name || p.id)}${p.custom ? "（自定义）" : ""}</option>`).join("");
+  const opt = (p) => `<option value="${esc(p.id)}" ${p.id === cur ? "selected" : ""}>${esc(p.name || p.id)}${p.custom ? "（自定义）" : ""}</option>`;
+  // 原型 / UI 的设计规范下拉不混入游戏美术风格预设（category=game-art 只用于 AI 资产生图，固定内置不可覆盖）。
+  const list = (data.presets || []).filter((p) => (scope === "design" ? p.category !== "game-art" : true));
+  if (scope !== "asset") return list.map(opt).join("");
+  const design = list.filter((p) => p.category !== "game-art");
+  const gameArt = list.filter((p) => p.category === "game-art");
+  return design.map(opt).join("") + (gameArt.length ? `<optgroup label="游戏美术风格（AI 生图预设）">${gameArt.map(opt).join("")}</optgroup>` : "");
 }
 function presetPromptBlockSync(id) {
   const pid = id || defaultDesignPresetId();
