@@ -582,7 +582,7 @@ pub fn project_genre(project_dir: &Path) -> &'static str {
     let design = std::fs::read_to_string(project_dir.join(".forge/game-design.md")).unwrap_or_default();
     let raw = format!("{} {} {}", meta.name, meta.description, design);
     let text = raw.replace("小游戏", " ");
-    let g = crate::game_special::detect_genre(&text);
+    let g = crate::game_special::detect_genre_weighted(&text);
     if g != "generic" && g != "casual" {
         return g;
     }
@@ -792,6 +792,14 @@ mod tests {
         assert_eq!(project_genre(&mk("m", "消除三消玩法")), "match");
         assert_eq!(project_genre(&mk("sm", "模拟经营农场")), "sim");
         assert_eq!(project_genre(&mk("c", "休闲点击小游戏")), "casual");
+        // 设计卡顺带提一句「挂机列二期」不能被误判成放置（方块斗恶龙实测问题）
+        let heavy = mk("match-heavy", "方块斗恶龙：国风三消");
+        fs::write(
+            heavy.join(".forge/game-design.md"),
+            "# 方块斗恶龙\n8×8 三消棋盘，消除得分，消除方块，三消连锁；挂机 / 离线收益列二期。",
+        )
+        .unwrap();
+        assert_eq!(project_genre(&heavy), "match");
         // 配置清单：不同类型给不同核心 / 不需要动作
         let run = genre_action_profile("runner");
         assert!(run.core_actions.contains("奔跑") && run.core_actions.contains("滑铲"));

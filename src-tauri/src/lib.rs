@@ -61,6 +61,7 @@ mod game_platform;
 mod motion_atlas;
 mod game_special;
 mod game_anim_demo;
+mod game_asset_plan;
 mod game_asset_library;
 mod game_cutout;
 mod hook_recipes;
@@ -257,6 +258,7 @@ pub fn run() {
             commands::asset_library_doubao_status,
             commands::asset_library_set_doubao,
             commands::asset_library_state,
+            commands::asset_library_plan,
             commands::asset_library_regenerate_with_motion,
             commands::asset_library_set_style,
             commands::asset_library_generate,

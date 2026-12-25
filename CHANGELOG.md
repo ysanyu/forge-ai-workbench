@@ -5,6 +5,26 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.171] - 2026-12-26
+
+### 新增
+- **小游戏资产生成前先归类（AI 资产规划）**：
+  - 新增 `src-tauri/src/game_asset_plan.rs`：资产生成前先让 Claude 读取 **`prototype/index.html`（原型）** + `.forge/game-design.md` + `.forge/brief-docs/` 上传文档，按原型与设计卡 / 文档真实内容归类「需要生成哪些资产」，输出项目专属计划 `.forge/game-asset-plan.json`（分类角色 / 场景 / 道具 / 界面 / 动画 / 音效、具体名称、外观与用途描述、动画形态 / 动作名、参考角色、`artDirection` 游戏画面美术风格）；带条数上限（角色 12 / 场景 3 / 道具 10 / 界面 4 / 动画 18 / 音效 2，总计 44）与去重 / 归一 / 角色先于动画排序；Claude 不可用或解析失败时回退类型默认模板并标注 `source=template`。
+  - **原型必须出具资产需求清单**：小游戏原型生成提示词（`prototype.rs` 的 brief / skeleton / page task 与 `prototype_edit_blocking`）要求 `prototype/index.html` 末尾输出 `<script type="application/json" id="forge-asset-manifest">`（角色 / 敌人 / 精英 / Boss / 不同颜色或类型的方块 / 道具 / 场景 / HUD / 特效 + 每个角色需要搭配的动作）；一条龙第 2 步原型质检校验清单存在且 ≥3 条，缺失会打回补齐；资产归类提示词优先解析并逐项覆盖该清单，同时读取原型可见文字摘录与 `.forge/prototype/tags.json` / `clues.json`。
+  - **角色 / 方块自动搭配动作**：规划里角色、方块、道具条目的 `actions`（`idle` 站立 / `walk` 行走 / `run` 奔跑 / `attack` 攻击 / `skill` 技能 / `hurt` 受击 / `death` 死亡 / `clear` 消除爆闪 / `spawn` 掉落出现等，支持中文别名归一）会自动展开成独立的 4×2 8 帧动作精灵图资产（`refCharacter` 绑定角色立绘）；纯特效写 `animation + effect`；规划提示词附带本类型动作搭配参考与各动作 PosePlan 网格 / fps / 命中帧；要求英雄 / Boss / 精英 / 普通怪 / 不同颜色或类型的方块（逐色 1 条或图集写清 6 色）全部列出，不得用「主角（玩家角色）」「可收集道具」这类泛称省略。
+  - `generate_assets_with_doubao` 优先按保存的资产规划生成（动态 id / 名称 / 用途），不再直接套固定模板；`drafts_from_plan` 将规划里的游戏画面美术风格并入非 UI 资产的用途描述（UI / HUD 仍遵守设计预设令牌）；动画资产通过 `；参考角色：[ref:<角色资产 id>]` 精确绑定对应角色立绘做身份一致性参考（`identity_reference_for` 新增显式引用解析 + 公共候选读取，内部标记不进生图提示词）。
+  - 一条龙 3/5 资产步骤改为「先归类再生成」：调用 `asset_plan_blocking` 生成 / 落盘规划（通道提示「资产归类完成：N 项…」），失败时回退类型模板并明确提示；步骤详情带上资产归类摘要。
+  - 资产页新增「资产规划」chip（展示归类项数与分类计数，title 含摘要 / 美术风格）与「资产归类 / 重新归类资产」按钮；还没有规划时点「生成美术资产」会先自动归类再按计划生成；新增 `asset_library_plan` 命令（`async + spawn_blocking`），`AssetLibraryState` 返回 `plan`。
+  - `src/game-asset-library.js` 新增 `normalizeAssetPlan` / `assetPlanSummaryText` 并在状态归一化保留 `plan`。
+
+### 修复
+- **小游戏类型识别误判（方块斗恶龙资产全成固定模板的根因之一）**：`game_special` 新增 `detect_genre_weighted`，按各类型关键词出现次数加权取最高（并列按原顺序），`project_genre` / 专项检查默认类型 / 设计卡类型段统一改用加权识别；修复设计卡只提一句「挂机 / 离线收益列二期」就被判成放置（idle）导致动作资产套用放置模板的问题（方块斗恶龙实测：加权前 idle 22 次命中先胜，加权后 match 84 次胜出）。
+- 资产规划里的 `[ref:...]` 参考角色标记不进入生图提示词文本；未显式指定参考角色时仍保留原有主角 / 敌人立绘启发式兜底。
+
+### 测试
+- Rust 新增 `game_asset_plan` 4 条（解析 / 归一 / 参考角色绑定与排序、归类提示词、磁盘往返、原型资产清单 + 角色 / 方块动作自动展开）、`game_asset_library` 2 条（按保存规划生成而不是固定模板 / 模板兜底标注）、`game_special` 1 条（加权类型识别）、`game_pose` 扩充方块斗恶龙式误判用例；`cargo test --lib` **945 passed / 0 failed / 6 ignored**；新增 `tests/asset-plan.test.js`，`tests/game-asset-library.test.js`、`tests/entry-import.test.js`、`tests/game-platform.test.js`、`npm run build` 通过；UI 冒烟已补 `asset_library_plan` 桩与「生成前先归类」断言，并用 Playwright 实测资产页自动归类 → 生成流程通过。
+
+
 ## [2.33.170] - 2026-12-25
 
 ### 新增

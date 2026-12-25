@@ -366,6 +366,7 @@ export default function StatusBar() {
         assets: [],
         total: 0, confirmed: 0, stale: 0, unconfirmed: 0,
         flow: null,
+        plan: null,
         assetPrompt: "", uiPrompt: "", uiIssues: [],
         updatedAt: "", localOnly: true, _uiDone: false,
       };
@@ -923,6 +924,24 @@ export default function StatusBar() {
         (window.__alReadCalls ||= []).push(args.project);
         if (window.__alReadFail) throw new Error(window.__alReadFail);
         return assetLibStatePayload(args.project);
+      }
+      case "asset_library_plan": {
+        (window.__alPlanArgs ||= []).push(args.project);
+        if (window.__alPlanFail) throw new Error(window.__alPlanFail);
+        if (!window.__alState) assetLibStatePayload();
+        const st = window.__alState;
+        st.plan = {
+          source: "claude",
+          genre: "generic",
+          summary: "测试项目资产归类（按设计卡角色 / 场景 / 动作）",
+          artDirection: "国风剪纸皮影，暖黄宣纸底",
+          items: assetLibPlan().map((a) => ({
+            id: a.id, category: a.category, name: a.name, usage: a.usage,
+            animType: a.animType || "", actions: a.actions || "", refCharacter: "",
+          })),
+          updatedAt: "2026-12-26 00:00:00",
+        };
+        return JSON.parse(JSON.stringify(st));
       }
       case "asset_library_set_style": {
         (window.__alStyleArgs ||= []).push({ project: args.project, presetId: args.presetId });
@@ -7734,6 +7753,10 @@ def main():
         # 生成资产清单与预览（按角色 / 场景 / 道具 / 界面 / 音效分类）
         game_page.click("#alGenerate")
         game_page.wait_for_function("() => (window.__alGenerateArgs || []).length > 0 && document.querySelectorAll('#alGroups .al-item').length >= 10", timeout=5000)
+        # 资产生成前先归类：没有规划时先生成资产规划，再按规划生成
+        assert game_page.evaluate("() => (window.__alPlanArgs || []).length > 0"), "生成资产前应先调用资产归类规划"
+        game_page.wait_for_function("() => (document.querySelector('#alPlanChip')?.textContent || '').includes('资产规划：') && (document.querySelector('#alPlanChip')?.textContent || '').includes('项')", timeout=4000)
+        assert "测试项目资产归类" in game_page.eval_on_selector("#alPlanChip", "el => el.title"), "资产规划 chip 应展示归类摘要"
         # 透明底抠图：一键给角色 / 道具 / 动作素材补齐透明版本
         game_page.click("#alCutoutAll")
         game_page.wait_for_function("() => (window.__alCutoutCalls || []).length > 0", timeout=4000)

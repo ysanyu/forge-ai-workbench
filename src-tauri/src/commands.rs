@@ -3150,7 +3150,7 @@ fn prototype_edit_blocking(
     let meta = crate::generator::read_meta(&dir).unwrap_or_default();
     let (staged_instruction, _attach_guard) = stage_paste_attachments(&dir, &proto_dir, trimmed);
     let prompt = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         crate::prototype::build_edit_prompt(
             &staged_instruction,
             &clues.clues,
@@ -3160,6 +3160,7 @@ fn prototype_edit_blocking(
         ),
         crate::generator::game_design_prompt_block(&dir),
         crate::generator::product_spec_prompt_block(&dir),
+        crate::game_asset_plan::prototype_manifest_rule(&meta.kind),
     );
     logger.log_for(
         &dir,
@@ -4994,6 +4995,104 @@ pub async fn asset_library_set_style(
     })
     .await
     .map_err(|e| format!("保存美术风格异常：{}；请重试。", e))?
+}
+
+/// 资产生成前先归类：让 Claude 读玩法设计卡 / 上传文档，输出项目专属资产计划并落盘
+/// `.forge/game-asset-plan.json`（之后 `generate_assets_with_doubao` 按该计划生成）。
+fn asset_plan_blocking(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    channel: &Channel<StreamEvent>,
+    quiet: bool,
+) -> Result<crate::game_asset_plan::AssetPlan, String> {
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref()).map_err(|_| {
+        "未找到 Claude Code CLI，无法自动归类资产；将回退到按类型的默认资产模板。".to_string()
+    })?;
+    if !quiet {
+        let _ = channel.send(StreamEvent::Notice {
+            message: "正在按玩法设计卡 / 上传文档归类需要生成的资产（角色 / 场景 / 道具 / 界面 / 动画 / 音效）…"
+                .to_string(),
+        });
+    }
+    let base = crate::game_asset_plan::build_plan_prompt(dir);
+    let mut last_err = String::new();
+    for attempt in 1..=2u32 {
+        let prompt = if attempt == 1 {
+            base.clone()
+        } else {
+            format!(
+                "{}\n\n【上一轮没有返回可解析的资产规划 JSON；请只输出一个 JSON 对象，不要解释、不要 Markdown 代码块】",
+                base
+            )
+        };
+        let (_session, raw) = claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("assets", &dir.to_string_lossy())),
+            channel,
+        )?;
+        match crate::game_asset_plan::parse_plan(&raw) {
+            Some(p) => {
+                let genre = crate::game_pose::project_genre(dir);
+                let plan = crate::game_asset_plan::normalize_plan(p, genre);
+                if plan.items.is_empty() {
+                    last_err = "规划里没有任何有效资产条目".to_string();
+                    continue;
+                }
+                crate::game_asset_plan::write_plan(dir, &plan)?;
+                let summary = crate::game_asset_plan::counts_summary(&plan);
+                logger.log_for(
+                    dir,
+                    "INFO",
+                    "assets",
+                    &format!("资产归类完成（{}）：{}", plan.summary, summary),
+                );
+                let _ = channel.send(StreamEvent::Notice {
+                    message: format!("资产归类完成：{}（{}）", summary, plan.summary),
+                });
+                return Ok(plan);
+            }
+            None => last_err = "Claude 返回的不是可解析的资产规划 JSON".to_string(),
+        }
+    }
+    Err(format!("资产归类未通过（2 轮）：{}", last_err))
+}
+
+/// 资产生成前先归类：按玩法设计卡 / 上传文档生成项目专属资产计划（`.forge/game-asset-plan.json`）。
+#[tauri::command]
+pub async fn asset_library_plan(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<crate::game_asset_library::AssetLibraryState, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        asset_plan_blocking(&app2, &dir, &channel, false)?;
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        let state = crate::game_asset_library::library_state_with_doubao(&dir, doubao.as_ref())?;
+        app2.state::<crate::logger::Logger>().log_for(
+            &dir,
+            "INFO",
+            "assets",
+            &format!(
+                "资产归类完成：{}",
+                state
+                    .plan
+                    .as_ref()
+                    .map(crate::game_asset_plan::counts_summary)
+                    .unwrap_or_else(|| "0 项".to_string())
+            ),
+        );
+        Ok(state)
+    })
+    .await
+    .map_err(|e| format!("资产规划异常：{}；请重试。", e))?
 }
 
 /// 按当前风格生成资产清单与预览 SVG（产物写入 `.forge/game-asset-previews/` 并过非空白 / 非占位校验）。
@@ -13174,6 +13273,16 @@ fn onestop_prototype_blocking(
         if !(html.contains("主角") || html.contains("英雄")) {
             issues.push("原型里没有写主角 / 英雄人物设定".to_string());
         }
+        // 小游戏原型必须出具资产需求清单（角色 / 敌人 / Boss / 不同方块 / 道具 / 场景 / 界面 / 动作配套），
+        // 后续资产归类直接以它 + 设计卡 / 文档为底稿。
+        let manifest_ok = crate::game_asset_plan::prototype_manifest(dir)
+            .map(|p| p.items.len() >= 3)
+            .unwrap_or(false);
+        if !manifest_ok {
+            issues.push(
+                "原型没有出具资产需求清单（缺 prototype/index.html 里的 <script type=\"application/json\" id=\"forge-asset-manifest\"> 或条目少于 3 条）——需要列出角色 / 敌人 / 精英 / Boss / 不同方块 / 道具 / 场景 / HUD / 特效，以及每个角色需要的动作（idle / walk / attack / skill / hurt / death 等）".to_string(),
+            );
+        }
         if issues.is_empty() {
             return Ok(format!("玩法原型已生成并通过质检（第 {} 轮）", round));
         }
@@ -13215,13 +13324,33 @@ fn onestop_assets_blocking(
     let app_cfg = crate::config::load(app);
     let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
     crate::game_asset_library::set_style(dir, style_preset, cfg_dir.as_deref())?;
+    // 资产归类必须先于生图：按玩法设计卡 / 上传文档归出项目专属清单（角色 / 场景 / 道具 / 界面 / 动画 / 音效），
+    // 不再直接套固定类型模板；Claude 不可用 / 解析失败时才回退类型默认模板并注明来源。
+    let plan = match asset_plan_blocking(app, dir, channel, false) {
+        Ok(p) => p,
+        Err(e) => {
+            onestop_emit(
+                channel,
+                &logger,
+                dir,
+                "",
+                &format!("资产归类失败，回退到类型默认资产模板：{}", e),
+            );
+            let fallback = crate::game_asset_library::template_asset_plan(dir)?;
+            crate::game_asset_plan::write_plan(dir, &fallback)?;
+            fallback
+        }
+    };
+    let plan_summary = crate::game_asset_plan::counts_summary(&plan);
     onestop_emit(
         channel,
         &logger,
         dir,
         "",
         &format!(
-            "3/5 按风格「{}」生成美术资产{}…",
+            "3/5 按归类计划生成美术资产（{}：{}）· 风格「{}」{}…",
+            plan_summary,
+            if plan.summary.trim().is_empty() { "AI 归类" } else { plan.summary.trim() },
             style_preset,
             if doubao.is_some() {
                 "（真实生图 + 自动质检，不过关打回重出）"
@@ -13490,13 +13619,22 @@ fn minigame_onestop_blocking(
     });
 
     let (asset_total, asset_rounds) = onestop_assets_blocking(app, &dir, &style_preset, channel)?;
+    let plan_note = crate::game_asset_plan::read_plan(&dir)
+        .map(|p| {
+            format!(
+                "；资产归类 {}（{}）",
+                crate::game_asset_plan::counts_summary(&p),
+                if p.source == "template" { "默认模板兜底" } else { "AI 归类" }
+            )
+        })
+        .unwrap_or_default();
     steps.push(OneStopStep {
         id: "assets".into(),
         label: "美术资产 + 质检".into(),
         ok: true,
         detail: format!(
-            "{} 个资产已生成、通过画面质检并自动确认（不过关资产单独重出 {} 轮）；风格：{}",
-            asset_total, asset_rounds, style_preset
+            "{} 个资产已生成、通过画面质检并自动确认（不过关资产单独重出 {} 轮）；风格：{}{}",
+            asset_total, asset_rounds, style_preset, plan_note
         ),
     });
 

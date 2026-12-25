@@ -256,6 +256,7 @@ export function normalizeAssetLibraryState(raw) {
     stale,
     unconfirmed,
     flow,
+    plan: normalizeAssetPlan(r.plan),
     assetPrompt: String(r.assetPrompt ?? ""),
     uiPrompt: String(r.uiPrompt ?? ""),
     uiIssues: (Array.isArray(r.uiIssues) ? r.uiIssues : []).map((s) => String(s)),
@@ -264,6 +265,42 @@ export function normalizeAssetLibraryState(raw) {
     updatedAt: String(r.updatedAt ?? ""),
     localOnly: r.localOnly !== false,
   };
+}
+
+/** 资产规划（归类的生成前清单）：AI / 模板兜底 / 未规划时返回 null。 */
+export function normalizeAssetPlan(raw) {
+  const r = raw && typeof raw === "object" ? raw : null;
+  if (!r) return null;
+  const items = (Array.isArray(r.items) ? r.items : []).map((it) => ({
+    id: String(it?.id ?? ""),
+    category: String(it?.category ?? ""),
+    name: String(it?.name ?? ""),
+    usage: String(it?.usage ?? ""),
+    animType: String(it?.animType ?? ""),
+    actions: String(it?.actions ?? ""),
+    refCharacter: String(it?.refCharacter ?? ""),
+  }));
+  if (!items.length) return null;
+  return {
+    source: String(r.source ?? ""),
+    genre: String(r.genre ?? ""),
+    summary: String(r.summary ?? ""),
+    artDirection: String(r.artDirection ?? ""),
+    items,
+    updatedAt: String(r.updatedAt ?? ""),
+    note: String(r.note ?? ""),
+  };
+}
+
+/** 资产规划摘要（如「24 项（角色 8 / 场景 2 / 道具 3 / 界面 2 / 动画 8 / 音效 1）」）；未规划返回空串。 */
+export function assetPlanSummaryText(plan) {
+  const items = Array.isArray(plan?.items) ? plan.items : [];
+  if (!items.length) return "";
+  const cats = ASSET_CATEGORIES.map((c) => ({
+    label: c.label,
+    n: items.filter((i) => i.category === c.id).length,
+  })).filter((x) => x.n > 0);
+  return `${items.length} 项（${cats.map((x) => `${x.label} ${x.n}`).join(" / ")}）`;
 }
 
 /** 按角色 / 场景 / 道具 / 界面 / 动画 / 音效分组，保留分类顺序与数量为 0 的分类。 */

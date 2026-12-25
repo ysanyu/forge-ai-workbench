@@ -508,6 +508,37 @@ pub fn detect_genre(text: &str) -> &'static str {
     "generic"
 }
 
+/// 按关键词命中次数加权识别类型。
+/// 玩法设计卡里常提到「挂机 / 离线收益 / 闯关」等后期或局部字眼，首次命中会把主类型判错
+/// （例如长期三消 + 客栈经营的设计卡里只提一句「挂机列二期」，就被判成放置）。
+/// 这里统计各类型全部关键词的出现次数，取最高分（并列按 GENRES 顺序），没有命中再落 casual / generic。
+pub fn detect_genre_weighted(text: &str) -> &'static str {
+    let lower = text.to_lowercase();
+    let mut best: Option<(&'static str, usize)> = None;
+    for g in GENRES.iter() {
+        if g.id == "generic" || g.id == "casual" {
+            continue;
+        }
+        let hits: usize = g
+            .keywords
+            .iter()
+            .map(|k| lower.matches(&k.to_lowercase()).count())
+            .sum();
+        if hits > 0 && best.map(|(_, b)| hits > b).unwrap_or(true) {
+            best = Some((g.id, hits));
+        }
+    }
+    if let Some((id, _)) = best {
+        return id;
+    }
+    if let Some(g) = GENRES.iter().find(|g| g.id == "casual") {
+        if g.keywords.iter().any(|k| lower.contains(&k.to_lowercase())) {
+            return "casual";
+        }
+    }
+    "generic"
+}
+
 pub fn genre_guide(id: &str) -> GenreGuide {
     let g = genre_def(id);
     GenreGuide {
@@ -521,7 +552,7 @@ pub fn genre_guide(id: &str) -> GenreGuide {
 
 /// 新建小游戏时写进玩法设计卡的「类型玩法检查清单与常见坑」Markdown 段落。
 pub fn genre_markdown_block(desc: &str, name: &str) -> String {
-    let genre = detect_genre(&format!("{} {}", name, desc));
+    let genre = detect_genre_weighted(&format!("{} {}", name, desc));
     let g = genre_def(genre);
     let mut out = format!(
         "## 10. 类型玩法检查清单与常见坑（自动注入）\n> 识别类型：{}（按项目描述自动识别；可在「专项」页切换类型）\n### 玩法设计检查清单\n",
@@ -1020,7 +1051,7 @@ pub fn game_special_state(project_dir: &Path) -> Result<GameSpecialState, String
     let genre_override = normalize_genre(&file.genre);
     let genre_id = genre_override
         .map(|s| s.to_string())
-        .unwrap_or_else(|| detect_genre(&detect_text).to_string());
+        .unwrap_or_else(|| detect_genre_weighted(&detect_text).to_string());
     let guide = genre_guide(&genre_id);
     let checks = build_checks(&file.checks);
     let evidence = build_evidence(project_dir, &file.evidence, &checks);
@@ -1333,6 +1364,18 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn weighted_genre_detection_prefers_dominant_match_over_incidental_idle() {
+        // 方块斗恶龙式设计卡：只提一句「挂机 / 离线收益列二期」，但通篇是消除 / 三消；
+        // 逐词首次命中会误判 idle，加权后应识别 match。
+        let doc = "方块斗恶龙：三消核心玩法，消除得分，消除方块，三消连锁，消除金币；挂机 / 离线收益列二期。";
+        assert_eq!(detect_genre(doc), "idle", "旧口径仍是首次命中（保留兼容）");
+        assert_eq!(detect_genre_weighted(doc), "match");
+        assert_eq!(detect_genre_weighted("放置挂机修仙，离线收益"), "idle");
+        assert_eq!(detect_genre_weighted("横版跑酷躲障碍吃金币"), "runner");
+        assert_eq!(detect_genre_weighted("完全没关键词的描述"), "generic");
     }
 
     #[test]

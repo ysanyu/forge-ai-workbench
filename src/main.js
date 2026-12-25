@@ -112,6 +112,7 @@ import {
   ASSET_SOURCES,
   animTypeLabel,
   assetCategoryLabel,
+  assetPlanSummaryText,
   isVideoPath,
   assetFileLabel,
   assetSourceLabel,
@@ -5701,7 +5702,17 @@ async function renderAssets(container) {
   const busy = !!st.busy;
   const genBtnLabel = st.busy === "generate"
     ? '<span class="spinner"></span> 豆包生成中…'
-    : `${icon("sparkles", 14)} ${doubao.configured ? (lib.total ? "按当前风格全部重生成" : "生成美术资产") : "配置豆包并生成资产"}`;
+    : st.busy === "plan"
+      ? '<span class="spinner"></span> 资产归类中…'
+      : `${icon("sparkles", 14)} ${doubao.configured ? (lib.total ? "按当前风格全部重生成" : "生成美术资产") : "配置豆包并生成资产"}`;
+  const planSummary = lib.plan ? assetPlanSummaryText(lib.plan) : "";
+  const planHint = lib.plan
+    ? [
+        lib.plan.summary,
+        lib.plan.artDirection ? `游戏画面美术风格：${lib.plan.artDirection}` : "",
+        lib.plan.source === "template" ? "AI 归类不可用，当前是类型默认模板兜底" : "根据玩法设计卡 / 上传文档归类",
+      ].filter(Boolean).join(" · ")
+    : "资产生成前会先按玩法设计卡 / 上传文档归类需要生成哪些角色 / 场景 / 道具 / 界面 / 动画 / 音效";
   const confirmAllLabel = st.busy === "confirm"
     ? '<span class="spinner"></span> 确认中…'
     : `${icon("check", 13)} 确认全部资产`;
@@ -5717,6 +5728,7 @@ async function renderAssets(container) {
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
         <span class="gd-chip">风格：${esc(lib.style ? lib.style.presetName : "未选择")}</span>
         <span class="gd-chip ${doubao.configured ? "ok" : "warn"}" id="alDoubaoState">${icon(doubao.configured ? "circle-check" : "circle-alert", 12)} 图像生成：${doubao.configured ? `${esc(providerLabel)} · ${esc(doubao.model || "")}` : "未配置"}</span>
+        <span class="gd-chip ${lib.plan ? "ok" : "warn"}" id="alPlanChip" title="${esc(planHint)}">${icon("list-checks", 12)} 资产规划：${esc(planSummary || "未归类（生成前自动归类）")}</span>
         <span class="gd-chip" id="alStatus">资产 ${summary.total} 个 · 已确认 ${summary.confirmed} · 待确认 ${summary.unconfirmed} · 待重生成 ${summary.stale}</span>
       </div>
       <div class="gb-flow-slot" id="alFlowSlot">${gameFlowHtml(flow)}</div>
@@ -5737,6 +5749,7 @@ async function renderAssets(container) {
               </div>
               <div class="al-token-slot">${assetStyleTokensHtml(lib.style)}</div>
               <div class="al-toolbar">
+                <button type="button" class="btn-sm" id="alPlan" ${busy ? "disabled" : ""} title="${esc(planHint)}">${icon("list-checks", 13)} ${lib.plan ? "重新归类资产" : "资产归类"}</button>
                 <button type="button" class="btn-sm btn-primary" id="alGenerate" ${busy ? "disabled" : ""}>${genBtnLabel}</button>
                 <button type="button" class="btn-sm" id="alCutoutAll" ${summary.total && !busy ? "" : "disabled"} title="把角色 / 怪物 / 道具 / 动作 / 特效素材自动抠成透明底 PNG（生成资产原地透明化并备份 -raw，手动素材另存 -cut 不覆盖原图）">${icon("scissors", 13)} 透明底抠图</button>
                 <button type="button" class="btn-sm" id="alDoubaoSettings">${icon("settings", 13)} 豆包生图设置</button>
@@ -5957,7 +5970,21 @@ async function renderAssets(container) {
     overlay.querySelector("#dbKey")?.focus();
   };
 
-  const generate = () => {
+  const planAssets = () => {
+    if (st.busy) return;
+    void runAssetAction(
+      "plan",
+      () => {
+        const ch = new Channel();
+        ch.onmessage = () => {};
+        return invoke("asset_library_plan", { project: path, channel: ch });
+      },
+      (data) => `资产归类完成：${assetPlanSummaryText(data.plan) || "已生成计划"}；再点「生成美术资产」按计划生成`,
+      { checkpoint: "资产归类规划", failPrefix: "资产归类失败" }
+    );
+  };
+
+  const generate = async () => {
     if (st.busy) return;
     if (!doubao.configured) {
       toast("请先配置豆包 API Key，才能生成真实美术资产", "info");
@@ -5967,6 +5994,23 @@ async function renderAssets(container) {
     const sel = pick("#alPreset");
     const chosen = sel ? sel.value : "";
     const needStyle = chosen && chosen !== (lib.style?.presetId || "");
+    // 生图前先归类：还没有资产规划时，先按玩法设计卡 / 上传文档归类（失败时仍按类型模板兜底生成）。
+    if (!lib.plan || !Array.isArray(lib.plan.items) || !lib.plan.items.length) {
+      st.busy = "plan";
+      if (alive()) renderAssets(container);
+      try {
+        const ch = new Channel();
+        ch.onmessage = () => {};
+        const raw = await invoke("asset_library_plan", { project: path, channel: ch });
+        assetLibApply(path, raw);
+        const sum = assetPlanSummaryText(raw?.plan);
+        toast(`资产归类完成：${sum || "已生成计划"}；正在按计划生成资产`, "success");
+      } catch (e) {
+        toast(`资产归类失败：${String(e).split("\n")[0]}；将按类型默认模板生成`, "info");
+      }
+      st.busy = "";
+      if (stillActive()) renderAssets(container);
+    }
     void runAssetAction(
       "generate",
       () =>
@@ -5981,7 +6025,8 @@ async function renderAssets(container) {
   };
 
   pick("#alApplyStyle")?.addEventListener("click", applyStyle);
-  pick("#alGenerate")?.addEventListener("click", generate);
+  pick("#alPlan")?.addEventListener("click", planAssets);
+  pick("#alGenerate")?.addEventListener("click", () => void generate());
   pick("#alCutoutAll")?.addEventListener("click", () => {
     if (st.busy || !summary.total) return;
     void runAssetAction(

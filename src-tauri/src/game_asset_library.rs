@@ -624,6 +624,9 @@ pub struct AssetLibraryState {
     /// 资产画面质检问题（聚合：`资产名：问题`）。
     #[serde(default)]
     pub visual_issues: Vec<String>,
+    /// 资产规划 / 归类结果（`.forge/game-asset-plan.json`；未规划时为 null）。
+    #[serde(default)]
+    pub plan: Option<crate::game_asset_plan::AssetPlan>,
     pub updated_at: String,
     pub path: String,
     pub preview_dir: String,
@@ -1074,7 +1077,9 @@ fn doubao_prompt_with_actions(
     actions: &str,
     motion_id: Option<&str>,
 ) -> String {
-    let mut base = doubao_prompt(style, name, category, usage);
+    // 资产规划里的 `[ref:<角色 id>]` 是内部身份参考标记，不进生图提示词文本。
+    let clean_usage = crate::game_asset_plan::strip_ref_token(usage);
+    let mut base = doubao_prompt(style, name, category, &clean_usage);
     let cat = normalize_category(category);
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
         base.push('\n');
@@ -1398,6 +1403,27 @@ fn identity_reference_for(
     if at == "video" || at == "effect" {
         return None;
     }
+    // 0) 资产规划里显式指定了参考角色（`；参考角色：[ref:<角色资产 id>]`）：
+    //    直接找该角色立绘（即使角色刚在同一次批量生成里落盘、库文件还没写回也能从预览路径读到）。
+    if let Some(ref_id) = crate::game_asset_plan::extract_ref_id(usage) {
+        let file = read_library_file(project_dir).ok().flatten().unwrap_or_default();
+        let mut cands: Vec<(String, String)> = Vec::new();
+        if let Some(a) = file.assets.iter().find(|a| a.id == ref_id) {
+            let rel = if !a.file.trim().is_empty() {
+                a.file.clone()
+            } else {
+                a.cutout.clone()
+            };
+            cands.push((a.id.clone(), rel));
+        }
+        cands.push((
+            ref_id.clone(),
+            format!("{}/{}.png", ASSET_PREVIEW_DIR_REL, ref_id),
+        ));
+        if let Some(r) = read_identity_candidate(project_dir, cands) {
+            return Some(r);
+        }
+    }
     let side = identity_side(id, name, usage)?;
     let want_id = if side == "enemy" { "gen-character-enemy" } else { "gen-character-hero" };
     let file = read_library_file(project_dir).ok().flatten().unwrap_or_default();
@@ -1419,6 +1445,14 @@ fn identity_reference_for(
         }
     }
     cands.push((want_id.to_string(), format!("{}/{}.png", ASSET_PREVIEW_DIR_REL, want_id)));
+    read_identity_candidate(project_dir, cands)
+}
+
+/// 逐个候选角色读取参考图（优先 `-raw` 原图，其次登记文件 / 标准预览路径）。
+fn read_identity_candidate(
+    project_dir: &Path,
+    cands: Vec<(String, String)>,
+) -> Option<IdentityReference> {
     for (cid, file_rel) in cands {
         let mut tries: Vec<String> = Vec::new();
         if let Some(raw) = raw_backup_rel(&file_rel) {
@@ -3060,36 +3094,36 @@ fn link_line(keys: &HashSet<String>, want: &str, fallback: &str) -> String {
 }
 
 struct PlanDraft {
-    id: &'static str,
+    id: String,
     category: &'static str,
     name: String,
     usage: String,
     linked: String,
     note: String,
-    anim_type: &'static str,
-    actions: &'static str,
+    anim_type: String,
+    actions: String,
     /// 默认演示视频路径（仅 video 形态的动画资产用；其它留空）。
     video: &'static str,
 }
 
 fn draft(
-    id: &'static str,
+    id: impl Into<String>,
     category: &'static str,
     name: &str,
     usage: &str,
     linked: String,
-    anim_type: &'static str,
-    actions: &'static str,
+    anim_type: impl Into<String>,
+    actions: impl Into<String>,
 ) -> PlanDraft {
     PlanDraft {
-        id,
+        id: id.into(),
         category,
         name: name.into(),
         usage: usage.into(),
         linked,
         note: "由风格预设生成；可单独重新生成或换风格".into(),
-        anim_type,
-        actions,
+        anim_type: anim_type.into(),
+        actions: actions.into(),
         video: "",
     }
 }
@@ -3175,6 +3209,146 @@ fn plan_assets_for(keys: &HashSet<String>, genre: &str) -> Vec<PlanDraft> {
     out
 }
 
+/// 生成资产时实际使用的清单：优先项目专属的 AI 资产规划（`.forge/game-asset-plan.json`），
+/// 没有可用的规划才回退到按类型的默认模板。
+fn plan_drafts_for(project_dir: &Path, keys: &HashSet<String>) -> Vec<PlanDraft> {
+    if let Some(plan) = crate::game_asset_plan::read_plan(project_dir) {
+        let drafts = drafts_from_plan(&plan, keys);
+        if !drafts.is_empty() {
+            return drafts;
+        }
+    }
+    let genre = crate::game_pose::project_genre(project_dir);
+    plan_assets_for(keys, genre)
+}
+
+/// 把资产规划（AI 归类 / 模板兜底）转成生成用的 PlanDraft 列表：
+/// 把规划里的 `artDirection` 并入非 UI 资产的用途描述（游戏画面美术风格），
+/// 动画资产带上 `[ref:<role-id>]` 精确绑定参考角色立绘；角色先于动画排序。
+fn drafts_from_plan(plan: &crate::game_asset_plan::AssetPlan, keys: &HashSet<String>) -> Vec<PlanDraft> {
+    let _ = keys;
+    let art = plan.art_direction.trim();
+    let from_template = plan.source.trim().eq_ignore_ascii_case("template");
+    let summary_label: String = if plan.summary.trim().is_empty() {
+        if from_template { "类型默认模板" } else { "AI 归类" }.to_string()
+    } else {
+        clip_chars(plan.summary.trim(), 60)
+    };
+    let linked = format!("资产规划：{}", summary_label);
+    let mut out: Vec<PlanDraft> = Vec::new();
+    for item in &plan.items {
+        let category = normalize_category(&item.category);
+        let Some(cat_static) = parse_category(&category) else {
+            continue;
+        };
+        let name = item.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let id = if item.id.trim().is_empty() {
+            format!("plan-{}-{}", cat_static, out.len() + 1)
+        } else {
+            item.id.trim().to_string()
+        };
+        let mut usage = item.usage.trim().to_string();
+        if usage.is_empty() {
+            usage = format!("{}（{}）", name, category_label(cat_static));
+        }
+        if !art.is_empty() && cat_static != "ui" {
+            usage.push_str(&format!("；画面美术风格：{}", art));
+        }
+        if cat_static == "animation" && !item.ref_character.trim().is_empty() {
+            usage.push_str(&format!("；参考角色：[ref:{}]", item.ref_character.trim()));
+        }
+        let mut anim_type = normalize_anim_type(&item.anim_type);
+        let mut actions = item.actions.trim().to_ascii_lowercase();
+        if cat_static == "animation" {
+            if anim_type.is_empty() {
+                anim_type = if name.contains("特效") || usage.contains("特效") {
+                    "effect".to_string()
+                } else {
+                    "spritesheet".to_string()
+                };
+            }
+            if actions.is_empty() {
+                actions = if anim_type == "effect" {
+                    "hit, clear".to_string()
+                } else {
+                    "idle".to_string()
+                };
+            }
+            if anim_type == "effect" {
+                // 特效序列不需要身份参考角色标记
+                if let Some(pos) = usage.find("；参考角色：[ref:") {
+                    if let Some(end) = usage[pos..].find(']') {
+                        usage.replace_range(pos..pos + end + 1, "");
+                    }
+                }
+            }
+        } else {
+            anim_type.clear();
+            actions.clear();
+        }
+        out.push(PlanDraft {
+            id,
+            category: cat_static,
+            name: name.to_string(),
+            usage,
+            linked: linked.clone(),
+            note: if from_template {
+                "由类型默认模板生成；可单独重新生成或换风格".to_string()
+            } else {
+                "由资产规划（AI 归类）生成；可单独重新生成或换风格".to_string()
+            },
+            anim_type,
+            actions,
+            video: "",
+        });
+    }
+    let rank = |c: &str| match c {
+        "character" => 0,
+        "scene" => 1,
+        "prop" => 2,
+        "ui" => 3,
+        "animation" => 4,
+        "audio" => 5,
+        _ => 9,
+    };
+    out.sort_by_key(|d| rank(d.category));
+    out
+}
+
+/// 用当前类型默认模板生成一份兜底资产规划（Claude 不可用 / 归类失败时写盘，界面仍能看到清单）。
+pub fn template_asset_plan(project_dir: &Path) -> Result<crate::game_asset_plan::AssetPlan, String> {
+    let _ = require_minigame(project_dir)?;
+    let keys = balance_keys(project_dir);
+    let genre = crate::game_pose::project_genre(project_dir);
+    let items: Vec<crate::game_asset_plan::AssetPlanItem> = plan_assets_for(&keys, genre)
+        .into_iter()
+        .map(|d| crate::game_asset_plan::AssetPlanItem {
+            id: d.id,
+            category: d.category.to_string(),
+            name: d.name,
+            usage: d.usage,
+            anim_type: normalize_anim_type(&d.anim_type),
+            actions: d.actions,
+            ref_character: String::new(),
+        })
+        .collect();
+    Ok(crate::game_asset_plan::AssetPlan {
+        source: "template".to_string(),
+        genre: genre.to_string(),
+        summary: format!(
+            "按「{}」类型默认模板生成的资产清单（AI 归类不可用时的兜底）",
+            crate::game_special::genre_guide(genre).label
+        ),
+        art_direction: String::new(),
+        items,
+        updated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        note: String::new(),
+    })
+}
+
 fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
     vec![
         draft(
@@ -3214,25 +3388,25 @@ fn plan_assets(keys: &HashSet<String>) -> Vec<PlanDraft> {
             "skill, ult",
         ),
         PlanDraft {
-            id: "gen-action-hero-attack-video",
+            id: "gen-action-hero-attack-video".into(),
             category: "animation",
             name: "主角劈砍全过程演示视频".into(),
             usage: "从起手蓄力 → 挥砍命中 → 收招回到待机的完整动作演示，用于核对攻击动作与刀光节奏".into(),
             linked: link_line(keys, "player.attack", "角色配置：玩家动作状态机 attack / slash"),
             note: "在「素材/动画」或资产页点「导入视频」选择本机 mp4 / webm / mov；可循环播放核对起手与收招".into(),
-            anim_type: "video",
-            actions: "attack, slash",
+            anim_type: "video".into(),
+            actions: "attack, slash".into(),
             video: "",
         },
         PlanDraft {
-            id: "gen-action-skill-video",
+            id: "gen-action-skill-video".into(),
             category: "animation",
             name: "技能全过程演示视频".into(),
             usage: "从起手蓄力 → 技能释放（挥砍 / 斩击）→ 命中特效 → 收招结束的完整演示，用于核对技能分段与命中帧".into(),
             linked: link_line(keys, "skill.damage", "角色配置：玩家动作状态机 skill / ult"),
             note: "在「素材/动画」或资产页点「导入视频」选择本机 mp4 / webm / mov；视频里要能看清前摇 / 命中 / 收招三段".into(),
-            anim_type: "video",
-            actions: "skill, ult, slash, hit",
+            anim_type: "video".into(),
+            actions: "skill, ult, slash, hit".into(),
             video: "",
         },
         draft(
@@ -4207,6 +4381,7 @@ fn build_state(
         ui_issues,
         action_issues,
         visual_issues,
+        plan: crate::game_asset_plan::read_plan(project_dir),
         updated_at: file.updated_at.clone(),
         path: GAME_ASSET_LIBRARY_REL.to_string(),
         preview_dir: ASSET_PREVIEW_DIR_REL.to_string(),
@@ -4326,8 +4501,7 @@ pub fn generate_assets_with_doubao(
     };
 
     let keys = balance_keys(project_dir);
-    let genre = crate::game_pose::project_genre(project_dir);
-    let drafts: Vec<PlanDraft> = plan_assets_for(&keys, genre)
+    let drafts: Vec<PlanDraft> = plan_drafts_for(project_dir, &keys)
         .into_iter()
         .filter(|d| wanted_cats.contains(&d.category))
         .collect();
@@ -4365,17 +4539,17 @@ pub fn generate_assets_with_doubao(
     let mut generated: Vec<LibraryAsset> = Vec::new();
     for d in drafts {
         if let Some(style_check) = Some(&style) {
-            let motion_ref = old_motion_refs.get(d.id).cloned().unwrap_or_default();
+            let motion_ref = old_motion_refs.get(&d.id).cloned().unwrap_or_default();
             let motion_arg = if motion_ref.trim().is_empty() { None } else { Some(motion_ref.as_str()) };
             let outcome = write_asset_artifact(
                 project_dir,
                 doubao,
-                d.id,
+                &d.id,
                 &d.name,
                 d.category,
                 &d.usage,
                 style_check,
-                d.anim_type,
+                &d.anim_type,
                 &d.actions,
                 motion_arg,
             )?;
@@ -4384,22 +4558,22 @@ pub fn generate_assets_with_doubao(
             let video_rel = if d.anim_type == "video" {
                 d.video.to_string()
             } else {
-                old_videos.get(d.id).cloned().unwrap_or_default()
+                old_videos.get(&d.id).cloned().unwrap_or_default()
             };
             // 动画 / 动作资产（非视频形态）：按动作帧计划（PosePlan）的网格 / fps 切帧生成演示动图（APNG）
-            let demo = if d.category == "animation" && normalize_anim_type(d.anim_type) != "video" {
-                let plan = crate::game_pose::plan_for_actions(&d.actions, &d.name, &d.usage, d.anim_type);
+            let demo = if d.category == "animation" && normalize_anim_type(&d.anim_type) != "video" {
+                let plan = crate::game_pose::plan_for_actions(&d.actions, &d.name, &d.usage, &d.anim_type);
                 let opts = DemoOptions {
                     rows: Some(plan.rows),
                     cols: Some(plan.cols),
                     fps: Some(plan.fps),
                 };
-                build_demo_for_asset(project_dir, d.id, &preview, &opts)
+                build_demo_for_asset(project_dir, &d.id, &preview, &opts)
             } else {
                 None
             };
             let mut fresh = LibraryAsset {
-                id: d.id.to_string(),
+                id: d.id.clone(),
                 category: d.category.to_string(),
                 name: d.name,
                 source: "generated".to_string(),
@@ -4414,8 +4588,8 @@ pub fn generate_assets_with_doubao(
                     d.note
                 },
                 video: video_rel,
-                anim_type: normalize_anim_type(d.anim_type),
-                actions: d.actions.to_string(),
+                anim_type: normalize_anim_type(&d.anim_type),
+                actions: d.actions.clone(),
                 cutout: outcome.cutout.clone(),
                 motion_ref: motion_ref.clone(),
                 identity_ref: outcome.identity_ref.clone(),
@@ -4434,7 +4608,7 @@ pub fn generate_assets_with_doubao(
                 demo_cols: demo.as_ref().map(|x| x.cols).unwrap_or(0),
                 confirmed: false,
                 stale: false,
-                created_at: old_created.get(d.id).cloned().unwrap_or_else(|| now2.clone()),
+                created_at: old_created.get(&d.id).cloned().unwrap_or_else(|| now2.clone()),
                 updated_at: now2,
                 ..Default::default()
             };
@@ -6797,6 +6971,107 @@ mod tests {
         // 清空 → AI 自生成 / 跟随项目图鉴
         let cleared = regenerate_asset_with_motion(&dir, "gen-action-hero-attack", None, Some("  ")).unwrap();
         assert_eq!(cleared.assets.iter().find(|a| a.id == "gen-action-hero-attack").unwrap().motion_ref, "");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asset_generation_uses_saved_plan_instead_of_fixed_template() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "plan-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let plan = crate::game_asset_plan::normalize_plan(
+            crate::game_asset_plan::AssetPlan {
+                source: "claude".into(),
+                summary: "国风三消资产规划".into(),
+                art_direction: "国风剪纸皮影，暖黄宣纸底 + 朱红 / 靛蓝 / 墨黑 + 烫金".into(),
+                items: vec![
+                    crate::game_asset_plan::AssetPlanItem {
+                        category: "character".into(),
+                        name: "少东家·阿栈".into(),
+                        usage: "国风剪纸年轻掌柜，青衫小帽，打算盘，单一姿势全身立绘".into(),
+                        ..Default::default()
+                    },
+                    crate::game_asset_plan::AssetPlanItem {
+                        category: "character".into(),
+                        name: "山贼喽啰".into(),
+                        usage: "灰布头巾、褐色短打、缺口朴刀，普通怪立绘".into(),
+                        ..Default::default()
+                    },
+                    crate::game_asset_plan::AssetPlanItem {
+                        category: "animation".into(),
+                        name: "少东家待机动作".into(),
+                        usage: "少东家待机呼吸，2×2 4 帧循环".into(),
+                        anim_type: "spritesheet".into(),
+                        actions: "idle".into(),
+                        ref_character: "少东家·阿栈".into(),
+                        ..Default::default()
+                    },
+                    crate::game_asset_plan::AssetPlanItem {
+                        category: "prop".into(),
+                        name: "六色方块图集".into(),
+                        usage: "6 种颜色方块各 1 个，圆角 60×60".into(),
+                        ..Default::default()
+                    },
+                    crate::game_asset_plan::AssetPlanItem {
+                        category: "ui".into(),
+                        name: "对局 HUD".into(),
+                        usage: "步数 / 分数 / 体力 / 金币 HUD 部件".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            "match",
+        );
+        crate::game_asset_plan::write_plan(&dir, &plan).unwrap();
+        let st = generate_assets(&dir, None, None, None).unwrap();
+        let names: Vec<&str> = st.assets.iter().map(|a| a.name.as_str()).collect();
+        assert!(
+            names.contains(&"少东家·阿栈")
+                && names.contains(&"山贼喽啰")
+                && names.contains(&"六色方块图集")
+                && names.contains(&"对局 HUD"),
+            "应按规划清单生成: {:?}",
+            names
+        );
+        assert!(
+            !names.contains(&"主角（玩家角色）") && !names.contains(&"敌人（关卡敌人）"),
+            "不应再套固定模板资产: {:?}",
+            names
+        );
+        assert_eq!(st.assets.len(), 5, "{:?}", names);
+        let hero = st.assets.iter().find(|a| a.name == "少东家·阿栈").unwrap();
+        let anim = st.assets.iter().find(|a| a.name == "少东家待机动作").unwrap();
+        assert!(
+            hero.usage.contains("国风剪纸皮影"),
+            "非 UI 资产应带入规划的游戏画面美术风格: {}",
+            hero.usage
+        );
+        assert!(
+            anim.usage.contains(&format!("[ref:{}]", hero.id)),
+            "动画应带角色身份引用标记: {}",
+            anim.usage
+        );
+        assert!(hero.id.starts_with("plan-char-"), "计划生成的资产 id 应稳定可读: {}", hero.id);
+        let hud = st.assets.iter().find(|a| a.name == "对局 HUD").unwrap();
+        assert!(!hud.usage.contains("国风剪纸皮影"), "UI 资产不应带入游戏画面美术风格: {}", hud.usage);
+        // 状态里返回资产规划，供界面展示归类摘要
+        let state_plan = st.plan.as_ref().expect("状态应携带资产规划");
+        assert_eq!(state_plan.genre, "match");
+        assert!(crate::game_asset_plan::counts_summary(state_plan).contains("角色 2"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn template_asset_plan_is_marked_as_template_fallback() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "template-plan-game");
+        let plan = template_asset_plan(&dir).unwrap();
+        assert_eq!(plan.source, "template");
+        assert!(!plan.items.is_empty());
+        assert!(plan.items.iter().any(|i| i.name.contains("主角")));
+        let summary = crate::game_asset_plan::counts_summary(&plan);
+        assert!(summary.contains("角色") && summary.contains("动画"), "{}", summary);
         let _ = fs::remove_dir_all(root);
     }
 

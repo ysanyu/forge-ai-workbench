@@ -2512,6 +2512,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
     let quality = crate::generator::quality_checklist(kind, "", "");
+    let asset_manifest = crate::game_asset_plan::prototype_manifest_rule(kind);
     format!(
         r##"{marker}{gate}
 用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
@@ -2531,6 +2532,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
 
 {logic_output}
 {quality}
+{asset_manifest}
 
 【产出】
 把成品写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
@@ -2553,6 +2555,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
         interactions = interactions_rule(),
         logic_output = proto_logic_output_rule(),
         quality = quality,
+        asset_manifest = asset_manifest,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2566,6 +2569,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
     let quality = crate::generator::quality_checklist(kind, "", "");
+    let asset_manifest = crate::game_asset_plan::prototype_manifest_rule(kind);
     format!(
         r##"{marker}{gate}
 用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
@@ -2586,6 +2590,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
 
 {logic_output}
 {quality}
+{asset_manifest}
 
 【产出（求快）】
 把首版骨架写到当前工作目录（`prototype/`）的 `index.html`（单文件、自包含）：
@@ -2607,6 +2612,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
         interactions = interactions_rule(),
         logic_output = proto_logic_output_rule(),
         quality = quality,
+        asset_manifest = asset_manifest,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2629,6 +2635,7 @@ pub fn build_page_task_prompt(
     let unit_rule = layout_unit_rule(kind, orientation);
     let gate = crate::generator::kind_gate_rule(kind);
     let quality = crate::generator::quality_checklist(kind, "", "");
+    let asset_manifest = crate::game_asset_plan::prototype_manifest_rule(kind);
     let block_line = if blocks.is_empty() {
         "按用户描述推导这一页从上到下的主要区块。".to_string()
     } else {
@@ -2702,6 +2709,7 @@ pub fn build_page_task_prompt(
 {role_line}
 - {unit_rule}
 {quality}
+{asset_manifest}
 - 单文件自包含，CSS/JS 内联，不引用本地相对路径资源。
 - **严禁占位符**（TODO、待补充、空壳、只有标题没有内容）。
 - 写完后用 Read 自检一次：本页区块齐全、点击跳转与状态变化可用、导航仍能切页、标签闭合。
@@ -2722,6 +2730,7 @@ pub fn build_page_task_prompt(
         logic_lines = logic_lines,
         role_line = role_line,
         quality = quality,
+        asset_manifest = asset_manifest,
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
