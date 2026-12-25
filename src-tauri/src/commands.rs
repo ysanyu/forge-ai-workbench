@@ -2580,7 +2580,11 @@ fn prototype_to_ui_blocking(
     let tags = crate::prototype::read_tags(&dir).unwrap_or_default();
     let clues = crate::prototype::read_clues(&dir).clues;
     let logic = crate::prototype::logic_prompt_block(&tags, &clues);
-    let mut base = crate::ui_design::build_prototype_ui_prompt(&logic);
+    let mut base = crate::need_first::lead(
+        "UI 设计稿（原型转 UI）",
+        "先列出本步需要整理的页面 / 业务状态 / 弹窗 / HUD / 要引用的已确认资产与缺失项，再开始分析原型并生成页面清单与设计稿",
+    );
+    base.push_str(&crate::ui_design::build_prototype_ui_prompt(&logic));
     base.push_str(&asset_block);
     let prompt = crate::ui_design::with_project_meta(
         crate::spec::wrap(&spec, &base, true),
@@ -5457,6 +5461,12 @@ pub fn game_action_code_fix_prompt(report: crate::game_skill::CodeActionReport) 
         return Err("代码动作核对已全部通过，没有需要回填的缺失项。".to_string());
     }
     let mut lines = vec![
+        crate::need_first::lead(
+            "代码动作落地（小游戏）",
+            "先列出本步需要的模块 / 动作状态机 / 物理引擎 / 特效 / 音效 / 已确认资产引用，对照缺失项逐项补齐",
+        )
+        .trim_end()
+        .to_string(),
         "【小游戏代码动作落地 · 缺失项回填】".to_string(),
         format!("以下 {} 项未在最终代码中体现，请逐项补齐：", report.missing.len()),
     ];
@@ -13180,8 +13190,12 @@ fn onestop_design_balance_blocking(
         let platform_line = crate::game_platform::platform_line(&meta.platforms);
         let platform_rule = crate::game_platform::platform_prompt_block(dir);
         let docs_rule = crate::brief_docs::prompt_block(dir);
+        let need_first = crate::need_first::lead(
+            "玩法设计卡与数值卡",
+            "先列出本步需要写清的核心循环 / 操作 / 界面 / 角色与动作 / 技能 / 关卡 / 资源 / 验收，以及数值卡参数类别（生命 / 移动速度 / 伤害 / 冷却 / 敌人 / 关卡 / 得分 / 掉落 / 升级成本）与成长公式",
+        );
         let prompt = format!(
-            "【一条龙 · 玩法与数值自查（第 {round} 轮）】\n项目：{}（{}，{}，发布平台：{}）\n一句话玩法：{}\n{}{}{}\n{}\n\n请在当前项目目录内直接改写以下两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 人物设定：主角与敌人（外观、体型、配色、武器、普通怪与精英怪区别）；\n   - 英雄技能：名称 / 按键 / 冷却 / 怒气或消耗 / 伤害 / 前摇·命中·收招时长；每个技能必须写明**运动轨迹**（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与秒数）；\n   - **特效提示词**：每个技能 / 命中 / 受击给一条可直接用于 AI 生成特效序列帧的提示词（形状、颜色、层数、时长、是否发光）；\n   - 角色 / 动作 / 精灵图规格：固定 4 列 × 2 行 = 8 帧、同一角色一套素材、普通怪与精英怪都要有可见立绘、脚底接触阴影。\n   - 多端发布与编译策略：按下面平台要求写清共享核心 / 平台适配层 / 每个平台的构建命令与产物目录（多选平台时必须同时编译全部平台）。\n   - 有上传的原型骨架文档（.forge/brief-docs/）时：必须从文档提炼具体玩法设定、规则、关卡、角色技能与数值写进设计卡与数值卡，文档里的玩法点与数值不得遗漏；文档未写的才按通用玩法补齐并标注「（文档未写，按通用补齐）」。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；按玩法（及上传文档里的数值）调整全部关键数值（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本），保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n完成后只回复一句简短说明。\n{}",
+            "{need_first}【一条龙 · 玩法与数值自查（第 {round} 轮）】\n项目：{}（{}，{}，发布平台：{}）\n一句话玩法：{}\n{}{}{}\n{}\n\n请在当前项目目录内直接改写以下两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 人物设定：主角与敌人（外观、体型、配色、武器、普通怪与精英怪区别）；\n   - 英雄技能：名称 / 按键 / 冷却 / 怒气或消耗 / 伤害 / 前摇·命中·收招时长；每个技能必须写明**运动轨迹**（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与秒数）；\n   - **特效提示词**：每个技能 / 命中 / 受击给一条可直接用于 AI 生成特效序列帧的提示词（形状、颜色、层数、时长、是否发光）；\n   - 角色 / 动作 / 精灵图规格：固定 4 列 × 2 行 = 8 帧、同一角色一套素材、普通怪与精英怪都要有可见立绘、脚底接触阴影。\n   - 多端发布与编译策略：按下面平台要求写清共享核心 / 平台适配层 / 每个平台的构建命令与产物目录（多选平台时必须同时编译全部平台）。\n   - 有上传的原型骨架文档（.forge/brief-docs/）时：必须从文档提炼具体玩法设定、规则、关卡、角色技能与数值写进设计卡与数值卡，文档里的玩法点与数值不得遗漏；文档未写的才按通用玩法补齐并标注「（文档未写，按通用补齐）」。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；按玩法（及上传文档里的数值）调整全部关键数值（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本），保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n完成后只回复一句简短说明。\n{}",
             meta.name,
             crate::generator::game_engine_label(&meta.frontend),
             crate::generator::orientation_label(&meta.orientation),
@@ -13195,6 +13209,7 @@ fn onestop_design_balance_blocking(
             } else {
                 format!("【上一轮未通过，请逐项修正】\n{}", feedback)
             },
+            need_first = need_first,
             round = round,
         );
         let _ = claude_runner::run_chat_collect(
@@ -13525,8 +13540,12 @@ fn onestop_code_blocking(
             ),
         );
         let fix = game_action_code_fix_prompt(report.clone())?;
+        let need_first = crate::need_first::lead(
+            "代码生成 / 修复",
+            "先列出本步需要的模块 / 资源 / 动作状态机 / 物理引擎 / 特效 / 音效 / 平台适配，对照缺失项逐项补齐",
+        );
         let prompt = format!(
-            "{fix}\n\n请直接在项目内修改 / 补齐前端源码与运行目录资源，直到以上全部缺失项通过核对；不要改无关文件，不要改动数值卡里的定义。完成后回复简要改动说明。"
+            "{need_first}{fix}\n\n请直接在项目内修改 / 补齐前端源码与运行目录资源，直到以上全部缺失项通过核对；不要改无关文件，不要改动数值卡里的定义。完成后回复简要改动说明。"
         );
         let _ = claude_runner::run_chat_collect(
             &bin,

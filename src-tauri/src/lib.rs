@@ -1,5 +1,6 @@
 mod architect;
 mod brief_docs;
+mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
 mod artifact_registry;

@@ -1780,6 +1780,14 @@ fn pages_block(pages: &[String]) -> String {
 /// 这里是**一次真实事故**之后重写的：一个 18 页的文件夹，一次 Write 写不完，
 /// Claude 就把页面模板留成了 `/* __ROUTES__ */` 占位符，预览一片空白。
 /// 所以现在明确要求分批写入、禁止占位符、给出页面预算，并要求写完自检。
+/// 每个原型步骤开头先问「我需要什么？」，列清页面 / 状态 / 交互 / 资产需求再动手。
+fn need_first_lead() -> String {
+    crate::need_first::lead(
+        "原型",
+        "列出本次原型需要的页面 / 区块 / 交互与状态 / 数据 / 素材与资产需求（小游戏还要在 prototype/index.html 出具 #forge-asset-manifest 资产需求清单）",
+    )
+}
+
 pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
     // 工作目录限定在 `prototype/`，提示词里的路径也统一按相对该目录书写。
     let rel = prepared
@@ -1822,7 +1830,7 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
     };
     format!(
         r##"{marker}
-用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
+{need_first}用户导入了一份原型来源，请你把它转成能在工作台里直接预览的高保真原型。
 
 来源类型：{}
 来源标注：{}
@@ -1861,6 +1869,7 @@ pub fn build_prompt(source: &ProtoSource, prepared: &PreparedSource) -> String {
         axure_note,
         pages,
         hint,
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2082,7 +2091,7 @@ pub fn verify_brief_pages(html: &str, brief: &str) -> Vec<String> {
 pub fn build_repair_prompt(source: &ProtoSource, prepared: &PreparedSource, issues: &[String]) -> String {
     format!(
         r##"{marker}
-上一轮生成 `index.html` 时没有写完，验收没通过：
+{need_first}上一轮生成 `index.html` 时没有写完，验收没通过：
 
 {}
 
@@ -2110,6 +2119,7 @@ pub fn build_repair_prompt(source: &ProtoSource, prepared: &PreparedSource, issu
         pages_block(&prepared.pages),
         source.label(),
         source.kind(),
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2206,7 +2216,7 @@ pub fn build_replicate_prompt(
     let gate = crate::generator::kind_gate_rule(kind);
     let unit_rule = layout_unit_rule(kind, orientation);
     let quality = crate::generator::quality_checklist(kind, "", "");
-    format!(r##"上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。{gate}
+    format!(r##"{need_first}上一步已经导入了原型，并生成了可在工作台里预览的 `prototype/index.html`。现在请你**把它落成项目里的真实代码**。{gate}
 
 【本项目形态约束（硬性）】
 - {unit_rule}
@@ -2239,7 +2249,7 @@ pub fn build_replicate_prompt(
 2. 用一两句话向用户复述做了什么。
 
 【功能标签（人工 + 自动提炼的项目需求，必须逐条覆盖实现，不得遗漏）】
-{logic_block}"##, quality = quality)
+{logic_block}"##, quality = quality, need_first = need_first_lead())
 }
 
 /// 构造「在现有原型上做可视化修改」的提示词。
@@ -2267,7 +2277,7 @@ pub fn build_edit_prompt(
     };
     format!(
         r##"{marker}
-用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
+{need_first}用户要在**现有原型**上做一次可视化修改。请严格按下面的规则执行。
 
 【工作目录】你现在就在 `prototype/` 目录里（这是你的当前工作目录）。{gate}
 
@@ -2343,6 +2353,7 @@ text 用 Markdown 写：关键约束用 `**加粗**`，具体值用 `` `反引�
         gate = gate,
         unit_rule = unit_rule,
         quality = quality,
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2515,7 +2526,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
     let asset_manifest = crate::game_asset_plan::prototype_manifest_rule(kind);
     format!(
         r##"{marker}{gate}
-用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
+{need_first}用户用一句话描述了一个产品原型，请你据此生成一份可在本工作台里直接预览的高保真原型。
 
 【用户的一句话】
 {}
@@ -2556,6 +2567,7 @@ pub fn build_brief_prompt(brief: &str, kind: &str, orientation: &str) -> String 
         logic_output = proto_logic_output_rule(),
         quality = quality,
         asset_manifest = asset_manifest,
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2572,7 +2584,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
     let asset_manifest = crate::game_asset_plan::prototype_manifest_rule(kind);
     format!(
         r##"{marker}{gate}
-用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
+{need_first}用户用一句话描述了一个产品。请快速产出一份可在工作台里点击预览的**首版原型骨架**。
 
 【用户的一句话】
 {}
@@ -2613,6 +2625,7 @@ pub fn build_skeleton_prompt(brief: &str, kind: &str, orientation: &str) -> Stri
         logic_output = proto_logic_output_rule(),
         quality = quality,
         asset_manifest = asset_manifest,
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }
@@ -2693,7 +2706,7 @@ pub fn build_page_task_prompt(
     };
     format!(
         r##"{marker}{gate}
-用户用一句话描述了一个产品：{brief}
+{need_first}用户用一句话描述了一个产品：{brief}
 
 你现在的工作目录就是 `prototype/`。当前 `index.html` 已经有全部页面、顶部/底部导航和切页逻辑，
 但页面内容还是初始线框。现在按任务逐页完善，本轮只处理第 {cur}/{total} 项：**{page}**。
@@ -2731,6 +2744,7 @@ pub fn build_page_task_prompt(
         role_line = role_line,
         quality = quality,
         asset_manifest = asset_manifest,
+        need_first = need_first_lead(),
         marker = crate::builtin_skills::SKIP_POLICY_MARKER
     )
 }

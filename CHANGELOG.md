@@ -5,6 +5,26 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.173] - 2026-12-26
+
+### 新增
+- **每个 tab 功能运行前先问「我需要什么？」（先归类 / 列清单再产出）**：
+  - 新增 `src-tauri/src/need_first.rs`：`lead(tab, required)` 放在提示词开头（第一句话先回答「我需要什么？」并列出清单），`block(tab, required)` 追加在通用提示词末尾约束每次产出前先问需要什么、完成后逐项核对。
+  - **资产 tab**：`build_plan_prompt` 第一句改为「我需要什么？请先回答：我需要出具哪些资产？」并保留原型 + 设计卡 + 上传文档依据、角色 / Boss / 方块 / 动作搭配要求；资产页提示与说明同步展示「运行前先问：我需要什么？」。
+  - **原型 tab**：7 个原型提示词（导入 / 修补 / 复刻 / 修改 / 一句话 brief / 快速骨架 / 逐页任务）全部以 `need_first_lead()` 开头，先列清本次原型需要的页面 / 区块 / 交互状态 / 数据 / 素材与资产需求（小游戏还要出具 `#forge-asset-manifest`）。
+  - **UI tab**：「原型转 UI」提示词以 need_first 开头（先列页面 / 业务状态 / 弹窗 / HUD / 已确认资产与缺失项）；设计稿生成 / 复刻 / 修改由 `game_design_prompt_block` / `product_spec_prompt_block` 覆盖。
+  - **玩法 / 数值 tab**：一条龙第 1 步自查玩法与数值以 need_first 开头（先列设计卡要素与数值卡参数类别 / 成长公式）。
+  - **代码 tab**：一条龙代码修复与 `game_action_code_fix_prompt` 缺失项回填提示词以 need_first 开头（先列模块 / 资源 / 动作状态机 / 物理 / 特效 / 音效 / 平台适配）。
+  - **对话 / 通用**：`generator::game_design_prompt_block`（小游戏）与 `product_spec_prompt_block`（非小游戏）统一追加 need_first 约束块，对话 / 原型 / UI / 代码提示词都带上「运行前先问：我需要什么？」。
+  - 备注：「方块斗恶龙」资产不需要重出原型：资产归类直接读取现有 `prototype/index.html` 可见文字 + 设计卡 + 上传文档，原型 `#forge-asset-manifest` 缺失也会分析原型；在资产页点「重新归类资产」→ 选 AI 美术风格预设 → 生成即可，若要补齐 manifest 再单独重跑原型步骤。
+
+### 修复
+- 资产归类提示词第一句明确提问「我需要出具哪些资产？」，避免 Claude 跳过归类直接套模板。
+
+### 测试
+- Rust 新增 `need_first::tests::lead_and_block_ask_what_do_i_need_first`；`cargo test --lib` **948 passed / 0 failed / 6 ignored**；新增 `tests/need-first.test.js`，`tests/asset-plan.test.js`、`tests/game-art-presets.test.js`、`tests/entry-import.test.js`、`npm run build` 通过。
+
+
 ## [2.33.172] - 2026-12-26
 
 ### 新增

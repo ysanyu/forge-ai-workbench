@@ -5712,7 +5712,7 @@ async function renderAssets(container) {
         lib.plan.artDirection ? `游戏画面美术风格：${lib.plan.artDirection}` : "",
         lib.plan.source === "template" ? "AI 归类不可用，当前是类型默认模板兜底" : "根据玩法设计卡 / 上传文档归类",
       ].filter(Boolean).join(" · ")
-    : "资产生成前会先按玩法设计卡 / 上传文档归类需要生成哪些角色 / 场景 / 道具 / 界面 / 动画 / 音效";
+    : "运行前先问「我需要什么？」——按玩法设计卡 / 上传文档 / 原型归类需要出具哪些角色 / 场景 / 道具 / 界面 / 动画 / 音效";
   const confirmAllLabel = st.busy === "confirm"
     ? '<span class="spinner"></span> 确认中…'
     : `${icon("check", 13)} 确认全部资产`;
@@ -5722,7 +5722,7 @@ async function renderAssets(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("image", 22)}</div>
         <h2>小游戏美术资产库</h2>
-        <p>先选风格 / 美术预设，再生成角色、场景、道具、界面、动画与音效资产并确认；角色与技能需要精灵图或骨骼动画、劈砍要有对应动作资产，动画还可导入「起手 → 释放结束」全过程演示视频；点击任意缩略图可放大查看（图片可缩放、视频可播放）。确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
+        <p>运行前先问「我需要什么？」：先按玩法设计卡 / 上传文档 / 原型归类需要出具哪些资产（分类 → 清单），再生成角色、场景、道具、界面、动画与音效资产并确认；角色与技能需要精灵图或骨骼动画、劈砍要有对应动作资产，动画还可导入「起手 → 释放结束」全过程演示视频；点击任意缩略图可放大查看（图片可缩放、视频可播放）。确认资产后才能基于同一套风格令牌生成界面 / HUD 设计稿，避免界面与美术设定脱节。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>

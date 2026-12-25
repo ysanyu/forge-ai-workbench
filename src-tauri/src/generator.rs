@@ -876,6 +876,11 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_platform::platform_prompt_block(project_dir));
     // 上传的原型骨架文档：要求提炼成玩法 / 数值并落到设计卡与原型，不要只当一句话描述
     out.push_str(&crate::brief_docs::prompt_block(project_dir));
+    // 每个 tab / 步骤开始前先问「我需要什么？」，列清单再产出
+    out.push_str(&crate::need_first::block(
+        "本步骤（对话 / 玩法 / 原型 / 资产 / UI / 代码）",
+        "按当前玩法设计卡 / 数值卡 / 上传文档 / 原型 / 已确认资产，列出这一步需要的角色 / 敌人 / 精英 / Boss / 不同方块 / 道具 / 场景 / 界面 / 动画 / 音效 / 动作 / 页面 / 模块",
+    ));
     out
 }
 
@@ -1019,6 +1024,11 @@ pub fn product_spec_prompt_block(project_dir: &Path) -> String {
     }
     // 上传的原型骨架文档：提炼成需求 / 验收卡与原型细节，不要只当一句话描述
     out.push_str(&crate::brief_docs::prompt_block(project_dir));
+    // 每个 tab / 步骤开始前先问「我需要什么？」，列清单再产出
+    out.push_str(&crate::need_first::block(
+        "本步骤（对话 / 原型 / UI / 代码）",
+        "按需求 / 验收卡、上传文档与原型，列出这一步需要的页面 / 模块 / 字段 / 接口 / 状态 / 资产 / 验收项",
+    ));
     out
 }
 

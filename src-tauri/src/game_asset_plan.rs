@@ -831,8 +831,13 @@ pub fn build_plan_prompt(project_dir: &Path) -> String {
         }
     );
     let action_guide = action_suite_guide(genre);
+    let need_first = crate::need_first::lead(
+        "资产",
+        "先回答：我需要出具哪些美术资产（英雄 / 主角 / 可操作角色 / 普通怪 / 精英怪 / Boss / 不同颜色或类型的方块 / 道具 / 场景 / HUD 界面 / 特效 / 音效）以及每个角色 / 方块要搭配哪些动作（idle 站立 / walk 行走 / run 奔跑 / attack 攻击 / skill 技能 / hurt 受击 / death 死亡 / clear 消除爆闪 / spawn 掉落出现 等）",
+    );
     format!(
-        r#"【资产规划 / 归类｜资产生成前必须先做】
+        r#"{need_first}【资产规划 / 归类｜资产生成前必须先做】
+我需要什么？请先回答：我需要出具哪些资产？（按下面原型 + 设计卡 / 上传文档归类；不要套固定模板的「主角 / 敌人 / 可收集道具」）
 项目：{name}（{kind}，类型：{genre_label} / {genre}，方向：{orientation}）
 当前界面风格预设：{style}（只用于界面 / HUD 的令牌；游戏画面美术风格请从设计卡 / 文档 / 原型里的「美术风格 / 配色 / 造型」提炼到 artDirection）
 项目描述：{desc}
@@ -869,6 +874,7 @@ pub fn build_plan_prompt(project_dir: &Path) -> String {
 上传文档节选（完整内容请 Read `.forge/brief-docs/`）：
 {docs}
 "#,
+        need_first = need_first,
         name = meta.name,
         kind = crate::generator::kind_label(&meta.kind),
         orientation = if meta.orientation.trim().is_empty() {
