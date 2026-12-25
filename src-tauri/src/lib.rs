@@ -1,4 +1,5 @@
 mod architect;
+mod brief_docs;
 mod artifact_manifest;
 mod artifact_qa;
 mod artifact_registry;
@@ -56,6 +57,7 @@ mod game_render;
 mod game_skill;
 mod game_visual;
 mod game_physics;
+mod game_platform;
 mod motion_atlas;
 mod game_special;
 mod game_anim_demo;
@@ -195,7 +197,9 @@ pub fn run() {
             commands::disk_scan_overview,
             commands::disk_delete_items,
             commands::plan_architecture,
+            commands::read_brief_document,
             commands::generate_project,
+            commands::distill_project_docs,
             commands::detect_project,
             commands::preflight_project_import,
             commands::scan_import_target,

@@ -249,24 +249,40 @@ pub async fn plan_architecture(
     ui: String,
     brief: String,
     orientation: Option<String>,
+    frontend: Option<String>,
+    platforms: Option<Vec<String>>,
+    brief_docs: Option<Vec<crate::brief_docs::BriefDocInput>>,
 ) -> Result<ArchPlan, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let logger = app2.state::<crate::logger::Logger>();
         let c = cfg(&app2);
         let bin = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
+        let docs = brief_docs.unwrap_or_default();
         logger.log(
             "INFO",
             "plan",
-            &format!("规划原型架构: {} | {}", name, truncate(&brief, 60)),
+            &format!(
+                "规划原型架构: {} | {}{}",
+                name,
+                truncate(&brief, 60),
+                if docs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | 上传文档 {} 份", docs.len())
+                }
+            ),
         );
-        let plan = architect::plan_oriented(
+        let plan = architect::plan_oriented_full(
             bin.as_deref(),
             &name,
             &kind,
+            frontend.as_deref().unwrap_or(""),
             &ui,
             &brief,
             orientation.as_deref().unwrap_or(""),
+            &platforms.unwrap_or_default(),
+            &docs,
             Duration::from_secs(PLAN_TIMEOUT_SECS),
         );
         logger.log(
@@ -311,16 +327,22 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
     let mut opts = opts;
     // 兜底：直接调本命令（老客户端 / 没先规划）时，在这里补一次架构规划。
     // 前端正常路径会先把 arch 规划好传进来，不会重复调用模型。
-    if opts.arch.is_none() && opts.pages.is_empty() && !opts.brief.trim().is_empty() {
+    if opts.arch.is_none()
+        && opts.pages.is_empty()
+        && (!opts.brief.trim().is_empty() || !opts.brief_docs.is_empty())
+    {
         let c = cfg(app);
         let bin = claude_runner::find_claude(c.claude_bin.as_deref()).ok();
-        let plan = architect::plan_oriented(
+        let plan = architect::plan_oriented_full(
             bin.as_deref(),
             &opts.name,
             &opts.kind,
+            &opts.frontend,
             &opts.ui,
             &opts.brief,
             &opts.orientation,
+            &opts.platforms,
+            &opts.brief_docs,
             Duration::from_secs(PLAN_TIMEOUT_SECS),
         );
         logger.log(
@@ -360,6 +382,278 @@ fn generate_project_blocking(app: &tauri::AppHandle, opts: GenerateOptions) -> R
     // 新建项目后自动生成一份本地项目速览卡（只读扫描，不调模型）
     let _ = crate::context::generate_project_brief(std::path::Path::new(&meta.path));
     Ok(meta)
+}
+
+// ---------- 原型骨架文档：读取本机文档 + 从上传文档提炼玩法 / 数值 / 需求 ----------
+
+/// 读取新建项目「原型骨架」上传的文档文本（md / txt / Word 等；只读本机文件，不联网）。
+#[tauri::command]
+pub async fn read_brief_document(path: String) -> Result<crate::brief_docs::BriefDoc, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::brief_docs::read_document(&path))
+        .await
+        .map_err(|e| format!("读取文档异常：{}；请重试或换一份文档。", e))?
+}
+
+#[derive(Debug, Clone, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefDocDistillResult {
+    pub ok: bool,
+    pub kind: String,
+    pub files: Vec<String>,
+    pub summary: String,
+}
+
+fn distill_game_issues(dir: &std::path::Path) -> Vec<String> {
+    let mut issues = Vec::new();
+    let meta = crate::generator::read_meta(dir).unwrap_or_default();
+    let pages = crate::generator::design_page_names(dir);
+    let template = crate::generator::game_design_template(
+        &meta.name,
+        &meta.description,
+        &meta.frontend,
+        &meta.orientation,
+        &pages,
+        &meta.platforms,
+        &meta.platform_strategy,
+    );
+    match crate::generator::game_design_state(dir) {
+        Ok(s) => {
+            let text = s.content.trim();
+            if s.from_template
+                || text == template.trim()
+                || text.contains("（必填）")
+                || text.contains("（待补充")
+                || text.contains("（玩家反复做什么动作")
+            {
+                issues.push("玩法设计卡还是默认模板 / 留有占位说明（没有按文档写进真实玩法）".to_string());
+            }
+            for key in ["核心循环", "操作", "胜负", "验收"] {
+                if !s.content.contains(key) {
+                    issues.push(format!("玩法设计卡缺少「{}」相关内容", key));
+                }
+            }
+        }
+        Err(e) => issues.push(format!("读取玩法设计卡失败：{}", e)),
+    }
+    match crate::game_balance::game_balance_state(dir) {
+        Ok(b) => {
+            if b.from_template {
+                issues.push("数值卡还是默认模板（未按文档提炼并保存真实数值）".to_string());
+            }
+            if b.params.is_empty() {
+                issues.push("数值卡没有任何参数".to_string());
+            }
+            if b.error_count > 0 {
+                let msgs: Vec<String> = b
+                    .issues
+                    .iter()
+                    .filter(|i| i.level == "error")
+                    .take(3)
+                    .map(|i| i.message.clone())
+                    .collect();
+                issues.push(format!("数值卡有 {} 项校验错误：{}", b.error_count, msgs.join("；")));
+            }
+        }
+        Err(e) => issues.push(format!("读取数值卡失败：{}", e)),
+    }
+    issues
+}
+
+fn distill_product_issues(dir: &std::path::Path) -> Vec<String> {
+    let mut issues = Vec::new();
+    match crate::generator::product_spec_state(dir) {
+        Ok(s) => {
+            let text = s.content.trim();
+            if s.from_template || text.contains("（待补充") {
+                issues.push("需求 / 验收卡还是默认模板 / 留有占位说明（没有按文档写进真实需求）".to_string());
+            }
+            for key in ["产品目标", "核心流程", "验收清单"] {
+                if !s.content.contains(key) {
+                    issues.push(format!("需求 / 验收卡缺少「{}」相关内容", key));
+                }
+            }
+        }
+        Err(e) => issues.push(format!("读取需求 / 验收卡失败：{}", e)),
+    }
+    issues
+}
+
+fn distill_game_prompt(
+    meta: &ProjectMeta,
+    doc_list: &str,
+    docs_text: &str,
+    round: u32,
+    feedback: &str,
+) -> String {
+    let (w, h) = crate::generator::orientation_size(&meta.orientation);
+    let platform_line = crate::game_platform::platform_line(&meta.platforms);
+    let strategy = if meta.platform_strategy.trim().is_empty() {
+        crate::game_platform::default_strategy(&meta.frontend, &meta.platforms)
+    } else {
+        meta.platform_strategy.trim().to_string()
+    };
+    let mut out = format!(
+        "【从上传文档提炼玩法与数值（第 {round} 轮）】\n项目：{}（引擎 {}，方向 {} {:.0}×{:.0}，发布平台 {}，多端策略：{}）\n已上传文档（.forge/brief-docs/）：{}\n\n请先 Read `.forge/brief-docs/` 下文档原文，把文档里具体的玩法设定、规则、角色、技能、关卡与数值逐项提炼出来，直接改写当前项目目录里的两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏（波次 / 时间 / 分数 / 血量 / 失败与胜利条件）、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 文档里已有的玩法设定（核心玩法、规则、模式、关卡、敌人、道具、经济、数值等）必须忠实提炼并写具体（名称、数值、条件、节奏、成长公式）；文档没写到的才按通用玩法补齐并标注「（文档未写，按通用补齐）」；\n   - 人物设定与动作、英雄技能（名称 / 按键 / 冷却 / 消耗 / 伤害 / 前摇·命中·收招时长；每个技能写明运动轨迹与特效提示词）、角色 / 动作 / 精灵图规格；\n   - 多端发布与编译策略：{}。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；把文档里的数值逐项落成参数（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本等），并补齐缺失的关键数值；保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n文档摘要（完整原文请 Read .forge/brief-docs/ 下对应文件）：\n{}",
+        meta.name,
+        crate::generator::game_engine_label(&meta.frontend),
+        crate::generator::orientation_label(&meta.orientation),
+        w,
+        h,
+        platform_line,
+        strategy,
+        doc_list,
+        strategy,
+        docs_text,
+    );
+    if !feedback.is_empty() {
+        out.push_str(&format!("\n\n【上一轮提炼未通过，请逐项修正】\n{}", feedback));
+    }
+    out
+}
+
+fn distill_product_prompt(
+    meta: &ProjectMeta,
+    dir: &std::path::Path,
+    doc_list: &str,
+    docs_text: &str,
+    round: u32,
+    feedback: &str,
+) -> String {
+    let pages = crate::generator::design_page_names(dir);
+    let page_list = if pages.is_empty() {
+        "（尚无规划页面，可按文档补充）".to_string()
+    } else {
+        pages.join("、")
+    };
+    let mut out = format!(
+        "【从上传文档提炼需求与验收卡（第 {round} 轮）】\n项目：{}（类型 {}）\n已上传文档（.forge/brief-docs/）：{}\n\n请先 Read `.forge/brief-docs/` 下文档原文，把文档里具体的产品需求、功能模块、页面、字段、业务流程、业务规则与验收要求逐项提炼出来，直接改写 `.forge/product-spec.md`（只改这个文件，不要改其它文件），不得保留「（待补充）」「示例」等占位字样；必须写清：\n- 产品目标、用户角色与核心场景；\n- 核心流程与页面（与已规划页面「{}」对齐，可补充文档里提到但规划未覆盖的页面 / 模块）；\n- 业务规则与关键字段（文档里的字段名、枚举值、计算公式、限制条件逐项保留）；\n- 接口 / 数据 / 状态（加载中 / 空 / 错误）；\n- 验收清单（把文档里的每条功能 / 规则落成可验收的复选项）。\n文档里的需求不得遗漏；文档未写的才按通用方案补齐并标注「（文档未写，按通用补齐）」。\n\n文档摘要（完整原文请 Read .forge/brief-docs/ 下对应文件）：\n{}",
+        meta.name,
+        crate::generator::kind_label(&meta.kind),
+        doc_list,
+        page_list,
+        docs_text,
+    );
+    if !feedback.is_empty() {
+        out.push_str(&format!("\n\n【上一轮提炼未通过，请逐项修正】\n{}", feedback));
+    }
+    out
+}
+
+fn distill_project_docs_blocking(
+    app: &tauri::AppHandle,
+    project: &str,
+    channel: &Channel<StreamEvent>,
+) -> Result<BriefDocDistillResult, String> {
+    let dir = project_dir(app, project)?;
+    let meta = crate::generator::read_meta(&dir)
+        .ok_or_else(|| "不是 Forge 项目（缺 .forge/project.json），无法从文档提炼".to_string())?;
+    let names = crate::brief_docs::archived_names(&dir);
+    if names.is_empty() {
+        return Err(
+            "项目里没有上传的原型骨架文档（.forge/brief-docs/），无需提炼；请直接在对应页面手动填写。"
+                .to_string(),
+        );
+    }
+    let _busy = crate::busy::BusyGuard::new("game", "从上传文档提炼玩法 / 数值 / 需求", project);
+    let logger = app.state::<crate::logger::Logger>();
+    let c = cfg(app);
+    let bin = claude_runner::find_claude(c.claude_bin.as_deref()).map_err(|_| {
+        "未找到 Claude Code CLI，无法自动从文档提炼；项目已创建，请在「玩法」「数值」或「需求 / 验收卡」页手动完善。"
+            .to_string()
+    })?;
+    let doc_list = names.join("、");
+    let docs_text = crate::brief_docs::combined_text(&dir, 14_000);
+    let is_game = crate::generator::normalize_kind(&meta.kind) == crate::generator::KIND_MINIGAME;
+    let mut feedback = String::new();
+    let mut last_issues: Vec<String> = Vec::new();
+    for round in 1..=2u32 {
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!(
+                "正在从上传文档提炼{}（第 {} 轮，{}）…",
+                if is_game { "玩法设计卡与数值卡" } else { "需求 / 验收卡" },
+                round,
+                doc_list
+            ),
+        });
+        let prompt = if is_game {
+            distill_game_prompt(&meta, &doc_list, &docs_text, round, &feedback)
+        } else {
+            distill_product_prompt(&meta, &dir, &doc_list, &docs_text, round, &feedback)
+        };
+        let _ = claude_runner::run_chat_collect(
+            &bin,
+            &dir.to_string_lossy(),
+            &prompt,
+            c.model.as_deref(),
+            Some(("game", &dir.to_string_lossy())),
+            channel,
+        )?;
+        if is_game {
+            if let Ok(st) = crate::game_balance::game_balance_state(&dir) {
+                if st.error_count == 0 && !st.params.is_empty() {
+                    let _ = crate::game_balance::save_game_balance(&dir, &st.notes, st.params);
+                }
+            }
+            last_issues = distill_game_issues(&dir);
+        } else {
+            last_issues = distill_product_issues(&dir);
+        }
+        if last_issues.is_empty() {
+            logger.log_for(
+                &dir,
+                "INFO",
+                "brief-docs",
+                &format!("上传文档提炼完成（第 {} 轮）：{}", round, doc_list),
+            );
+            let files = if is_game {
+                vec![
+                    ".forge/game-design.md".to_string(),
+                    ".forge/game-balance.json".to_string(),
+                ]
+            } else {
+                vec![".forge/product-spec.md".to_string()]
+            };
+            return Ok(BriefDocDistillResult {
+                ok: true,
+                kind: if is_game { "minigame".into() } else { "product".into() },
+                files,
+                summary: format!(
+                    "已从 {} 份上传文档提炼{}（第 {} 轮）",
+                    names.len(),
+                    if is_game { "玩法设计卡与数值卡" } else { "需求 / 验收卡" },
+                    round
+                ),
+            });
+        }
+        feedback = last_issues
+            .iter()
+            .map(|s| format!("- {}", s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = channel.send(StreamEvent::Notice {
+            message: format!("文档提炼结果还有缺口，打回重写：{}", last_issues.join("；")),
+        });
+    }
+    Err(format!(
+        "从文档提炼未通过（{} 轮）：{}。项目已创建，可在对应页面手动补充后重试。",
+        last_issues.len(),
+        last_issues.join("；")
+    ))
+}
+
+/// 从项目已归档的上传文档提炼玩法设计卡 + 数值卡（小游戏）或需求 / 验收卡（其它类型）。
+#[tauri::command]
+pub async fn distill_project_docs(
+    app: tauri::AppHandle,
+    project: String,
+    channel: Channel<StreamEvent>,
+) -> Result<BriefDocDistillResult, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        distill_project_docs_blocking(&app2, &project, &channel)
+    })
+    .await
+    .map_err(|e| format!("文档提炼异常：{}；请重试。", e))?
 }
 
 /// 列出所有项目（来自注册表，项目可以在任意位置）
@@ -895,6 +1189,7 @@ pub async fn import_project(
     path: String,
     kind: Option<String>,
     orientation: Option<String>,
+    platforms: Option<Vec<String>>,
     ai: Option<crate::import::AiAnalysis>,
     workspace_id: Option<String>,
     workspace_name: Option<String>,
@@ -941,6 +1236,18 @@ pub async fn import_project(
             }
         };
         let mut meta = crate::import::import(dir, kind.as_deref(), orientation.as_deref(), ai.as_ref())?;
+        // 小游戏发布平台：导入弹窗选了就按所选覆盖（支持多选）；没选保留项目原值，老项目默认 Web
+        if crate::generator::normalize_kind(&meta.kind) == crate::generator::KIND_MINIGAME {
+            if let Some(list) = platforms.as_ref().filter(|v| !v.is_empty()) {
+                meta.platforms = crate::game_platform::normalize_platforms(list);
+            }
+            meta.platforms = crate::game_platform::resolve_platforms(&meta.platforms);
+            if meta.platform_strategy.trim().is_empty() {
+                meta.platform_strategy =
+                    crate::game_platform::default_strategy(&meta.frontend, &meta.platforms);
+            }
+            generator::write_meta(std::path::Path::new(&meta.path), &meta)?;
+        }
         // 执行冲突决策：默认全部跳过；旧客户端的 safeOnly=true 等价于全部跳过。
         // 这一步只在 import() 之后运行，绝不删除用户文件；rename 只写 .forge/import-rename/ 新备份。
         let mut decisions = decisions;
@@ -1146,11 +1453,20 @@ fn project_meta_hint(meta: &ProjectMeta) -> String {
     if meta.kind == crate::generator::KIND_MINIGAME {
         let (w, h) = crate::generator::orientation_size(&meta.orientation);
         s.push_str(&format!(
-            " / 方向: {}（{:.0}×{:.0}）",
+            " / 方向: {}（{:.0}×{:.0}） / 发布平台: {}",
             crate::generator::orientation_label(&meta.orientation),
             w,
-            h
+            h,
+            crate::game_platform::platform_line(&meta.platforms)
         ));
+        if crate::game_platform::is_multi(&meta.platforms) {
+            let strategy = if meta.platform_strategy.trim().is_empty() {
+                crate::game_platform::default_strategy(&meta.frontend, &meta.platforms)
+            } else {
+                meta.platform_strategy.trim().to_string()
+            };
+            s.push_str(&format!(" / 多端编译策略: {}", strategy));
+        }
     }
     s.push_str(&crate::generator::kind_gate_rule_full(
         &meta.kind,
@@ -3364,12 +3680,18 @@ fn chat_blocking(
                 _ => "工程是纯代码 Web 游戏引擎（frontend/，Vite + TypeScript），每次改动保持 `npm run dev` 可直接在浏览器运行。",
             };
             format!(
-                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}）；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单）与 `.forge/game-balance.json` 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，数值按数值卡执行并同步更新两张卡；美术素材优先使用「资产」页已确认的美术资产（角色 / 场景 / 道具 / 界面 / 动画 / 音效，含 HUD、开始 / 结算界面与动作帧）；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼动画，劈砍 / 攻击要有对应动作资产并与刀光 / 命中特效同步；缺失时再用代码图形 / 内置几何体占位，不引用联网资源。",
+                "\n\n---\n项目约定：这是小游戏项目，引擎锁定为 {}，方向锁定为 {}（{:.0}×{:.0}），发布平台为 {}；禁止改用其它引擎或切换横竖屏。{} 全部玩法、界面、关卡与资源代码都直接写在前端源码中，不依赖可视化编辑器或外部素材。先读 `.forge/game-design.md` 玩法设计卡（核心循环 / 操作 / 胜负 / 验收清单）与 `.forge/game-balance.json` 数值卡（玩家 / 敌人 / 关卡 / 得分与经济数值），每次改玩法都要保持「开始 → 核心玩法 → 胜负结算 → 重新开始」完整可玩，数值按数值卡执行并同步更新两张卡；美术素材优先使用「资产」页已确认的美术资产（角色 / 场景 / 道具 / 界面 / 动画 / 音效，含 HUD、开始 / 结算界面与动作帧）；角色与技能不能静态站桩：技能需要有精灵图（逐帧）或骨骼动画，劈砍 / 攻击要有对应动作资产并与刀光 / 命中特效同步；缺失时再用代码图形 / 内置几何体占位，不引用联网资源。{}",
                 crate::generator::game_engine_label(&meta.frontend),
                 crate::generator::orientation_label(&meta.orientation),
                 w,
                 h,
-                engine_rule
+                crate::game_platform::platform_line(&meta.platforms),
+                engine_rule,
+                if crate::game_platform::is_multi(&meta.platforms) {
+                    "多平台项目：同一份源码必须能同时编译到全部已选平台（共享核心玩法 + 平台适配层 + 每个平台独立构建目标与产物），不得按平台复制多套玩法或只做其中一个平台；具体策略见项目约定里的多端编译要求与 `.forge/game-design.md`。"
+                } else {
+                    ""
+                }
             )
         }
         _ => String::new(),
@@ -12405,6 +12727,8 @@ mod tests {
             arch: None,
             pages: vec![],
             orientation: String::new(),
+            platforms: vec![],
+            brief_docs: vec![],
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         };
@@ -12683,6 +13007,8 @@ fn onestop_design_balance_issues(dir: &std::path::Path) -> Vec<String> {
         &meta.frontend,
         &meta.orientation,
         &pages,
+        &meta.platforms,
+        &meta.platform_strategy,
     );
     match crate::generator::game_design_state(dir) {
         Ok(s) => {
@@ -12752,17 +13078,23 @@ fn onestop_design_balance_blocking(
             "",
             &format!("1/5 自查玩法与数值（第 {} 轮）…", round),
         );
+        let platform_line = crate::game_platform::platform_line(&meta.platforms);
+        let platform_rule = crate::game_platform::platform_prompt_block(dir);
+        let docs_rule = crate::brief_docs::prompt_block(dir);
         let prompt = format!(
-            "【一条龙 · 玩法与数值自查（第 {round} 轮）】\n项目：{}（{}，{}）\n一句话玩法：{}\n{}\n{}\n\n请在当前项目目录内直接改写以下两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 人物设定：主角与敌人（外观、体型、配色、武器、普通怪与精英怪区别）；\n   - 英雄技能：名称 / 按键 / 冷却 / 怒气或消耗 / 伤害 / 前摇·命中·收招时长；每个技能必须写明**运动轨迹**（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与秒数）；\n   - **特效提示词**：每个技能 / 命中 / 受击给一条可直接用于 AI 生成特效序列帧的提示词（形状、颜色、层数、时长、是否发光）；\n   - 角色 / 动作 / 精灵图规格：固定 4 列 × 2 行 = 8 帧、同一角色一套素材、普通怪与精英怪都要有可见立绘、脚底接触阴影。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；按玩法调整全部关键数值（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本），保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n完成后只回复一句简短说明。\n{}",
+            "【一条龙 · 玩法与数值自查（第 {round} 轮）】\n项目：{}（{}，{}，发布平台：{}）\n一句话玩法：{}\n{}{}{}\n{}\n\n请在当前项目目录内直接改写以下两个文件（只改这两个文件，不要改其它文件）：\n1) `.forge/game-design.md`：补全玩法设计卡全部章节，不得保留「（必填）」「待补充」「示例」等占位字样；必须写清：\n   - 核心循环、操作方式、界面清单、关卡与难度节奏、胜负条件、重新开始、资源与占位规则、验收清单；\n   - 人物设定：主角与敌人（外观、体型、配色、武器、普通怪与精英怪区别）；\n   - 英雄技能：名称 / 按键 / 冷却 / 怒气或消耗 / 伤害 / 前摇·命中·收招时长；每个技能必须写明**运动轨迹**（起手 → 位移方向 / 距离或弧线 / 弹道 → 命中判定范围与帧 → 收招，含大致坐标与秒数）；\n   - **特效提示词**：每个技能 / 命中 / 受击给一条可直接用于 AI 生成特效序列帧的提示词（形状、颜色、层数、时长、是否发光）；\n   - 角色 / 动作 / 精灵图规格：固定 4 列 × 2 行 = 8 帧、同一角色一套素材、普通怪与精英怪都要有可见立绘、脚底接触阴影。\n   - 多端发布与编译策略：按下面平台要求写清共享核心 / 平台适配层 / 每个平台的构建命令与产物目录（多选平台时必须同时编译全部平台）。\n   - 有上传的原型骨架文档（.forge/brief-docs/）时：必须从文档提炼具体玩法设定、规则、关卡、角色技能与数值写进设计卡与数值卡，文档里的玩法点与数值不得遗漏；文档未写的才按通用玩法补齐并标注「（文档未写，按通用补齐）」。\n2) `.forge/game-balance.json`：保持 JSON 结构（version / template / updatedAt / notes / params[]，参数含 category / key / label / value / unit / min / max / note；template 改为 false）；按玩法（及上传文档里的数值）调整全部关键数值（生命 / 移动速度 / 伤害 / 冷却 / 敌人血量与伤害 / 关卡节奏 / 得分 / 掉落 / 升级成本），保证 min ≤ value ≤ max、key 唯一非空、label 非空；notes 写清成长公式与关键规则。\n\n完成后只回复一句简短说明。\n{}",
             meta.name,
             crate::generator::game_engine_label(&meta.frontend),
             crate::generator::orientation_label(&meta.orientation),
+            platform_line,
             brief.trim(),
             style_note,
+            platform_rule,
+            docs_rule,
             if feedback.is_empty() {
                 String::new()
             } else {
-                format!("【上一轮自查未通过，请逐项修正】\n{}", feedback)
+                format!("【上一轮未通过，请逐项修正】\n{}", feedback)
             },
             round = round,
         );
@@ -13112,10 +13444,17 @@ fn minigame_onestop_blocking(
     if crate::generator::normalize_kind(&meta.kind) != crate::generator::KIND_MINIGAME {
         return Err("一条龙生成仅用于小游戏项目".to_string());
     }
-    let brief = brief.trim();
+    let brief_fallback;
+    let brief = if brief.trim().is_empty() && crate::brief_docs::has_archived_docs(&dir) {
+        brief_fallback =
+            "根据上传的原型骨架文档（.forge/brief-docs/）提炼玩法、数值与详细原型".to_string();
+        brief_fallback.as_str()
+    } else {
+        brief.trim()
+    };
     if brief.is_empty() {
         return Err(
-            "一条龙生成需要一句话玩法描述：请先在「原型骨架 / 一句话玩法」里写清玩法（核心循环 / 操作 / 胜负）后再试。"
+            "一条龙生成需要一句话玩法描述或上传原型骨架文档：请先在「原型骨架 / 一句话玩法」里写清玩法（核心循环 / 操作 / 胜负）后再试。"
                 .to_string(),
         );
     }
@@ -13214,6 +13553,8 @@ mod onestop_tests {
             "phaser",
             "landscape",
             &[],
+            &[],
+            "",
         );
         fs::write(dir.join(".forge/game-design.md"), &template).unwrap();
         crate::game_balance::write_default_balance(&dir).unwrap();

@@ -3008,6 +3008,92 @@ const GAME_ENGINE_SHORT = {
   unity: "Unity",
 };
 const ORIENTATION_LABEL = { landscape: "横屏 16:9", portrait: "竖屏 9:16" };
+/** 小游戏发布平台（可多选）；id 与后端 game_platform.rs 对齐，自定义平台用 other:<名称> */
+const GAME_PLATFORM_OPTIONS = [
+  { id: "web", label: "Web（浏览器 H5）", short: "Web" },
+  { id: "wechat", label: "微信小游戏", short: "微信" },
+  { id: "douyin", label: "抖音小游戏", short: "抖音" },
+  { id: "alipay", label: "支付宝小游戏", short: "支付宝" },
+  { id: "kuaishou", label: "快手小游戏", short: "快手" },
+  { id: "other", label: "其他平台", short: "其他" },
+];
+const GAME_PLATFORM_SHORT = Object.fromEntries(GAME_PLATFORM_OPTIONS.map((p) => [p.id, p.short]));
+function gamePlatformCustomName(id) {
+  const t = String(id || "").trim();
+  if (t.startsWith("other:")) return t.slice(6).trim();
+  if (t.startsWith("other：")) return t.slice(6).trim();
+  return "";
+}
+function gamePlatformShort(id) {
+  const custom = gamePlatformCustomName(id);
+  if (custom) return custom;
+  const t = String(id || "").trim();
+  return GAME_PLATFORM_SHORT[t] || t || "Web";
+}
+function gamePlatformLabel(id) {
+  const custom = gamePlatformCustomName(id);
+  if (custom) return `其他（${custom}）`;
+  const t = String(id || "").trim();
+  const found = GAME_PLATFORM_OPTIONS.find((p) => p.id === t);
+  return found ? found.label : (t || "Web（浏览器 H5）");
+}
+/** 项目生效的发布平台：老项目没有 platforms 时按 Web 处理（与后端 resolve_platforms 一致） */
+function gamePlatformsOf(p) {
+  const list = Array.isArray(p?.platforms) ? p.platforms.filter((x) => String(x || "").trim()) : [];
+  return list.length ? list : ["web"];
+}
+function gamePlatformsShort(p) {
+  return gamePlatformsOf(p).map(gamePlatformShort).join(" / ");
+}
+function gamePlatformsLine(p) {
+  return gamePlatformsOf(p).map(gamePlatformLabel).join("、");
+}
+/** 把弹窗里勾选的平台（含 other 自填名称）收成后端格式：other:<名称>，多个名称拆成多条 */
+function collectPlatformValues(ids, otherText) {
+  const out = [];
+  for (const id of Array.isArray(ids) ? ids : []) {
+    if (id !== "other") {
+      if (!out.includes(id)) out.push(id);
+      continue;
+    }
+    const names = String(otherText || "").split(/[,，、/;；\n]/).map((s) => s.trim()).filter(Boolean);
+    if (!names.length) {
+      if (!out.includes("other")) out.push("other");
+    } else {
+      for (const n of names) {
+        const v = `other:${n}`;
+        if (!out.includes(v)) out.push(v);
+      }
+    }
+  }
+  return out;
+}
+/** 把已有 platforms 拆成「勾选 id + 其他平台输入文本」，用于导入回显 */
+function splitPlatformState(raw) {
+  const ids = [];
+  const others = [];
+  for (const v of Array.isArray(raw) ? raw : []) {
+    const t = String(v || "").trim();
+    if (!t) continue;
+    const custom = gamePlatformCustomName(t);
+    if (custom) {
+      if (!ids.includes("other")) ids.push("other");
+      if (!others.includes(custom)) others.push(custom);
+    } else {
+      const id = t.toLowerCase();
+      if (!ids.includes(id)) ids.push(id);
+    }
+  }
+  if (!ids.length) ids.push("web");
+  return { ids, otherText: others.join("、") };
+}
+function gamePlatformPickerHtml(ids) {
+  const set = new Set(ids || []);
+  return GAME_PLATFORM_OPTIONS.map(
+    (p) =>
+      `<label class="plat-item ${set.has(p.id) ? "on" : ""}"><input type="checkbox" data-plat="${p.id}" ${set.has(p.id) ? "checked" : ""} /><span>${esc(p.label)}</span></label>`
+  ).join("");
+}
 function kindLabel(k) {
   return KIND_LABEL[k] || "PC";
 }
@@ -3019,6 +3105,7 @@ function stackLine(p) {
   if (p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend]) {
     parts.push(GAME_ENGINE_SHORT[p.frontend]);
     if (ORIENTATION_LABEL[p.orientation]) parts.push(ORIENTATION_LABEL[p.orientation]);
+    parts.push(gamePlatformsShort(p));
   } else if (p.frontend) parts.push(p.frontend.toUpperCase());
   if (p.ui && p.ui !== "native" && p.ui !== "none") parts.push(p.ui.toUpperCase());
   if (p.backend && p.backend !== "none") {
@@ -3750,7 +3837,7 @@ function projectRowHtml(p) {
           <div class="p-avatar" style="background:${avatarColor(p.name)}">${esc(p.name[0] || "P")}</div>
           <div class="p-info">
             <div class="p-name" title="${esc(p.path)}">${esc(p.name)}</div>
-            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc(p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend] ? `${GAME_ENGINE_SHORT[p.frontend]}${ORIENTATION_LABEL[p.orientation] ? ` · ${ORIENTATION_LABEL[p.orientation]}` : ""}` : (p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
+            <div class="p-meta">${esc(kindLabel(p.kind))} · ${esc(p.kind === "minigame" && GAME_ENGINE_SHORT[p.frontend] ? `${GAME_ENGINE_SHORT[p.frontend]}${ORIENTATION_LABEL[p.orientation] ? ` · ${ORIENTATION_LABEL[p.orientation]}` : ""}${p.platforms?.length ? ` · ${gamePlatformsShort(p)}` : ""}` : (p.frontend || "未识别").toUpperCase())} · ${fmtDate(p.createdAt)}</div>
             ${
               p.protoDurationMs || p.uiDurationMs
                 ? `<div class="p-durations">${durationBadges(p)}</div>`
@@ -4455,8 +4542,10 @@ async function renderDesign(container) {
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(engineLabel)}</span>
         <span class="gd-chip">方向：${esc(orientationLabel)}</span>
+        <span class="gd-chip" id="gdPlatformsChip" title="小游戏发布平台（可在新建 / 导入时多选）">发布平台：${esc(gamePlatformsLine(active))}</span>
         <span class="gd-chip" id="gdStatus">${gd.fromTemplate ? "默认模板 · 尚未保存" : "已保存到 .forge/game-design.md"}</span>
       </div>
+      ${active.platformStrategy ? `<div class="gd-strategy" id="gdStrategy"><b>多端编译策略</b>：${esc(active.platformStrategy)}</div>` : ""}
       <div class="gb-flow-slot" id="gdFlowSlot">${gameFlowHtml(gameFlowCache(path).data)}</div>
       <div class="pi-card gd-card">
         <div class="gd-split">
@@ -4787,6 +4876,7 @@ async function renderBalance(container) {
       <div class="gd-meta">
         <span class="gd-chip">引擎：${esc(bal.engineLabel || GAME_ENGINE_SHORT[S.active?.frontend] || S.active?.frontend || "未识别")}</span>
         <span class="gd-chip">方向：${esc(bal.orientationLabel || ORIENTATION_LABEL[S.active?.orientation] || "未设置方向")}</span>
+        <span class="gd-chip" id="gbPlatformsChip">发布平台：${esc(gamePlatformsLine(S.active))}</span>
         <span class="gd-chip" id="gbStatus">${esc(balanceStatusText(bal))}</span>
       </div>
       <div class="gb-flow-slot" id="gbFlowSlot">${gameFlowHtml(flow)}</div>
@@ -25172,8 +25262,12 @@ function openGenerator() {
     dir: S.boot?.lastProjectDir || S.boot?.defaultProjectDir || "",
     wechatDevtoolsPath: S.boot?.wechatDevtoolsPath || "",
     hbuilderxPath: S.boot?.hbuilderxPath || "",
+    platforms: ["web"], // 小游戏发布平台（可多选）；默认仅 Web
+    platformOther: "", // 勾选「其他平台」时自填的名称
+    briefDocs: [], // 上传的原型骨架文档（md / txt / Word 等，已提取文本；所有项目类型通用）
     tapd: null, // 选填：{ id, name }
   };
+  const collectPlatforms = () => collectPlatformValues(state.platforms, state.platformOther);
   const overlay = document.createElement("div");
   overlay.className = "overlay";
   overlay.innerHTML = `
@@ -25232,6 +25326,11 @@ function openGenerator() {
         <div class="field">
           <label>原型骨架 <span class="opt-tag">选填</span></label>
           <textarea id="gBrief" rows="3" placeholder="（选填）一句话说清第一版骨架，例如：单页待办 App，只有待办首页，不要底部 tab"></textarea>
+          <div class="brief-doc-row">
+            <button type="button" class="btn-sm" id="gBriefDocPick">${icon("file-text", 14)} 上传文档（md / txt / Word）</button>
+            <span class="field-hint" id="gBriefDocSummary">也可上传原型骨架文档（.md / .txt / .docx / .doc / .rtf / .odt），由 AI 提炼成更详细的玩法设定、数值卡、需求 / 验收卡与原型结构</span>
+          </div>
+          <div class="brief-doc-list" id="gBriefDocList"></div>
           <div class="field-hint" id="gBriefHint">填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充</div>
           <div class="field-hint"><b>选型硬门禁：</b>项目类型 / 引擎 / 方向以你上面的选择为准，即使描述里写了别的形态（如选 PC 却写小程序、选小程序却写小游戏），也严格按所选类型生成，不会改类型。</div>
         </div>
@@ -25250,6 +25349,94 @@ function openGenerator() {
   document.body.appendChild(overlay);
 
   const $ = (id) => overlay.querySelector(`#${id}`);
+
+  const renderBriefDocs = () => {
+    const list = $("gBriefDocList");
+    const summary = $("gBriefDocSummary");
+    if (!list) return;
+    const docs = state.briefDocs;
+    if (!docs.length) {
+      list.innerHTML = "";
+      if (summary) summary.textContent = "也可上传原型骨架文档（.md / .txt / .docx / .doc / .rtf / .odt），由 AI 提炼成更详细的玩法设定、数值卡、需求 / 验收卡与原型结构";
+      return;
+    }
+    const total = docs.reduce((n, d) => n + (Number(d.chars) || 0), 0);
+    if (summary) summary.textContent = `已载入 ${docs.length} 份文档（共 ${total} 字）：创建时会先提炼成详细的玩法 / 数值 / 需求与原型结构（原文同时归档到项目 .forge/brief-docs/）。`;
+    list.innerHTML = docs
+      .map((d, i) => {
+        const text = String(d.text || "");
+        const preview = text.slice(0, 2000);
+        return `<div class="bd-item" data-idx="${i}">
+          <span class="bd-name" title="${esc(d.path || d.name || "")}">${esc(d.name || "文档")}</span>
+          <span class="bd-meta">${esc(Number(d.chars) || text.length)} 字${d.truncated ? " · 已截断" : ""}</span>
+          <button type="button" class="btn-sm bd-preview" data-idx="${i}">${icon("eye", 12)} 预览</button>
+          <button type="button" class="btn-sm bd-remove" data-idx="${i}">${icon("x", 12)} 移除</button>
+        </div>
+        <pre class="bd-preview-text" data-preview="${i}" hidden>${esc(preview)}${text.length > 2000 ? "\n…（仅显示前 2000 字）" : ""}</pre>`;
+      })
+      .join("");
+    list.querySelectorAll(".bd-preview").forEach((btn) => {
+      btn.onclick = () => {
+        const pre = list.querySelector(`[data-preview="${btn.dataset.idx}"]`);
+        if (pre) pre.hidden = !pre.hidden;
+      };
+    });
+    list.querySelectorAll(".bd-remove").forEach((btn) => {
+      btn.onclick = () => {
+        state.briefDocs.splice(Number(btn.dataset.idx), 1);
+        renderBriefDocs();
+      };
+    });
+  };
+
+  const pickBriefDocs = async () => {
+    let picked;
+    try {
+      picked = await open({
+        multiple: true,
+        title: "选择原型骨架文档",
+        filters: [
+          {
+            name: "文档",
+            extensions: ["md", "markdown", "mdx", "txt", "text", "docx", "doc", "rtf", "odt", "json", "csv", "yaml", "yml", "html", "htm"],
+          },
+        ],
+      });
+    } catch (e) {
+      toast(`打开文件选择器失败：${e}`, "error");
+      return;
+    }
+    if (!picked) return;
+    const paths = (Array.isArray(picked) ? picked : [picked]).filter(Boolean);
+    if (!paths.length) return;
+    let added = 0;
+    for (const p of paths) {
+      if (state.briefDocs.length >= 8) {
+        toast("最多载入 8 份原型骨架文档，其余已跳过", "info");
+        break;
+      }
+      if (state.briefDocs.some((d) => d.path === p)) continue;
+      try {
+        const doc = await invoke("read_brief_document", { path: p });
+        state.briefDocs.push(doc);
+        added += 1;
+      } catch (e) {
+        const file = String(p).split(/[\\/]/).pop();
+        toast(`读取文档失败（${file}）：${String(e).split("\n")[0]}`, "error");
+      }
+    }
+    if (added) {
+      renderBriefDocs();
+      toast(`已载入 ${added} 份文档，可预览 / 移除；创建项目时会从文档提炼详细玩法、数值与原型`, "success");
+    }
+  };
+  $("gBriefDocPick").onclick = () => void pickBriefDocs();
+  renderBriefDocs();
+
+  const collectBriefDocs = () =>
+    state.briefDocs
+      .filter((d) => String(d.text || "").trim())
+      .map((d) => ({ name: d.name || "文档", ext: d.ext || "", text: d.text || "" }));
 
   const bindSeg = (el, key, after) => {
     el.querySelectorAll("button").forEach((b) => {
@@ -25380,8 +25567,8 @@ function openGenerator() {
     }
     if (briefHint) {
       briefHint.textContent = isGame
-        ? "填了会生成玩法设计卡（.forge/game-design.md）+ 可点击的玩法原型骨架；小游戏可点「一条龙全自动生成」：自查玩法 / 数值 → 原型 + 质检 → 美术资产 + 逐资产质检重出 → UI + 质检 → 代码 + 质检，全程无需跟进。"
-        : "填了就由 Claude 先搭出原型骨架；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充";
+        ? "填了会生成玩法设计卡（.forge/game-design.md）+ 可点击的玩法原型骨架，也可上传文档由 AI 提炼成更详细的玩法 / 数值与原型；小游戏可点「一条龙全自动生成」：自查玩法 / 数值 → 原型 + 质检 → 美术资产 + 逐资产质检重出 → UI + 质检 → 代码 + 质检，全程无需跟进。"
+        : "填了就由 Claude 先搭出原型骨架（也可上传文档，由 AI 提炼成更详细的原型 / 需求卡）；留空会直接生成无原型项目，之后可在原型页用「一句话创建」补充";
     }
     const gameHintText = (engine) =>
       `${GAME_ENGINE_HINT[engine] || ""}；${GAME_ENGINE_NOTE}`;
@@ -25418,14 +25605,20 @@ function openGenerator() {
       });
     }
 
-    // 小游戏必须选择横屏 / 竖屏，并在界面上标注比例
+    // 小游戏必须选择横屏 / 竖屏，并在界面上标注比例；发布平台可多选（Web / 微信 / 抖音 / 其他）
     const orientationHost = $("dynOrientation");
     if (isGame) {
       orientationHost.innerHTML = `<div class="field" id="orientationField"><label>游戏方向</label><div class="seg" id="segOrientation">
         ${[["landscape", "横屏（16:9）"], ["portrait", "竖屏（9:16）"]]
           .map(([v, label]) => `<button type="button" data-v="${v}" class="${v === state.orientation ? "active" : ""}">${esc(label)}</button>`)
           .join("")}
-      </div><div class="field-hint" id="orientationHint">${esc(ORIENTATION_HINT[state.orientation] || "")}</div></div>`;
+      </div><div class="field-hint" id="orientationHint">${esc(ORIENTATION_HINT[state.orientation] || "")}</div></div>
+      <div class="field" id="platformField">
+        <label>发布平台 <span class="opt-tag">可多选</span></label>
+        <div class="plat-grid" id="segPlatforms">${gamePlatformPickerHtml(state.platforms)}</div>
+        <input type="text" class="plat-other" id="gPlatformOther" placeholder="填写其他平台名称，如 QQ 小游戏、TapTap（多个用顿号或逗号分隔）" value="${esc(state.platformOther)}" ${state.platforms.includes("other") ? "" : "hidden"} />
+        <div class="field-hint" id="platformHint"></div>
+      </div>`;
       const oSeg = overlay.querySelector("#segOrientation");
       oSeg.querySelectorAll("button").forEach((b) => {
         b.onclick = () => {
@@ -25436,6 +25629,42 @@ function openGenerator() {
           if (hint) hint.textContent = ORIENTATION_HINT[state.orientation] || "";
         };
       });
+      const platHint = overlay.querySelector("#platformHint");
+      const updatePlatformHint = () => {
+        if (!platHint) return;
+        const list = collectPlatforms();
+        if (!list.length) {
+          platHint.textContent = "至少选择一个发布平台（默认 Web）。";
+          return;
+        }
+        if (list.length === 1) {
+          platHint.textContent = `发布平台：${gamePlatformLabel(list[0])}。创建项目时会按该平台的入口 / API 与构建产物要求生成。`;
+          return;
+        }
+        platHint.textContent = `已选 ${list.length} 个平台（${list.map(gamePlatformLabel).join("、")}）：创建项目时 AI 会先思考并确定一套能同时编译这些平台的方案（共享核心玩法 + 平台适配层 + 各平台独立构建目标 / 产物），并把多端策略写进玩法设计卡、README 与后续全部生成要求。`;
+      };
+      overlay.querySelectorAll("#segPlatforms input[data-plat]").forEach((cb) => {
+        cb.onchange = () => {
+          const id = cb.dataset.plat;
+          if (cb.checked) {
+            if (!state.platforms.includes(id)) state.platforms.push(id);
+          } else {
+            state.platforms = state.platforms.filter((x) => x !== id);
+          }
+          cb.closest(".plat-item")?.classList.toggle("on", cb.checked);
+          const otherInput = overlay.querySelector("#gPlatformOther");
+          if (otherInput) otherInput.hidden = !state.platforms.includes("other");
+          updatePlatformHint();
+        };
+      });
+      const otherInput = overlay.querySelector("#gPlatformOther");
+      if (otherInput) {
+        otherInput.oninput = () => {
+          state.platformOther = otherInput.value;
+          updatePlatformHint();
+        };
+      }
+      updatePlatformHint();
     } else {
       orientationHost.innerHTML = "";
     }
@@ -25546,6 +25775,8 @@ function openGenerator() {
     const name = $("gName").value.trim();
     const dir = $("gDir").value.trim();
     const brief = $("gBrief").value.trim();
+    const docsInput = collectBriefDocs();
+    const hasBriefInput = !!brief || docsInput.length > 0;
     if (!name) {
       toast("请输入项目名称", "error");
       return;
@@ -25554,8 +25785,13 @@ function openGenerator() {
       toast("请选择项目存放位置", "error");
       return;
     }
-    if (oneStop && !brief) {
-      toast("一条龙全自动生成需要先写一句话玩法描述（核心循环 / 操作 / 胜负）", "info");
+    if (state.kind === "minigame" && !collectPlatforms().length) {
+      toast("请至少选择一个发布平台（默认 Web）", "info");
+      overlay.querySelector("#platformField")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (oneStop && !hasBriefInput) {
+      toast("一条龙全自动生成需要先写一句话玩法描述，或上传原型骨架文档（核心循环 / 操作 / 胜负 / 数值）", "info");
       $("gBrief")?.focus();
       return;
     }
@@ -25605,17 +25841,20 @@ function openGenerator() {
       } else if (state.kind === "uniapp") {
         await saveDevtoolsPathInGenerator("uniapp", state.hbuilderxPath);
       }
-      // 1) 填了原型骨架才让 Claude 把这句话拆成「页面 + 每页区块」。留空直接生成无原型项目。
+      // 1) 填了原型骨架或上传了文档才让 Claude 拆成「页面 + 每页区块」。留空直接生成无原型项目。
       let plan = null;
-      if (brief) {
+      if (hasBriefInput) {
         btn.innerHTML = '<span class="spinner"></span> Claude 拆解架构…';
         try {
           plan = await invoke("plan_architecture", {
             name,
             kind: state.kind,
+            frontend: state.frontend,
             ui: state.ui,
             brief,
             orientation: state.kind === "minigame" ? state.orientation : "",
+            platforms: state.kind === "minigame" ? collectPlatforms() : [],
+            briefDocs: docsInput,
           });
         } catch (e) {
           console.warn("架构规划失败，交给生成端兜底", e);
@@ -25633,8 +25872,10 @@ function openGenerator() {
           backend: state.backend,
           ui: state.ui,
           orientation: state.kind === "minigame" ? state.orientation : "",
+          platforms: state.kind === "minigame" ? collectPlatforms() : [],
           description: brief,
           brief,
+          briefDocs: docsInput,
           pages: [],
           arch: plan,
           tapdWorkspaceId: state.tapd?.id || "",
@@ -25653,10 +25894,15 @@ function openGenerator() {
       $("gName").value = "";
       $("gBrief").value = "";
       close();
+      const skeletonBrief =
+        brief ||
+        (docsInput.length
+          ? `按上传文档（${docsInput.map((d) => d.name).join("、")}）提炼的玩法、数值与详细原型`
+          : "");
       // 新项目直接落到原型页：首版骨架在后台生成，用户能立刻看到进度和结果，
       // 不用先停在对话页再手动切 tab 才发现原型已经好了。
-      // 小游戏且没写描述时先落到「玩法」页，先补玩法设计卡再出原型。
-      S.tab = state.kind === "minigame" && !brief ? "design" : "proto";
+      // 小游戏且没写描述 / 没上传文档时先落到「玩法」页，先补玩法设计卡再出原型。
+      S.tab = state.kind === "minigame" && !skeletonBrief ? "design" : "proto";
       renderApp();
       // 新建完成就做一次本机就绪检查；结果挂在并列状态条，不挡原型骨架与对话。
       startReadinessCheck(meta.path, "create");
@@ -25669,18 +25915,53 @@ function openGenerator() {
       showHookSuggestion("new", meta);
       const pages = plan?.pages?.length || 0;
       const byClaude = plan?.source === "claude";
+      // 3) 上传了原型骨架文档：先把文档提炼成玩法设计卡 + 数值卡（小游戏）或需求 / 验收卡（其它类型），
+      //    再生成首版骨架（骨架提示词会带着提炼后的卡片继续细化）。一条龙由第 1 步自己完成提炼。
+      let distillSummary = "";
+      const shouldDistillDocs = docsInput.length > 0 && !(oneStop && state.kind === "minigame");
+      if (shouldDistillDocs) {
+        toast(
+          `项目「${name}」已创建，正在从上传文档提炼${state.kind === "minigame" ? "玩法设计卡与数值卡" : "需求 / 验收卡"}…`,
+          "info"
+        );
+        notifyDone("正在从文档提炼", `「${name}」：${docsInput.map((d) => d.name).join("、")}`);
+        try {
+          const ch = new Channel();
+          ch.onmessage = (ev) => {
+            if (ev?.type === "notice" && ev?.message) {
+              const hint = document.getElementById("osHint");
+              if (hint) hint.textContent = String(ev.message);
+            }
+          };
+          const dist = await invoke("distill_project_docs", { project: meta.path, channel: ch });
+          distillSummary = String(dist?.summary || "已从上传文档提炼详细设定");
+        } catch (de) {
+          toast(
+            `文档提炼失败：${String(de).split("\n")[0]}；项目已创建，可在玩法 / 数值 / 需求验收卡页手动补充`,
+            "error"
+          );
+        }
+        try {
+          S.projects = await invoke("list_projects");
+          const fresh = S.projects.find((p) => p.path === meta.path);
+          if (fresh) S.active = fresh;
+        } catch {
+          /* 刷新列表失败不影响已创建的项目 */
+        }
+      }
+      const distillSuffix = distillSummary ? ` · ${distillSummary}` : "";
       if (oneStop && state.kind === "minigame") {
         toast(`项目「${name}」已创建，一条龙全自动生成已开始（自查玩法 → 原型 → 资产 → UI → 代码，全程自动质检）…`, "success");
         notifyDone("一条龙生成已开始", `「${name}」正在全自动生成并逐项质检`);
-        void runOneStop(meta.path, brief);
-      } else if (brief) {
+        void runOneStop(meta.path, skeletonBrief);
+      } else if (hasBriefInput) {
         toast(
-          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡与数值卡已生成，可在「玩法」「数值」页调整" : ""}`,
+          `项目「${name}」已生成 · ${pages} 页${byClaude ? "（Claude 规划）" : "（按描述拆分）"}${distillSuffix}，正在生成首版骨架…${state.kind === "minigame" ? "玩法设计卡与数值卡已生成，可在「玩法」「数值」页调整" : ""}`,
           "success"
         );
         notifyDone("项目已生成", `「${name}」已创建（${pages} 页），正在生成首版骨架`);
         // 首版骨架按规划拆成页面小任务，后台逐项生成；失败会保留已完成页面和初始模板。
-        void generateSkeletonForProject(meta.path, brief, plan);
+        void generateSkeletonForProject(meta.path, skeletonBrief, plan);
       } else if (state.kind === "minigame") {
         toast(`项目「${name}」已生成 · 先到「玩法」「数值」页补全设计卡与数值卡，再去「玩法原型」`, "success");
         notifyDone("项目已生成", `「${name}」已创建`);
@@ -25835,7 +26116,16 @@ async function openImport() {
   }
   checkedActions = new Set((preflight.actions || []).filter((a) => a.checkedByDefault).map((a) => a.id));
 
-  const state = { kind: det.kind || "pc", ai: null, tapd: null, orientation: det.orientation || "landscape" };
+  const platformInit = splitPlatformState(det.platforms);
+  const state = {
+    kind: det.kind || "pc",
+    ai: null,
+    tapd: null,
+    orientation: det.orientation || "landscape",
+    platforms: platformInit.ids,
+    platformOther: platformInit.otherText,
+  };
+  const collectImportPlatforms = () => collectPlatformValues(state.platforms, state.platformOther);
   const uiLabel = (u) => (u === "native" ? "原生样式" : UI_LABEL[u] || u || "无");
   const rowsOf = (d) => [
     ["前端", FE_LABEL[d.frontend] || d.frontend || "未识别"],
@@ -25899,6 +26189,12 @@ async function openImport() {
               <button type="button" data-v="portrait" class="${state.orientation === "portrait" ? "active" : ""}">竖屏（9:16）</button>
             </div>
             <div class="field-hint">小游戏方向会写进项目元数据并作为后续开发的硬约束</div>
+          </div>
+          <div class="field" id="impPlatformField" ${state.kind === "minigame" ? "" : "hidden"}>
+            <label>发布平台 <span class="opt-tag">可多选</span></label>
+            <div class="plat-grid" id="impPlatforms">${gamePlatformPickerHtml(state.platforms)}</div>
+            <input type="text" class="plat-other" id="impPlatformOther" placeholder="填写其他平台名称，如 QQ 小游戏、TapTap（多个用顿号或逗号分隔）" value="${esc(state.platformOther)}" ${state.platforms.includes("other") ? "" : "hidden"} />
+            <div class="field-hint" id="impPlatformHint"></div>
           </div>
           <div class="field">
             <label>绑定 TAPD 项目 <span class="opt-tag">选填</span></label>
@@ -26157,6 +26453,7 @@ async function openImport() {
           x.classList.toggle("active", x.dataset.v === det.kind);
         });
         $("impOrientationField").hidden = state.kind !== "minigame";
+        $("impPlatformField").hidden = state.kind !== "minigame";
         $("impOrientation").querySelectorAll("button").forEach((x) => {
           x.classList.toggle("active", x.dataset.v === state.orientation);
         });
@@ -26185,6 +26482,7 @@ async function openImport() {
       b.classList.add("active");
       state.kind = b.dataset.v;
       $("impOrientationField").hidden = state.kind !== "minigame";
+      $("impPlatformField").hidden = state.kind !== "minigame";
     };
   });
   $("impOrientation").querySelectorAll("button").forEach((b) => {
@@ -26194,6 +26492,41 @@ async function openImport() {
       state.orientation = b.dataset.v;
     };
   });
+  const impPlatformHint = $("impPlatformHint");
+  const updateImpPlatformHint = () => {
+    if (!impPlatformHint) return;
+    const list = collectImportPlatforms();
+    if (!list.length) {
+      impPlatformHint.textContent = "至少选择一个发布平台（默认 Web）。";
+      return;
+    }
+    impPlatformHint.textContent =
+      list.length > 1
+        ? `已选 ${list.length} 个平台（${list.map(gamePlatformLabel).join("、")}）：导入后会按多端同时编译方案要求后续开发（共享核心玩法 + 平台适配层 + 各平台构建目标），并写进项目元数据。`
+        : `发布平台：${gamePlatformLabel(list[0])}。会写进项目元数据并作为后续开发约束。`;
+  };
+  $("impPlatforms").querySelectorAll("input[data-plat]").forEach((cb) => {
+    cb.onchange = () => {
+      const id = cb.dataset.plat;
+      if (cb.checked) {
+        if (!state.platforms.includes(id)) state.platforms.push(id);
+      } else {
+        state.platforms = state.platforms.filter((x) => x !== id);
+      }
+      cb.closest(".plat-item")?.classList.toggle("on", cb.checked);
+      const otherInput = $("impPlatformOther");
+      if (otherInput) otherInput.hidden = !state.platforms.includes("other");
+      updateImpPlatformHint();
+    };
+  });
+  const impOtherInput = $("impPlatformOther");
+  if (impOtherInput) {
+    impOtherInput.oninput = () => {
+      state.platformOther = impOtherInput.value;
+      updateImpPlatformHint();
+    };
+  }
+  updateImpPlatformHint();
 
   // 选填的 TAPD 绑定行
   const renderTapdRow = () => {
@@ -26268,6 +26601,7 @@ async function openImport() {
         path,
         kind: state.kind,
         orientation: state.kind === "minigame" ? state.orientation : "",
+        platforms: state.kind === "minigame" ? collectImportPlatforms() : [],
         // Claude 深度识别的结论随导入落盘（用户手选的类型仍优先）
         ai: state.ai,
         // 选填的 TAPD 绑定：选了就写进项目元数据

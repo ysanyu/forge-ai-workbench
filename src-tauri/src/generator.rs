@@ -66,9 +66,16 @@ pub struct GenerateOptions {
     /// 小游戏方向：landscape（横屏 16:9）| portrait（竖屏 9:16）
     #[serde(default = "d_str")]
     pub orientation: String,
+    /// 小游戏发布平台（可多选）：web | wechat | douyin | alipay | kuaishou | other:<名称>；
+    /// 留空默认 web（老客户端 / 老项目兼容）
+    #[serde(default)]
+    pub platforms: Vec<String>,
     /// 一句话原型描述（新流程：用户只说一句，页面由 Claude 拆）
     #[serde(default = "d_str")]
     pub brief: String,
+    /// 上传的原型骨架文档（md / txt / Word 等已提取文本；归档到 `.forge/brief-docs/` 供提炼与后续引用）
+    #[serde(default)]
+    pub brief_docs: Vec<crate::brief_docs::BriefDocInput>,
     /// Claude 规划出的原型架构。前端先调 `plan_architecture` 拿到再传回来，
     /// 没传时 generate 会自己按 brief 规划（不依赖前端）。
     #[serde(default)]
@@ -105,6 +112,16 @@ pub struct ProjectMeta {
     /// 小游戏方向：landscape（横屏 16:9）| portrait（竖屏 9:16）；非小游戏为空
     #[serde(default)]
     pub orientation: String,
+    /// 小游戏发布平台（可多选）：web | wechat | douyin | alipay | kuaishou | other:<名称>；
+    /// 老项目为空，读取时按 web 处理（`game_platform::resolve_platforms`）
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// 小游戏多端同时编译策略（创建 / 规划时确定；单平台为构建说明）
+    #[serde(default)]
+    pub platform_strategy: String,
+    /// 上传并归档到 `.forge/brief-docs/` 的原型骨架文档文件名（所有项目类型均可用）
+    #[serde(default)]
+    pub brief_docs: Vec<String>,
     #[serde(default)]
     pub session_id: String,
     #[serde(default)]
@@ -395,10 +412,14 @@ fn write(path: &Path, content: &str) -> Result<(), String> {
 
 /// 生成一个完整项目骨架。返回项目元数据。
 pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta, String> {
-    // 新流程只让用户写一句话，description 由它兜底（README、小程序 project.config.json 都用它）
+    // 新流程只让用户写一句话（或上传原型骨架文档），description 由它兜底（README、小程序 project.config.json 都用它）
     let mut opts = opts.clone();
     if opts.description.trim().is_empty() {
-        opts.description = opts.brief.trim().to_string();
+        if !opts.brief.trim().is_empty() {
+            opts.description = opts.brief.trim().to_string();
+        } else if !opts.brief_docs.is_empty() {
+            opts.description = crate::brief_docs::first_summary(&opts.brief_docs);
+        }
     }
     let opts = &opts;
     let dir_name = safe_name(&opts.name);
@@ -428,6 +449,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     crate::memory_skill::ensure(&project_dir)?;
     // grilling / find-skills：所有项目默认预装，对话里默认开启
     crate::builtin_skills::ensure(&project_dir)?;
+    // 上传的原型骨架文档：提取文本归档到 `.forge/brief-docs/`，供提炼与后续原型 / 设计卡 / 数值卡 / 对话引用
+    let brief_docs = crate::brief_docs::archive(&project_dir, &opts.brief_docs)?;
 
     let kind = normalize_kind(&opts.kind);
     let mut frontend = opts.frontend.trim().to_string();
@@ -487,6 +510,7 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
     // 用户之后可在原型页用「一句话创建」补充，不自动塞一套通用三页占位。
     let has_proto = !opts.brief.trim().is_empty()
         || !opts.pages.is_empty()
+        || !opts.brief_docs.is_empty()
         || opts.arch.as_ref().map(|a| !a.pages.is_empty()).unwrap_or(false);
     // 原型架构：Claude 规划 > 手填页面名 > 描述关键词 > 通用三页
     let plan = if has_proto {
@@ -497,13 +521,39 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
             pages: Vec::new(),
             source: "empty".to_string(),
             note: "新建时未填写原型骨架，可在原型页补充".to_string(),
+            ..Default::default()
         }
+    };
+
+    // 小游戏发布平台：空（老客户端）默认 Web；多平台时平台策略优先用 Claude 规划时想好的方案，
+    // 没给（纯降级规划 / 老调用）就用按引擎的默认策略兜底。
+    let platforms = if kind == KIND_MINIGAME {
+        crate::game_platform::resolve_platforms(&opts.platforms)
+    } else {
+        Vec::new()
+    };
+    let platform_strategy = if kind == KIND_MINIGAME {
+        let from_plan = plan.platform_strategy.trim().to_string();
+        if from_plan.is_empty() {
+            crate::game_platform::default_strategy(&frontend, &platforms)
+        } else {
+            from_plan
+        }
+    } else {
+        String::new()
     };
 
     match kind {
         KIND_MINIPROGRAM => generate_miniprogram(&project_dir, opts)?,
         KIND_UNIAPP => generate_uniapp(&project_dir, opts)?,
-        KIND_MINIGAME => generate_minigame(&project_dir, opts, &frontend, &orientation)?,
+        KIND_MINIGAME => generate_minigame(
+            &project_dir,
+            opts,
+            &frontend,
+            &orientation,
+            &platforms,
+            &platform_strategy,
+        )?,
         _ => generate_web_frontend(&project_dir, opts, kind, &frontend, &ui)?,
     }
     generate_backend(&project_dir, opts, backend, &database)?;
@@ -535,6 +585,9 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
         database,
         description: opts.description.clone(),
         orientation,
+        platforms,
+        platform_strategy,
+        brief_docs,
         session_id: session_id.to_string(),
         created_at,
         path: project_dir.to_string_lossy().to_string(),
@@ -566,6 +619,8 @@ pub fn generate(opts: &GenerateOptions, session_id: &str) -> Result<ProjectMeta,
             &meta.frontend,
             &meta.orientation,
             &pages,
+            &meta.platforms,
+            &meta.platform_strategy,
         );
         let _ = write(&project_dir.join(GAME_DESIGN_REL), &template);
         // 同时落一份默认数值卡模板（template: true），用户可在「数值」页修改并保存
@@ -622,8 +677,13 @@ pub fn game_design_template(
     engine: &str,
     orientation: &str,
     pages: &[String],
+    platforms: &[String],
+    platform_strategy: &str,
 ) -> String {
     let (w, h) = orientation_size(orientation);
+    let platform_line = crate::game_platform::platform_line(platforms);
+    let platform_block =
+        crate::game_platform::markdown_section(engine, platforms, platform_strategy);
     let brief_line = if description.trim().is_empty() {
         "（待补充：一句话说清玩家做什么、为什么好玩）".to_string()
     } else {
@@ -649,7 +709,7 @@ pub fn game_design_template(
     format!(
         r#"# {name} · 玩法设计卡
 
-> 引擎：{engine} ｜ 方向：{orientation}（{w:.0}×{h:.0}）
+> 引擎：{engine} ｜ 方向：{orientation}（{w:.0}×{h:.0}） ｜ 发布平台：{platform_line}
 > 一句话玩法：{brief}
 > 这张卡是「数值卡 → 玩法原型 → 代码 → 验收」的共同依据；改玩法时先改这里，再同步数值卡、原型和代码。
 
@@ -709,6 +769,7 @@ pub fn game_design_template(
 {render_block}
 {skill_block}
 {genre_block}
+{platform_block}
 "#,
         name = name,
         engine = game_engine_label(engine),
@@ -718,7 +779,9 @@ pub fn game_design_template(
         h = h,
         brief = brief_line,
         page_lines = page_lines,
-        genre_block = genre_block
+        genre_block = genre_block,
+        platform_line = platform_line,
+        platform_block = platform_block
     )
 }
 
@@ -745,6 +808,8 @@ pub fn game_design_state(project_dir: &Path) -> Result<GameDesignState, String> 
             &meta.frontend,
             &meta.orientation,
             &pages,
+            &meta.platforms,
+            &meta.platform_strategy,
         ),
         from_template: true,
     })
@@ -807,6 +872,10 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_skill::skill_mechanism_prompt_block(project_dir));
     // 方向物理与真实物理引擎（重力 / 碰撞 / 冲量 / 朝向 / 弹道 / 击退）
     out.push_str(&crate::game_physics::physics_prompt_block(project_dir));
+    // 发布平台与多端同时编译策略（多平台时强制共享核心 + 适配层 + 多目标构建）
+    out.push_str(&crate::game_platform::platform_prompt_block(project_dir));
+    // 上传的原型骨架文档：要求提炼成玩法 / 数值并落到设计卡与原型，不要只当一句话描述
+    out.push_str(&crate::brief_docs::prompt_block(project_dir));
     out
 }
 
@@ -937,19 +1006,20 @@ pub fn product_spec_prompt_block(project_dir: &Path) -> String {
     if normalize_kind(&meta.kind) == KIND_MINIGAME {
         return String::new();
     }
-    let file = project_dir.join(PRODUCT_SPEC_REL);
-    let Ok(raw) = fs::read_to_string(&file) else {
-        return String::new();
-    };
-    let content = raw.trim();
-    if content.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    if let Ok(raw) = fs::read_to_string(project_dir.join(PRODUCT_SPEC_REL)) {
+        let content = raw.trim();
+        if !content.is_empty() {
+            let clipped: String = content.chars().take(3000).collect();
+            out.push_str(&format!(
+                "\n\n---\n【需求 / 验收卡（.forge/product-spec.md，产品目标与验收清单必须对齐）】\n先阅读并在完成前逐条核对验收清单；若需求或验收发生变化，请同步更新 `.forge/product-spec.md`。\n{}\n",
+                clipped
+            ));
+        }
     }
-    let clipped: String = content.chars().take(3000).collect();
-    format!(
-        "\n\n---\n【需求 / 验收卡（.forge/product-spec.md，产品目标与验收清单必须对齐）】\n先阅读并在完成前逐条核对验收清单；若需求或验收发生变化，请同步更新 `.forge/product-spec.md`。\n{}\n",
-        clipped
-    )
+    // 上传的原型骨架文档：提炼成需求 / 验收卡与原型细节，不要只当一句话描述
+    out.push_str(&crate::brief_docs::prompt_block(project_dir));
+    out
 }
 
 /// 原型架构的优先级：Claude 规划（arch）> 手填页面名（pages）> 描述关键词（brief）> 通用三页。
@@ -981,6 +1051,15 @@ fn plan_from_pages_or_brief(opts: &GenerateOptions) -> crate::architect::ArchPla
             "生成时没有带上 Claude 的规划，已按描述关键词拆页面",
         );
     }
+    if !opts.brief_docs.is_empty() {
+        let seed = crate::brief_docs::combined_brief(&opts.brief_docs);
+        if !seed.is_empty() {
+            return crate::architect::heuristic_plan(
+                &seed,
+                "生成时没有带上 Claude 的规划，已按上传文档关键词拆页面",
+            );
+        }
+    }
     crate::architect::from_pages(&[])
 }
 
@@ -996,6 +1075,7 @@ fn generate_arch(
         "source": plan.source,
         "note": plan.note,
         "pages": plan.pages,
+        "platformStrategy": plan.platform_strategy,
     });
     let json = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
     write(&dir.join(".forge/arch.json"), &json)
@@ -1171,13 +1251,21 @@ fn generate_minigame(
     opts: &GenerateOptions,
     engine: &str,
     orientation: &str,
+    platforms: &[String],
+    platform_strategy: &str,
 ) -> Result<(), String> {
     let engine = normalize_game_engine(engine);
     let orientation = normalize_orientation(orientation);
     match engine {
-        "godot" => return generate_minigame_godot(dir, opts, orientation),
-        "laya" => return generate_minigame_laya(dir, opts, orientation),
-        "talos" => return generate_minigame_talos(dir, opts, orientation),
+        "godot" => {
+            return generate_minigame_godot(dir, opts, orientation, platforms, platform_strategy)
+        }
+        "laya" => {
+            return generate_minigame_laya(dir, opts, orientation, platforms, platform_strategy)
+        }
+        "talos" => {
+            return generate_minigame_talos(dir, opts, orientation, platforms, platform_strategy)
+        }
         _ => {}
     }
     let root = dir.join("frontend");
@@ -1265,13 +1353,22 @@ fn generate_minigame(
     )?;
     write(
         &root.join("README.md"),
-        &minigame_readme(opts, engine, orientation),
+        &minigame_readme(opts, engine, orientation, platforms, platform_strategy),
     )?;
     Ok(())
 }
 
-fn minigame_readme(opts: &GenerateOptions, engine: &str, orientation: &str) -> String {
+fn minigame_readme(
+    opts: &GenerateOptions,
+    engine: &str,
+    orientation: &str,
+    platforms: &[String],
+    platform_strategy: &str,
+) -> String {
     let (w, h) = orientation_size(orientation);
+    let platform_line = crate::game_platform::platform_line(platforms);
+    let platform_section =
+        crate::game_platform::markdown_section(engine, platforms, platform_strategy);
     let run = match engine {
         "godot" => format!(
             "## 启动\n\n需要本机安装 Godot 4（`godot` 命令在 PATH 中，或安装到 /Applications/Godot.app）。\n\n```bash\ngodot --path frontend\n# 用编辑器打开\ngodot --path frontend --editor\n```\n\n也可以在 Forge 代码页点「一键启动」。\n"
@@ -1285,13 +1382,15 @@ fn minigame_readme(opts: &GenerateOptions, engine: &str, orientation: &str) -> S
         _ => "## 启动\n\n```bash\nnpm install\nnpm run dev\n```\n\n打开终端提示的本地地址即可在浏览器里试玩；也可以在 Forge 代码页点「一键启动」。\n".to_string(),
     };
     format!(
-        "# {} 小游戏\n\n> 引擎：{}\n> 方向：{}（{:.0}×{:.0}）\n\n纯代码小游戏工程，不使用可视化编辑器；全部玩法、界面与资源代码都可以直接通过对话让 Claude 生成和修改。\n\n{}\n",
+        "# {} 小游戏\n\n> 引擎：{}\n> 方向：{}（{:.0}×{:.0}）\n> 发布平台：{}\n\n纯代码小游戏工程，不使用可视化编辑器；全部玩法、界面与资源代码都可以直接通过对话让 Claude 生成和修改。\n\n{}\n{}\n",
         opts.name,
         game_engine_label(engine),
         orientation_label(orientation),
         w,
         h,
-        run
+        platform_line,
+        run,
+        platform_section.trim()
     )
 }
 
@@ -1299,6 +1398,8 @@ fn generate_minigame_godot(
     dir: &Path,
     opts: &GenerateOptions,
     orientation: &str,
+    platforms: &[String],
+    platform_strategy: &str,
 ) -> Result<(), String> {
     let root = dir.join("frontend");
     fs::create_dir_all(root.join("src")).map_err(|e| format!("创建 Godot 目录失败: {}", e))?;
@@ -1323,7 +1424,7 @@ fn generate_minigame_godot(
     )?;
     write(
         &root.join("README.md"),
-        &minigame_readme(opts, "godot", orientation),
+        &minigame_readme(opts, "godot", orientation, platforms, platform_strategy),
     )?;
     Ok(())
 }
@@ -1445,6 +1546,8 @@ fn generate_minigame_laya(
     dir: &Path,
     opts: &GenerateOptions,
     orientation: &str,
+    platforms: &[String],
+    platform_strategy: &str,
 ) -> Result<(), String> {
     let root = dir.join("frontend");
     fs::create_dir_all(root.join("src")).map_err(|e| format!("创建 LayaAir 目录失败: {}", e))?;
@@ -1566,7 +1669,7 @@ fn generate_minigame_laya(
     )?;
     write(
         &root.join("README.md"),
-        &minigame_readme(opts, "laya", orientation),
+        &minigame_readme(opts, "laya", orientation, platforms, platform_strategy),
     )?;
     Ok(())
 }
@@ -1578,6 +1681,8 @@ fn generate_minigame_talos(
     dir: &Path,
     opts: &GenerateOptions,
     orientation: &str,
+    platforms: &[String],
+    platform_strategy: &str,
 ) -> Result<(), String> {
     let root = dir.join("frontend");
     fs::create_dir_all(root.join("scenes/behaviors"))
@@ -1685,7 +1790,7 @@ fn generate_minigame_talos(
     )?;
     write(
         &root.join("README.md"),
-        &minigame_readme(opts, "talos", orientation),
+        &minigame_readme(opts, "talos", orientation, platforms, platform_strategy),
     )?;
     Ok(())
 }
@@ -3375,6 +3480,19 @@ fn generate_docs(
     } else {
         "- `.forge/product-spec.md` — 需求 / 验收卡（产品目标 / 核心流程 / 验收清单，原型、对话与验收都会读取）\n"
     };
+    let brief_docs_doc = if meta.brief_docs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "- `.forge/brief-docs/` — 上传的原型骨架文档（{}；已提炼为{}，后续原型 / 对话 / 代码可继续引用）\n",
+            meta.brief_docs.join("、"),
+            if meta.kind == KIND_MINIGAME {
+                "玩法设计卡、数值卡与原型"
+            } else {
+                "需求 / 验收卡与原型"
+            }
+        )
+    };
     let unit_doc = match meta.kind.as_str() {
         KIND_MINIPROGRAM | KIND_UNIAPP => {
             "\n## 样式单位约定\n- 默认使用 rpx，按 750rpx 标准视图（设计稿宽度 750rpx）编写；不要混用 px / rem。\n".to_string()
@@ -3411,10 +3529,11 @@ fn generate_docs(
     let orientation_line = if meta.kind == KIND_MINIGAME {
         let (w, h) = orientation_size(&meta.orientation);
         format!(
-            "\n- 方向: {}（{:.0}×{:.0}）",
+            "\n- 方向: {}（{:.0}×{:.0}）\n- 发布平台: {}",
             orientation_label(&meta.orientation),
             w,
-            h
+            h,
+            crate::game_platform::platform_line(&meta.platforms)
         )
     } else {
         String::new()
@@ -3424,14 +3543,28 @@ fn generate_docs(
         kind_label(&meta.kind),
         if meta.kind == KIND_MINIGAME {
             format!(
-                " / 引擎 {} / 方向 {}",
+                " / 引擎 {} / 方向 {} / 发布平台 {}",
                 game_engine_label(&meta.frontend),
-                orientation_label(&meta.orientation)
+                orientation_label(&meta.orientation),
+                crate::game_platform::platform_line(&meta.platforms)
             )
         } else {
             String::new()
         }
     );
+    let platform_doc = if meta.kind == KIND_MINIGAME {
+        format!(
+            "\n{}\n",
+            crate::game_platform::markdown_section(
+                &meta.frontend,
+                &meta.platforms,
+                &meta.platform_strategy
+            )
+            .trim_start_matches('\n')
+        )
+    } else {
+        String::new()
+    };
     let readme = format!(
         r#"# {name}
 
@@ -3446,9 +3579,9 @@ fn generate_docs(
 
 {gate}## 目录结构
 {structure}
-{proto_doc}{game_design_doc}{product_spec_doc}- `.forge/project.json` — 项目元数据
+{proto_doc}{game_design_doc}{product_spec_doc}{brief_docs_doc}- `.forge/project.json` — 项目元数据
 - `.forge/arch.json` — 原型架构（一句话描述 + 页面清单）
-
+{platform_doc}
 {arch}{unit_doc}
 ## 开发方式
 在 Forge 桌面端选中本项目后，直接用对话让 Claude 继续开发，无需手写代码。
@@ -3466,6 +3599,7 @@ fn generate_docs(
         proto_doc = proto_doc,
         game_design_doc = game_design_doc,
         product_spec_doc = product_spec_doc,
+        brief_docs_doc = brief_docs_doc,
         arch = arch,
         unit_doc = unit_doc
     );
@@ -3624,6 +3758,8 @@ mod tests {
             arch: None,
             pages: vec!["首页".into(), "订单".into()],
             orientation: String::new(),
+            platforms: vec![],
+            brief_docs: vec![],
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         }
@@ -3903,6 +4039,8 @@ mod tests {
             arch: None,
             pages: vec![],
             orientation: String::new(),
+            platforms: vec![],
+            brief_docs: vec![],
             tapd_workspace_id: String::new(),
             tapd_workspace_name: String::new(),
         };
@@ -4215,6 +4353,82 @@ mod tests {
             assert!(readme.contains("game-design.md"), "{}", readme);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn minigame_platforms_default_web_and_multi_platform_strategy_persist() {
+        // 老调用 / 没选平台：默认只发布 Web（老项目行为不变）
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIGAME, "phaser", "none", "");
+        o.name = "platform-default".into();
+        let meta = generate(&o, "").unwrap();
+        assert_eq!(meta.platforms, vec!["web".to_string()]);
+        assert!(meta.platform_strategy.contains("浏览器 H5"), "{}", meta.platform_strategy);
+        let dir = root.join("platform-default");
+        let back = read_meta(&dir).unwrap();
+        assert_eq!(back.platforms, vec!["web".to_string()]);
+        assert!(back.platform_strategy.contains("浏览器 H5"), "{}", back.platform_strategy);
+        let design = fs::read_to_string(dir.join(".forge/game-design.md")).unwrap();
+        assert!(design.contains("发布平台：Web（浏览器 H5）"), "{}", design);
+        assert!(design.contains("发布平台与编译方式"), "{}", design);
+        fs::remove_dir_all(root).unwrap();
+
+        // 多选平台 + 规划阶段给出的多端方案：元数据 / 架构 / 设计卡 / README / 提示词都按同一策略
+        let root = tmp_root();
+        let mut o = opts(&root, KIND_MINIGAME, "phaser", "none", "");
+        o.name = "platform-multi".into();
+        o.platforms = vec![
+            "web".into(),
+            "wechat".into(),
+            "douyin".into(),
+            "other:QQ 小游戏".into(),
+        ];
+        o.arch = Some(crate::architect::ArchPlan {
+            summary: "跨端打斗".into(),
+            source: crate::architect::SOURCE_CLAUDE.into(),
+            platform_strategy: "共享核心 src/core + 平台适配层 src/platform + Vite 多目标构建：dist/web、dist/wechat、dist/douyin、dist/other-qq".into(),
+            pages: vec![crate::architect::PlanPage {
+                name: "开始界面".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let meta = generate(&o, "").unwrap();
+        assert_eq!(meta.platforms, vec!["web", "wechat", "douyin", "other:QQ 小游戏"]);
+        assert!(meta.platform_strategy.contains("Vite 多目标构建"), "{}", meta.platform_strategy);
+        let dir = root.join("platform-multi");
+        let raw = fs::read_to_string(dir.join(".forge/project.json")).unwrap();
+        assert!(
+            raw.contains("\"platforms\"")
+                && raw.contains("\"platformStrategy\"")
+                && raw.contains("wechat")
+                && raw.contains("other:QQ 小游戏"),
+            "{}",
+            raw
+        );
+        let back = read_meta(&dir).unwrap();
+        assert_eq!(back.platforms, meta.platforms);
+        assert_eq!(back.platform_strategy, meta.platform_strategy);
+        let arch = fs::read_to_string(dir.join(".forge/arch.json")).unwrap();
+        assert!(arch.contains("Vite 多目标构建") && arch.contains("platformStrategy"), "{}", arch);
+        let design = fs::read_to_string(dir.join(".forge/game-design.md")).unwrap();
+        assert!(
+            design.contains("多端发布与编译策略")
+                && design.contains("Web（浏览器 H5）、微信小游戏、抖音小游戏、其他（QQ 小游戏）"),
+            "{}",
+            design
+        );
+        assert!(design.contains("共享核心 src/core") && design.contains("wx.*") && design.contains("tt.*"), "{}", design);
+        let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+        assert!(readme.contains("多端发布与编译策略") && readme.contains("微信小游戏") && readme.contains("共享核心 src/core"), "{}", readme);
+        let fe_readme = fs::read_to_string(dir.join("frontend/README.md")).unwrap();
+        assert!(fe_readme.contains("发布平台：Web（浏览器 H5）、微信小游戏、抖音小游戏、其他（QQ 小游戏）"), "{}", fe_readme);
+        assert!(fe_readme.contains("多端发布与编译策略") && fe_readme.contains("共享核心 src/core"), "{}", fe_readme);
+        let prompt = game_design_prompt_block(&dir);
+        assert!(prompt.contains("多端同时编译") && prompt.contains("禁止按平台各写一份重复玩法"), "{}", prompt);
+        assert!(prompt.contains("共享核心 src/core") && prompt.contains("wx.*") && prompt.contains("tt.*"), "{}", prompt);
+        assert!(prompt.contains("其他平台「QQ 小游戏」"), "{}", prompt);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

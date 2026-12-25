@@ -149,6 +149,9 @@ pub struct ArchPlan {
     pub summary: String,
     #[serde(default)]
     pub pages: Vec<PlanPage>,
+    /// 小游戏多平台同时编译策略（多选平台时 Claude 在规划阶段先想好的方案；单平台 / 非小游戏可为空）
+    #[serde(default)]
+    pub platform_strategy: String,
     /// claude | fallback | default
     #[serde(default)]
     pub source: String,
@@ -192,6 +195,7 @@ pub fn from_pages(pages: &[String]) -> ArchPlan {
             .collect(),
         source: SOURCE_DEFAULT.into(),
         note: String::new(),
+        ..Default::default()
     }
 }
 
@@ -472,18 +476,44 @@ fn layout_hint(kind: &str, orientation: &str) -> String {
 }
 
 fn prompt_oriented(name: &str, kind: &str, ui: &str, brief: &str, orientation: &str) -> String {
+    prompt_oriented_full(name, kind, "", ui, brief, orientation, &[], &[])
+}
+
+/// 带发布平台、引擎与上传文档的规划提示词：小游戏多选平台时要求先想好并输出多端编译策略；
+/// 上传了原型骨架文档时要求先从文档提炼出详细的玩法 / 数值 / 页面结构，不要只复述原文。
+fn prompt_oriented_full(
+    name: &str,
+    kind: &str,
+    frontend: &str,
+    ui: &str,
+    brief: &str,
+    orientation: &str,
+    platforms: &[String],
+    brief_docs: &[crate::brief_docs::BriefDocInput],
+) -> String {
     let gate = crate::generator::kind_gate_rule(kind);
+    let platform_block = if kind == "minigame" {
+        crate::game_platform::plan_prompt_block(frontend, platforms)
+    } else {
+        String::new()
+    };
+    let docs_block = crate::brief_docs::plan_prompt_block(kind, brief_docs);
+    let platform_field = if kind == "minigame" {
+        r#""platformStrategy":"多端同时编译策略（多平台必填：架构模式 / 共享核心与适配层 / 各平台构建命令与产物目录）","#
+    } else {
+        ""
+    };
     format!(
         r#"你是资深产品设计师，正在为一款新产品出「原型页面架构」。
 
 项目名：{name}
 产品形态：{layout}
 UI 基调：{ui}
-一句话需求：{brief}{gate}
+一句话需求：{brief}{gate}{platform_block}{docs_block}
 
 请据此设计原型的信息架构。只输出一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块：
 
-{{"summary":"一句话概括这套原型的结构","pages":[{{
+{{"summary":"一句话概括这套原型的结构",{platform_field}"pages":[{{
   "name":"页面名（4~6 个汉字）",
   "route":"英文小写路由，如 product-list",
   "purpose":"这页解决什么问题（20 字内）",
@@ -507,7 +537,10 @@ UI 基调：{ui}
         layout = layout_hint(kind, orientation),
         ui = ui,
         brief = brief,
-        gate = gate
+        gate = gate,
+        platform_block = platform_block,
+        docs_block = docs_block,
+        platform_field = platform_field
     )
 }
 
@@ -738,6 +771,7 @@ fn normalize(plan: &mut ArchPlan) {
     });
     plan.pages.truncate(MAX_PAGES);
     plan.summary = clip(&plan.summary, 60);
+    plan.platform_strategy = clip(&plan.platform_strategy, 500);
 }
 
 /// 解析模型输出。解析不出可用结构就返回 None（由调用方走降级）。
@@ -782,10 +816,18 @@ pub fn parse_plan(raw: &str) -> Option<ArchPlan> {
         .and_then(|s| s.as_str())
         .unwrap_or("")
         .to_string();
+    let platform_strategy = v
+        .get("platformStrategy")
+        .or_else(|| v.get("platform_strategy"))
+        .or_else(|| v.get("multiPlatformStrategy"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
 
     let mut plan = ArchPlan {
         summary,
         pages,
+        platform_strategy,
         ..Default::default()
     };
     normalize(&mut plan);
@@ -874,6 +916,7 @@ pub fn heuristic_plan(brief: &str, note: &str) -> ArchPlan {
             .collect(),
         source: SOURCE_FALLBACK.into(),
         note: note.to_string(),
+        ..Default::default()
     }
 }
 
@@ -969,8 +1012,48 @@ pub fn plan_oriented(
     orientation: &str,
     timeout: Duration,
 ) -> ArchPlan {
-    let mut p = plan_unconstrained(claude_bin, name, kind, ui, brief, orientation, timeout);
+    plan_oriented_full(
+        claude_bin, name, kind, "", ui, brief, orientation, &[], &[], timeout,
+    )
+}
+
+/// 带游戏引擎、发布平台与上传文档的规划：小游戏多选平台时，创建项目这步就先想好
+/// 「同一份代码同时编译多端」的方案并写入 `platformStrategy`（Claude 没给就按引擎兜底）；
+/// 上传了原型骨架文档时从文档提炼出详细的页面 / 玩法 / 数值结构。
+pub fn plan_oriented_full(
+    claude_bin: Option<&str>,
+    name: &str,
+    kind: &str,
+    frontend: &str,
+    ui: &str,
+    brief: &str,
+    orientation: &str,
+    platforms: &[String],
+    brief_docs: &[crate::brief_docs::BriefDocInput],
+    timeout: Duration,
+) -> ArchPlan {
+    let is_game = crate::generator::normalize_kind(kind) == crate::generator::KIND_MINIGAME;
+    let platforms = if is_game {
+        crate::game_platform::resolve_platforms(platforms)
+    } else {
+        Vec::new()
+    };
+    let mut p = plan_unconstrained(
+        claude_bin,
+        name,
+        kind,
+        frontend,
+        ui,
+        brief,
+        orientation,
+        &platforms,
+        brief_docs,
+        timeout,
+    );
     apply_brief_constraints(brief, &mut p);
+    if is_game && p.platform_strategy.trim().is_empty() {
+        p.platform_strategy = crate::game_platform::default_strategy(frontend, &platforms);
+    }
     p
 }
 
@@ -978,34 +1061,45 @@ fn plan_unconstrained(
     claude_bin: Option<&str>,
     name: &str,
     kind: &str,
+    frontend: &str,
     ui: &str,
     brief: &str,
     orientation: &str,
+    platforms: &[String],
+    brief_docs: &[crate::brief_docs::BriefDocInput],
     timeout: Duration,
 ) -> ArchPlan {
     let brief = brief.trim();
-    if brief.is_empty() {
+    if brief.is_empty() && brief_docs.is_empty() {
         let mut p = from_pages(&[]);
         p.note = "没有写描述，先给了通用的三页结构".into();
         return p;
     }
+    let seed = if brief.is_empty() {
+        crate::brief_docs::combined_brief(brief_docs)
+    } else {
+        brief.to_string()
+    };
     let Some(bin) = claude_bin.filter(|b| !b.trim().is_empty()) else {
-        return heuristic_plan(brief, "没找到 claude CLI，已按描述里的关键词拆页面");
+        return heuristic_plan(&seed, "没找到 claude CLI，已按描述 / 上传文档里的关键词拆页面");
     };
     let cwd = std::env::temp_dir().join("forge-architect");
-    match run_claude(bin, &prompt_oriented(name, kind, ui, brief, orientation), &cwd, timeout) {
+    let prompt = prompt_oriented_full(
+        name, kind, frontend, ui, brief, orientation, platforms, brief_docs,
+    );
+    match run_claude(bin, &prompt, &cwd, timeout) {
         Ok(raw) => match parse_plan(&raw) {
             Some(mut p) => {
                 p.source = SOURCE_CLAUDE.into();
                 p.note = String::new();
                 if p.summary.is_empty() {
-                    p.summary = clip(brief, 60);
+                    p.summary = clip(&seed, 60);
                 }
                 p
             }
-            None => heuristic_plan(brief, "Claude 返回的不是可用 JSON，已按描述关键词拆页面"),
+            None => heuristic_plan(&seed, "Claude 返回的不是可用 JSON，已按描述 / 上传文档关键词拆页面"),
         },
-        Err(e) => heuristic_plan(brief, &e),
+        Err(e) => heuristic_plan(&seed, &e),
     }
 }
 
@@ -1163,9 +1257,80 @@ mod tests {
         assert!(game.contains("小游戏"), "{game}");
         assert!(game.contains("竖屏 9:16") && game.contains("540×960"), "{game}");
         assert!(game.contains("以所选类型为准"), "{game}");
+        // 小游戏规划默认带发布平台（老调用 / 未选按 Web）并要求输出编译策略
+        assert!(game.contains("platformStrategy") && game.contains("发布平台"), "{game}");
+        assert!(game.contains("Web（浏览器 H5）"), "{game}");
         let pc = prompt_oriented("管理后台", "pc", "antd", "顺便做个小程序版本", "");
         assert!(pc.contains("项目类型硬门禁") && pc.contains("PC"), "{pc}");
         assert!(pc.contains("1280"), "{pc}");
+        assert!(!pc.contains("platformStrategy"), "非小游戏不需要平台策略字段: {pc}");
+    }
+
+    #[test]
+    fn multi_platform_prompt_requires_compile_strategy_and_parses_it() {
+        let platforms = vec!["web".to_string(), "wechat".to_string(), "douyin".to_string()];
+        let prompt = prompt_oriented_full(
+            "跨端打斗",
+            "minigame",
+            "phaser",
+            "none",
+            "做一个横版打斗小游戏",
+            "landscape",
+            &platforms,
+            &[],
+        );
+        assert!(prompt.contains("【发布平台（多选）】Web（浏览器 H5）、微信小游戏、抖音小游戏"), "{prompt}");
+        assert!(prompt.contains("多端同时编译方案"), "{prompt}");
+        assert!(
+            prompt.contains("共享核心层") && prompt.contains("平台适配层") && prompt.contains("多目标构建"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("platformStrategy"), "{prompt}");
+
+        let raw = r#"{"summary":"跨端打斗","platformStrategy":"共享核心 + 平台适配层 + Vite 多目标构建（dist/web、dist/wechat、dist/douyin）","pages":[{"name":"首页","route":"home"}]}"#;
+        let plan = parse_plan(raw).expect("应能解析");
+        assert!(plan.platform_strategy.contains("Vite 多目标构建"), "{}", plan.platform_strategy);
+        assert!(plan.platform_strategy.contains("dist/wechat"), "{}", plan.platform_strategy);
+
+        // Claude 不可用时：多平台仍按引擎给出兜底策略，不能留空 / 只给 Web
+        let fallback = plan_oriented_full(
+            None,
+            "跨端打斗",
+            "minigame",
+            "phaser",
+            "none",
+            "做一个横版打斗小游戏",
+            "landscape",
+            &platforms,
+            &[],
+            Duration::from_secs(1),
+        );
+        assert!(fallback.platform_strategy.contains("共享核心玩法"), "{}", fallback.platform_strategy);
+        assert!(fallback.platform_strategy.contains("dist/<平台>"), "{}", fallback.platform_strategy);
+        assert!(fallback.platform_strategy.contains("wechat") && fallback.platform_strategy.contains("douyin"), "{}", fallback.platform_strategy);
+    }
+
+    #[test]
+    fn doc_prompt_distills_gameplay_and_numeric_settings() {
+        let docs = vec![crate::brief_docs::BriefDocInput {
+            name: "玩法设计.md".into(),
+            ext: "md".into(),
+            text: "# 打斗设计\n主角血量 100，攻击 12，技能烈焰斩冷却 6 秒伤害 35；第 3 波出现远程怪。".into(),
+        }];
+        let prompt = prompt_oriented_full(
+            "跨端打斗", "minigame", "phaser", "none", "", "landscape", &[], &docs,
+        );
+        assert!(prompt.contains("上传的原型骨架文档"), "{prompt}");
+        assert!(prompt.contains("具体玩法设定"), "{prompt}");
+        assert!(prompt.contains("烈焰斩") && prompt.contains("血量 100"), "{prompt}");
+        assert!(prompt.contains("胜负结算"), "{prompt}");
+        let pc = prompt_oriented_full("订单系统", "pc", "react", "antd", "", "", &[], &docs);
+        assert!(pc.contains("功能模块") && pc.contains("不遗漏"), "{pc}");
+        // 只有文档没有一句话输入时，无 Claude 也不会落到「没有描述」空规划
+        let plan = plan_oriented_full(
+            None, "订单系统", "pc", "react", "antd", "", "", &[], &docs, Duration::from_secs(1),
+        );
+        assert!(!plan.pages.is_empty());
     }
 
     /// 真实端到端：本机有 claude 时，让它按一句话拆架构并校验结构。

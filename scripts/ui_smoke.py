@@ -592,12 +592,31 @@ export default function StatusBar() {
       }
       case "plan_architecture":
         window.__lastPlanArgs = args;
-        return { summary: "小游戏规划", pages: [{ name: "首页", blocks: ["开始按钮"] }], source: "claude", note: "" };
+        return { summary: "小游戏规划", platformStrategy: (args.platforms || []).length > 1 ? "共享核心 + 平台适配层 + Vite 多目标构建" : "", pages: [{ name: "首页", blocks: ["开始按钮"] }], source: "claude", note: "" };
+      case "read_brief_document":
+        window.__lastReadBriefDocArgs = args;
+        return {
+          name: String(args.path || "文档.md").split("/").pop(),
+          path: args.path,
+          ext: "md",
+          text: "# 原型骨架文档\n横版打斗：主角血量 100，攻击 12，技能烈焰斩冷却 6 秒，伤害 35。",
+          chars: 42,
+          truncated: false,
+        };
+      case "distill_project_docs":
+        window.__lastDistillArgs = args;
+        return {
+          ok: true, kind: "minigame",
+          files: [".forge/game-design.md", ".forge/game-balance.json"],
+          summary: "已从 1 份上传文档提炼玩法设计卡与数值卡（第 1 轮）",
+        };
       case "generate_project":
         window.__lastGenerateArgs = args;
         return {
           ...PROJECT, kind: args.opts.kind, frontend: args.opts.frontend, ui: args.opts.ui,
           orientation: args.opts.orientation || "", name: args.opts.name,
+          platforms: args.opts.platforms || [], platformStrategy: "",
+          briefDocs: (args.opts.briefDocs || []).map((d) => d.name || "文档"),
           path: "/Users/demo/Projects/" + args.opts.name,
         };
       case "plugin:dialog|open":
@@ -614,7 +633,8 @@ export default function StatusBar() {
         }
         return {
           kind: "minigame", frontend: "godot", ui: "none", backend: "none", database: "",
-          orientation: "portrait", evidence: ["发现 project.godot，视口 540×960（竖屏）"], specs: [],
+          orientation: "portrait", platforms: ["web", "wechat"],
+          evidence: ["发现 project.godot，视口 540×960（竖屏）"], specs: [],
         };
       case "project_specs":
         return { files: [], skills: 0, summary: "" };
@@ -7137,7 +7157,31 @@ def main():
         page2.click('#segOrientation button[data-v="portrait"]')
         page2.wait_for_function("() => document.getElementById('orientationHint')?.textContent.includes('540×960')", timeout=2000)
         assert page2.eval_on_selector("#segOrientation button.active", "el => el.dataset.v") == "portrait"
-        # 提交时把类型 / 引擎 / 方向一起传给后端（选型硬门禁）
+        # 发布平台可多选（默认 Web）：勾选多个时提示 AI 先确定同时编译多端的方案
+        page2.wait_for_selector("#segPlatforms", timeout=2000)
+        plat_opts = page2.eval_on_selector_all("#segPlatforms input[data-plat]", "els => els.map(e => [e.dataset.plat, e.checked])")
+        assert [p[0] for p in plat_opts] == ["web", "wechat", "douyin", "alipay", "kuaishou", "other"], plat_opts
+        assert plat_opts[0][1] is True and all(not p[1] for p in plat_opts[1:]), plat_opts
+        assert "只发布 Web" not in page2.inner_text("#platformHint") and "Web（浏览器 H5）" in page2.inner_text("#platformHint")
+        page2.click('#segPlatforms input[data-plat="wechat"]')
+        page2.click('#segPlatforms input[data-plat="douyin"]')
+        page2.wait_for_function("() => document.getElementById('platformHint')?.textContent.includes('同时编译')", timeout=2000)
+        plat_hint = page2.inner_text("#platformHint")
+        assert "微信小游戏" in plat_hint and "抖音小游戏" in plat_hint and "共享核心" in plat_hint, plat_hint
+        page2.click('#segPlatforms input[data-plat="other"]')
+        page2.wait_for_function("() => !document.getElementById('gPlatformOther').hidden", timeout=2000)
+        page2.fill("#gPlatformOther", "QQ 小游戏")
+        page2.wait_for_function("() => document.getElementById('platformHint')?.textContent.includes('QQ 小游戏')", timeout=2000)
+        # 原型骨架：所有项目类型都支持上传文档（md / txt / Word 等），载入后能看到文件名与字数并可预览
+        page2.evaluate("() => { window.__openDialogPaths = ['/Users/demo/原型骨架.md']; }")
+        page2.click("#gBriefDocPick")
+        page2.wait_for_selector("#gBriefDocList .bd-item", timeout=3000)
+        assert "原型骨架.md" in page2.inner_text("#gBriefDocList"), page2.inner_text("#gBriefDocList")
+        assert "1 份文档" in page2.inner_text("#gBriefDocSummary"), page2.inner_text("#gBriefDocSummary")
+        page2.click("#gBriefDocList .bd-preview")
+        page2.wait_for_function("() => !document.querySelector('#gBriefDocList .bd-preview-text').hidden", timeout=2000)
+        assert "烈焰斩" in page2.inner_text("#gBriefDocList .bd-preview-text")
+        # 提交时把类型 / 引擎 / 方向 / 发布平台 / 上传文档一起传给后端（选型硬门禁）
         page2.fill("#gName", "竖屏小游戏")
         page2.fill("#gDir", "/Users/demo/Projects")
         page2.fill("#gBrief", "做一个横版跑酷小游戏（描述与所选选型冲突也必须按竖屏 / Godot 生成）")
@@ -7146,11 +7190,20 @@ def main():
         plan_args = page2.evaluate("window.__lastPlanArgs")
         gen_args = page2.evaluate("window.__lastGenerateArgs")
         assert plan_args["kind"] == "minigame" and plan_args["orientation"] == "portrait", plan_args
+        assert plan_args["frontend"] == "laya", plan_args
+        assert plan_args["platforms"] == ["web", "wechat", "douyin", "other:QQ 小游戏"], plan_args
+        assert len(plan_args["briefDocs"]) == 1 and "烈焰斩" in plan_args["briefDocs"][0]["text"], plan_args
         assert gen_args["opts"]["kind"] == "minigame", gen_args
         assert gen_args["opts"]["frontend"] == "laya", gen_args
         assert gen_args["opts"]["orientation"] == "portrait", gen_args
+        assert gen_args["opts"]["platforms"] == ["web", "wechat", "douyin", "other:QQ 小游戏"], gen_args
+        assert len(gen_args["opts"]["briefDocs"]) == 1, gen_args
+        # 上传了原型骨架文档：创建后自动调用文档提炼（提炼成玩法 / 数值 / 需求卡）
+        page2.wait_for_function("() => !!window.__lastDistillArgs", timeout=3000)
+        assert page2.evaluate("window.__lastDistillArgs.project") == "/Users/demo/Projects/竖屏小游戏"
         assert page2.eval_on_selector("#viewContainer", "el => !!el.offsetParent"), "新建后主视图不得被挤掉"
         print("  · 新建项目: 小游戏支持 Godot / LayaAir，Cocos / Unity / Talos Engine 置灰待开发，横竖屏比例与选型参数正确提交")
+        print("  · 新建项目: 小游戏发布平台可多选（Web / 微信 / 抖音 / 其他）并在提交时带上多端策略，原型骨架支持上传文档并触发提炼")
         print("  · 新建项目: 小程序 / uni-app 开发者工具路径可录入、自动检测并持久保存")
 
         # 导入项目弹窗：小游戏识别出竖屏方向，可改横屏并随导入参数提交
@@ -7208,6 +7261,12 @@ def main():
         assert imp_page.eval_on_selector('#impKind button.active', "el => el.dataset.v") == "minigame"
         assert imp_page.eval_on_selector("#impOrientationField", "el => el.hidden") is False
         assert imp_page.eval_on_selector('#impOrientation button.active', "el => el.dataset.v") == "portrait"
+        # 发布平台（可多选）：已有项目元数据带回平台并回显，可继续增减
+        assert imp_page.eval_on_selector("#impPlatformField", "el => el.hidden") is False
+        imp_plats = imp_page.eval_on_selector_all("#impPlatforms input[data-plat]", "els => els.map(e => [e.dataset.plat, e.checked])")
+        assert [p[0] for p in imp_plats] == ["web", "wechat", "douyin", "alipay", "kuaishou", "other"], imp_plats
+        assert imp_plats[0][1] is True and imp_plats[1][1] is True and not imp_plats[2][1], imp_plats
+        assert "同时编译" in imp_page.inner_text("#impPlatformHint"), imp_page.inner_text("#impPlatformHint")
         # 导入预检清单：四类检查（冲突 / 大文件与体积 / 缺失入口依赖 / 隐藏系统文件）+ 二进制资源；文本转义
         imp_page.wait_for_selector("#preflightBox .pf-level", timeout=3000)
         pf_text = imp_page.inner_text("#preflightBox")
@@ -7299,6 +7358,7 @@ def main():
         imp_page.wait_for_function("() => !!window.__lastImportArgs", timeout=3000)
         imp_args = imp_page.evaluate("window.__lastImportArgs")
         assert imp_args["kind"] == "minigame" and imp_args["orientation"] == "landscape", imp_args
+        assert imp_args["platforms"] == ["web", "wechat"], imp_args
         assert imp_args["preflightConfirmed"] is True, "确认后才允许覆盖"
         assert imp_args["safeOnly"] is False, "普通导入不应带安全模式"
         assert all(d["action"] == "skip" for d in imp_args["conflictDecisions"]), "重新预检后导入应按默认跳过提交决策"

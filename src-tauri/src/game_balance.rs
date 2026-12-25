@@ -840,6 +840,8 @@ pub fn game_flow_state(project_dir: &Path) -> Result<GameFlowState, String> {
         &meta.frontend,
         &meta.orientation,
         &pages,
+        &meta.platforms,
+        &meta.platform_strategy,
     );
     let design_done = has_nonempty_file(&design_path)
         && design_content.trim() != design_template.trim();
@@ -1207,6 +1209,8 @@ mod tests {
             "phaser",
             "landscape",
             &[],
+            &[],
+            "",
         );
         fs::write(dir.join(crate::generator::GAME_DESIGN_REL), template).unwrap();
         write_default_balance(&dir).unwrap();

@@ -5,6 +5,28 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.170] - 2026-12-25
+
+### 新增
+- **小游戏项目「发布平台」多选（Web / 微信 / 抖音 / 支付宝 / 快手 / 其他）+ 多端同时编译策略**：
+  - 新建 / 导入小游戏弹窗新增「发布平台（可多选）」：Web（浏览器 H5）、微信小游戏、抖音小游戏、支付宝小游戏、快手小游戏、其他平台（可自填名称，如 QQ 小游戏 / TapTap）；默认只选 Web，兼容老项目；导入时回显已有平台。
+  - 新增 `src-tauri/src/game_platform.rs`：平台别名归一 / 去重 / 默认 Web；`ProjectMeta` / `GenerateOptions` 新增 `platforms` / `platformStrategy` 落盘；玩法设计卡与 README 自动写入「发布平台」与「多端发布与编译策略」，设计卡页 / 项目列表 / 顶栏展示平台摘要与编译策略。
+  - 勾选多个平台时，创建项目第一步的架构规划（`plan_architecture` / `architect`）新增 `platformStrategy` 输出：要求 AI 先思考并确定「同一份代码同时编译多端」的方案（共享核心层 + 平台适配层 + 多目标构建 + 各平台构建命令与产物目录），兼容锁定引擎（LayaAir 官方多端发布 / Godot 4 导出 preset / Phaser・Pixi・Three・Canvas 的 Vite 多目标构建）；Claude 未给方案时按引擎默认策略兜底。
+  - 后续对话 / 原型 / UI / 代码 / 一条龙提示词统一注入平台硬约束：多平台禁止按平台复制多套玩法或只实现其中一个平台，小游戏产物须含 `game.js` / `game.json` / `project.config.json`（支付宝 `mini.project.json`）与 `wx.*` / `tt.*` / `my.*` / `ks.*` 适配；每个平台都能独立启动完整可玩循环。
+- **所有项目类型「原型骨架」支持上传文档（md / txt / Word 等）+ 文档提炼成玩法 / 数值 / 详细原型**：
+  - 新建项目弹窗「原型骨架」新增「上传文档」入口（PC / 移动端 / 小程序 / uni-app / 小游戏通用）：支持多选 `.md` / `.markdown` / `.txt` / `.docx` / `.doc` / `.rtf` / `.odt` / `.json` / `.csv` / `.html` 等，载入后显示文件名 / 字数，可预览（可滚动）与移除；可与手写一句话同时使用。
+  - 新增 `src-tauri/src/brief_docs.rs` 与命令 `read_brief_document`（async + spawn_blocking，只读本机文件，≤8MB / ≤30000 字）：txt/md 支持 UTF-8 / UTF-16；docx / odt 解析 zip 内 `word/document.xml` / `content.xml` 提取段落；doc 旧格式保守抽取（失败提示另存为 .docx / .txt）；rtf 剥离控制字；失败信息说清原因与下一步。
+  - 文档内容随创建流程归档到项目 `.forge/brief-docs/`（只写 `.forge/`，不改动用户原文件）；规划提示词（`plan_prompt_block`）要求先从文档提炼玩法设定 / 规则 / 关卡 / 角色技能 / 数值，生成更详细的页面、blocks、interactions 与 notes；无 Claude 时按文档关键词兜底，只有文档没有一句话也能正常规划。
+  - 新增命令 `distill_project_docs`：创建后自动调用 Claude 把文档提炼进 `.forge/game-design.md`（玩法设计卡）+ `.forge/game-balance.json`（数值卡，校验通过并落盘非模板）或 `.forge/product-spec.md`（需求 / 验收卡，非小游戏）；最多 2 轮打回重写；提炼完成后首版原型骨架逐页生成会带着设计卡 / 数值卡 / 文档摘录继续细化；一条龙第 1 步同样读取文档要求（支持仅上传文档启动）。
+  - 小游戏 / 需求验收提示词（对话、原型、页面任务、UI、复刻、一条龙）统一注入上传文档提炼要求，避免只把文档当一句话描述或遗漏数值；README 记录 `.forge/brief-docs/`；`tests/game-platform.test.js` 与 UI 冒烟桩覆盖。
+
+### 修复
+- 小游戏进入设计卡 / 数值卡页时平台、方向、引擎信息与顶栏 / 项目列表保持一致（老项目无 `platforms` 时按 Web 展示）。
+
+### 测试
+- Rust 新增 `game_platform` 3 条、`architect` 2 条（多端平台策略 + 文档提炼）、`generator` 1 条（平台 / 多策略落盘与设计卡 / README / 提示词）、`brief_docs` 3 条（md/txt / docx/rtf / 归档与提示词）；`cargo test --lib` **938 passed / 0 failed / 6 ignored**；`node tests/game-platform.test.js`、`tests/entry-import.test.js`、`tests/game-asset-library.test.js`、`tests/game-special.test.js`、`tests/acceptance-report.test.js`、`tests/state-placeholder.test.js`、`npm run build` 通过；`scripts/ui_smoke.py` 已补平台 / 文档桩与断言（整脚本仍受历史陈旧断言阻塞：取消任务确认处）。
+
+
 ## [2.33.169] - 2026-12-25
 
 ### 新增

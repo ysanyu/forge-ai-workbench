@@ -23,6 +23,9 @@ pub struct Detection {
     /// 小游戏方向：landscape | portrait（非小游戏为空）
     #[serde(default)]
     pub orientation: String,
+    /// 已有项目元数据里的小游戏发布平台（可多选）；新建 / 无元数据时为空（前端默认 Web）
+    #[serde(default)]
+    pub platforms: Vec<String>,
     /// 每条形如「发现 pages.json + manifest.json → uni-app 工程」
     pub evidence: Vec<String>,
     /// 发现的项目规范文件（相对路径），对话时会自动加载并强制遵守
@@ -577,6 +580,14 @@ pub fn detect(dir: &Path) -> Result<Detection, String> {
     if d.kind == "minigame" && d.orientation.is_empty() {
         d.orientation = "landscape".to_string();
     }
+    // 已有 Forge 元数据时带回小游戏发布平台，导入弹窗按原值回显
+    if d.kind == "minigame" {
+        if let Some(meta) = generator::read_meta(dir) {
+            if !meta.platforms.is_empty() {
+                d.platforms = crate::game_platform::resolve_platforms(&meta.platforms);
+            }
+        }
+    }
     Ok(d)
 }
 
@@ -856,8 +867,20 @@ pub fn import(
         if meta.orientation.is_empty() || orientation_override.map(str::trim).map(|o| !o.is_empty()).unwrap_or(false) {
             meta.orientation = generator::normalize_orientation(&det.orientation).to_string();
         }
+        // 发布平台：保留项目已有值；没有则按检测带回的值 / 默认 Web
+        let base = if meta.platforms.is_empty() {
+            det.platforms.clone()
+        } else {
+            meta.platforms.clone()
+        };
+        meta.platforms = crate::game_platform::resolve_platforms(&base);
+        if meta.platform_strategy.trim().is_empty() {
+            meta.platform_strategy = crate::game_platform::default_strategy(&meta.frontend, &meta.platforms);
+        }
     } else {
         meta.orientation.clear();
+        meta.platforms.clear();
+        meta.platform_strategy.clear();
     }
     if meta.created_at.is_empty() {
         meta.created_at = chrono::Local::now().to_rfc3339();
@@ -1211,6 +1234,7 @@ mod tests {
             backend: "none".into(),
             database: String::new(),
             orientation: String::new(),
+            platforms: vec![],
             evidence: vec![],
             specs: vec![],
         };
@@ -1245,6 +1269,7 @@ mod tests {
             backend: "none".into(),
             database: String::new(),
             orientation: String::new(),
+            platforms: vec![],
             evidence: vec![],
             specs: vec![],
         };
