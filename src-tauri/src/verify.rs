@@ -93,10 +93,10 @@ impl Collector {
     }
 }
 
-struct RunResult {
-    ok: bool,
-    timed_out: bool,
-    output: String,
+pub(crate) struct RunResult {
+    pub(crate) ok: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) output: String,
 }
 
 /// 执行确定性验收。小游戏不走这里（按玩法设计卡验收）。
@@ -258,7 +258,7 @@ fn read_json(path: &Path) -> Result<serde_json::Value, String> {
     })
 }
 
-fn package_manager(dir: &Path) -> &'static str {
+pub(crate) fn package_manager(dir: &Path) -> &'static str {
     if dir.join("pnpm-lock.yaml").is_file() {
         "pnpm"
     } else if dir.join("yarn.lock").is_file() {
@@ -270,7 +270,7 @@ fn package_manager(dir: &Path) -> &'static str {
     }
 }
 
-fn find_program(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     if let Ok(p) = which::which(name) {
         return Some(p);
     }
@@ -319,7 +319,7 @@ fn build_command(program: &Path, args: &[String]) -> Command {
     c
 }
 
-fn run_capture(cwd: &Path, program: &Path, args: &[String], timeout: Duration) -> RunResult {
+pub(crate) fn run_capture(cwd: &Path, program: &Path, args: &[String], timeout: Duration) -> RunResult {
     let id = uuid::Uuid::new_v4();
     let tmp = std::env::temp_dir();
     let out_path = tmp.join(format!("forge-verify-{}.out", id));
@@ -432,7 +432,7 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn output_tail(s: &str) -> String {
+pub(crate) fn output_tail(s: &str) -> String {
     let clean = strip_ansi(s);
     let trimmed = clean.trim();
     if trimmed.is_empty() {

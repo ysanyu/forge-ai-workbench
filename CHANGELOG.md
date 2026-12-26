@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.175] - 2026-12-26
+
+### 新增
+- **代码页「一键部署」（WorkBuddy 云服务 CloudStudio）**：
+  - 新增 `src-tauri/src/cloud_deploy.rs`：复用 WorkBuddy 内置 `cloudstudio-deploy` 技能同款协议——识别 / 自动构建静态站点（`dist` / `build` / `out` 等白名单，`frontend` 等子目录也扫描；有 `package.json` 的 build 脚本时自动安装依赖并构建，纯静态站点用根目录 `index.html`）→ tar.gz 打包 → PaaS 控制面创建工作空间 / 取 session token → 数据面等待沙箱就绪 → 上传内置静态文件服务 `_serve.js` + 部署包并解压 → 写自启动配置并启动静态服务 → 取分享链接并校验可访问；有上次的工作空间时复用它更新站点，失败回退新建。
+  - 新增 3 个命令：`workbuddy_deploy`（`async + spawn_blocking`，日志只记结果不回显 Key）、`workbuddy_deploy_state`（是否已配置 Key / 环境 / 上次部署记录）、`workbuddy_deploy_set_config`（Key 只写本机 0600 `forge-config.json`，可清空，界面只回是否已配置）；部署记录落 `<项目>/.forge/deploy.json`（`shareLink` / `dataPlane` / `spaceKey` / `verified` / 目录 / 时间）。
+  - 代码 tab 顶部新增「一键部署」按钮：未部署显示「一键部署」，部署中显示转圈，**成功后按钮切换为部署地址（绿色），点击直接打开**；旁边出现「重新部署」把最新代码重新构建并更新到云端。设置页新增「云服务部署（WorkBuddy CloudStudio）」区块（API Key / 外部 · 内网 IOA 环境 / 清除 Key），默认只读回是否已配置；未配置 Key 时点部署会提示去设置里填写。
+  - 失败报错说清原因与下一步（缺 Key / 找不到可部署静态站点 / 依赖安装或构建失败 / 鉴权失败 / 网络与代理 / 沙箱未就绪）。
+- Rust 单测新增 `cloud_deploy` 6 条（含本地 mock 云服务完整协议：首次新建工作空间 → 记录落盘 → 再次部署复用工作空间 → 错误 Key 鉴权提示）；`cargo test --lib` **964 passed / 0 failed / 6 ignored**；`npm run build`、`node tests/entry-import.test.js`、Playwright 代码页一键部署交互检查通过；`scripts/ui_smoke.py` 同步补桩与断言。
+
+### 修复
+- 
+
 ## [2.33.174] - 2026-12-26
 
 ### 修复

@@ -3704,6 +3704,30 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .code-top .code-action-btn.push:hover:not(:disabled) {
   background: #1177bb; border-color: #1177bb;
 }
+/* 代码页：WorkBuddy 云服务「一键部署」（部署成功后按钮切成部署地址，点击直接打开） */
+.code-top .code-action-btn.deploy {
+  background: #2d2d30; border-color: #3c3c3c; color: #d4d4d4; max-width: 300px;
+}
+.code-top .code-action-btn.deploy:hover:not(:disabled) {
+  border-color: #3fb950; color: #7ee787;
+}
+.code-top .code-action-btn.deploy.deployed {
+  background: #1f6f43; border-color: #2ea043; color: #fff;
+}
+.code-top .code-action-btn.deploy.deployed:hover:not(:disabled) {
+  background: #238636; border-color: #2ea043; color: #fff;
+}
+.code-action-btn .cd-url {
+  display: inline-block; max-width: 232px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: bottom;
+}
+.code-top .code-action-btn.redeploy {
+  background: #2d2d30; border-color: #3c3c3c; color: #d4d4d4;
+}
+.code-top .code-action-btn.redeploy:hover:not(:disabled) {
+  border-color: #3fb950; color: #7ee787;
+}
+.code-action-btn:disabled { opacity: .65; cursor: default; }
 
 .code-terminal {
   height: 320px; flex-shrink: 0; display: flex; flex-direction: column; position: relative;

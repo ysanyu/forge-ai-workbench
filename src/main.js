@@ -22272,6 +22272,12 @@ function newCodeTabState() {
     fixNotices: [],
     fixError: "",
     pushing: false,
+    // WorkBuddy 云服务「一键部署」：上次部署记录（.forge/deploy.json）/ 是否已配置 Key / 进行中
+    deployRecord: null,
+    deployLoaded: false,
+    deployLoading: false,
+    deployConfigured: false,
+    deploying: false,
     // 代码页内置终端（按项目保留输出与会话）
     terminalOpen: false,
     terminalText: "",
@@ -23184,6 +23190,8 @@ function renderCode(container) {
         <button class="btn-sm code-action-btn history" id="codeReviewHistoryTopBtn" type="button" title="查看历史审查与复查报告（保存在 .forge/code-reviews/）">${icon("history", 14)} 审查历史</button>
         <button class="btn-sm code-action-btn review" id="codeReviewBtn" type="button" title="强制只读审查：合规性 / 漏洞与 Bug / 敏感信息泄露 / .gitignore">${icon("shield-check", 14)} 审查代码</button>
         <button class="btn-sm code-action-btn push" id="codeGitPushBtn" type="button" title="推送前强制执行代码审查，合格后才允许提交并推送到 forge-dev">${icon("cloud-upload", 14)} git推送</button>
+        <button class="btn-sm code-action-btn deploy" id="codeDeployBtn" type="button" title="使用 WorkBuddy 云服务一键部署：自动构建 → 上传静态站点 → 生成可访问的部署地址">${icon("cloud-upload", 14)} 一键部署</button>
+        <button class="btn-sm code-action-btn redeploy" id="codeRedeployBtn" type="button" title="重新部署：把最新代码重新构建并更新到 WorkBuddy 云服务" hidden>${icon("refresh-cw", 14)} 重新部署</button>
       </div>
     </div>
     <div class="code-shell ${st.reviewOpen ? "with-review" : ""}" id="codeShell">
@@ -23271,6 +23279,27 @@ function renderCode(container) {
     };
   const pushBtn = container.querySelector("#codeGitPushBtn");
   if (pushBtn) pushBtn.onclick = () => void doCodeGitPushFlow(container);
+  // WorkBuddy 云服务「一键部署」：未部署=部署；已部署=按钮显示部署地址，点击直接打开；旁边「重新部署」重新上传最新代码
+  const deployBtn = container.querySelector("#codeDeployBtn");
+  if (deployBtn)
+    deployBtn.onclick = () => {
+      const cur = S.active?.path;
+      if (!cur) return;
+      const cs = codeState(cur);
+      if (cs.deploying) return;
+      const url = codeDeployUrl(cs.deployRecord);
+      if (url) {
+        invoke("open_external", { url }).catch((e) => toast(`打开部署地址失败：${String(e).split("\n")[0]}`, "error"));
+        return;
+      }
+      void startCodeDeploy(cur);
+    };
+  const redeployBtn = container.querySelector("#codeRedeployBtn");
+  if (redeployBtn)
+    redeployBtn.onclick = () => {
+      const cur = S.active?.path;
+      if (cur) void startCodeDeploy(cur);
+    };
   const runBtn = container.querySelector("#codeRunBtn");
   if (runBtn) runBtn.onclick = () => void startProjectFromCode(container, path);
   const verifyBtn = container.querySelector("#codeVerifyBtn");
@@ -23464,6 +23493,7 @@ function renderCode(container) {
   renderCodeEditor();
   renderCodeReviewPanel();
   updateCodeGitStatus();
+  syncCodeDeployBtn(path, st);
   syncCodeTerminalDom(path, st, st.terminalOpen);
   if (!st.treeLoaded && !st.treeLoading) void loadCodeTree(path);
   if (st.active) {
@@ -23471,6 +23501,7 @@ function renderCode(container) {
     if (!f.loaded && !f.loading) void loadCodeFile(path, st.active);
   }
   void refreshCodeGitInfo(path);
+  void refreshCodeDeployState(path);
 }
 
 async function loadCodeTree(path) {
@@ -23624,6 +23655,79 @@ async function refreshCodeGitInfo(path) {
   } catch {
     st.gitLoading = false;
     if (C === st && S.tab === "code") updateCodeGitStatus();
+  }
+}
+
+// ---------- 代码 tab：WorkBuddy 云服务「一键部署」 ----------
+/** 部署记录里的部署地址（分享链接优先，退化到数据面直连地址）。 */
+function codeDeployUrl(rec) {
+  return String((rec && (rec.shareLink || rec.dataPlane)) || "").trim();
+}
+function shortDeployUrl(url) {
+  const s = String(url || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  return s.length > 34 ? `${s.slice(0, 32)}…` : s;
+}
+/** 更新「一键部署」按钮：未部署=一键部署，部署中=转圈，已部署=部署地址（点击直接打开）。 */
+function syncCodeDeployBtn(path, st) {
+  if (!st) return;
+  const btn = document.getElementById("codeDeployBtn");
+  if (!btn) return;
+  const redeploy = document.getElementById("codeRedeployBtn");
+  const url = codeDeployUrl(st.deployRecord);
+  btn.disabled = !!st.deploying;
+  if (st.deploying) {
+    btn.className = "btn-sm code-action-btn deploy";
+    btn.innerHTML = `<span class="spinner"></span> 部署中…`;
+    btn.title = "正在构建并上传到 WorkBuddy 云服务（首次部署会新建云沙箱，约 30~60 秒）…";
+  } else if (url) {
+    btn.className = "btn-sm code-action-btn deploy deployed";
+    btn.innerHTML = `${icon("globe", 14)} <span class="cd-url">${esc(shortDeployUrl(url))}</span>`;
+    btn.title = `已部署到 WorkBuddy 云服务：${url}\n点击打开部署地址`;
+  } else {
+    btn.className = "btn-sm code-action-btn deploy";
+    btn.innerHTML = `${icon("cloud-upload", 14)} 一键部署`;
+    btn.title = "使用 WorkBuddy 云服务一键部署：自动构建 → 上传静态站点 → 生成可访问的部署地址";
+  }
+  if (redeploy) redeploy.hidden = !url || !!st.deploying;
+}
+async function refreshCodeDeployState(path) {
+  const st = codeState(path);
+  if (st.deployLoaded || st.deployLoading) return;
+  st.deployLoading = true;
+  try {
+    const info = await invoke("workbuddy_deploy_state", { project: path });
+    if (st !== codeState(path)) return;
+    st.deployRecord = (info && info.record) || null;
+    st.deployConfigured = !!(info && info.configured);
+  } catch (_) {
+    if (st !== codeState(path)) return;
+  }
+  st.deployLoading = false;
+  st.deployLoaded = true;
+  if (C === st && S.tab === "code") syncCodeDeployBtn(path, st);
+}
+async function startCodeDeploy(path) {
+  const st = codeState(path);
+  if (st.deploying) return;
+  st.deploying = true;
+  syncCodeDeployBtn(path, st);
+  try {
+    const rec = await invoke("workbuddy_deploy", { project: path });
+    if (st !== codeState(path)) return;
+    st.deployRecord = rec || null;
+    st.deployLoaded = true;
+    const url = codeDeployUrl(rec);
+    if (url) {
+      const warn = rec && rec.verified === false ? "（链接可能需几秒后才可访问）" : "";
+      toast(`已部署到 WorkBuddy 云服务：${url}${warn}`, rec && rec.verified === false ? "info" : "success");
+    } else {
+      toast("部署完成，但没有拿到部署地址：请重试或检查云服务状态", "info");
+    }
+  } catch (e) {
+    toast(String(e).split("\n")[0], "error");
+  } finally {
+    st.deploying = false;
+    if (C === st && S.tab === "code") syncCodeDeployBtn(path, st);
   }
 }
 
@@ -38787,6 +38891,22 @@ function openSettings() {
           <div class="field-hint">小游戏「美术资产」生成真实图片的通道（豆包 / 本地代理网关 wb2api 等）；Key 只存本机 0600 配置，界面与日志不显示。本地网关动作参考图会自动用 <code>-edit</code> 图生图模型（如 cn:hunyuan-image-alpha-edit），方舟 Seedream 4 走 <code>image</code> 字段；未配置时不会用 SVG 模板冒充 AI 资产。修改后点右下角「保存」生效（资产页「豆包生图设置」仍可单独改）。</div>
         </div>
 
+        <div class="field" id="setDeployField">
+          <label>云服务部署（WorkBuddy CloudStudio）</label>
+          <div class="field-hint" id="setDeployStatus" style="margin-bottom:8px">读取当前部署配置…</div>
+          <div class="dir-row">
+            <input type="text" id="setDeployKey" autocomplete="off" spellcheck="false" placeholder="粘贴 CloudStudio API Key（CS_API_KEY，只存本机 forge-config.json）" />
+            <button class="btn-sm" id="setDeployClear" type="button" hidden>清除 Key</button>
+          </div>
+          <div class="dir-row" style="margin-top:8px">
+            <select id="setDeployEnv">
+              <option value="external">外网（api.ap-beijing.sandbox.cloudstudio.club）</option>
+              <option value="internal">内网 IOA（tc-nanjing.sandbox.codebuddy.woa.com）</option>
+            </select>
+          </div>
+          <div class="field-hint">代码页「一键部署」的云服务通道：与 WorkBuddy 内置 cloudstudio-deploy 技能同款协议（CloudStudio 沙箱工作空间部署静态站点并生成分享链接）。Key 只存本机 0600 配置，界面与日志不回显；未配置时点「一键部署」会提示先到这里填写。</div>
+        </div>
+
         <div class="field">
           <label>环境状态</label>
           <div class="env-card">
@@ -39095,6 +39215,50 @@ function openSettings() {
     }
   });
 
+  // WorkBuddy 云服务部署设置（代码页「一键部署」）：读取当前状态回填，改动后随「保存」写入本机配置
+  let deployTouched = false;
+  const dkKeyEl = overlay.querySelector("#setDeployKey");
+  const dkEnvEl = overlay.querySelector("#setDeployEnv");
+  const dkStatusEl = overlay.querySelector("#setDeployStatus");
+  const dkClearBtn = overlay.querySelector("#setDeployClear");
+  const setDeployStatusText = (s) => {
+    if (!dkStatusEl || !s) return;
+    const envLabel = s.env === "internal" ? "内网 IOA" : "外网";
+    dkStatusEl.innerHTML = s.configured
+      ? `<span style="color:var(--green)">${icon("circle-check", 12)} 已配置 · ${esc(envLabel)}</span>`
+      : `<span style="color:var(--muted)">未配置 · ${esc(envLabel)}（代码页「一键部署」前需先填写 CloudStudio API Key）</span>`;
+  };
+  dkKeyEl?.addEventListener("input", () => { deployTouched = true; });
+  dkEnvEl?.addEventListener("change", () => { deployTouched = true; });
+  invoke("workbuddy_deploy_state", { project: S.active?.path || "" })
+    .then((r) => {
+      const s = { configured: !!r?.configured, env: r?.env === "internal" ? "internal" : "external" };
+      if (dkEnvEl) dkEnvEl.value = s.env;
+      if (dkKeyEl) dkKeyEl.placeholder = s.configured ? "已配置（留空保持不变）" : "粘贴 CloudStudio API Key（CS_API_KEY，只存本机 forge-config.json）";
+      if (dkClearBtn) dkClearBtn.hidden = !s.configured;
+      setDeployStatusText(s);
+    })
+    .catch(() => {
+      if (dkEnvEl) dkEnvEl.value = "external";
+      setDeployStatusText({ configured: false, env: "external" });
+    });
+  dkClearBtn?.addEventListener("click", async () => {
+    try {
+      const res = await invoke("workbuddy_deploy_set_config", { apiKey: "", env: String(dkEnvEl?.value || "external") });
+      deployTouched = false;
+      if (dkKeyEl) {
+        dkKeyEl.value = "";
+        dkKeyEl.placeholder = "粘贴 CloudStudio API Key（CS_API_KEY，只存本机 forge-config.json）";
+      }
+      if (dkClearBtn) dkClearBtn.hidden = true;
+      setDeployStatusText({ configured: !!res?.configured, env: res?.env === "internal" ? "internal" : "external" });
+      codeByPath.forEach((c) => { c.deployLoaded = false; c.deployConfigured = false; });
+      toast("已清除云服务部署 API Key", "success");
+    } catch (e) {
+      toast(`清除部署 Key 失败：${String(e).split("\n")[0]}`, "error");
+    }
+  });
+
   document.getElementById("saveSettings").onclick = async () => {
     try {
       await invoke("update_settings", {
@@ -39123,6 +39287,13 @@ function openSettings() {
           baseUrl: String(imgBaseEl?.value || "").trim(),
         });
         assetLibraryByPath.forEach((c) => { c.doubao = null; });
+      }
+      if (deployTouched) {
+        const deployEnv = String(dkEnvEl?.value || "external").trim() || "external";
+        const deployKey = String(dkKeyEl?.value || "").trim();
+        // Key 留空 = 保持原 Key 不变（只改环境）；清除 Key 走「清除 Key」按钮
+        await invoke("workbuddy_deploy_set_config", { apiKey: deployKey || null, env: deployEnv });
+        codeByPath.forEach((c) => { c.deployLoaded = false; });
       }
       close();
       toast("设置已保存", "success");

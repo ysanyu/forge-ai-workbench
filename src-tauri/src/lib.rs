@@ -1,5 +1,6 @@
 mod architect;
 mod brief_docs;
+mod cloud_deploy;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -531,6 +532,9 @@ pub fn run() {
             commands::creator_history,
             commands::creator_analyze,
             commands::creator_report,
+            commands::workbuddy_deploy_state,
+            commands::workbuddy_deploy_set_config,
+            commands::workbuddy_deploy,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

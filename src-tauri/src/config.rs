@@ -92,6 +92,19 @@ pub struct Config {
     /// 本地图像代理模型名（默认 cn:hunyuan-image-alpha）。
     #[serde(default)]
     pub local_image_model: Option<String>,
+    /// 代码页「一键部署」：WorkBuddy 云服务（CloudStudio）部署 API Key（CS_API_KEY）。
+    /// 只存本机 0600 配置，绝不回传前端或写进日志。
+    #[serde(default)]
+    pub workbuddy_deploy_api_key: Option<String>,
+    /// 代码页「一键部署」：云服务环境 external（外网，默认）| internal（内网 IOA）。
+    #[serde(default)]
+    pub workbuddy_deploy_env: Option<String>,
+    /// 代码页「一键部署」：覆盖控制面 API 地址（高级设置，留空用环境预设）。
+    #[serde(default)]
+    pub workbuddy_deploy_paas_api: Option<String>,
+    /// 代码页「一键部署」：覆盖数据面域名后缀（高级设置，留空用环境预设）。
+    #[serde(default)]
+    pub workbuddy_deploy_ws_domain: Option<String>,
     /// 工具库 · 短视频导出目录（记住上次成功导出的位置）。
     #[serde(default)]
     pub tool_export_dir: Option<String>,

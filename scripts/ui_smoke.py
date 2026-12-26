@@ -1476,6 +1476,29 @@ export default function StatusBar() {
       case "plugin:dialog|save":
         window.__saveDialogArgs = args;
         return window.__savePath === undefined ? "/Users/demo/Downloads/forge-录制-测试.mov" : window.__savePath;
+      // ---- 代码页：WorkBuddy 云服务「一键部署」 ----
+      case "workbuddy_deploy_state":
+        return window.__deployState || { configured: false, env: "external", record: null };
+      case "workbuddy_deploy_set_config": {
+        (window.__deployConfigCalls ||= []).push(args || {});
+        const env = (args && args.env) || "external";
+        const configured = args && args.apiKey === "" ? false : !!(args && args.apiKey) || !!(window.__deployState && window.__deployState.configured);
+        window.__deployState = Object.assign({ configured, env, record: null }, window.__deployState || {});
+        window.__deployState.configured = configured;
+        window.__deployState.env = env;
+        return { configured, env };
+      }
+      case "workbuddy_deploy": {
+        window.__deployCalls = (window.__deployCalls || 0) + 1;
+        const rec = window.__deployResult || {
+          shareLink: "https://demo-tree.app.workbuddy.host/",
+          dataPlane: "https://3000-space123.e2b.ap-beijing.sandbox.cloudstudio.club/",
+          spaceKey: "space123", webIde: "", verified: true, directory: "frontend/dist",
+          entryHtml: "index.html", deployedAt: "2026-12-26 20:30:00", env: "external",
+        };
+        window.__deployState = { configured: true, env: "external", record: rec };
+        return rec;
+      }
       case "code_git_info":
         return {
           isRepo: true,
@@ -6521,6 +6544,23 @@ def main():
         tree_text = page.eval_on_selector("#codeTree", "el => el.textContent")
         assert "frontend" in tree_text and "backend" in tree_text and "App.vue" in tree_text, tree_text
         assert "node_modules" not in tree_text, tree_text
+        # 代码页：WorkBuddy 云服务「一键部署」——成功后按钮切换为部署地址，点击可打开
+        assert page.query_selector("#codeDeployBtn"), "代码页必须提供「一键部署」按钮"
+        assert "一键部署" in page.inner_text("#codeDeployBtn"), page.inner_text("#codeDeployBtn")
+        assert page.eval_on_selector("#codeRedeployBtn", "el => el.hidden"), "未部署时不显示「重新部署」"
+        page.click("#codeDeployBtn")
+        page.wait_for_function("() => document.querySelector('#codeDeployBtn')?.classList.contains('deployed')", timeout=3000)
+        deployed_text = page.inner_text("#codeDeployBtn")
+        assert "demo-tree.app.workbuddy" in deployed_text, deployed_text
+        deployed_title = page.eval_on_selector("#codeDeployBtn", "el => el.title || ''")
+        assert "https://demo-tree.app.workbuddy.host/" in deployed_title, deployed_title
+        assert not page.eval_on_selector("#codeRedeployBtn", "el => el.hidden"), "已部署后应显示「重新部署」"
+        page.click("#codeDeployBtn")
+        page.wait_for_timeout(200)
+        opened_urls = page.evaluate("() => window.__forge.opened || []")
+        assert any("demo-tree.app.workbuddy.host" in str(u) for u in opened_urls), f"点击已部署按钮应打开部署地址: {opened_urls}"
+        shot(page, "20d-代码页-一键部署")
+        print("  · 代码页一键部署: 成功后按钮切换为部署地址，点击可打开")
         tree_ui = page.evaluate("""() => {
           const dir = document.querySelector('.code-tree-row.dir[data-code-dir="frontend"]');
           const chev = dir?.querySelector('.ct-chev');

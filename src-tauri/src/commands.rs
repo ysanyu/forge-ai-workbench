@@ -163,6 +163,9 @@ pub fn bootstrap(
         "contextWarnPercent": c.context_warn_percent.unwrap_or(crate::context::WARN_THRESHOLD_PERCENT).clamp(40, 95),
         "contextAutoCompress": c.context_auto_compress.unwrap_or(false),
         "designPreset": c.design_preset.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "editorial".to_string()),
+        // 代码页一键部署（WorkBuddy 云服务）：Key 只回是否已配置，绝不回传原文
+        "workbuddyDeployConfigured": crate::cloud_deploy::is_configured(&c),
+        "workbuddyDeployEnv": crate::cloud_deploy::normalize_env(c.workbuddy_deploy_env.as_deref()),
     }))
 }
 
@@ -4958,6 +4961,86 @@ pub async fn asset_library_set_doubao(
     })
     .await
     .map_err(|e| format!("保存图像生成配置异常：{}；请重试。", e))?
+}
+
+/// 代码页「一键部署」状态：是否已配置 WorkBuddy 云服务 Key、环境、上次部署记录（`.forge/deploy.json`）。
+/// Key 只回是否已配置，绝不回传原文；没有项目时不报错（只回配置状态 + record=null）。
+#[tauri::command]
+pub fn workbuddy_deploy_state(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let c = config::load(&app);
+    let record = project_dir(&app, &project)
+        .ok()
+        .and_then(|dir| crate::cloud_deploy::read_record(&dir));
+    Ok(serde_json::json!({
+        "configured": crate::cloud_deploy::is_configured(&c),
+        "env": crate::cloud_deploy::normalize_env(c.workbuddy_deploy_env.as_deref()),
+        "record": record,
+    }))
+}
+
+/// 保存 WorkBuddy 云服务部署配置（API Key 只写本机 0600 配置，不回显、不写日志）。
+/// `api_key` 传 None = 保持原 Key 不变；传空串 = 清除 Key。
+#[tauri::command]
+pub fn workbuddy_deploy_set_config(
+    app: tauri::AppHandle,
+    api_key: Option<String>,
+    env: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut c = cfg(&app);
+    if let Some(k) = api_key {
+        let k = k.trim().to_string();
+        c.workbuddy_deploy_api_key = if k.is_empty() { None } else { Some(k) };
+    }
+    if let Some(e) = env {
+        c.workbuddy_deploy_env = Some(crate::cloud_deploy::normalize_env(Some(&e)).to_string());
+    }
+    config::save(&app, &c)?;
+    app.state::<crate::logger::Logger>()
+        .log("INFO", "deploy", "已保存 WorkBuddy 云服务部署配置（API Key 不回显、不写日志）");
+    Ok(serde_json::json!({
+        "configured": crate::cloud_deploy::is_configured(&c),
+        "env": crate::cloud_deploy::normalize_env(c.workbuddy_deploy_env.as_deref()),
+    }))
+}
+
+/// 代码页「一键部署」：自动识别 / 构建静态站点 → 上传到 WorkBuddy 云服务（CloudStudio 沙箱）
+/// → 生成分享链接并写 `.forge/deploy.json`。长耗时（构建 + 上传 + 等待沙箱），走 spawn_blocking。
+#[tauri::command]
+pub async fn workbuddy_deploy(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<crate::cloud_deploy::DeployRecord, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::path_ext::extend_process_path();
+        let dir = project_dir(&app2, &project)?;
+        let app_cfg = crate::config::load(&app2);
+        let cfg = crate::cloud_deploy::config_from(&app_cfg);
+        let logger = app2.state::<crate::logger::Logger>();
+        logger.log_for(&dir, "INFO", "deploy", "一键部署：开始构建并上传到 WorkBuddy 云服务");
+        match crate::cloud_deploy::deploy(&dir, &cfg) {
+            Ok(rec) => {
+                logger.log_for(
+                    &dir,
+                    "INFO",
+                    "deploy",
+                    &format!(
+                        "一键部署完成：{}（工作空间 {}，校验可访问={}）",
+                        if rec.share_link.is_empty() { &rec.data_plane } else { &rec.share_link },
+                        rec.space_key,
+                        rec.verified
+                    ),
+                );
+                Ok(rec)
+            }
+            Err(e) => {
+                logger.log_for(&dir, "WARN", "deploy", &format!("一键部署失败：{}", e));
+                Err(e)
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("一键部署异常：{}；请重试。", e))?
 }
 
 /// 读取小游戏美术资产库状态（风格令牌 / 分类资产 / 预览 / 流程进度 / 提示词预览）。
