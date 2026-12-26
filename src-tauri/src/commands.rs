@@ -9546,17 +9546,19 @@ pub async fn interest_card_help() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("读取 interest-card-cli 帮助异常：{}", e))?
 }
 
-/// 抖音兴趣卡：让 Claude 按兴趣卡技能协作（生成 / 修改 / 发布），流式事件通过 channel 推送。
+/// 抖音兴趣卡：让 Claude 按兴趣卡技能协作（生成 / 修改 / 发布），`style` 为 Claude 输入框选的资产风格预设提示词（可空），流式事件通过 channel 推送。
 #[tauri::command]
 pub async fn interest_card_chat(
     app: tauri::AppHandle,
     request: Option<String>,
     project_dir: Option<String>,
     mode: Option<String>,
+    style: Option<String>,
     channel: Channel<crate::claude_runner::StreamEvent>,
 ) -> Result<serde_json::Value, String> {
     let request = request.unwrap_or_default();
     let mode = mode.unwrap_or_else(|| "edit".to_string());
+    let style = style.unwrap_or_default();
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         crate::interest_card::chat(
@@ -9564,6 +9566,7 @@ pub async fn interest_card_chat(
             &request,
             project_dir.as_deref(),
             &mode,
+            Some(style.as_str()),
             &channel,
         )
     })

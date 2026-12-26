@@ -28506,6 +28506,16 @@ function interestCardUiState() {
       data: null,
       loading: true,
       loadError: "",
+      // 工具设置（环境检查 + 第 1-3 步）：默认收起
+      settingsOpen: false,
+      // Claude 输入框可配置的资产风格预设 id（空 = 跟随兴趣卡技能）
+      styleId: (() => {
+        try {
+          return localStorage.getItem("forge.interestCard.style") || "";
+        } catch (e) {
+          return "";
+        }
+      })(),
       // 第 1 步：安装 CLI 和配套技能
       installing: false,
       installLog: [],
@@ -28529,8 +28539,10 @@ function interestCardUiState() {
       pullingId: "",
       pullError: "",
       selectedDir: "",
-      // 第 5 步：AI 协作
-      mode: "edit",
+      selectedName: "",
+      selectedCardId: "",
+      // 第 5 步：AI 协作（默认新建；点左栏作品记录里的历史卡切换为修改）
+      mode: "new",
       chatInput: "",
       chatting: false,
       chatText: "",
@@ -28578,7 +28590,7 @@ function mountInterestCardPage(host) {
         <button class="toolbox-back" id="icBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
           <div class="vt-page-title">${icon("sparkles", 19)}<span>抖音兴趣卡</span></div>
-          <div class="vt-page-subtitle">按官方安装指南走完：环境检查 → 安装 CLI 与配套技能 → 登录授权 → 读取技能 → 列出 / 拉取兴趣卡 → AI 协作生成 · 修改 · 发布。登录只走 CLI，不读取、拼接或要求你提供 Cookie。</div>
+          <div class="vt-page-subtitle">环境检查 / 安装 CLI 与配套技能 / 登录授权 / 读取技能收在下方「工具设置」里；左边「历史提交」列出最近改过的兴趣卡，右边上方看效果、下方写需求交给 Claude 协作（可配资产风格）。登录只走 CLI，不读取、拼接或要求你提供 Cookie。</div>
         </div>
         <div class="ic-head-actions">
           <span class="ic-chip" title="渠道码来自官方指南链接 ?c=zhendi，安装命令自动带上 --channel zhendi">${icon("tag", 12)} 渠道码：<code id="icChannel">${esc(channelCode())}</code></span>
@@ -28587,14 +28599,30 @@ function mountInterestCardPage(host) {
         </div>
       </div>
       <div class="vt-page-body vt-stack" id="icBody">
-        <div class="ic-scroll" id="icScroll">
-          <div class="ic-steps" id="icSteps"></div>
-          <section class="ic-card" id="icEnvCard"></section>
-          <section class="ic-card" id="icInstallCard"></section>
-          <section class="ic-card" id="icLoginCard"></section>
-          <section class="ic-card" id="icSkillCard"></section>
-          <section class="ic-card" id="icCardsCard"></section>
-          <section class="ic-card" id="icChatCard"></section>
+        <!-- 工具设置：环境检查 + 第 1-3 步（默认收起） -->
+        <section class="ic-settings" id="icSettings" data-open="0">
+          <button class="ic-settings-head" id="icSettingsHead" type="button" data-ic-act="toggleSettings" aria-expanded="false" title="环境检查 / 安装 CLI 与配套技能 / 登录授权 / 读取技能">
+            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">环境检查 · 安装 CLI 与技能 · 登录授权 · 读取技能</span></span>
+            <span class="ic-settings-right">
+              <span class="ic-settings-summary" id="icSettingsSummary"></span>
+              <span class="ic-settings-toggle" id="icSettingsToggle">展开 ${icon("chevron-down", 13)}</span>
+            </span>
+          </button>
+          <div class="ic-settings-body" id="icSettingsBody" hidden>
+            <div class="ic-steps" id="icSteps"></div>
+            <section class="ic-card" id="icEnvCard"></section>
+            <section class="ic-card" id="icInstallCard"></section>
+            <section class="ic-card" id="icLoginCard"></section>
+            <section class="ic-card" id="icSkillCard"></section>
+          </div>
+        </section>
+        <!-- 第 4 步（历史提交）+ 第 5 步（展示效果 / Claude 输入）：左右 2:3 -->
+        <div class="ic-work" id="icWork">
+          <section class="ic-pane ic-history-pane" id="icHistoryPane"></section>
+          <div class="ic-right">
+            <section class="ic-pane ic-effect-pane" id="icEffectPane"></section>
+            <section class="ic-pane ic-compose-pane" id="icComposePane"></section>
+          </div>
         </div>
       </div>
     </div>`;
@@ -28794,9 +28822,36 @@ function mountInterestCardPage(host) {
   };
 
   // ---------- 第 4 步：列出 / 拉取兴趣卡 ----------
+  const renderSettings = () => {
+    const wrap = sec("icSettings");
+    if (!wrap) return;
+    const s = summarizeEnv(env());
+    const bits = [s.ready ? "环境就绪" : `环境 ${s.ok}/${s.total}`];
+    bits.push(st.data && st.data.installed ? "已安装" : "未安装");
+    bits.push(st.loginResult && st.loginResult.status === "logged_in" ? "已登录" : "未登录");
+    bits.push(st.skill && st.skill.ok ? "技能已读取" : "技能未读取");
+    const sum = wrap.querySelector("#icSettingsSummary");
+    if (sum) sum.textContent = bits.join(" · ");
+    wrap.dataset.open = st.settingsOpen ? "1" : "0";
+    const head = wrap.querySelector("#icSettingsHead");
+    if (head) head.setAttribute("aria-expanded", st.settingsOpen ? "true" : "false");
+    const toggle = wrap.querySelector("#icSettingsToggle");
+    if (toggle) toggle.innerHTML = `${st.settingsOpen ? "收起" : "展开"} ${icon("chevron-down", 13)}`;
+    const body = wrap.querySelector("#icSettingsBody");
+    if (body) body.hidden = !st.settingsOpen;
+  };
+
+  // ---------- 左栏：作品记录（历史提交）+ 底部新建 ----------
+  const localForCard = (card) => {
+    const local = Array.isArray(st.data && st.data.localProjects) ? st.data.localProjects : [];
+    const cid = String((card && card.id) || "").trim();
+    if (!cid) return null;
+    return local.find((p) => p.id === cid && p.dir && p.exists !== false) || null;
+  };
   const renderCards = () => {
-    const box = sec("icCardsCard");
+    const box = sec("icHistoryPane");
     if (!box) return;
+    const mode = st.mode === "new" ? "new" : "edit";
     const list = st.list;
     const local = Array.isArray(st.data && st.data.localProjects) ? st.data.localProjects : [];
     const sel = selectedDir();
@@ -28804,63 +28859,78 @@ function mountInterestCardPage(host) {
     if (st.listError) {
       listHtml = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.listError)}</span><button class="btn-sm" type="button" data-ic-act="listCards">重试</button></div>`;
     } else if (st.listLoading) {
-      listHtml = `<div class="ic-empty"><span class="spinner"></span> 正在读取你的兴趣卡列表…</div>`;
+      listHtml = `<div class="ic-empty"><span class="spinner"></span> 正在读取作品记录…</div>`;
     } else if (list) {
       const cards = recentCards(list.projects || []);
       if (!cards.length) {
-        listHtml = `<div class="ic-empty">${esc(list.keyword ? `没有匹配「${list.keyword}」的兴趣卡：可以换个关键词，或清空关键词重新读取。` : "还没有兴趣卡：可以直接在下方第 5 步选择「新建一张兴趣卡」并说出你想做什么")}${list.keyword ? "" : `，也可以先到 <button class="btn-sm" type="button" data-ic-act="openCreator">${icon("external-link", 12)} 创作者中心</button> 新建后再来读取。`}</div>`;
+        listHtml = `<div class="ic-empty">${esc(list.keyword ? `没有匹配「${list.keyword}」的兴趣卡：可以换个关键词，或清空关键词重新读取。` : "还没有作品记录：可以直接点左下角「新建兴趣卡」并说出你想做什么")}${list.keyword ? "" : `，也可以先到 <button class="btn-sm" type="button" data-ic-act="openCreator">${icon("external-link", 12)} 创作者中心</button> 新建后再来读取。`}</div>`;
       } else {
         const lines = cards.map((c, i) => formatCardLine(c, i)).join("\n");
-        listHtml = `<ol class="ic-card-list" id="icCardList">${cards.map((c, i) => `
-            <li class="ic-card-row">
-              <span class="ic-card-idx">${i + 1}.</span>
-              <span class="ic-card-main">
-                ${c.url ? `<button class="ic-link-btn" type="button" data-ic-act="openCard" data-url="${esc(c.url)}" title="打开创作者中心：${esc(c.url)}">${esc(c.name)}</button>` : `<b>${esc(c.name)}</b>`}
-                <small>${esc(c.updatedAtText || "")}</small>
-              </span>
-              <span class="ic-card-row-actions">
-                ${c.url ? `<button class="btn-sm" type="button" data-ic-act="copyCardLine" data-line="${esc(formatCardLine(c, i))}" title="复制这一行的 Markdown 列表">${icon("copy", 12)}</button>` : ""}
-                <button class="btn-sm primary" type="button" data-ic-act="pull" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-url="${esc(c.url)}" data-updated="${esc(c.updatedAtText)}" ${st.pullingId ? "disabled" : ""}>${st.pullingId === c.id ? '<span class="spinner"></span> 拉取中…' : `${icon("download", 12)} 拉取到本地`}</button>
-              </span>
-            </li>`).join("")}</ol>
+        listHtml = `<ol class="ic-card-list" id="icCardList">${cards.map((c, i) => {
+          const loc = localForCard(c);
+          const active = mode === "edit" && ((loc && loc.dir === sel) || (!loc && c.id && c.id === st.selectedCardId));
+          const pulling = st.pullingId === (c.id || c.name);
+          return `<li class="ic-card-row ${active ? "active" : ""}" data-ic-act="selectCard" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-url="${esc(c.url)}" data-updated="${esc(c.updatedAtText)}" role="button" tabindex="0" title="${loc ? "点击选择这张历史兴趣卡进行修改" : "点击拉取到本地并开始修改"}">
+            <span class="ic-card-idx">${i + 1}.</span>
+            <span class="ic-card-main">
+              <b class="ic-card-row-name">${esc(c.name)}</b>
+              <small>${esc(c.updatedAtText || "")}</small>
+            </span>
+            <span class="ic-card-row-actions">
+              ${pulling ? `<span class="ic-muted"><span class="spinner"></span> 拉取中</span>` : ""}
+              ${c.url ? `<button class="btn-sm" type="button" data-ic-act="openCard" data-url="${esc(c.url)}" title="在浏览器打开这张兴趣卡">${icon("external-link", 12)}</button>` : ""}
+              <button class="btn-sm" type="button" data-ic-act="copyCardLine" data-line="${esc(formatCardLine(c, i))}" title="复制这一行的 Markdown 列表">${icon("copy", 12)}</button>
+              <button class="btn-sm" type="button" data-ic-act="pull" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-url="${esc(c.url)}" data-updated="${esc(c.updatedAtText)}" ${st.pullingId ? "disabled" : ""}>${pulling ? '<span class="spinner"></span> 拉取中…' : `${icon("download", 12)} 拉取`}</button>
+            </span>
+          </li>`;
+        }).join("")}</ol>
           <div class="ic-cards-foot">
             <span class="ic-muted">第 ${esc(String(list.page || 1))} 页 · 本页 ${cards.length} 张${list.total !== null && list.total !== undefined ? ` · 共 ${esc(String(list.total))} 张` : ""}${(list.projects || []).length > cards.length ? `（只展示前 ${cards.length} 张）` : ""}</span>
             <button class="btn-sm" type="button" data-ic-act="copyList" data-lines="${esc(lines)}">${icon("copy", 12)} 复制 Markdown 列表</button>
           </div>`;
       }
     } else {
-      listHtml = `<div class="ic-hint">${icon("info", 12)} 点「读取我的兴趣卡」执行 <code>interest-card-cli list --json</code>：列表按最近更新排序，最多展示 10 张；名字对不上时填关键词再搜索。</div>`;
+      listHtml = `<div class="ic-hint">${icon("info", 12)} 点「读取作品记录」执行 <code>interest-card-cli list --json</code>：列表按最近更新排序，最多展示 10 张；名字对不上时填关键词再搜索。</div>`;
     }
     const localHtml = local.length
-      ? `<div class="ic-sub-title">本地兴趣卡工程 <span class="ic-muted">（${local.length} 个 · 工作目录 ${esc(workDir())}）</span></div>
+      ? `<div class="ic-sub-title">本地工程 <span class="ic-muted">（${local.length} 个 · 工作目录 ${esc(workDir())}）</span></div>
         <div class="ic-local-list">${local.map((p) => {
-          const active = !!sel && p.dir === sel;
-          return `<div class="ic-local-row ${active ? "active" : ""}">
+          const active = mode === "edit" && !!sel && p.dir === sel;
+          return `<div class="ic-local-row ${active ? "active" : ""}" data-ic-act="selectDir" data-dir="${esc(p.dir)}" data-name="${esc(p.name)}" role="button" tabindex="0" ${p.exists === false ? "" : ""} title="点击选择本地工程进行修改">
             <span class="ic-local-main">
               <b>${esc(p.name)}</b>
               <small title="${esc(p.dir)}">${esc(p.dir)}${p.exists === false ? "（目录不存在，请重新拉取）" : ""}</small>
             </span>
             <span class="ic-local-tag">${p.source === "scanned" ? "工作目录" : "已拉取"}</span>
-            <button class="btn-sm ${active ? "primary" : ""}" type="button" data-ic-act="selectDir" data-dir="${esc(p.dir)}" ${p.exists === false ? "disabled" : ""}>${active ? `${icon("circle-check", 12)} 协作对象` : "选为协作工程"}</button>
+            ${p.exists === false ? `<span class="ic-muted">不可用</span>` : `<span class="ic-muted">${active ? `${icon("circle-check", 12)} 修改中` : "点击修改"}</span>`}
             <button class="btn-sm" type="button" data-ic-act="openDir" data-dir="${esc(p.dir)}" title="在访达中打开目录">${icon("folder-open", 12)}</button>
           </div>`;
         }).join("")}</div>`
-      : `<div class="ic-hint">${icon("info", 12)} 还没有拉到本地的兴趣卡工程：从上面的列表点「拉取到本地」，或直接在下面第 5 步新建一张。</div>`;
+      : `<div class="ic-hint">${icon("info", 12)} 还没有本地工程：点上方作品记录里的一张卡会自动拉取到本地并进入修改；或点左下角「新建兴趣卡」。</div>`;
     box.innerHTML = `
       <div class="ic-card-head">
-        <div class="ic-card-title">${icon("list-tree", 15)}<span>第 4 步 · 列出 / 拉取兴趣卡</span></div>
+        <div class="ic-card-title">${icon("history", 15)}<span>作品记录</span><span class="ic-badge">${list ? `${recentCards(list.projects || []).length} 张` : "未读取"}</span></div>
         <div class="ic-card-actions">
-          <input id="icKeyword" class="ic-keyword" type="search" placeholder="按名称关键词筛选（可留空）" value="${esc(st.keyword || "")}" autocomplete="off" spellcheck="false" />
-          <button class="btn-sm" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${icon("search", 12)} 搜索</button>
-          <button class="btn-sm primary" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${st.listLoading ? '<span class="spinner"></span> 读取中' : `${icon("refresh-cw", 12)} ${st.list ? "刷新列表" : "读取我的兴趣卡"}`}</button>
+          <button class="btn-sm primary" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${st.listLoading ? '<span class="spinner"></span> 读取中' : `${icon("refresh-cw", 12)} ${st.list ? "刷新" : "读取作品记录"}`}</button>
         </div>
       </div>
-      ${st.pullError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.pullError)}</span></div>` : ""}
-      ${listHtml}
-      ${localHtml}`;
+      <div class="ic-history-search">
+        <input id="icKeyword" class="ic-keyword" type="search" placeholder="按名称关键词筛选（可留空）" value="${esc(st.keyword || "")}" autocomplete="off" spellcheck="false" />
+        <button class="btn-sm" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${icon("search", 12)} 搜索</button>
+      </div>
+      <div class="ic-history-scroll" id="icHistoryScroll">
+        ${st.pullError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.pullError)}</span></div>` : ""}
+        ${listHtml}
+        ${localHtml}
+      </div>
+      <div class="ic-pane-foot">
+        <button class="ic-new-card-btn ${mode === "new" ? "active" : ""}" id="icNewCardBtn" type="button" data-ic-act="newCard" title="新建一张兴趣卡：在右侧写清想做什么可交给 Claude 创建；选中左侧历史则是在修改已有卡">
+          ${icon("plus", 14)}<span>新建兴趣卡</span>${mode === "new" ? `<small>新建中：在右侧写想做什么</small>` : `<small>创建新的兴趣卡</small>`}
+        </button>
+      </div>`;
   };
 
-  // ---------- 第 5 步：AI 协作 ----------
+  // ---------- 右上：展示效果（思考过程小高度自动滚到最新 + 工具调用 + 回复 / 回执） ----------
   const renderChatOut = () => {
     const out = sec("icChatOut");
     if (!out) return;
@@ -28873,42 +28943,61 @@ function mountInterestCardPage(host) {
     if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
     if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
     if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
-    if (st.chatThinking) parts.push(`<details class="ic-thinking" ${st.chatText ? "" : "open"}><summary>思考过程</summary><pre>${esc(st.chatThinking)}</pre></details>`);
+    if (st.chatThinking) parts.push(`<details class="ic-thinking" open><summary>思考过程</summary><pre id="icThinkingPre">${esc(st.chatThinking)}</pre></details>`);
     if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
     if (st.chatting && !st.chatText && !st.chatThinking && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按兴趣卡技能处理…</div>`);
-    if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作记录。写清你想做什么后点「交给 Claude 协作」：Claude 会先读第 3 步的兴趣卡技能再按技能规则生成 / 修改；只有你在需求里明确写「发布」时才会执行发布。</div>`);
+    if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作效果。在下方写清你想做什么（可选资产风格）后点「交给 Claude 协作」：Claude 会先读工具设置里第 3 步的兴趣卡技能再按技能规则生成 / 修改；只有你在需求里明确写「发布」时才会执行发布。</div>`);
     out.innerHTML = parts.join("");
+    const thinkPre = out.querySelector("#icThinkingPre");
+    if (thinkPre) thinkPre.scrollTop = thinkPre.scrollHeight;
     out.scrollTop = out.scrollHeight;
   };
 
-  const renderChat = () => {
-    const box = sec("icChatCard");
+  const renderEffect = () => {
+    const box = sec("icEffectPane");
     if (!box) return;
-    const mode = st.mode === "new" ? "new" : "edit";
-    const sel = selectedDir();
-    const ctx = mode === "edit"
-      ? (sel
-          ? `${icon("folder-open", 12)} 协作工程：<code>${esc(sel)}</code>`
-          : `${icon("triangle-alert", 12)} 还没有选协作工程：请先在第 4 步「本地兴趣卡工程」里点「选为协作工程」，或从列表拉取一张卡。`)
-      : `${icon("folder-open", 12)} 新建位置：<code>${esc(workDir() || "工作目录")}</code>（由 Claude 按技能准入校验后新建）`;
+    const badge = st.chatting
+      ? `<span class="ic-badge warn"><span class="spinner"></span> 协作中</span>`
+      : st.chatResult && st.chatResult.ok
+        ? `<span class="ic-badge ok">已协作</span>`
+        : `<span class="ic-badge">等待输入</span>`;
     box.innerHTML = `
       <div class="ic-card-head">
-        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>第 5 步 · AI 协作（生成 · 修改 · 发布）</span>${st.chatResult && st.chatResult.ok ? `<span class="ic-badge ok">已协作</span>` : ""}</div>
-        <div class="ic-card-actions">
-          <div class="ic-seg" role="tablist">
-            <button class="ic-seg-btn ${mode === "edit" ? "active" : ""}" type="button" data-ic-act="mode" data-mode="edit">修改已拉取工程</button>
-            <button class="ic-seg-btn ${mode === "new" ? "active" : ""}" type="button" data-ic-act="mode" data-mode="new">新建一张兴趣卡</button>
-          </div>
-        </div>
-      </div>
-      <div class="ic-chat-context">${ctx}</div>
-      <textarea id="icChatInput" class="ic-chat-input" rows="4" placeholder="例如：把卡片主色换成蓝色，答对时加一个撒花动画，改完截个图给我">${esc(st.chatInput || "")}</textarea>
-      <div class="ic-chat-actions">
-        <span class="ic-hint">${icon("info", 12)} 发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行；完成后会说明改了什么、工程在哪、下一步做什么。</span>
-        <button class="btn-sm primary" type="button" data-ic-act="chat" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 协作中…' : `${icon("send", 12)} 交给 Claude 协作`}</button>
+        <div class="ic-card-title">${icon("sparkles", 15)}<span>展示效果</span>${badge}</div>
+        <div class="ic-card-actions"><span class="ic-muted">思考过程 / 工具调用 / Claude 回复</span></div>
       </div>
       <div class="ic-chat-out" id="icChatOut"></div>`;
     renderChatOut();
+  };
+
+  // ---------- 右下：Claude 输入（当前选中对象 + 资产风格 + 输入框） ----------
+  const renderCompose = () => {
+    const box = sec("icComposePane");
+    if (!box) return;
+    const mode = st.mode === "new" ? "new" : "edit";
+    const sel = selectedDir();
+    const selName = String(st.selectedName || "").trim();
+    const ctx = mode === "new"
+      ? `${icon("plus", 12)} 新建兴趣卡：新建位置 <code>${esc(workDir() || "工作目录")}</code>（点左栏「作品记录」里的历史卡即改为修改）`
+      : (sel
+          ? `${icon("folder-open", 12)} 修改历史作品：${selName ? `<b>${esc(selName)}</b> · ` : ""}<code>${esc(sel)}</code>`
+          : `${icon("triangle-alert", 12)} 还没有选作品：在左栏「作品记录」里点一张历史卡（未拉取会自动拉取）即可修改；或点左下角「新建兴趣卡」。`);
+    const styleOptions = `<option value="">跟随兴趣卡技能（默认）</option>${presetOptionsHtml(st.styleId || "__none__", "asset")}`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}">${mode === "new" ? "新建" : "修改"}</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的兴趣卡" : "修改左侧选中的历史作品"}</span></div>
+      </div>
+      <div class="ic-chat-context">${ctx}</div>
+      <div class="ic-style-row">
+        <label class="ic-style-label" for="icStyle">${icon("palette", 13)} 资产风格</label>
+        <select id="icStyle" class="ic-style-select" title="选择资产风格预设后会随需求一起交给 Claude：卡面配色 / 字体 / 圆角 / 插画素材按该风格统一（与技能规范冲突时以技能为准）">${styleOptions}</select>
+      </div>
+      <textarea id="icChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：做一张关于咖啡因的知识卡，答对时加一个撒花动画" : "例如：把这张卡片的主色换成蓝色，答对时加一个撒花动画，改完截个图给我"}">${esc(st.chatInput || "")}</textarea>
+      <div class="ic-chat-actions">
+        <span class="ic-hint">${icon("info", 12)} 发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行。</span>
+        <button class="btn-sm primary" type="button" data-ic-act="chat" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 协作中…' : `${icon("send", 12)} 交给 Claude 协作`}</button>
+      </div>`;
   };
 
   const renderAll = () => {
@@ -28918,8 +29007,10 @@ function mountInterestCardPage(host) {
     renderInstall();
     renderLogin();
     renderSkill();
+    renderSettings();
     renderCards();
-    renderChat();
+    renderEffect();
+    renderCompose();
   };
 
   // ---------- 动作 ----------
@@ -28933,10 +29024,6 @@ function mountInterestCardPage(host) {
       const raw = await invoke("interest_card_state");
       st.data = normalizeInterestState(raw);
       st.loadError = "";
-      if (!selectedDir()) {
-        const first = (st.data.localProjects || []).find((p) => p.dir && p.exists !== false);
-        if (first) st.selectedDir = first.dir;
-      }
     } catch (e) {
       st.loadError = String(e).split("\n")[0];
       if (showLoading) st.loading = false;
@@ -29092,19 +29179,25 @@ function mountInterestCardPage(host) {
 
   const pullCard = async (ds) => {
     if (st.pullingId) return;
-    st.pullingId = ds.id || "pull";
+    const cardId = ds.id || "";
+    st.pullingId = cardId || ds.name || "pull";
     st.pullError = "";
     renderCards();
     try {
       const res = await invoke("interest_card_pull", {
-        id: ds.id || "",
+        id: cardId,
         name: ds.name || "",
         url: ds.url || "",
         updatedAtText: ds.updated || "",
         dirName: null,
       });
-      if (res && res.dir) st.selectedDir = String(res.dir);
-      toast((res && res.message) || "已拉取到本地", "success");
+      if (res && res.dir) {
+        st.selectedDir = String(res.dir);
+        st.selectedName = String((res && res.name) || ds.name || "");
+        st.selectedCardId = cardId;
+        st.mode = "edit";
+      }
+      toast((res && res.message) || "已拉取到本地，开始修改", "success");
       await loadState(false);
     } catch (e) {
       st.pullError = String(e).split("\n")[0];
@@ -29112,7 +29205,8 @@ function mountInterestCardPage(host) {
     }
     st.pullingId = "";
     renderCards();
-    renderChat();
+    renderEffect();
+    renderCompose();
     renderSteps();
   };
 
@@ -29120,14 +29214,27 @@ function mountInterestCardPage(host) {
     if (st.chatting) return;
     const request = String(st.chatInput || "").trim();
     if (!request) {
-      toast("请先写下你想让助手做什么（例如：把卡片主色换成蓝色，答对时加一个撒花动画，改完截个图给我）", "info");
+      toast(
+        st.mode === "new"
+          ? "请先写下你想新建什么样的兴趣卡（例如：做一张关于咖啡因的知识卡，答对时加一个撒花动画）"
+          : "请先写下你想怎么改这张历史兴趣卡（例如：把卡片主色换成蓝色，答对时加一个撒花动画）",
+        "info"
+      );
       return;
     }
     const mode = st.mode === "new" ? "new" : "edit";
     const dir = selectedDir();
     if (mode === "edit" && !dir) {
-      toast("请先在第 4 步「本地兴趣卡工程」里选一张要协作的卡（或从列表拉取）后再让 Claude 修改。", "info");
+      toast("请先在左栏「作品记录」里点一张历史兴趣卡（未拉取会自动拉取），再让 Claude 修改。", "info");
       return;
+    }
+    let stylePrompt = "";
+    if (st.styleId) {
+      try {
+        stylePrompt = await presetPromptFor(st.styleId);
+      } catch (e) {
+        stylePrompt = "";
+      }
     }
     st.chatting = true;
     st.chatText = "";
@@ -29136,7 +29243,8 @@ function mountInterestCardPage(host) {
     st.chatNotices = [];
     st.chatError = "";
     st.chatResult = null;
-    renderChat();
+    renderEffect();
+    renderCompose();
     renderSteps();
     let timer = 0;
     const schedule = () => {
@@ -29162,6 +29270,7 @@ function mountInterestCardPage(host) {
         request,
         projectDir: mode === "edit" ? dir : null,
         mode,
+        style: stylePrompt || null,
         channel,
       });
       st.chatResult = {
@@ -29173,7 +29282,7 @@ function mountInterestCardPage(host) {
       };
       if (!st.chatText && st.chatResult.reply) st.chatText = st.chatResult.reply;
       toast(st.chatResult.message || "Claude 已按兴趣卡技能处理完成", "success");
-      // 新建模式的 dir 是工作目录根（不是某张卡工程），不要把它设为协作工程；刷新状态后从本地工程列表里选。
+      // 新建模式的 dir 是工作目录根（不是某张卡工程），不要把它设为协作工程；新建完成后刷新左侧作品记录。
     } catch (e) {
       st.chatError = String(e).split("\n")[0];
       toast(`AI 协作失败：${st.chatError}`, "error");
@@ -29184,6 +29293,9 @@ function mountInterestCardPage(host) {
       timer = 0;
     }
     await loadState(false);
+    if (mode === "new" && st.chatResult && st.chatResult.ok) {
+      await loadCards(1);
+    }
   };
 
   root.addEventListener("input", (e) => {
@@ -29192,11 +29304,25 @@ function mountInterestCardPage(host) {
     if (t.id === "icKeyword") st.keyword = t.value || "";
     else if (t.id === "icChatInput") st.chatInput = t.value || "";
   });
+  root.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t && t.id === "icStyle") {
+      st.styleId = t.value || "";
+      try {
+        localStorage.setItem("forge.interestCard.style", st.styleId);
+      } catch (_) {}
+    }
+  });
 
   root.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-ic-act]");
     if (!btn) return;
     const act = btn.dataset.icAct || "";
+    if (act === "toggleSettings") {
+      st.settingsOpen = !st.settingsOpen;
+      renderSettings();
+      return;
+    }
     if (act === "openGuide") return openUrl(guideUrl(), "打开官方安装指南失败");
     if (act === "help") return void openInterestCardHelp();
     if (act === "openCreator") return openUrl(creatorNewUrl(), "打开创作者中心失败");
@@ -29213,24 +29339,62 @@ function mountInterestCardPage(host) {
     if (act === "pull") return void pullCard(btn.dataset);
     if (act === "copyCardLine") return void copyCodeText(String(btn.dataset.line || ""), "列表行");
     if (act === "copyList") return void copyCodeText(String(btn.dataset.lines || ""), " Markdown 列表");
-    if (act === "selectDir") {
-      st.selectedDir = String(btn.dataset.dir || "");
+    if (act === "selectCard") {
+      // 选左栏「作品记录」= 修改这张历史兴趣卡：已拉取直接用本地工程，未拉取自动拉取
+      const card = { id: btn.dataset.id || "", name: btn.dataset.name || "", url: btn.dataset.url || "", updatedAtText: btn.dataset.updated || "" };
+      const loc = localForCard(card);
+      if (loc) {
+        st.selectedDir = loc.dir;
+        st.selectedName = loc.name || card.name;
+        st.selectedCardId = card.id;
+        st.mode = "edit";
+        renderCards();
+        renderCompose();
+        renderEffect();
+        toast(`正在修改：${st.selectedName || st.selectedDir}`, "info");
+        return;
+      }
+      void pullCard({ id: card.id, name: card.name, url: card.url, updated: card.updatedAtText });
+      return;
+    }
+    if (act === "newCard") {
+      // 选左栏底部「新建」= 创建新的兴趣卡
+      st.mode = "new";
+      st.selectedCardId = "";
       renderCards();
-      renderChat();
-      renderSteps();
+      renderCompose();
+      renderEffect();
+      return;
+    }
+    if (act === "selectDir") {
+      const dir = String(btn.dataset.dir || "");
+      const local = Array.isArray(st.data && st.data.localProjects) ? st.data.localProjects : [];
+      const hit = local.find((p) => p.dir === dir);
+      if (hit && hit.exists === false) {
+        toast("这个本地工程目录不存在：请从作品记录里重新拉取。", "info");
+        return;
+      }
+      st.selectedDir = dir;
+      st.selectedName = String(btn.dataset.name || (hit && hit.name) || "");
+      st.selectedCardId = (hit && hit.id) || "";
+      st.mode = "edit";
+      renderCards();
+      renderCompose();
+      renderEffect();
       return;
     }
     if (act === "openDir") return void openDir(btn.dataset.dir);
-    if (act === "mode") {
-      st.mode = btn.dataset.mode === "new" ? "new" : "edit";
-      renderChat();
-      return;
-    }
     if (act === "chat") return void runChat();
   });
 
   renderAll();
   void loadState(false);
+  // 资产风格预设（13 个内置：3 设计规范 + 10 游戏美术风格）异步加载后补全下拉选项
+  void loadDesignPresets().then(() => {
+    if (!alive()) return;
+    const selEl = host.querySelector("#icStyle");
+    if (selEl && selEl.options.length < 2) renderCompose();
+  });
 }
 
 function toolboxPageHtml(active) {

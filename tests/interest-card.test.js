@@ -219,6 +219,28 @@ assert.ok(main.includes('from "./interest-card.js"'), "main.js 未导入 interes
 assert.ok(main.includes("8 个工具"), "工具库角标应显示 8 个工具");
 // 工具页硬性规范：统一页头 + 可滚动主体 + 返回入口 + 原主视图
 assert.ok(main.includes("vt-page-body vt-stack") && main.includes('id="icPage"'), "兴趣卡页应使用 vt-page-head + vt-page-body.vt-stack");
+// 环境检查 / 第 1-3 步收进「工具设置」默认收起
+assert.ok(main.includes('id="icSettingsBody"') && main.includes('id="icSettingsSummary"'), "缺少工具设置折叠区");
+assert.ok(main.includes('data-ic-act="toggleSettings"'), "缺少工具设置展开 / 收起动作");
+const icStateFn = main.slice(main.indexOf("function interestCardUiState()"), main.indexOf("function mountInterestCardPage(host)"));
+assert.ok(icStateFn.includes('settingsOpen: false'), "工具设置默认应收起");
+assert.ok(icStateFn.includes('mode: "new"'), "默认应为新建模式");
+// 第 4+5 步：2:3 左右分栏（左：作品记录 / 新建；右上：展示效果；右下：Claude 输入）
+assert.ok(main.includes('id="icWork"') && main.includes('id="icHistoryPane"'), "缺少左右分栏 / 作品记录");
+assert.ok(main.includes('id="icEffectPane"') && main.includes('id="icComposePane"'), "右侧应有展示效果与 Claude 输入");
+assert.ok(main.includes('data-ic-act="selectCard"') && main.includes('data-ic-act="newCard"') && main.includes('id="icNewCardBtn"'), "左栏应支持选历史修改 / 下方新建");
+assert.ok(css.includes("grid-template-columns: minmax(0, 2fr) minmax(0, 3fr)"), "左右分栏应按 2:3 比例");
+assert.ok(css.includes(".ic-settings-body[hidden] { display: none !important; }"), "工具设置收起必须真正隐藏");
+// 思考过程小高度、自己滚到最新
+assert.ok(main.includes('id="icThinkingPre"') && main.includes("thinkPre.scrollTop = thinkPre.scrollHeight"), "思考过程应自动滚动到最新");
+assert.ok(css.includes(".ic-thinking pre { max-height: 110px; overflow-y: auto; }"), "思考过程应给小高度并内部滚动");
+// Claude 输入可配置资产风格：风格预设注入后端 chat 提示词
+assert.ok(main.includes('id="icStyle"') && main.includes("presetOptionsHtml(st.styleId"), "Claude 输入框应支持资产风格选择");
+assert.ok(main.includes("style: stylePrompt || null"), "协作请求应携带资产风格预设提示词");
+assert.ok(commandsRs.includes("style: Option<String>"), "interest_card_chat 命令应接收 style");
+assert.ok(interestRs.includes("【资产风格（用户在 Claude 输入框选择的风格预设）】"), "chat 提示词应注入资产风格段");
+assert.ok(smoke.includes('style: (args && args.style) || ""'), "冒烟桩应记录 style 参数");
+assert.ok(smoke.includes('ic_effect["preTop"] > 0') || smoke.includes("思考过程应自己滚到最新"), "冒烟应断言思考过程自动滚到最新");
 // 浏览器 / 冒烟桩
 assert.ok(smoke.includes('case "interest_card_state":'), "冒烟桩缺少 interest_card_state");
 assert.ok(smoke.includes('case "interest_card_install":'), "冒烟桩缺少 interest_card_install");

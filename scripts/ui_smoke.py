@@ -1558,10 +1558,11 @@ export default function StatusBar() {
         return { ok: true, id: args.id, name: args.name || "咖啡因知识卡", url: args.url || "", dir, message: "已拉取到本地：" + dir };
       }
       case "interest_card_chat": {
-        window.__icChatArgs = { request: (args && args.request) || "", projectDir: (args && args.projectDir) || "", mode: (args && args.mode) || "" };
+        window.__icChatArgs = { request: (args && args.request) || "", projectDir: (args && args.projectDir) || "", mode: (args && args.mode) || "", style: (args && args.style) || "" };
         const ch = args && args.channel;
         if (ch && ch.onmessage) {
-          ch.onmessage({ type: "thinking", text: "先读兴趣卡技能…" });
+          const lines = Array.from({ length: 40 }, (_, i) => `思考第 ${i + 1} 行：先读兴趣卡技能，再按技能规则处理需求…`).join("\n");
+          ch.onmessage({ type: "thinking", text: lines });
           ch.onmessage({ type: "tool", name: "Read" });
           ch.onmessage({ type: "text", text: "已按技能把卡片主色换成蓝色，" });
           ch.onmessage({ type: "text", text: "答对时加了撒花动画。" });
@@ -9375,7 +9376,7 @@ def main():
         page.click("#rdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
-        # ---- 工具箱 · 抖音兴趣卡（环境检查 → 安装 → 登录 → 技能 → 列表/拉取 → AI 协作） ----
+        # ---- 工具箱 · 抖音兴趣卡（工具设置收紧；第 4+5 步按 2:3 左右分栏：作品记录 / 展示效果 + Claude 输入） ----
         ic_box = page.evaluate("""() => {
           const b = document.getElementById('toolboxInterestCard');
           return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
@@ -9385,31 +9386,52 @@ def main():
         page.click("#toolboxInterestCard")
         page.wait_for_selector("#icPage", timeout=2000)
         assert page.query_selector(".vt-modal") is None, "兴趣卡工具不应以弹窗打开"
-        page.wait_for_selector("#icEnvCard .ic-env-item", timeout=3000)
-        assert "interest-card-cli" in page.inner_text("#icEnvCard")
-        assert "下一步" in page.inner_text("#icEnvCard"), "未就绪的环境项要给出下一步"
+        page.wait_for_function("() => document.querySelector('#icSettingsSummary')?.textContent.includes('环境')", timeout=3000)
+        # 工具设置：环境检查 + 第 1-3 步收进「工具设置」默认收起
+        assert page.eval_on_selector("#icSettingsBody", "el => el.hidden"), "环境检查 / 1-3 步默认应收起在工具设置里"
+        assert not page.is_visible("#icEnvCard"), "收起时环境检查不可见"
         assert "zhendi" in page.inner_text("#icChannel"), "渠道码应来自官方指南链接"
         ic_layout = page.evaluate("""() => {
           const pg = document.querySelector('#icPage');
-          const scroll = document.querySelector('#icScroll');
+          const work = document.querySelector('#icWork');
+          const left = document.querySelector('#icHistoryPane');
+          const eff = document.querySelector('#icEffectPane');
+          const comp = document.querySelector('#icComposePane');
+          const cs = work ? getComputedStyle(work) : null;
+          const lr = left?.getBoundingClientRect();
+          const er = eff?.getBoundingClientRect();
+          const cr = comp?.getBoundingClientRect();
           return {
             head: !!pg?.querySelector('.vt-page-head'),
             body: !!pg?.querySelector('.vt-page-body.vt-stack'),
-            scrollable: !!scroll && getComputedStyle(scroll).overflowY === 'auto',
             back: !!document.querySelector('#icBack'),
             topbarHidden: getComputedStyle(document.querySelector('.main .topbar')).display === 'none',
+            leftW: (lr?.width || 0), rightW: (er?.width || 0),
+            effAboveCompose: !!(er && cr) && er.bottom <= cr.top + 1,
+            sameRow: !!(lr && er) && lr.right <= er.left + 1,
+            selStyle: !!document.querySelector('#icStyle'),
+            newActive: !!document.querySelector('#icNewCardBtn.active'),
           };
         }""")
         assert ic_layout["head"] and ic_layout["body"] and ic_layout["back"], f"兴趣卡页应使用统一页头 + 返回入口: {ic_layout}"
-        assert ic_layout["scrollable"], f"兴趣卡页主体必须可滚动: {ic_layout}"
         assert ic_layout["topbarHidden"], "工具页应占满右侧主面板"
-        # CLI 帮助弹窗：展示 --help 原始输出
+        assert ic_layout["sameRow"], f"作品记录与展示效果应左右分栏: {ic_layout}"
+        assert ic_layout["effAboveCompose"], f"右侧应上方展示效果、下方 Claude 输入: {ic_layout}"
+        assert ic_layout["leftW"] > 0 and ic_layout["rightW"] > 0 and abs((ic_layout["leftW"] / ic_layout["rightW"]) - (2 / 3)) < 0.12, f"左右应按 2:3 分栏: {ic_layout}"
+        assert ic_layout["selStyle"], "Claude 输入应提供资产风格选择"
+        assert ic_layout["newActive"], "默认应为新建模式"
+        # CLI 帮助弹窗
         page.click('#icPage [data-ic-act="help"]')
         page.wait_for_selector(".ic-help-log", timeout=3000)
         assert "Usage: interest-card-cli" in page.inner_text(".ic-help-log"), "CLI 帮助应展示 --help 原始输出"
         page.click("#icHelpClose")
         page.wait_for_function("() => !document.querySelector('.ic-help-log')", timeout=2000)
-        # 第 1 步安装失败：ok:false 带 installCommand → 原样给出原始安装命令 + 复制按钮 + 实时日志
+        # 展开工具设置：环境检查 / 安装 / 登录 / 技能都在里面
+        page.click("#icSettingsHead")
+        page.wait_for_selector("#icEnvCard .ic-env-item", timeout=3000)
+        assert not page.eval_on_selector("#icSettingsBody", "el => el.hidden"), "点「工具设置」应展开"
+        assert "下一步" in page.inner_text("#icEnvCard"), "未就绪的环境项要给出下一步"
+        # 第 1 步安装失败：命令原样给出；成功 → 全部通过
         page.evaluate("() => { window.__icInstallOk = false; }")
         page.click('#icInstallCard [data-ic-act="install"]')
         page.wait_for_selector("#icInstallCmd", timeout=3000)
@@ -9417,12 +9439,11 @@ def main():
         assert page.query_selector('#icInstallCard [data-ic-act="copyInstallCmd"]'), "安装失败要能复制安装命令"
         assert "EACCES" in page.inner_text("#icInstallCard"), "应展示错误码"
         assert "npx -y --registry" in page.inner_text("#icInstallLog"), "安装过程日志应实时回显"
-        # 安装成功 → 第 1 步完成，环境检查刷新为全部通过
         page.evaluate("() => { window.__icInstallOk = true; }")
         page.click('#icInstallCard [data-ic-act="install"]')
         page.wait_for_function("() => document.querySelector('#icEnvBadge')?.textContent.includes('全部通过')", timeout=3000)
         assert "已安装 interest-card-cli 1.2.3" in page.inner_text("#icInstallCard"), "安装成功要回显版本与技能信息"
-        # 第 2 步登录：awaiting_authorization 原样展示 userMessage + 授权链接，后台等待授权成功
+        # 第 2 步登录：userMessage 原样 + 授权链接 + 后台等待自动成功
         page.click('#icLoginCard [data-ic-act="login"]')
         page.wait_for_selector("#icLoginMsg", timeout=3000)
         assert "请先在已登录抖音创作者中心的浏览器里打开" in page.inner_text("#icLoginMsg"), "userMessage 必须原样展示"
@@ -9430,46 +9451,56 @@ def main():
         assert page.query_selector('#icLoginCard [data-ic-act="openAuthUrl"]'), "应提供打开授权链接按钮"
         page.wait_for_function("() => document.querySelector('#icLoginCard .ic-badge')?.textContent.includes('已登录')", timeout=3000)
         assert page.evaluate("() => (window.__icLoginStartArgs || []).some(a => a.qr === false)"), "授权链接登录应走 login --json（非 --qr）"
-        # 扫码登录（用户明确要求时）：展示二维码 + 我已扫码确认重新检查
-        page.evaluate("() => { window.__icLoginQr = true; }")
-        page.click('#icLoginCard [data-ic-act="loginQr"]')
-        page.wait_for_selector("#icLoginCard .ic-qr", timeout=3000)
-        assert page.evaluate("() => (window.__icLoginStartArgs || []).some(a => a.qr === true)"), "扫码登录应传 qr:true"
-        assert page.query_selector('#icLoginCard [data-ic-act="loginRecheck"]'), "扫码后应提供「我已扫码确认，重新检查登录」"
-        page.evaluate("() => { window.__icLoginQr = false; window.__icLoginLogged = true; }")
-        page.click('#icLoginCard [data-ic-act="loginRecheck"]')
-        page.wait_for_function("() => document.querySelector('#icLoginCard .ic-badge')?.textContent.includes('已登录')", timeout=3000)
-        # 第 3 步读取技能：渲染 SKILL.md 与同目录文件
+        # 第 3 步读取技能
         page.click('#icSkillCard [data-ic-act="readSkill"]')
         page.wait_for_selector("#icSkillMd", timeout=3000)
         assert "抖音兴趣卡技能" in page.inner_text("#icSkillMd"), "应渲染兴趣卡技能正文"
-        assert "references/publish.md" in page.inner_text("#icSkillCard"), "应列出技能目录文件"
-        # 第 4 步列表 / 拉取：列表行 + 拉取到本地并自动设为协作工程
-        page.click('#icCardsCard [data-ic-act="listCards"]')
+        # 收起工具设置，回到第 4/5 步分栏
+        page.click("#icSettingsHead")
+        page.wait_for_function("() => document.querySelector('#icSettingsBody')?.hidden === true", timeout=2000)
+        # 左栏作品记录：读取 → 列表（最多 10 张）→ 点历史卡自动拉取并进入修改
+        page.click('#icHistoryPane [data-ic-act="listCards"]')
         page.wait_for_selector("#icCardList .ic-card-row", timeout=3000)
         assert page.eval_on_selector_all("#icCardList .ic-card-row", "els => els.length") == 2
-        assert "咖啡因知识卡" in page.inner_text("#icCardList")
-        assert "2 小时前" in page.inner_text("#icCardList")
-        page.click('#icCardList [data-ic-act="pull"][data-id="p1"]')
+        assert "咖啡因知识卡" in page.inner_text("#icCardList") and "2 小时前" in page.inner_text("#icCardList")
+        page.click('#icCardList .ic-card-row[data-id="p1"]')
         page.wait_for_function("() => window.__icPullArgs && window.__icPullArgs.id === 'p1'", timeout=3000)
-        page.wait_for_selector("#icCardsCard .ic-local-row", timeout=3000)
-        assert "card-p1" in page.inner_text("#icCardsCard"), "拉取后应出现在本地工程列表"
-        assert page.query_selector("#icCardsCard .ic-local-row.active") is not None, "拉取后应自动设为协作工程"
-        page.fill("#icKeyword", "咖啡")
-        page.click('#icCardsCard [data-ic-act="listCards"]')
-        page.wait_for_function("() => (window.__icListArgs || []).some(a => a.keyword === '咖啡')", timeout=3000)
-        # 第 5 步 AI 协作：流式文本 + 工具 + 结果；默认修改已拉取工程，新建模式传 mode=new
+        page.wait_for_selector("#icHistoryPane .ic-local-row.active", timeout=3000)
+        assert "card-p1" in page.inner_text("#icHistoryPane"), "拉取后应出现在本地工程列表"
+        page.wait_for_function("() => document.querySelector('#icComposePane .ic-badge')?.textContent.includes('修改')", timeout=3000)
+        assert not page.eval_on_selector("#icNewCardBtn", "el => el.classList.contains('active')"), "选择左侧历史后应切到修改模式"
+        assert "修改历史作品" in page.inner_text("#icComposePane"), "右侧应提示正在修改左侧选中的作品"
+        # 修改模式 + 资产风格：风格预设随需求一起交给 Claude
+        page.select_option("#icStyle", "cuphead-rubberhose")
         page.fill("#icChatInput", "把卡片主色换成蓝色，答对时加一个撒花动画")
-        page.click('#icChatCard [data-ic-act="chat"]')
-        page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.projectDir.includes('card-p1')", timeout=3000)
+        page.click('#icComposePane [data-ic-act="chat"]')
+        page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'edit' && window.__icChatArgs.projectDir.includes('card-p1')", timeout=3000)
         page.wait_for_function("() => document.querySelector('#icChatOut')?.textContent.includes('撒花动画')", timeout=3000)
-        assert page.evaluate("() => window.__icChatArgs.mode === 'edit'"), "默认应修改已拉取工程"
-        assert "Read" in page.inner_text("#icChatOut"), "应展示工具调用"
-        assert "Claude 已按兴趣卡技能处理完成" in page.inner_text("#icChatOut"), "应展示完成回执"
-        page.click('#icChatCard [data-ic-act="mode"][data-mode="new"]')
+        ic_chat = page.evaluate("() => window.__icChatArgs")
+        assert "【设计规范预设" in ic_chat["style"], f"选了资产风格要随需求一起交给 Claude: {ic_chat}"
+        # 展示效果：思考过程小高度内滚并自动滚到最新；工具调用 / 回执可见
+        ic_effect = page.evaluate("""() => {
+          const pre = document.querySelector('#icChatOut .ic-thinking pre');
+          const out = document.querySelector('#icChatOut');
+          return {
+            preMaxH: pre ? parseFloat(getComputedStyle(pre).maxHeight) || 0 : 0,
+            preClientH: pre?.clientHeight || 0,
+            preScrollH: pre?.scrollHeight || 0,
+            preTop: pre?.scrollTop || 0,
+            outText: out?.textContent || '',
+          };
+        }""")
+        assert 0 < ic_effect["preMaxH"] <= 130 and ic_effect["preClientH"] <= 130, f"思考过程应给小高度: {ic_effect}"
+        assert ic_effect["preScrollH"] > ic_effect["preClientH"] and ic_effect["preTop"] > 0, f"思考过程应自己滚到最新: {ic_effect}"
+        assert "Read" in ic_effect["outText"] and "Claude 已按兴趣卡技能处理完成" in ic_effect["outText"], ic_effect["outText"]
+        # 左栏下方「新建」→ 新建一张兴趣卡（默认新建）
+        page.click("#icNewCardBtn")
+        page.wait_for_function("() => document.querySelector('#icNewCardBtn')?.classList.contains('active')", timeout=2000)
+        assert "新建兴趣卡" in page.inner_text("#icComposePane"), "新建时右侧应提示新建位置"
         page.fill("#icChatInput", "做一张关于咖啡因的知识卡")
-        page.click('#icChatCard [data-ic-act="chat"]')
+        page.click('#icComposePane [data-ic-act="chat"]')
         page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'new'", timeout=3000)
+        page.wait_for_selector("#icChatOut .ic-ok-box", timeout=3000)
         shot(page, "27i-工具库-抖音兴趣卡")
         page.click("#icBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)

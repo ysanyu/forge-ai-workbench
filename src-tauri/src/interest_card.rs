@@ -675,12 +675,23 @@ pub fn unique_child_dir(root: &Path, slug: &str) -> PathBuf {
 
 /// 组装 Claude 协作提示词：先读技能入口文件，再按技能与官方指南操作；
 /// 不读 Cookie、发布需用户明确要求、报错要说原因和下一步。
+/// `style_block` 非空时（用户在 Claude 输入框选了资产风格预设）注入视觉 / 资产风格要求。
 pub fn build_chat_prompt(
     entry_skill: &str,
     request: &str,
     mode_label: &str,
     work_dir: &Path,
+    style_block: &str,
 ) -> String {
+    let style = style_block.trim();
+    let style_section = if style.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n【资产风格（用户在 Claude 输入框选择的风格预设）】\n{}\n- 卡面的配色、字体、圆角、插画 / 素材风格尽量按这份预设统一；与兴趣卡技能的规范或准入要求冲突时以技能为准。\n",
+            tail_chars(style, 4000)
+        )
+    };
     format!(
         "你是 Forge「抖音兴趣卡」工具里的协作助手。任务：{mode_label}。\n\n\
 【必须遵守：先读兴趣卡技能】\n\
@@ -688,7 +699,7 @@ pub fn build_chat_prompt(
    之后所有 CLI 与技能用法都以这份 douyin-interest-card-cli skill 为准；skill 里提到的工程内其它技能文件也按说明读取；也可以执行 `interest-card-cli --help` 查看命令。\n\
 2. 所有 interest-card-cli 命令都带 `--json`，按返回的 JSON 判断下一步。\n\
 3. 修改 / 新建 / 发布前先按技能里的准入校验与确认规则执行；用户需求方向明确且校验通过时直接推进，不要反复让用户确认「建好了」。\n\n\
-【当前工程】\n- 工作目录：{dir}\n\n\
+【当前工程】\n- 工作目录：{dir}\n{style_section}\n\
 【用户需求】\n{request}\n\n\
 【硬性约束】\n\
 - 绝不读取、拼接或要求用户提供 Cookie / 登录令牌；登录只走 `interest-card-cli login --json`，需要用户确认时在回复里给出完整授权链接与过期时间，并停下来等用户。\n\
@@ -698,6 +709,7 @@ pub fn build_chat_prompt(
 - 完成后用中文简明总结：改了什么 / 工程在哪 / 下一步（预览、截图或发布）。",
         entry = entry_skill,
         dir = work_dir.display(),
+        style_section = style_section,
         request = request,
         mode_label = mode_label,
     )
@@ -1990,6 +2002,7 @@ pub fn chat(
     request: &str,
     project_dir: Option<&str>,
     mode: &str,
+    style: Option<&str>,
     channel: &Channel<crate::claude_runner::StreamEvent>,
 ) -> Result<Value, String> {
     let req = request.trim();
@@ -2047,7 +2060,8 @@ pub fn chat(
             (dir_canon, "修改已拉取的兴趣卡工程")
         }
     };
-    let prompt = build_chat_prompt(&entry, req, &mode_label, &work_dir);
+    let style_block = style.unwrap_or("");
+    let prompt = build_chat_prompt(&entry, req, &mode_label, &work_dir, style_block);
     // 只预授权 interest-card-cli 命令（读写文件走 acceptEdits 默认允许的 Edit / Write / Read）。
     let extra = vec![
         "Bash(interest-card-cli:*)".to_string(),
@@ -2255,6 +2269,7 @@ mod tests {
             "把卡片主色换成蓝色，答对时加一个撒花动画，改完截个图给我",
             "修改已拉取的兴趣卡工程",
             Path::new("/Users/demo/Documents/ForgeInterestCards/coffee"),
+            "",
         );
         assert!(prompt.contains("/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md"));
         assert!(prompt.contains("把卡片主色换成蓝色"));
@@ -2262,6 +2277,25 @@ mod tests {
         assert!(prompt.contains("发布（publish）属于对外动作"));
         assert!(prompt.contains("说明原因和用户下一步能做什么"));
         assert!(prompt.contains("--json"));
+        assert!(!prompt.contains("【资产风格"), "未选资产风格时不应出现风格段: {}", prompt);
+
+        // 选了资产风格：风格预设注入到需求前面，并说明与技能冲突时以技能为准
+        let styled = build_chat_prompt(
+            "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md",
+            "做一张关于咖啡因的知识卡",
+            "新建一张兴趣卡",
+            Path::new("/Users/demo/Documents/ForgeInterestCards"),
+            "【设计规范预设：水墨写意（大神）】\n中文配方：水墨泼墨留白…",
+        );
+        assert!(styled.contains("【资产风格（用户在 Claude 输入框选择的风格预设）】"), "{}", styled);
+        assert!(styled.contains("水墨写意（大神）"));
+        assert!(styled.contains("冲突时以技能为准"));
+        assert!(styled.find("【资产风格").unwrap() < styled.find("【用户需求】").unwrap());
+        // 风格块过长会被截断，不会无限膨胀
+        let long_style = "风".repeat(6000);
+        let clipped = build_chat_prompt("e", "r", "m", Path::new("/tmp"), &long_style);
+        assert!(clipped.contains("【资产风格"));
+        assert!(clipped.chars().count() < 8000, "{}", clipped.chars().count());
     }
 
     #[test]
