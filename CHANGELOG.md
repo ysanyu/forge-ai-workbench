@@ -5,6 +5,22 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.174] - 2026-12-26
+
+### 修复
+- **消消乐棋子错切 / 多份拼图根因修复（单图资产 vs 图集规格不一致）**：
+  - 根因：设计卡写「方块图集 3 列 × 2 行 = 6 帧（整图 384×256）」；资产规划却把 6 色方块拆成 6 个独立 `prop`（`block-red` 等），usage 里又照抄「3 列 × 2 行图集中的 1 格 / 整图 384×256」→ 生图模型把每个方块画成多份复制 / 网格拼图（红碗 3×3、玉佩 3×2…）；UI 生成又把每个 `block-*.png` 当 3×2 图集，写 `.bk{background-size:324% 324%; background-position:2.5% 2.5%}` 只裁左上角一小块 → 棋盘每格都是碗 / 玉佩 / 毛笔的局部放大碎片（30 个对局页都有 `.bk` 这条错误规则）。UI 校验只查占位符 / 引用 / 铺满 / 阴影，没查「单图被当图集裁切」，所以坏了也放行（只拦下 2 个特效页整张铺满）。
+  - 资产规划提示词：方块 / 棋盘元素明确二选一且必须自洽——方案 A 逐色 1 条单张独立方块图（usage 禁止抄「3 列 × 2 行图集 / 整图 384×256 / 第 N 格」）；方案 B 合并 1 条图集（写清 6 格顺序）且不能再列单色条目。
+  - 生图前 `sanitize_single_asset_usage`：非动画单图资产（角色 / 场景 / 道具）自动剔除用途里的图集规格子句并追加「只画 1 个完整主体（单个方块 / 道具），禁止多个副本 / 多格图集 / 重复排列 / 网格线」；`doubao_prompt_with_actions` 对旧资产重新生成同样生效；道具类 category_hint 强化单主体要求。
+  - UI / 资产提示词新增 `SINGLE_ASSET_USAGE_RULES`：非动画资产每个文件是一张完整单图，直接 `<img>` 或 `background-size: contain / cover` 整张显示，禁止对单个文件用 `background-size: 200%+` / 负 `background-position` 当图集裁切；只有 anim_type=spritesheet / skeleton 的动画资产才按 demoRows × demoCols 切帧；设计卡里的图集规格与资产库文件冲突时以资产库实际文件为准。
+  - UI 校验新增 `single_image_crop_issues_for_html`：解析 `<style>` 规则，对已确认角色 / 场景 / 道具文件出现在 `background-image` 且继承 / 自身规则 `background-size > 150%` 时判「把单张非动画资产当图集裁切」并阻断（整张 contain / cover 不误报）。
+  - **原型 / UI 页面清单去噪**：`ui_design` 原型转 UI 只列玩家真正会看到的界面 / 业务状态，原型里为说明而写的敌人图鉴 / 技能弧线 / 特效提示词 / 颜色 / 时长等设定资料页不再当 UI 页面；一条龙第 2 步 brief 同步要求设定写进玩法设计卡 / 原型说明，不要单独做成原型页面（避免再次膨胀成 66 页）。
+- 备注：本次只修流程与门禁；「方块斗恶龙」旧产物需按新规则重做——先重新生成 6 色方块资产（单图、不写图集规格）再重新生成对局类 UI 设计稿。
+
+### 测试
+- Rust 新增 `game_asset_library::tests::single_image_usage_strips_atlas_spec_and_ui_design_crop_is_rejected`（图集规格剔除 + 单主体约束 + 生图提示词不含图集规格 + `background-size:324%` 单图裁切被拦 + contain 不误报）；`cargo test --lib` **949 passed / 0 failed / 6 ignored**；`tests/asset-plan.test.js`、`tests/need-first.test.js`、`tests/game-art-presets.test.js`、`tests/game-platform.test.js`、`tests/entry-import.test.js`、`npm run build` 通过。
+
+
 ## [2.33.173] - 2026-12-26
 
 ### 新增

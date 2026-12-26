@@ -1054,7 +1054,7 @@ fn doubao_prompt(style: &AssetStyle, name: &str, category: &str, usage: &str) ->
         "ui" => "游戏 UI / HUD 组件素材图，把多个独立部件（血条底框、头像框、金币 / 道具图标、按钮、面板、开始 / 结算界面部件）按等距网格整齐排在一张图上，每个部件等大、四周留 8% 空隙、不跨格不粘连、边缘锐利、无光晕溢出、无透视变形、背景统一干净，方便裁切后用于游戏界面与 HUD，适合 2D 游戏界面使用",
         "animation" => "游戏动作帧 / 特效序列精灵图：严格按下方「动作姿态计划」规定的列 × 行网格排满（格子总数与计划帧数一致，不能多画 / 少画 / 合并帧 / 改行列），每格等大、每格只放一个完整帧、不跨格不裁切武器披风尾巴；纯白或单一纯色干净背景（无地面投影 / 无场景 / 无渐变 / 无烟雾，生成后自动抠成透明 PNG）；不要水印 / 文字 / 模糊；适合按网格切分播放",
         "audio" => "音效 / 音乐封面图标，主体明确、轮廓清晰，适合游戏内提示与资产列表展示",
-        _ => "道具图标，单一主体居中占画面 70%，透明底或纯色干净背景，轮廓锐利、无光晕溢出，适合 2D 游戏拾取与装备展示",
+        _ => "单张道具 / 方块图标：只画 1 个完整独立主体、居中占画面 70%，纯白或单一纯色干净背景，轮廓锐利、无光晕溢出；禁止多个副本并排 / 多格图集 / 重复阵列 / 网格线 / 文字水印，适合自动抠成透明底用于 2D 游戏棋盘与拾取展示",
     };
     let usage = usage.trim();
     let mut out = format!(
@@ -1090,6 +1090,13 @@ fn doubao_prompt_with_actions(
 ) -> String {
     // 资产规划里的 `[ref:<角色 id>]` 是内部身份参考标记，不进生图提示词文本。
     let clean_usage = crate::game_asset_plan::strip_ref_token(usage);
+    // 非动画单图资产：清掉用途里的图集规格 + 强约束只画 1 个完整主体（防多份复制 / 网格拼图）。
+    let cat_probe = normalize_category(category);
+    let clean_usage = if cat_probe != "animation" && cat_probe != "ui" {
+        sanitize_single_asset_usage(&clean_usage, &cat_probe)
+    } else {
+        clean_usage
+    };
     let mut base = doubao_prompt(style, name, category, &clean_usage);
     let cat = normalize_category(category);
     if cat == "animation" && normalize_anim_type(anim_type) != "video" {
@@ -2386,6 +2393,167 @@ pub fn validate_ui_asset_refs(html: &str, file: &LibraryFile, page_label: &str) 
 
 /// 整个设计稿目录级别的资产引用校验：界面 / HUD 类已确认资产必须至少出现在一页设计稿里，
 /// 且不能引用未确认 / 待重生成的资产。
+/// 提取 HTML 里所有 <style> 块的内容。
+fn inline_style_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut from = 0usize;
+    while from < lower.len() {
+        let Some(pos) = lower[from..].find("<style") else { break };
+        let start_tag = from + pos;
+        let Some(gt_rel) = lower[start_tag..].find('>') else { break };
+        let content_start = start_tag + gt_rel + 1;
+        let Some(end_rel) = lower[content_start..].find("</style>") else { break };
+        out.push_str(&html[content_start..content_start + end_rel]);
+        out.push('\n');
+        from = content_start + end_rel + "</style>".len();
+    }
+    out
+}
+
+/// 简易 CSS 规则拆分：返回 (选择器, 声明)。
+fn css_rule_pairs(css: &str) -> Vec<(String, String)> {
+    let mut rules: Vec<(String, String)> = Vec::new();
+    for chunk in css.split('}') {
+        let Some((sel, decls)) = chunk.split_once('{') else { continue };
+        let sel = sel.trim();
+        if sel.is_empty() || sel.starts_with('@') {
+            continue;
+        }
+        rules.push((sel.to_string(), decls.trim().to_string()));
+    }
+    rules
+}
+
+fn selector_classes(sel: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let chars: Vec<char> = sel.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '.' {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '-' || chars[j] == '_') {
+                j += 1;
+            }
+            if j > i + 1 {
+                let c: String = chars[i + 1..j].iter().collect();
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 声明的 background-size 里是否有 > 150% 的百分比（把单图当图集放大裁切的典型写法）。
+fn suspicious_bg_crop_pct(decls: &str) -> Option<u32> {
+    let lower = decls.to_ascii_lowercase();
+    let mut from = 0usize;
+    while from < lower.len() {
+        let Some(pos) = lower[from..].find("background-size") else { break };
+        let val_start = from + pos + "background-size".len();
+        let rest = &lower[val_start..];
+        let val_end = rest.find(|c| c == ';' || c == '}').unwrap_or(rest.len());
+        let val = &rest[..val_end.min(96)];
+        let mut num = String::new();
+        for ch in val.chars() {
+            if ch.is_ascii_digit() {
+                num.push(ch);
+            } else if ch == '%' {
+                if let Ok(n) = num.parse::<u32>() {
+                    if n > 150 {
+                        return Some(n);
+                    }
+                }
+                num.clear();
+            } else {
+                num.clear();
+            }
+        }
+        from = val_start + val_end.max(1);
+    }
+    None
+}
+
+/// 检查 UI 设计稿是否把「单张非动画资产」当图集裁切（例如 block-red.png 是单个方块整图，
+/// 却写 `background-size: 324% 324%` 按 3×2 图集切格子）。
+fn single_image_crop_issues_for_html(file: &LibraryFile, label: &str, html: &str) -> Vec<String> {
+    let mut issues: Vec<String> = Vec::new();
+    let single: Vec<&LibraryAsset> = file
+        .assets
+        .iter()
+        .filter(|a| {
+            a.confirmed
+                && !a.stale
+                && matches!(normalize_category(&a.category).as_str(), "character" | "scene" | "prop")
+        })
+        .collect();
+    if single.is_empty() {
+        return issues;
+    }
+    let css = inline_style_text(html);
+    let rules = css_rule_pairs(&css);
+    let html_lower = html.to_ascii_lowercase();
+    for a in single {
+        let mut names: Vec<String> = Vec::new();
+        for rel in [a.file.as_str(), a.cutout.as_str()] {
+            let name = asset_file_name(rel).to_ascii_lowercase();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        for fname in names {
+            if !html_lower.contains(&fname) {
+                continue;
+            }
+            let mut hit_pct: Option<u32> = None;
+            for (sel, decls) in &rules {
+                if !decls.to_ascii_lowercase().contains(&fname) {
+                    continue;
+                }
+                // 同一规则里的 background-size
+                if let Some(p) = suspicious_bg_crop_pct(decls) {
+                    hit_pct = Some(p);
+                    break;
+                }
+                // 基础类（如 .bk.r 的 background-size 写在 .bk 规则里）
+                for cls in selector_classes(sel) {
+                    let base = format!(".{}", cls);
+                    for (sel2, decls2) in &rules {
+                        if sel2.trim() == base {
+                            if let Some(p) = suspicious_bg_crop_pct(decls2) {
+                                hit_pct = Some(p);
+                                break;
+                            }
+                        }
+                    }
+                    if hit_pct.is_some() {
+                        break;
+                    }
+                }
+                if hit_pct.is_some() {
+                    break;
+                }
+            }
+            if let Some(pct) = hit_pct {
+                issues.push(format!(
+                    "{}：把单张非动画资产「{}」（{}）当图集裁切（background-size: {}%）：非动画资产文件本身就是一张完整单图，请用 <img> 或 background-size: contain / cover 整张显示；只有动画精灵图才能按 demoRows × demoCols 网格切帧。",
+                    label,
+                    clip_chars(&a.name, 40),
+                    fname,
+                    pct
+                ));
+                break;
+            }
+        }
+    }
+    issues
+}
+
 pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFile) -> Vec<String> {
     let mut issues = Vec::new();
     let confirmed_ui = confirmed_ui_assets(file);
@@ -2444,6 +2612,14 @@ pub fn validate_ui_design_assets_with_file(project_dir: &Path, file: &LibraryFil
                 clip_chars(&a.name, 40),
                 a.file
             ));
+        }
+    }
+    // 单图资产不能被当成图集裁切（例如 block-red.png 是单个方块整图，却写 background-size: 324% 切格子）
+    for (label, html) in &htmls {
+        for it in single_image_crop_issues_for_html(file, label, html) {
+            if !issues.contains(&it) {
+                issues.push(it);
+            }
         }
     }
     // 已确认的动画资产（精灵图 / 骨骼 / 特效序列）必须在设计稿里出现：界面 / HUD 要按规范引入动作库动作，
@@ -3236,6 +3412,42 @@ fn plan_drafts_for(project_dir: &Path, keys: &HashSet<String>) -> Vec<PlanDraft>
 /// 把资产规划（AI 归类 / 模板兜底）转成生成用的 PlanDraft 列表：
 /// 把规划里的 `artDirection` 并入非 UI 资产的用途描述（游戏画面美术风格），
 /// 动画资产带上 `[ref:<role-id>]` 精确绑定参考角色立绘；角色先于动画排序。
+/// 非动画单图资产（角色 / 场景 / 道具）的用途描述：去掉设计卡里「3 列 × 2 行图集 / 整图 384×256 / 第 N 格」等
+/// 图集规格（否则生图模型会把单个方块画成多份复制 / 网格拼图），并补上「只画 1 个完整主体」硬约束。
+fn sanitize_single_asset_usage(usage: &str, category: &str) -> String {
+    if usage.contains("只画 1 个完整") {
+        return usage.trim().to_string();
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for part in usage.split(|c: char| c == '，' || c == ',' || c == '；' || c == ';' || c == '。' || c == '\n') {
+        let t = part.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        let has_grid = lower.contains("图集")
+            || (lower.contains("整图") && (lower.contains('×') || lower.contains('x')))
+            || (lower.contains("列") && lower.contains("行") && (lower.contains("格") || lower.contains("帧")))
+            || (lower.contains("单帧") && (lower.contains('×') || lower.contains('x')))
+            || lower.contains("图集中的");
+        if has_grid {
+            continue;
+        }
+        kept.push(t.to_string());
+    }
+    let mut out = kept.join("，");
+    if out.trim().is_empty() {
+        out = usage.trim().to_string();
+    }
+    let rule = match category {
+        "character" => "只画 1 个完整角色（单一姿势全身立绘），禁止多个角色并排 / 多格 / 设定集 / 重复排列",
+        "scene" => "只画 1 张完整场景（不分格 / 不多联画 / 不重复平铺）",
+        "prop" => "只画 1 个完整独立的方块 / 道具（单个主体居中，禁止多个副本 / 多格图集 / 重复排列 / 网格线）",
+        _ => "只画 1 个完整主体（禁止多格 / 多副本 / 图集 / 重复排列）",
+    };
+    format!("{}；{}", out.trim_end_matches('，'), rule)
+}
+
 fn drafts_from_plan(plan: &crate::game_asset_plan::AssetPlan, keys: &HashSet<String>) -> Vec<PlanDraft> {
     let _ = keys;
     let art = plan.art_direction.trim();
@@ -3264,6 +3476,9 @@ fn drafts_from_plan(plan: &crate::game_asset_plan::AssetPlan, keys: &HashSet<Str
         let mut usage = item.usage.trim().to_string();
         if usage.is_empty() {
             usage = format!("{}（{}）", name, category_label(cat_static));
+        }
+        if cat_static != "animation" && cat_static != "ui" {
+            usage = sanitize_single_asset_usage(&usage, cat_static);
         }
         if !art.is_empty() && cat_static != "ui" {
             usage.push_str(&format!("；画面美术风格：{}", art));
@@ -3779,6 +3994,9 @@ fn assets_prompt_lines(file: &LibraryFile) -> String {
     out
 }
 
+/// 资产文件使用硬性规则：单图 vs 动画精灵图（防把单个文件当图集裁切）。
+pub const SINGLE_ASSET_USAGE_RULES: &str = "【资产文件使用硬性规则（单图 vs 动画精灵图，防错切）】\n- 非动画资产（角色 / 场景 / 道具 / 界面）每个文件是一张完整单图：直接用 `<img>` 或 CSS `background-size: contain / cover; background-position: center` 显示整张图；禁止对单个文件用 `background-size: 200%+` 百分比 / 负 `background-position` / 多格网格去裁切（例如 `block-red.png` 是 1 个方块整图，不是 3×2 图集，不能用 `background-size: 324% 324%` 切格子）。\n- 只有动画类资产（anim_type=spritesheet / skeleton）才按实测 `demoRows × demoCols` 网格单帧裁切或播放 `.demo`；effect 特效序列同样按网格取帧。\n- 设计卡 / 文档里写的「方块图集 3×2 / 整图 384×256」等图集规格如果与资产库登记的文件不一致，一律以资产库实际 `file` / `animType` / `demoRows` / `demoCols` 为准；按颜色逐个登记的单图就用单图整张显示，不要凭空造图集切格。\n";
+
 fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, project_dir: &Path) -> String {
     let mut out = String::from(
         "【小游戏美术资产库（.forge/game-asset-library.json，资产与 UI 共用同一套风格令牌）】\n",
@@ -3840,6 +4058,7 @@ fn build_asset_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, 
             out.push_str("【最终代码必须体现（落地硬性要求）】把已确认动画资产与该资产的处理逻辑复制 / 引入前端运行目录（优先 `frontend/public/assets/`），源码里真实加载并播放：技能释放 = 英雄技能动作 + 独立技能特效 + 音效；普攻劈砍 = 攻击动作 + 刀光 + 命中音效；怪物受击 = 受击动作 + 闪白 / 火花 / 击退 + 受击音效；命中帧同步触发伤害判定、hitstop、震屏与飘字；不能只在注释里写资产名而代码里没用。\n");
         }
     }
+    out.push_str(SINGLE_ASSET_USAGE_RULES);
     out
 }
 
@@ -3955,6 +4174,7 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, pro
     out.push_str(
         "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍刀光帧、技能 → 技能动作帧），不能只有静态站姿；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
     );
+    out.push_str(SINGLE_ASSET_USAGE_RULES);
     out
 }
 
@@ -7104,6 +7324,67 @@ mod tests {
                 id
             );
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn single_image_usage_strips_atlas_spec_and_ui_design_crop_is_rejected() {
+        let usage = "六色剪纸方块之一「红 · 茶盏」：朱红 #e74c3c 剪纸茶盏造型；单格 60×60 逻辑 px，源图 128×128（3 列 × 2 行图集中的 1 格，整图 384×256），宣纸纹理 + 墨黑描边";
+        let cleaned = sanitize_single_asset_usage(usage, "prop");
+        let body = cleaned.split("；只画 1 个").next().unwrap_or("");
+        assert!(!body.contains("图集") && !body.contains("整图") && !body.contains("3 列"), "{}", cleaned);
+        assert!(cleaned.contains("茶盏") && cleaned.contains("只画 1 个完整独立的方块"), "{}", cleaned);
+        // 重复调用不叠加规则
+        let again = sanitize_single_asset_usage(&cleaned, "prop");
+        assert_eq!(cleaned.matches("只画 1 个完整").count(), 1);
+        assert_eq!(again.matches("只画 1 个完整").count(), 1);
+
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "crop-game");
+        set_style(&dir, "editorial", None).unwrap();
+        let style = resolve_style("editorial", None).unwrap();
+        let prompt = doubao_prompt_with_actions(&dir, &style, "红色方块·茶盏", "prop", usage, "", "", None);
+        assert!(!prompt.contains("3 列 × 2 行图集") && !prompt.contains("整图 384×256"), "{}", prompt);
+        assert!(prompt.contains("只画 1 个完整独立的方块"), "{}", prompt);
+
+        let mut file = read_library_file(&dir).unwrap().unwrap_or_default();
+        file.assets.push(LibraryAsset {
+            id: "block-red".into(),
+            category: "prop".into(),
+            name: "红色方块·茶盏".into(),
+            source: "generated".into(),
+            usage: "红色方块".into(),
+            file: format!("{}/block-red.png", ASSET_PREVIEW_DIR_REL),
+            confirmed: true,
+            ..Default::default()
+        });
+        file.assets.push(LibraryAsset {
+            id: "char-hero".into(),
+            category: "character".into(),
+            name: "主角".into(),
+            source: "generated".into(),
+            usage: "主角立绘".into(),
+            file: format!("{}/char-hero.png", ASSET_PREVIEW_DIR_REL),
+            confirmed: true,
+            ..Default::default()
+        });
+        write_library_file(&dir, &mut file).unwrap();
+        let designs = dir.join(".forge/ui/designs");
+        fs::create_dir_all(&designs).unwrap();
+        let bad = r#"<!doctype html><html><head><style>.bk{display:block;width:54px;height:54px;background-size:324% 324%;background-position:2.5% 2.5%}.bk.r{background-image:url(../../game-asset-previews/block-red.png)}</style></head><body><div class="bk r"></div></body></html>"#;
+        fs::write(designs.join("bad.html"), bad).unwrap();
+        let issues = validate_ui_design_assets(&dir);
+        assert!(
+            issues.iter().any(|s| s.contains("把单张非动画资产") && s.contains("background-size: 324%")),
+            "单图被当图集裁切应被拦下: {:?}",
+            issues
+        );
+        // 整张 contain 显示不应误报
+        fs::remove_file(designs.join("bad.html")).unwrap();
+        let good = r#"<!doctype html><html><head><style>.bk{display:block;width:54px;height:54px;background-size:contain;background-position:center;background-repeat:no-repeat}.bk.r{background-image:url(../../game-asset-previews/block-red.png)}</style></head><body><div class="bk r"></div></body></html>"#;
+        fs::write(designs.join("good.html"), good).unwrap();
+        let issues2 = validate_ui_design_assets(&dir);
+        assert!(!issues2.iter().any(|s| s.contains("把单张非动画资产")), "{:?}", issues2);
         let _ = fs::remove_dir_all(root);
     }
 

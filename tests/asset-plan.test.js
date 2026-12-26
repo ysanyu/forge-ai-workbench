@@ -12,6 +12,7 @@ const root = new URL("../", import.meta.url);
 const main = readFileSync(new URL("src/main.js", root), "utf8");
 const assetJs = readFileSync(new URL("src/game-asset-library.js", root), "utf8");
 const planRs = readFileSync(new URL("src-tauri/src/game_asset_plan.rs", root), "utf8");
+const uiDesignRs = readFileSync(new URL("src-tauri/src/ui_design.rs", root), "utf8");
 const libRs = readFileSync(new URL("src-tauri/src/game_asset_library.rs", root), "utf8");
 const commandsRs = readFileSync(new URL("src-tauri/src/commands.rs", root), "utf8");
 const specialRs = readFileSync(new URL("src-tauri/src/game_special.rs", root), "utf8");
@@ -157,5 +158,21 @@ for (const token of [
   assert.ok(smoke.includes(token), `ui_smoke.py 缺少资产规划覆盖: ${token}`);
 }
 assert.ok(smoke.includes("生成资产前应先调用资产归类规划"), "冒烟应校验生成前先归类");
+
+// 7) 单图 vs 图集防错切：单图资产不能按 3×2 图集裁切；资产用途去掉图集规格；UI 只列真实界面
+for (const token of [
+  "fn sanitize_single_asset_usage",
+  "SINGLE_ASSET_USAGE_RULES",
+  "fn single_image_crop_issues_for_html",
+  "fn suspicious_bg_crop_pct",
+  "把单张非动画资产",
+  "禁止多个副本并排 / 多格图集",
+  "sanitize_single_asset_usage(&usage, cat_static)",
+]) {
+  assert.ok(libRs.includes(token), `game_asset_library.rs 缺少单图/图集防错切: ${token}`);
+}
+assert.ok(planRs.includes("方案 A（推荐）：每种颜色 / 类型 1 条独立方块") && planRs.includes("不要在单色条目的 usage 里抄设计卡的「3 列 × 2 行图集"), "资产规划应要求单色方块单图 / 图集二选一且自洽");
+assert.ok(uiDesignRs.includes("只列玩家 / 用户真正会看到的界面与业务状态"), "UI 分析只应列真实界面，不把设定资料页当 UI 页");
+assert.ok(commandsRs.includes("不要把人设、技能弧线、特效提示词、颜色、时长等设定资料单独做成原型页面"), "一条龙原型 brief 不应把设定资料做成页面");
 
 console.log("asset-plan.test.js: all assertions passed");

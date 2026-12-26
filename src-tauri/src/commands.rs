@@ -13260,7 +13260,7 @@ fn onestop_prototype_blocking(
 ) -> Result<String, String> {
     let logger = app.state::<crate::logger::Logger>();
     let proto_brief = format!(
-        "{}\n（全自动一条龙要求：原型里必须写清人物设定（主角 / 敌人）、每个英雄技能的运动轨迹（起手 → 位移 / 弧线 / 弹道 → 命中判定 → 收招）与对应特效提示词（形状 / 颜色 / 时长 / 层级），并展示技能命中特效与受击反馈；同时要有完整 HUD 与开始 / 结算流程。）",
+        "{}\n（全自动一条龙要求：原型只做玩家真正会看到的可玩界面（开始 / 主界面 / 核心玩法 / 结算 / 弹窗），不要把人设、技能弧线、特效提示词、颜色、时长等设定资料单独做成原型页面——这些写进玩法设计卡和原型说明即可；原型正文里仍要写清人物设定（主角 / 敌人）、每个英雄技能的运动轨迹（起手 → 位移 / 弧线 / 弹道 → 命中判定 → 收招）与对应特效提示词（形状 / 颜色 / 时长 / 层级），展示技能命中特效与受击反馈；同时要有完整 HUD 与开始 / 结算流程，并在 prototype/index.html 出具 #forge-asset-manifest 资产清单。）",
         brief.trim()
     );
     let mut last_issues: Vec<String> = Vec::new();
