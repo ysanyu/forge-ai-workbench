@@ -25,6 +25,7 @@ mod self_upgrade;
 mod self_upgrade_state;
 mod status_bar;
 mod creator_tool;
+mod interest_card;
 mod builtin_skills;
 mod recipes;
 mod recovery_actions;
@@ -532,6 +533,15 @@ pub fn run() {
             commands::creator_history,
             commands::creator_analyze,
             commands::creator_report,
+            commands::interest_card_state,
+            commands::interest_card_install,
+            commands::interest_card_login_start,
+            commands::interest_card_login_wait,
+            commands::interest_card_skill,
+            commands::interest_card_list,
+            commands::interest_card_pull,
+            commands::interest_card_help,
+            commands::interest_card_chat,
             commands::workbuddy_deploy_state,
             commands::workbuddy_deploy_set_config,
             commands::workbuddy_deploy,

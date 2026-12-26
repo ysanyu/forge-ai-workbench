@@ -124,6 +124,20 @@ import {
   summarizeAssetLibrary,
   tokenLine,
 } from "./game-asset-library.js";
+import {
+  CREATOR_CENTER_NEW_URL,
+  GUIDE_URL,
+  IC_STEPS,
+  formatCardLine,
+  loginGuide,
+  loginStatusLabel,
+  normalizeCardList,
+  normalizeInstallResult,
+  normalizeInterestState,
+  normalizeLoginResult,
+  recentCards,
+  summarizeEnv,
+} from "./interest-card.js";
 
 const app = document.getElementById("app");
 
@@ -3537,7 +3551,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">6 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">8 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3674,6 +3688,8 @@ function renderApp() {
         mountDiskToolPage(host);
       } else if (S.toolPage === "skeleton") {
         mountSkeletonAtlasPage(host);
+      } else if (S.toolPage === "interest-card") {
+        mountInterestCardPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -28453,6 +28469,770 @@ function mountDiskToolPage(host) {
   void scan();
 }
 
+// ---------- 工具箱：抖音兴趣卡（interest-card-cli：环境检查 → 安装 → 登录 → 技能 → 列表/拉取 → AI 协作） ----------
+
+async function openInterestCardHelp() {
+  try {
+    const help = await invoke("interest_card_help");
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.innerHTML = `<div class="modal" style="width:720px;max-width:92vw">
+      <div class="modal-head"><h2>interest-card-cli 帮助</h2><button class="icon-btn" id="icHelpClose" type="button">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="ic-kv">
+          <span>CLI 路径：<code>${esc((help && help.cliPath) || "")}</code></span>
+          ${help && help.version ? `<span>版本：<code>${esc(help.version)}</code></span>` : ""}
+        </div>
+        <pre class="install-log ic-help-log">${esc((help && help.help) || "")}</pre>
+        <div class="ic-hint">${icon("info", 12)} 规则仍以兴趣卡技能（第 3 步）为准；以上是 <code>interest-card-cli --help</code> 的原始输出。</div>
+      </div>
+      <div class="modal-foot"><button class="btn btn-primary" id="icHelpOk" type="button">关闭</button></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector("#icHelpClose").onclick = close;
+    overlay.querySelector("#icHelpOk").onclick = close;
+    overlay.onclick = (e) => {
+      if (e.target === overlay) close();
+    };
+  } catch (e) {
+    toast(String(e).split("\n")[0], "error");
+  }
+}
+
+function interestCardUiState() {
+  if (!IC) {
+    IC = {
+      data: null,
+      loading: true,
+      loadError: "",
+      // 第 1 步：安装 CLI 和配套技能
+      installing: false,
+      installLog: [],
+      installResult: null,
+      // 第 2 步：登录授权
+      loginBusy: "",
+      loginResult: null,
+      loginWaiting: false,
+      loginWaitNote: "",
+      loginWaitSeq: 0,
+      // 第 3 步：读取技能
+      skillLoading: false,
+      skill: null,
+      skillError: "",
+      // 第 4 步：列出 / 拉取兴趣卡
+      keyword: "",
+      page: 1,
+      listLoading: false,
+      list: null,
+      listError: "",
+      pullingId: "",
+      pullError: "",
+      selectedDir: "",
+      // 第 5 步：AI 协作
+      mode: "edit",
+      chatInput: "",
+      chatting: false,
+      chatText: "",
+      chatThinking: "",
+      chatTools: [],
+      chatNotices: [],
+      chatError: "",
+      chatResult: null,
+    };
+  }
+  return IC;
+}
+
+function mountInterestCardPage(host) {
+  const st = interestCardUiState();
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "interest-card";
+  const guideUrl = () => (st.data && st.data.guideUrl) || GUIDE_URL;
+  const creatorNewUrl = () => (st.data && st.data.creatorCenterNewUrl) || CREATOR_CENTER_NEW_URL;
+  const channelCode = () => (st.data && st.data.channel) || "zhendi";
+  const workDir = () => (st.data && st.data.workDir) || "";
+  const env = () => (st.data && st.data.env) || { items: [] };
+  const selectedDir = () => String(st.selectedDir || "").trim();
+
+  const openUrl = (url, failLabel) => {
+    const u = String(url || "").trim();
+    if (!u) {
+      toast("没有可打开的链接", "info");
+      return;
+    }
+    invoke("open_external", { url: u }).catch((e) => toast(`${failLabel}：${String(e).split("\n")[0]}`, "error"));
+  };
+  const openDir = async (dir) => {
+    const d = String(dir || "").trim();
+    if (!d) return;
+    try {
+      await invoke("reveal_in_finder", { path: d });
+    } catch (e) {
+      toast(`打开目录失败：${String(e).split("\n")[0]}`, "error");
+    }
+  };
+
+  host.innerHTML = `
+    <div class="vt-page" id="icPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="icBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("sparkles", 19)}<span>抖音兴趣卡</span></div>
+          <div class="vt-page-subtitle">按官方安装指南走完：环境检查 → 安装 CLI 与配套技能 → 登录授权 → 读取技能 → 列出 / 拉取兴趣卡 → AI 协作生成 · 修改 · 发布。登录只走 CLI，不读取、拼接或要求你提供 Cookie。</div>
+        </div>
+        <div class="ic-head-actions">
+          <span class="ic-chip" title="渠道码来自官方指南链接 ?c=zhendi，安装命令自动带上 --channel zhendi">${icon("tag", 12)} 渠道码：<code id="icChannel">${esc(channelCode())}</code></span>
+          <button class="btn-sm" type="button" data-ic-act="help" title="查看 interest-card-cli --help 与版本">${icon("terminal", 12)} CLI 帮助</button>
+          <button class="btn-sm" type="button" data-ic-act="openGuide">${icon("external-link", 12)} 官方安装指南</button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="icBody">
+        <div class="ic-scroll" id="icScroll">
+          <div class="ic-steps" id="icSteps"></div>
+          <section class="ic-card" id="icEnvCard"></section>
+          <section class="ic-card" id="icInstallCard"></section>
+          <section class="ic-card" id="icLoginCard"></section>
+          <section class="ic-card" id="icSkillCard"></section>
+          <section class="ic-card" id="icCardsCard"></section>
+          <section class="ic-card" id="icChatCard"></section>
+        </div>
+      </div>
+    </div>`;
+
+  const root = host.querySelector("#icPage");
+  const sec = (id) => (alive() ? host.querySelector(`#${id}`) : null);
+  host.querySelector("#icBack").onclick = () => backToToolbox();
+
+  const renderSteps = () => {
+    const box = sec("icSteps");
+    if (!box) return;
+    const s = summarizeEnv(env());
+    const done = {
+      env: s.ready,
+      install: !!(st.data && st.data.installed),
+      login: st.loginResult && st.loginResult.status === "logged_in",
+      skill: !!(st.skill && st.skill.ok),
+      cards: !!selectedDir() || ((st.data && st.data.saved && st.data.saved.pulledProjects) || []).length > 0,
+      chat: !!(st.chatResult && st.chatResult.ok),
+    };
+    box.innerHTML = IC_STEPS.map((step, i) => {
+      const ok = !!done[step.id];
+      return `<span class="ic-step ${ok ? "done" : ""}" data-step="${esc(step.id)}">
+        <b>${ok ? icon("circle-check", 12) : i + 1}</b><span>${esc(step.label)}</span>
+      </span>`;
+    }).join(`<span class="ic-step-sep">${icon("chevron-right", 11)}</span>`);
+  };
+
+  // ---------- 环境检查 ----------
+  const renderEnv = () => {
+    const box = sec("icEnvCard");
+    if (!box) return;
+    const e = env();
+    const s = summarizeEnv(e);
+    const badge = st.loading
+      ? `<span class="ic-badge">检查中…</span>`
+      : s.ready
+        ? `<span class="ic-badge ok" id="icEnvBadge">全部通过（${s.ok}/${s.total}）</span>`
+        : `<span class="ic-badge warn" id="icEnvBadge">${s.failed} 项未通过（${s.ok}/${s.total} 通过）</span>`;
+    let body = "";
+    if (st.loadError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取环境状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-ic-act="refreshEnv">重试</button></div>`;
+    } else if (st.loading && !st.data) {
+      body = `<div class="ic-empty"><span class="spinner"></span> 正在检查 Node.js / npm / npm 官方源 / interest-card-cli / 技能入口 / Claude CLI…</div>`;
+    } else {
+      const items = e.items || [];
+      body = `<div class="ic-env-list">${items.map((it) => `
+        <div class="ic-env-item ${it.ok ? "ok" : "fail"}">
+          <span class="ic-env-ico">${it.ok ? icon("circle-check", 14) : icon("triangle-alert", 14)}</span>
+          <span class="ic-env-main">
+            <b>${esc(it.label)}</b>
+            <small>${esc(it.detail || (it.ok ? "已就绪" : "未就绪"))}</small>
+            ${!it.ok && it.next ? `<span class="ic-env-next">下一步：${esc(it.next)}</span>` : ""}
+          </span>
+        </div>`).join("")}</div>
+        <div class="ic-hint">${icon("info", 12)} 需要 Node.js ${esc(String(e.minNodeMajor || 22))} 及以上，且能访问 <code>https://registry.npmjs.org/</code>；渠道码 <code>${esc(channelCode())}</code> 来自官方指南链接，安装时自动带 <code>--channel</code>。此检查只读本机环境，不修改任何文件。</div>`;
+    }
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("scan-line", 15)}<span>环境检查</span>${badge}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm" type="button" data-ic-act="refreshEnv" ${st.loading ? "disabled" : ""}>${st.loading ? '<span class="spinner"></span> 检查中' : `${icon("refresh-cw", 12)} 重新检查`}</button>
+        </div>
+      </div>${body}`;
+  };
+
+  // ---------- 第 1 步：安装 CLI 和配套技能 ----------
+  const renderInstall = () => {
+    const box = sec("icInstallCard");
+    if (!box) return;
+    const r = st.installResult;
+    const busy = st.installing;
+    let result = "";
+    if (r && r.ok) {
+      result = `<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(r.message || "interest-card-cli 已安装")}</span></div>
+        <div class="ic-kv">
+          ${r.cliVersion ? `<span>CLI 版本：<code>${esc(r.cliVersion)}</code></span>` : ""}
+          ${r.cliPath ? `<span>CLI 路径：<code>${esc(r.cliPath)}</code></span>` : ""}
+          ${r.agents.length ? `<span>技能已装给：<code>${esc(r.agents.join("、"))}</code></span>` : ""}
+          ${r.entrySkill ? `<span>技能入口：<code>${esc(r.entrySkill)}</code>${r.entryExists === false ? "（文件不存在，请重新安装）" : ""}</span>` : ""}
+        </div>`;
+    } else if (r && !r.ok) {
+      result = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>安装没有完成：${esc(r.error || "未知错误")}${r.errorCode ? `（${esc(r.errorCode)}）` : ""}</span></div>
+        ${r.hint ? `<div class="ic-hint">${icon("info", 12)} ${esc(r.hint)}</div>` : ""}
+        ${r.installCommand ? `<div class="ic-cmd-row">
+            <code class="ic-cmd" id="icInstallCmd">${esc(r.installCommand)}</code>
+            <button class="btn-sm" type="button" data-ic-act="copyInstallCmd">${icon("copy", 12)} 复制安装命令</button>
+            <button class="btn-sm" type="button" data-ic-act="install" ${busy ? "disabled" : ""}>${icon("refresh-cw", 12)} 我已执行完成，重新安装</button>
+          </div>
+          <div class="ic-hint">${icon("info", 12)} 没有全局安装权限时：把上面的原始安装命令粘贴到你的终端执行，完成后回到这里再点「重新安装」或「重新检查」。</div>` : ""}`;
+    }
+    const log = st.installLog || [];
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("download", 15)}<span>第 1 步 · 安装 interest-card-cli 和配套技能</span>${st.data && st.data.installed ? `<span class="ic-badge ok">已安装</span>` : `<span class="ic-badge">未安装</span>`}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-ic-act="install" ${busy ? "disabled" : ""}>${busy ? '<span class="spinner"></span> 安装中…' : `${icon("download", 12)} ${st.data && st.data.installed ? "重新安装" : "一键安装 CLI 和配套技能"}`}</button>
+        </div>
+      </div>
+      <div class="ic-hint">${icon("info", 12)} 安装命令：<code>npx -y --registry https://registry.npmjs.org/ --@open-dy:registry=https://registry.npmjs.org/ @open-dy/interest-card-cli@beta install --skip-login --json --channel ${esc(channelCode())}</code>（<code>--registry</code>、<code>--@open-dy:registry</code> 与渠道码都不可省略）。</div>
+      ${result}
+      ${busy && !log.length ? `<div class="ic-empty"><span class="spinner"></span> 正在通过 npm 官方源安装 CLI 与配套技能（可能需要几分钟）…</div>` : ""}
+      ${log.length ? `<pre class="install-log ic-install-log" id="icInstallLog">${esc(log.join("\n"))}</pre>` : ""}`;
+    const logEl = box.querySelector("#icInstallLog");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  };
+
+  // ---------- 第 2 步：登录授权 ----------
+  const renderLogin = () => {
+    const box = sec("icLoginCard");
+    if (!box) return;
+    const r = st.loginResult;
+    const g = r ? loginGuide(r) : null;
+    let body = "";
+    if (r) {
+      const prev = r.previousAttempt;
+      const prevHtml = prev
+        ? `<div class="vt-banner info">${icon("info", 14)}<span>上一次授权没有完成（${esc(prev.statusText || prev.status || "已过期 / 被拒绝")}）；下面给出的是新的授权信息。</span></div>`
+        : "";
+      if (r.status === "logged_in") {
+        body = `<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(g.title)} · 登录态与旧 CLI 共用，之前登录过的不必重新登录。</span></div>`;
+      } else if (r.status === "awaiting_authorization") {
+        body = `${prevHtml}
+          <div class="ic-msg" id="icLoginMsg">${esc(r.userMessage || g.text)}</div>
+          <div class="ic-link-row">
+            ${r.authUrl ? `<button class="btn-sm primary" type="button" data-ic-act="openAuthUrl">${icon("external-link", 12)} 打开授权链接</button>` : ""}
+            <button class="btn-sm" type="button" data-ic-act="copyAuthUrl" ${r.authUrl ? "" : "disabled"}>${icon("copy", 12)} 复制链接</button>
+            ${r.expiresAtText ? `<span class="ic-expire">${icon("clock", 12)} ${esc(r.expiresAtText)}</span>` : ""}
+          </div>
+          <div class="ic-wait-row">
+            ${st.loginWaiting
+              ? `<span class="spinner"></span><span>${esc(st.loginWaitNote || "正在等待你在浏览器里确认授权（确认后这里会自动继续）…")}</span>`
+              : `<span class="ic-muted">${icon("info", 12)} 在已登录抖音创作者中心的浏览器里打开授权链接 → 在「授权兴趣卡 CLI 登录」弹窗里点「确认授权」。没看到弹窗：在同一浏览器里再打开一次同一链接即可，不用重新获取。</span>`}
+          </div>`;
+      } else if (r.status === "awaiting_scan") {
+        body = `${prevHtml}
+          <div class="ic-msg">${esc(r.userMessage || g.text)}</div>
+          ${r.qrDataUrl
+            ? `<div class="ic-qr-wrap">
+                <img class="ic-qr" src="${esc(r.qrDataUrl)}" alt="抖音登录二维码" />
+                <div class="ic-qr-side">
+                  ${r.expiresAtText ? `<div class="ic-expire">${icon("clock", 12)} ${esc(r.expiresAtText)}</div>` : ""}
+                  <div class="ic-hint">${icon("info", 12)} 用抖音 App 扫码并在手机上确认授权；确认后点「我已扫码确认，重新检查登录」。</div>
+                  <button class="btn-sm primary" type="button" data-ic-act="loginRecheck">${icon("refresh-cw", 12)} 我已扫码确认，重新检查登录</button>
+                </div>
+              </div>`
+            : `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>没有拿到二维码图片${r.qrImagePath ? `（${esc(r.qrImagePath)}）` : ""}：这台机器可能出不了码，请改用「登录 / 获取授权链接」。</span></div>`}`;
+      } else if (r.status === "cancelled") {
+        body = `<div class="ic-muted">${icon("info", 12)} ${esc(g.text)}</div>`;
+      } else {
+        body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(g.text)}${r.errorCode ? `（${esc(r.errorCode)}）` : ""}</span></div>`;
+      }
+    }
+    const statusBadge = r && r.status === "logged_in"
+      ? `<span class="ic-badge ok">${esc(loginStatusLabel(r.status))}</span>`
+      : r && r.status === "awaiting_authorization"
+        ? `<span class="ic-badge warn">${esc(loginStatusLabel(r.status))}</span>`
+        : r && r.status === "awaiting_scan"
+          ? `<span class="ic-badge warn">${esc(loginStatusLabel(r.status))}</span>`
+          : `<span class="ic-badge">${esc(r ? loginStatusLabel(r.status) : "未登录")}</span>`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("key-round", 15)}<span>第 2 步 · 登录抖音创作者中心</span>${statusBadge}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm" type="button" data-ic-act="loginQr" ${st.loginBusy ? "disabled" : ""} title="只有明确想用手机扫码时才用二维码（需本机可启动浏览器出码）">${st.loginBusy === "qr" ? '<span class="spinner"></span> 获取二维码…' : `${icon("scan-line", 12)} 扫码登录（二维码）`}</button>
+          <button class="btn-sm primary" type="button" data-ic-act="login" ${st.loginBusy ? "disabled" : ""}>${st.loginBusy === "link" ? '<span class="spinner"></span> 获取授权链接…' : `${icon("key-round", 12)} ${r && r.status === "awaiting_authorization" ? "重新获取授权链接" : "登录 / 获取授权链接"}`}</button>
+        </div>
+      </div>
+      ${body || `<div class="ic-hint">${icon("info", 12)} 点「登录 / 获取授权链接」执行 <code>interest-card-cli login --json</code>：CLI 会立刻返回授权链接，你在浏览器里确认授权后这里会自动继续；已登录过会直接通过。</div>`}`;
+  };
+
+  // ---------- 第 3 步：读取兴趣卡技能 ----------
+  const renderSkill = () => {
+    const box = sec("icSkillCard");
+    if (!box) return;
+    const entry = (st.data && st.data.saved && st.data.saved.entrySkill) || (st.data && st.data.env && st.data.env.entrySkill) || "";
+    let body = "";
+    if (st.skillError) body += `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.skillError)}</span></div>`;
+    if (st.skill && st.skill.ok) {
+      const files = Array.isArray(st.skill.files) ? st.skill.files : [];
+      body += `<div class="ic-kv">
+          <span>技能入口：<code>${esc(st.skill.path || "")}</code></span>
+          <span>正文 ${esc(String(st.skill.chars || 0))} 字${files.length ? ` · 同目录 ${files.length} 个文件` : ""}</span>
+        </div>
+        <div class="vt-md ic-skill-md" id="icSkillMd">${renderClueMarkdown(String(st.skill.markdown || ""))}</div>
+        ${files.length ? `<div class="ic-files">${files.slice(0, 30).map((f) => `<span class="ic-file" title="${esc(f.path || "")}">${esc(f.path || "")}</span>`).join("")}${files.length > 30 ? `<span class="ic-muted">…还有 ${files.length - 30} 个文件</span>` : ""}</div>` : ""}`;
+    } else if (!st.skillLoading) {
+      body += `<div class="ic-hint">${icon("info", 12)} 安装成功后会按 <code>data.entrySkill</code> 识别技能入口${entry ? `（当前：<code>${esc(entry)}</code>）` : "（默认 <code>~/.agents/skills/douyin-interest-card-cli/SKILL.md</code>）"}。读取后 AI 协作会先按这份技能执行，不需要重启。</div>`;
+    }
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("scroll-text", 15)}<span>第 3 步 · 读取兴趣卡技能</span>${st.skill && st.skill.ok ? `<span class="ic-badge ok">已读取</span>` : `<span class="ic-badge">未读取</span>`}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-ic-act="readSkill" ${st.skillLoading ? "disabled" : ""}>${st.skillLoading ? '<span class="spinner"></span> 读取中…' : `${icon("scroll-text", 12)} ${st.skill && st.skill.ok ? "重新读取技能" : "读取兴趣卡技能"}`}</button>
+        </div>
+      </div>${body}`;
+  };
+
+  // ---------- 第 4 步：列出 / 拉取兴趣卡 ----------
+  const renderCards = () => {
+    const box = sec("icCardsCard");
+    if (!box) return;
+    const list = st.list;
+    const local = Array.isArray(st.data && st.data.localProjects) ? st.data.localProjects : [];
+    const sel = selectedDir();
+    let listHtml = "";
+    if (st.listError) {
+      listHtml = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.listError)}</span><button class="btn-sm" type="button" data-ic-act="listCards">重试</button></div>`;
+    } else if (st.listLoading) {
+      listHtml = `<div class="ic-empty"><span class="spinner"></span> 正在读取你的兴趣卡列表…</div>`;
+    } else if (list) {
+      const cards = recentCards(list.projects || []);
+      if (!cards.length) {
+        listHtml = `<div class="ic-empty">${esc(list.keyword ? `没有匹配「${list.keyword}」的兴趣卡：可以换个关键词，或清空关键词重新读取。` : "还没有兴趣卡：可以直接在下方第 5 步选择「新建一张兴趣卡」并说出你想做什么")}${list.keyword ? "" : `，也可以先到 <button class="btn-sm" type="button" data-ic-act="openCreator">${icon("external-link", 12)} 创作者中心</button> 新建后再来读取。`}</div>`;
+      } else {
+        const lines = cards.map((c, i) => formatCardLine(c, i)).join("\n");
+        listHtml = `<ol class="ic-card-list" id="icCardList">${cards.map((c, i) => `
+            <li class="ic-card-row">
+              <span class="ic-card-idx">${i + 1}.</span>
+              <span class="ic-card-main">
+                ${c.url ? `<button class="ic-link-btn" type="button" data-ic-act="openCard" data-url="${esc(c.url)}" title="打开创作者中心：${esc(c.url)}">${esc(c.name)}</button>` : `<b>${esc(c.name)}</b>`}
+                <small>${esc(c.updatedAtText || "")}</small>
+              </span>
+              <span class="ic-card-row-actions">
+                ${c.url ? `<button class="btn-sm" type="button" data-ic-act="copyCardLine" data-line="${esc(formatCardLine(c, i))}" title="复制这一行的 Markdown 列表">${icon("copy", 12)}</button>` : ""}
+                <button class="btn-sm primary" type="button" data-ic-act="pull" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-url="${esc(c.url)}" data-updated="${esc(c.updatedAtText)}" ${st.pullingId ? "disabled" : ""}>${st.pullingId === c.id ? '<span class="spinner"></span> 拉取中…' : `${icon("download", 12)} 拉取到本地`}</button>
+              </span>
+            </li>`).join("")}</ol>
+          <div class="ic-cards-foot">
+            <span class="ic-muted">第 ${esc(String(list.page || 1))} 页 · 本页 ${cards.length} 张${list.total !== null && list.total !== undefined ? ` · 共 ${esc(String(list.total))} 张` : ""}${(list.projects || []).length > cards.length ? `（只展示前 ${cards.length} 张）` : ""}</span>
+            <button class="btn-sm" type="button" data-ic-act="copyList" data-lines="${esc(lines)}">${icon("copy", 12)} 复制 Markdown 列表</button>
+          </div>`;
+      }
+    } else {
+      listHtml = `<div class="ic-hint">${icon("info", 12)} 点「读取我的兴趣卡」执行 <code>interest-card-cli list --json</code>：列表按最近更新排序，最多展示 10 张；名字对不上时填关键词再搜索。</div>`;
+    }
+    const localHtml = local.length
+      ? `<div class="ic-sub-title">本地兴趣卡工程 <span class="ic-muted">（${local.length} 个 · 工作目录 ${esc(workDir())}）</span></div>
+        <div class="ic-local-list">${local.map((p) => {
+          const active = !!sel && p.dir === sel;
+          return `<div class="ic-local-row ${active ? "active" : ""}">
+            <span class="ic-local-main">
+              <b>${esc(p.name)}</b>
+              <small title="${esc(p.dir)}">${esc(p.dir)}${p.exists === false ? "（目录不存在，请重新拉取）" : ""}</small>
+            </span>
+            <span class="ic-local-tag">${p.source === "scanned" ? "工作目录" : "已拉取"}</span>
+            <button class="btn-sm ${active ? "primary" : ""}" type="button" data-ic-act="selectDir" data-dir="${esc(p.dir)}" ${p.exists === false ? "disabled" : ""}>${active ? `${icon("circle-check", 12)} 协作对象` : "选为协作工程"}</button>
+            <button class="btn-sm" type="button" data-ic-act="openDir" data-dir="${esc(p.dir)}" title="在访达中打开目录">${icon("folder-open", 12)}</button>
+          </div>`;
+        }).join("")}</div>`
+      : `<div class="ic-hint">${icon("info", 12)} 还没有拉到本地的兴趣卡工程：从上面的列表点「拉取到本地」，或直接在下面第 5 步新建一张。</div>`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("list-tree", 15)}<span>第 4 步 · 列出 / 拉取兴趣卡</span></div>
+        <div class="ic-card-actions">
+          <input id="icKeyword" class="ic-keyword" type="search" placeholder="按名称关键词筛选（可留空）" value="${esc(st.keyword || "")}" autocomplete="off" spellcheck="false" />
+          <button class="btn-sm" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${icon("search", 12)} 搜索</button>
+          <button class="btn-sm primary" type="button" data-ic-act="listCards" ${st.listLoading ? "disabled" : ""}>${st.listLoading ? '<span class="spinner"></span> 读取中' : `${icon("refresh-cw", 12)} ${st.list ? "刷新列表" : "读取我的兴趣卡"}`}</button>
+        </div>
+      </div>
+      ${st.pullError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.pullError)}</span></div>` : ""}
+      ${listHtml}
+      ${localHtml}`;
+  };
+
+  // ---------- 第 5 步：AI 协作 ----------
+  const renderChatOut = () => {
+    const out = sec("icChatOut");
+    if (!out) return;
+    const notices = st.chatNotices || [];
+    const tools = st.chatTools || [];
+    const parts = [];
+    if (st.chatResult && st.chatResult.ok) {
+      parts.push(`<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(st.chatResult.message || "Claude 已按兴趣卡技能处理完成。")}${st.chatResult.dir ? ` <code>${esc(st.chatResult.dir)}</code>` : ""}</span></div>`);
+    }
+    if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
+    if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
+    if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
+    if (st.chatThinking) parts.push(`<details class="ic-thinking" ${st.chatText ? "" : "open"}><summary>思考过程</summary><pre>${esc(st.chatThinking)}</pre></details>`);
+    if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
+    if (st.chatting && !st.chatText && !st.chatThinking && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按兴趣卡技能处理…</div>`);
+    if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作记录。写清你想做什么后点「交给 Claude 协作」：Claude 会先读第 3 步的兴趣卡技能再按技能规则生成 / 修改；只有你在需求里明确写「发布」时才会执行发布。</div>`);
+    out.innerHTML = parts.join("");
+    out.scrollTop = out.scrollHeight;
+  };
+
+  const renderChat = () => {
+    const box = sec("icChatCard");
+    if (!box) return;
+    const mode = st.mode === "new" ? "new" : "edit";
+    const sel = selectedDir();
+    const ctx = mode === "edit"
+      ? (sel
+          ? `${icon("folder-open", 12)} 协作工程：<code>${esc(sel)}</code>`
+          : `${icon("triangle-alert", 12)} 还没有选协作工程：请先在第 4 步「本地兴趣卡工程」里点「选为协作工程」，或从列表拉取一张卡。`)
+      : `${icon("folder-open", 12)} 新建位置：<code>${esc(workDir() || "工作目录")}</code>（由 Claude 按技能准入校验后新建）`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>第 5 步 · AI 协作（生成 · 修改 · 发布）</span>${st.chatResult && st.chatResult.ok ? `<span class="ic-badge ok">已协作</span>` : ""}</div>
+        <div class="ic-card-actions">
+          <div class="ic-seg" role="tablist">
+            <button class="ic-seg-btn ${mode === "edit" ? "active" : ""}" type="button" data-ic-act="mode" data-mode="edit">修改已拉取工程</button>
+            <button class="ic-seg-btn ${mode === "new" ? "active" : ""}" type="button" data-ic-act="mode" data-mode="new">新建一张兴趣卡</button>
+          </div>
+        </div>
+      </div>
+      <div class="ic-chat-context">${ctx}</div>
+      <textarea id="icChatInput" class="ic-chat-input" rows="4" placeholder="例如：把卡片主色换成蓝色，答对时加一个撒花动画，改完截个图给我">${esc(st.chatInput || "")}</textarea>
+      <div class="ic-chat-actions">
+        <span class="ic-hint">${icon("info", 12)} 发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行；完成后会说明改了什么、工程在哪、下一步做什么。</span>
+        <button class="btn-sm primary" type="button" data-ic-act="chat" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 协作中…' : `${icon("send", 12)} 交给 Claude 协作`}</button>
+      </div>
+      <div class="ic-chat-out" id="icChatOut"></div>`;
+    renderChatOut();
+  };
+
+  const renderAll = () => {
+    if (!alive()) return;
+    renderSteps();
+    renderEnv();
+    renderInstall();
+    renderLogin();
+    renderSkill();
+    renderCards();
+    renderChat();
+  };
+
+  // ---------- 动作 ----------
+  const loadState = async (showLoading) => {
+    if (showLoading) {
+      st.loading = true;
+      st.loadError = "";
+      renderEnv();
+    }
+    try {
+      const raw = await invoke("interest_card_state");
+      st.data = normalizeInterestState(raw);
+      st.loadError = "";
+      if (!selectedDir()) {
+        const first = (st.data.localProjects || []).find((p) => p.dir && p.exists !== false);
+        if (first) st.selectedDir = first.dir;
+      }
+    } catch (e) {
+      st.loadError = String(e).split("\n")[0];
+      if (showLoading) st.loading = false;
+      renderEnv();
+      return;
+    }
+    st.loading = false;
+    renderAll();
+  };
+
+  const runInstall = async () => {
+    if (st.installing) return;
+    st.installing = true;
+    st.installResult = null;
+    st.installLog = [];
+    renderInstall();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e && e.type === "notice" && e.message) {
+        st.installLog.push(String(e.message));
+        if (st.installLog.length > 400) st.installLog = st.installLog.slice(-300);
+        if (alive()) renderInstall();
+      }
+    };
+    try {
+      const raw = await invoke("interest_card_install", { channel });
+      st.installResult = normalizeInstallResult(raw);
+      if (st.installResult.ok) toast(st.installResult.message || "interest-card-cli 已安装", "success");
+      else toast(`安装没有完成：${st.installResult.error || "请查看日志"}`, "error");
+    } catch (e) {
+      st.installResult = normalizeInstallResult({
+        ok: false,
+        stage: "install",
+        error: String(e).split("\n")[0],
+        hint: "请检查网络 / 代理能否访问 https://registry.npmjs.org/，或复制安装命令到终端执行查看详细输出后重试。",
+      });
+      toast(`安装失败：${st.installResult.error}`, "error");
+    }
+    st.installing = false;
+    renderInstall();
+    if (st.installResult && st.installResult.ok) await loadState(false);
+  };
+
+  const waitLogin = async () => {
+    if (st.loginWaiting) return;
+    const seq = ++st.loginWaitSeq;
+    st.loginWaiting = true;
+    st.loginWaitNote = "";
+    renderLogin();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (seq !== st.loginWaitSeq) return;
+      if (e && e.type === "notice" && e.message) {
+        st.loginWaitNote = String(e.message);
+        if (alive()) renderLogin();
+      }
+    };
+    let raw = null;
+    try {
+      raw = await invoke("interest_card_login_wait", { channel });
+    } catch (e) {
+      if (seq !== st.loginWaitSeq) return;
+      st.loginWaiting = false;
+      st.loginWaitNote = `等待授权中断：${String(e).split("\n")[0]}。可以重新获取授权链接后再试。`;
+      if (alive()) renderLogin();
+      return;
+    }
+    if (seq !== st.loginWaitSeq) return;
+    st.loginWaiting = false;
+    const res = normalizeLoginResult(raw);
+    if (res.status === "cancelled") {
+      renderLogin();
+      return;
+    }
+    st.loginResult = res;
+    renderLogin();
+    renderSteps();
+    if (res.status === "logged_in") {
+      toast("授权成功，已登录抖音创作者中心", "success");
+      await loadState(false);
+    }
+  };
+
+  const startLogin = async (qr) => {
+    if (st.loginBusy) return;
+    st.loginBusy = qr ? "qr" : "link";
+    // 新一轮登录作废之前的等待
+    st.loginWaitSeq = (st.loginWaitSeq || 0) + 1;
+    st.loginWaiting = false;
+    st.loginWaitNote = "";
+    st.loginResult = null;
+    renderLogin();
+    let raw = null;
+    try {
+      raw = await invoke("interest_card_login_start", { qr: !!qr });
+    } catch (e) {
+      raw = {
+        ok: false,
+        status: "error",
+        error: String(e || "登录命令执行失败").split("\n")[0],
+        hint: "请先完成第 1 步安装 interest-card-cli 后再登录；仍失败时在终端执行 `interest-card-cli login --json` 查看输出。",
+      };
+    }
+    st.loginBusy = "";
+    st.loginResult = normalizeLoginResult(raw);
+    renderLogin();
+    renderSteps();
+    if (st.loginResult.status === "logged_in") {
+      toast("已登录抖音创作者中心", "success");
+      await loadState(false);
+    } else if (st.loginResult.status === "awaiting_authorization") {
+      void waitLogin();
+    }
+  };
+
+  const readSkill = async () => {
+    if (st.skillLoading) return;
+    st.skillLoading = true;
+    st.skillError = "";
+    renderSkill();
+    try {
+      const raw = await invoke("interest_card_skill");
+      st.skill = raw && typeof raw === "object" ? raw : null;
+      toast(`已读取兴趣卡技能${st.skill && st.skill.chars ? `（${st.skill.chars} 字）` : ""}`, "success");
+    } catch (e) {
+      st.skill = null;
+      st.skillError = String(e).split("\n")[0];
+      toast(st.skillError, "error");
+    }
+    st.skillLoading = false;
+    renderSkill();
+    renderSteps();
+  };
+
+  const loadCards = async (page) => {
+    if (st.listLoading) return;
+    st.listLoading = true;
+    st.listError = "";
+    st.pullError = "";
+    const kw = String(st.keyword || "").trim();
+    renderCards();
+    try {
+      const raw = await invoke("interest_card_list", { keyword: kw || null, page: page || 1 });
+      st.list = normalizeCardList(raw);
+      st.page = st.list.page || page || 1;
+    } catch (e) {
+      st.listError = String(e).split("\n")[0];
+    }
+    st.listLoading = false;
+    renderCards();
+    renderSteps();
+  };
+
+  const pullCard = async (ds) => {
+    if (st.pullingId) return;
+    st.pullingId = ds.id || "pull";
+    st.pullError = "";
+    renderCards();
+    try {
+      const res = await invoke("interest_card_pull", {
+        id: ds.id || "",
+        name: ds.name || "",
+        url: ds.url || "",
+        updatedAtText: ds.updated || "",
+        dirName: null,
+      });
+      if (res && res.dir) st.selectedDir = String(res.dir);
+      toast((res && res.message) || "已拉取到本地", "success");
+      await loadState(false);
+    } catch (e) {
+      st.pullError = String(e).split("\n")[0];
+      toast(st.pullError, "error");
+    }
+    st.pullingId = "";
+    renderCards();
+    renderChat();
+    renderSteps();
+  };
+
+  const runChat = async () => {
+    if (st.chatting) return;
+    const request = String(st.chatInput || "").trim();
+    if (!request) {
+      toast("请先写下你想让助手做什么（例如：把卡片主色换成蓝色，答对时加一个撒花动画，改完截个图给我）", "info");
+      return;
+    }
+    const mode = st.mode === "new" ? "new" : "edit";
+    const dir = selectedDir();
+    if (mode === "edit" && !dir) {
+      toast("请先在第 4 步「本地兴趣卡工程」里选一张要协作的卡（或从列表拉取）后再让 Claude 修改。", "info");
+      return;
+    }
+    st.chatting = true;
+    st.chatText = "";
+    st.chatThinking = "";
+    st.chatTools = [];
+    st.chatNotices = [];
+    st.chatError = "";
+    st.chatResult = null;
+    renderChat();
+    renderSteps();
+    let timer = 0;
+    const schedule = () => {
+      if (!timer) timer = setTimeout(() => {
+        timer = 0;
+        renderChatOut();
+      }, 80);
+    };
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (!e || !e.type) return;
+      if (e.type === "text") st.chatText += String(e.text || "");
+      else if (e.type === "thinking") st.chatThinking += String(e.text || "");
+      else if (e.type === "tool") st.chatTools.push(String(e.name || "tool"));
+      else if (e.type === "notice") st.chatNotices.push(String(e.message || ""));
+      else if (e.type === "error") st.chatNotices.push(`⚠️ ${String(e.message || "")}`);
+      else if (e.type === "result" && !st.chatText && e.text) st.chatText = String(e.text);
+      else return;
+      schedule();
+    };
+    try {
+      const res = await invoke("interest_card_chat", {
+        request,
+        projectDir: mode === "edit" ? dir : null,
+        mode,
+        channel,
+      });
+      st.chatResult = {
+        ok: !!(res && res.ok),
+        mode: (res && res.mode) || mode,
+        dir: String((res && res.dir) || ""),
+        reply: String((res && res.reply) || ""),
+        message: String((res && res.message) || ""),
+      };
+      if (!st.chatText && st.chatResult.reply) st.chatText = st.chatResult.reply;
+      toast(st.chatResult.message || "Claude 已按兴趣卡技能处理完成", "success");
+      // 新建模式的 dir 是工作目录根（不是某张卡工程），不要把它设为协作工程；刷新状态后从本地工程列表里选。
+    } catch (e) {
+      st.chatError = String(e).split("\n")[0];
+      toast(`AI 协作失败：${st.chatError}`, "error");
+    }
+    st.chatting = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    await loadState(false);
+  };
+
+  root.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!t) return;
+    if (t.id === "icKeyword") st.keyword = t.value || "";
+    else if (t.id === "icChatInput") st.chatInput = t.value || "";
+  });
+
+  root.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-ic-act]");
+    if (!btn) return;
+    const act = btn.dataset.icAct || "";
+    if (act === "openGuide") return openUrl(guideUrl(), "打开官方安装指南失败");
+    if (act === "help") return void openInterestCardHelp();
+    if (act === "openCreator") return openUrl(creatorNewUrl(), "打开创作者中心失败");
+    if (act === "openAuthUrl") return openUrl(st.loginResult && st.loginResult.authUrl, "打开授权链接失败");
+    if (act === "openCard") return openUrl(btn.dataset.url, "打开兴趣卡链接失败");
+    if (act === "refreshEnv") return void loadState(true);
+    if (act === "install") return void runInstall();
+    if (act === "copyInstallCmd") return void copyCodeText(String((st.installResult && st.installResult.installCommand) || ""), "安装命令");
+    if (act === "login" || act === "loginRecheck") return void startLogin(false);
+    if (act === "loginQr") return void startLogin(true);
+    if (act === "copyAuthUrl") return void copyCodeText(String((st.loginResult && st.loginResult.authUrl) || ""), "授权链接");
+    if (act === "readSkill") return void readSkill();
+    if (act === "listCards") return void loadCards(1);
+    if (act === "pull") return void pullCard(btn.dataset);
+    if (act === "copyCardLine") return void copyCodeText(String(btn.dataset.line || ""), "列表行");
+    if (act === "copyList") return void copyCodeText(String(btn.dataset.lines || ""), " Markdown 列表");
+    if (act === "selectDir") {
+      st.selectedDir = String(btn.dataset.dir || "");
+      renderCards();
+      renderChat();
+      renderSteps();
+      return;
+    }
+    if (act === "openDir") return void openDir(btn.dataset.dir);
+    if (act === "mode") {
+      st.mode = btn.dataset.mode === "new" ? "new" : "edit";
+      renderChat();
+      return;
+    }
+    if (act === "chat") return void runChat();
+  });
+
+  renderAll();
+  void loadState(false);
+}
+
 function toolboxPageHtml(active) {
   const backLabel = active ? "返回项目" : "返回工作台";
   return `
@@ -28608,6 +29388,27 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">磁盘空间</span>
           <span class="toolbox-desc">逐项列出文件用途与能否删除，勾选后二次确认清理</span>
         </button>
+        <button class="toolbox-card" id="toolboxInterestCard" type="button" data-tool="interest-card" title="打开抖音兴趣卡：按官方安装指南完成环境检查 → 安装 CLI 与技能 → 登录授权 → 读取技能 → 列出 / 拉取兴趣卡 → AI 协作生成 · 修改 · 发布">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxInterestGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#fb7185"/><stop offset="1" stop-color="#6366f1"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxInterestGrad)"/>
+              <rect x="24" y="20" width="58" height="40" rx="8" fill="rgba(10,14,28,.32)" stroke="#fff" stroke-width="2"/>
+              <rect x="32" y="29" width="26" height="4" rx="2" fill="#fff" fill-opacity=".92"/>
+              <rect x="32" y="37" width="40" height="3.4" rx="1.7" fill="#fff" fill-opacity=".55"/>
+              <rect x="32" y="44" width="32" height="3.4" rx="1.7" fill="#fff" fill-opacity=".4"/>
+              <circle cx="86" cy="54" r="12" fill="#fff" fill-opacity=".94"/>
+              <path d="M86 47l2.2 4.4 4.8.7-3.5 3.4.8 4.8-4.3-2.3-4.3 2.3.8-4.8-3.5-3.4 4.8-.7L86 47Z" fill="#fb7185"/>
+              <path d="M93 20l1.4 3 3 1.4-3 1.4-1.4 3-1.4-3-3-1.4 3-1.4L93 20Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">抖音兴趣卡</span>
+          <span class="toolbox-desc">环境检查 → 安装 CLI 与技能 → 登录授权 → 读技能 → 列表 / 拉取 → AI 协作生成 · 修改 · 发布</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -28651,6 +29452,10 @@ function bindToolboxPage() {
   });
   document.getElementById("toolboxSkeleton")?.addEventListener("click", () => {
     S.toolPage = "skeleton";
+    renderApp();
+  });
+  document.getElementById("toolboxInterestCard")?.addEventListener("click", () => {
+    S.toolPage = "interest-card";
     renderApp();
   });
 }
@@ -28975,6 +29780,7 @@ let BT = null;
 let CT = null;
 let SC = null;
 let RD = null;
+let IC = null;
 
 function backToToolbox() {
   // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。

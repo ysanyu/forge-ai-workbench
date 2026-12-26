@@ -84,6 +84,24 @@ export default function StatusBar() {
     ".gitignore": "node_modules/\n.forge/\ndist/\n",
   };
   let gitRemote = "";
+  // 工具箱 · 抖音兴趣卡：环境检查 / 安装 / 登录 / 技能 / 列表 / 拉取 / AI 协作的桩状态
+  let icState = {
+    env: {
+      ok: false,
+      items: [
+        { id: "node", label: "Node.js", ok: true, detail: "v22.22.2", next: "" },
+        { id: "cli", label: "interest-card-cli", ok: false, detail: "尚未安装 interest-card-cli", next: "点击下方「一键安装 CLI 和配套技能」。" },
+      ],
+      installed: false, cliPath: "", cliVersion: "", entrySkill: "", entrySkillExists: false, minNodeMajor: 22,
+    },
+    installed: false,
+    saved: { entrySkill: "", cliVersion: "", skillAgents: [], channel: "", installedAt: 0, pulledProjects: [] },
+    localProjects: [],
+    guideUrl: "https://lf3-static.bytednsdoc.com/obj/eden-cn/nuptubqnuhbo/interest-card-cli-installation-guide.md?c=zhendi",
+    channel: "zhendi",
+    workDir: "/Users/demo/Documents/ForgeInterestCards",
+    creatorCenterNewUrl: "https://creator.douyin.com/creator-micro/ai-application/creator?_withType=true&space=%22ai_ext_personal%22",
+  };
   let gitPushCount = 0;
   let codeReviewReports = [];
   let reviewReportSeq = 0;
@@ -1476,6 +1494,83 @@ export default function StatusBar() {
       case "plugin:dialog|save":
         window.__saveDialogArgs = args;
         return window.__savePath === undefined ? "/Users/demo/Downloads/forge-录制-测试.mov" : window.__savePath;
+      // ---- 工具箱：抖音兴趣卡（interest-card-cli） ----
+      case "interest_card_state":
+        return icState;
+      case "interest_card_install": {
+        const ch = args && args.channel;
+        if (ch && ch.onmessage) ch.onmessage({ type: "notice", message: "$ npx -y --registry https://registry.npmjs.org/ --@open-dy:registry=https://registry.npmjs.org/ @open-dy/interest-card-cli@beta install --skip-login --json --channel zhendi" });
+        window.__icInstallCalls = (window.__icInstallCalls || 0) + 1;
+        if (!window.__icInstallOk) {
+          return { ok: false, stage: "install", error: "没有全局安装权限", errorCode: "EACCES", installCommand: "npm install -g @open-dy/interest-card-cli@beta", hint: "把上面的原始安装命令复制到你的终端执行，完成后回到这里重新点「一键安装 CLI 和配套技能」。", log: "npm ERR! EACCES" };
+        }
+        icState.installed = true;
+        icState.env.ok = true;
+        icState.env.installed = true;
+        icState.env.entrySkill = "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md";
+        icState.env.entrySkillExists = true;
+        icState.env.items = [
+          { id: "node", label: "Node.js", ok: true, detail: "v22.22.2", next: "" },
+          { id: "cli", label: "interest-card-cli", ok: true, detail: "已安装 interest-card-cli 1.2.3", next: "" },
+          { id: "skill", label: "兴趣卡技能入口", ok: true, detail: "技能入口已就绪：/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md", next: "" },
+        ];
+        icState.saved.entrySkill = "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md";
+        icState.saved.cliVersion = "1.2.3";
+        icState.saved.skillAgents = ["claude"];
+        return { ok: true, stage: "done", cliVersion: "1.2.3", agents: ["claude"], entrySkill: "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md", entryExists: true, cliPath: "/Users/demo/.npm-global/bin/interest-card-cli", cliLocated: true, verified: true, message: "已安装 interest-card-cli 1.2.3；技能已装给：claude", log: "ok" };
+      }
+      case "interest_card_login_start": {
+        (window.__icLoginStartArgs ||= []).push({ qr: !!(args && args.qr) });
+        if (window.__icLoginQr) {
+          return { ok: true, status: "awaiting_scan", userMessage: "请用抖音 App 扫码并确认授权。", authUrl: "", expiresAtText: "5 分钟内有效", qrImagePath: "/tmp/qr.png", qrDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC", previousAttempt: null, error: "", errorCode: "", hint: "" };
+        }
+        if (window.__icLoginLogged) return { ok: true, status: "logged_in", userMessage: "", authUrl: "", expiresAtText: "", qrImagePath: "", qrDataUrl: "", previousAttempt: null, error: "", errorCode: "", hint: "" };
+        const msg = "请先在已登录抖音创作者中心的浏览器里打开 https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli ，在「授权兴趣卡 CLI 登录」弹窗里点击「确认授权」。";
+        return { ok: true, status: "awaiting_authorization", userMessage: msg, authUrl: "https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli", expiresAtText: "10 分钟内有效", qrImagePath: "", qrDataUrl: "", previousAttempt: window.__icPrevAttempt || null, error: "", errorCode: "", hint: "" };
+      }
+      case "interest_card_login_wait": {
+        const ch = args && args.channel;
+        if (ch && ch.onmessage) ch.onmessage({ type: "notice", message: "正在等待你在浏览器里确认授权（链接最长约 10 分钟有效）；确认后这里会自动继续。" });
+        const pending = window.__icWaitPending;
+        const result = pending
+          ? { ok: true, status: "awaiting_authorization", userMessage: "请先在已登录抖音创作者中心的浏览器里打开 https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli ，在「授权兴趣卡 CLI 登录」弹窗里点击「确认授权」。", authUrl: "https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli", expiresAtText: "10 分钟内有效", qrImagePath: "", qrDataUrl: "", previousAttempt: null, error: "", errorCode: "", hint: "" }
+          : { ok: true, status: "logged_in", userMessage: "", authUrl: "", expiresAtText: "", qrImagePath: "", qrDataUrl: "", previousAttempt: null, error: "", errorCode: "", hint: "" };
+        // 真实场景里要等用户在浏览器确认（最长 10 分钟）；桩里延迟一下，让「等待授权」界面能被断言到
+        return new Promise((resolve) => setTimeout(() => resolve(result), 250));
+      }
+      case "interest_card_skill": {
+        window.__icSkillCalls = (window.__icSkillCalls || 0) + 1;
+        return { ok: true, path: "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md", dir: "/Users/demo/.agents/skills/douyin-interest-card-cli", markdown: "# 抖音兴趣卡技能\n\n## 第 1 步\n\n- 先做准入校验\n- 修改 / 新建 / 发布按技能执行\n", chars: 68, files: [{ path: "SKILL.md", size: 1234 }, { path: "references/publish.md", size: 600 }], exists: true };
+      }
+      case "interest_card_list": {
+        (window.__icListArgs ||= []).push({ keyword: (args && args.keyword) || "", page: Number((args && args.page) || 1) });
+        if (window.__icListEmpty) return { ok: true, projects: [], count: 0, total: 0, page: 1, keyword: (args && args.keyword) || "", hasMore: false };
+        return { ok: true, projects: [
+          { id: "p1", name: "咖啡因知识卡", url: "https://creator.douyin.com/card/p1", updatedAtText: "2 小时前" },
+          { id: "p2", name: "睡眠小知识", url: "https://creator.douyin.com/card/p2", updatedAtText: "昨天" },
+        ], count: 2, total: 2, page: 1, keyword: "", hasMore: false };
+      }
+      case "interest_card_pull": {
+        window.__icPullArgs = { id: (args && args.id) || "", name: (args && args.name) || "" };
+        const dir = "/Users/demo/Documents/ForgeInterestCards/card-p1";
+        icState.saved.pulledProjects = [{ id: args.id, name: args.name || "咖啡因知识卡", url: args.url || "", updatedAtText: args.updatedAtText || "", dir, pulledAt: 1 }];
+        icState.localProjects = [{ id: args.id, name: args.name || "咖啡因知识卡", url: args.url || "", updatedAtText: args.updatedAtText || "", dir, pulledAt: 1, exists: true, source: "pulled" }];
+        return { ok: true, id: args.id, name: args.name || "咖啡因知识卡", url: args.url || "", dir, message: "已拉取到本地：" + dir };
+      }
+      case "interest_card_chat": {
+        window.__icChatArgs = { request: (args && args.request) || "", projectDir: (args && args.projectDir) || "", mode: (args && args.mode) || "" };
+        const ch = args && args.channel;
+        if (ch && ch.onmessage) {
+          ch.onmessage({ type: "thinking", text: "先读兴趣卡技能…" });
+          ch.onmessage({ type: "tool", name: "Read" });
+          ch.onmessage({ type: "text", text: "已按技能把卡片主色换成蓝色，" });
+          ch.onmessage({ type: "text", text: "答对时加了撒花动画。" });
+          ch.onmessage({ type: "result", text: "已按技能把卡片主色换成蓝色，答对时加了撒花动画。", sessionId: "s1", isError: false });
+        }
+        return { ok: true, mode: (args && args.mode) || "edit", dir: (args && args.projectDir) || "/Users/demo/Documents/ForgeInterestCards", reply: "已按技能把卡片主色换成蓝色，答对时加了撒花动画。", message: "Claude 已按兴趣卡技能处理完成。" };
+      }
+      case "interest_card_help":
+        return { cliPath: "/Users/demo/.npm-global/bin/interest-card-cli", version: "1.2.3", help: "Usage: interest-card-cli <command>\n\nCommands:\n  login   Log in to Douyin Creator Center\n  list    List interest cards\n  pull    Pull a card to a local directory\n  create  Create a new card\n  publish Publish a card\n" };
       // ---- 代码页：WorkBuddy 云服务「一键部署」 ----
       case "workbuddy_deploy_state":
         return window.__deployState || { configured: false, env: "external", record: null };
@@ -8747,7 +8842,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "6 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应只保留 6 个功能工具"
+        assert "8 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 8 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -9280,13 +9375,112 @@ def main():
         page.click("#rdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 工具箱 · 抖音兴趣卡（环境检查 → 安装 → 登录 → 技能 → 列表/拉取 → AI 协作） ----
+        ic_box = page.evaluate("""() => {
+          const b = document.getElementById('toolboxInterestCard');
+          return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
+        }""")
+        assert ic_box["has"] and "抖音兴趣卡" in ic_box["name"], ic_box
+        assert "登录" in ic_box["desc"] and "AI 协作" in ic_box["desc"], ic_box
+        page.click("#toolboxInterestCard")
+        page.wait_for_selector("#icPage", timeout=2000)
+        assert page.query_selector(".vt-modal") is None, "兴趣卡工具不应以弹窗打开"
+        page.wait_for_selector("#icEnvCard .ic-env-item", timeout=3000)
+        assert "interest-card-cli" in page.inner_text("#icEnvCard")
+        assert "下一步" in page.inner_text("#icEnvCard"), "未就绪的环境项要给出下一步"
+        assert "zhendi" in page.inner_text("#icChannel"), "渠道码应来自官方指南链接"
+        ic_layout = page.evaluate("""() => {
+          const pg = document.querySelector('#icPage');
+          const scroll = document.querySelector('#icScroll');
+          return {
+            head: !!pg?.querySelector('.vt-page-head'),
+            body: !!pg?.querySelector('.vt-page-body.vt-stack'),
+            scrollable: !!scroll && getComputedStyle(scroll).overflowY === 'auto',
+            back: !!document.querySelector('#icBack'),
+            topbarHidden: getComputedStyle(document.querySelector('.main .topbar')).display === 'none',
+          };
+        }""")
+        assert ic_layout["head"] and ic_layout["body"] and ic_layout["back"], f"兴趣卡页应使用统一页头 + 返回入口: {ic_layout}"
+        assert ic_layout["scrollable"], f"兴趣卡页主体必须可滚动: {ic_layout}"
+        assert ic_layout["topbarHidden"], "工具页应占满右侧主面板"
+        # CLI 帮助弹窗：展示 --help 原始输出
+        page.click('#icPage [data-ic-act="help"]')
+        page.wait_for_selector(".ic-help-log", timeout=3000)
+        assert "Usage: interest-card-cli" in page.inner_text(".ic-help-log"), "CLI 帮助应展示 --help 原始输出"
+        page.click("#icHelpClose")
+        page.wait_for_function("() => !document.querySelector('.ic-help-log')", timeout=2000)
+        # 第 1 步安装失败：ok:false 带 installCommand → 原样给出原始安装命令 + 复制按钮 + 实时日志
+        page.evaluate("() => { window.__icInstallOk = false; }")
+        page.click('#icInstallCard [data-ic-act="install"]')
+        page.wait_for_selector("#icInstallCmd", timeout=3000)
+        assert "npm install -g @open-dy/interest-card-cli@beta" in page.inner_text("#icInstallCmd"), "安装失败要原样给出原始安装命令"
+        assert page.query_selector('#icInstallCard [data-ic-act="copyInstallCmd"]'), "安装失败要能复制安装命令"
+        assert "EACCES" in page.inner_text("#icInstallCard"), "应展示错误码"
+        assert "npx -y --registry" in page.inner_text("#icInstallLog"), "安装过程日志应实时回显"
+        # 安装成功 → 第 1 步完成，环境检查刷新为全部通过
+        page.evaluate("() => { window.__icInstallOk = true; }")
+        page.click('#icInstallCard [data-ic-act="install"]')
+        page.wait_for_function("() => document.querySelector('#icEnvBadge')?.textContent.includes('全部通过')", timeout=3000)
+        assert "已安装 interest-card-cli 1.2.3" in page.inner_text("#icInstallCard"), "安装成功要回显版本与技能信息"
+        # 第 2 步登录：awaiting_authorization 原样展示 userMessage + 授权链接，后台等待授权成功
+        page.click('#icLoginCard [data-ic-act="login"]')
+        page.wait_for_selector("#icLoginMsg", timeout=3000)
+        assert "请先在已登录抖音创作者中心的浏览器里打开" in page.inner_text("#icLoginMsg"), "userMessage 必须原样展示"
+        assert "10 分钟内有效" in page.inner_text("#icLoginCard"), "应展示过期时间"
+        assert page.query_selector('#icLoginCard [data-ic-act="openAuthUrl"]'), "应提供打开授权链接按钮"
+        page.wait_for_function("() => document.querySelector('#icLoginCard .ic-badge')?.textContent.includes('已登录')", timeout=3000)
+        assert page.evaluate("() => (window.__icLoginStartArgs || []).some(a => a.qr === false)"), "授权链接登录应走 login --json（非 --qr）"
+        # 扫码登录（用户明确要求时）：展示二维码 + 我已扫码确认重新检查
+        page.evaluate("() => { window.__icLoginQr = true; }")
+        page.click('#icLoginCard [data-ic-act="loginQr"]')
+        page.wait_for_selector("#icLoginCard .ic-qr", timeout=3000)
+        assert page.evaluate("() => (window.__icLoginStartArgs || []).some(a => a.qr === true)"), "扫码登录应传 qr:true"
+        assert page.query_selector('#icLoginCard [data-ic-act="loginRecheck"]'), "扫码后应提供「我已扫码确认，重新检查登录」"
+        page.evaluate("() => { window.__icLoginQr = false; window.__icLoginLogged = true; }")
+        page.click('#icLoginCard [data-ic-act="loginRecheck"]')
+        page.wait_for_function("() => document.querySelector('#icLoginCard .ic-badge')?.textContent.includes('已登录')", timeout=3000)
+        # 第 3 步读取技能：渲染 SKILL.md 与同目录文件
+        page.click('#icSkillCard [data-ic-act="readSkill"]')
+        page.wait_for_selector("#icSkillMd", timeout=3000)
+        assert "抖音兴趣卡技能" in page.inner_text("#icSkillMd"), "应渲染兴趣卡技能正文"
+        assert "references/publish.md" in page.inner_text("#icSkillCard"), "应列出技能目录文件"
+        # 第 4 步列表 / 拉取：列表行 + 拉取到本地并自动设为协作工程
+        page.click('#icCardsCard [data-ic-act="listCards"]')
+        page.wait_for_selector("#icCardList .ic-card-row", timeout=3000)
+        assert page.eval_on_selector_all("#icCardList .ic-card-row", "els => els.length") == 2
+        assert "咖啡因知识卡" in page.inner_text("#icCardList")
+        assert "2 小时前" in page.inner_text("#icCardList")
+        page.click('#icCardList [data-ic-act="pull"][data-id="p1"]')
+        page.wait_for_function("() => window.__icPullArgs && window.__icPullArgs.id === 'p1'", timeout=3000)
+        page.wait_for_selector("#icCardsCard .ic-local-row", timeout=3000)
+        assert "card-p1" in page.inner_text("#icCardsCard"), "拉取后应出现在本地工程列表"
+        assert page.query_selector("#icCardsCard .ic-local-row.active") is not None, "拉取后应自动设为协作工程"
+        page.fill("#icKeyword", "咖啡")
+        page.click('#icCardsCard [data-ic-act="listCards"]')
+        page.wait_for_function("() => (window.__icListArgs || []).some(a => a.keyword === '咖啡')", timeout=3000)
+        # 第 5 步 AI 协作：流式文本 + 工具 + 结果；默认修改已拉取工程，新建模式传 mode=new
+        page.fill("#icChatInput", "把卡片主色换成蓝色，答对时加一个撒花动画")
+        page.click('#icChatCard [data-ic-act="chat"]')
+        page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.projectDir.includes('card-p1')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#icChatOut')?.textContent.includes('撒花动画')", timeout=3000)
+        assert page.evaluate("() => window.__icChatArgs.mode === 'edit'"), "默认应修改已拉取工程"
+        assert "Read" in page.inner_text("#icChatOut"), "应展示工具调用"
+        assert "Claude 已按兴趣卡技能处理完成" in page.inner_text("#icChatOut"), "应展示完成回执"
+        page.click('#icChatCard [data-ic-act="mode"][data-mode="new"]')
+        page.fill("#icChatInput", "做一张关于咖啡因的知识卡")
+        page.click('#icChatCard [data-ic-act="chat"]')
+        page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'new'", timeout=3000)
+        shot(page, "27i-工具库-抖音兴趣卡")
+        page.click("#icBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "6 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应只保留 6 个功能工具"
+        assert "8 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 8 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -9461,7 +9655,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "6 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱六个功能入口"
+        assert "8 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱八个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)

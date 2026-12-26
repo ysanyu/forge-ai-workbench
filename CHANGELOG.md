@@ -5,6 +5,23 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.176] - 2026-12-26
+
+### 新增
+- **工具库新增「抖音兴趣卡」工具（interest-card-cli）**：按官方《抖音兴趣卡 CLI 安装指南》（`…installation-guide.md?c=zhendi`）走完 6 步，工具库共 **8 个功能入口**：
+  - **环境检查**：Node.js ≥ 22 / npm / npm 官方源连通性 / `interest-card-cli` / 技能入口 / Claude CLI，每项展示状态、详情与下一步，可「重新检查」。
+  - **第 1 步 安装 CLI 和配套技能**：`npx -y --registry https://registry.npmjs.org/ --@open-dy:registry=https://registry.npmjs.org/ @open-dy/interest-card-cli@beta install --skip-login --json --channel zhendi`（渠道码自动取自指南链接 `?c=`；`--registry` 与 `--@open-dy:registry` 都不省）；实时回显日志；`ok:false` 且带 `error.details.installCommand` 时**原样展示原始安装命令 + 复制按钮**让用户终端执行；成功后回显版本 / CLI 路径 / 装了技能的 Agent / `data.entrySkill`。
+  - **第 2 步 登录抖音创作者中心**：`interest-card-cli login --json` —— `awaiting_authorization` **原样展示 `userMessage` + 授权链接 + 过期时间**，后台自动跑 `login --wait --link-sent --json` 等待确认并自动继续；`previousAttempt` 给出原因与新链接提示；只有用户明确要扫码才走 `--qr`（展示二维码图片 +「我已扫码确认，重新检查登录」）；已登录直接通过（与旧 CLI 登录态共用）；错误码 / 原因 / 下一步齐全；不读取、拼接或要求用户提供 Cookie。
+  - **第 3 步 读取兴趣卡技能**：读取 `data.entrySkill` 并渲染 SKILL.md 正文 + 同目录文件列表（不需要重启）。
+  - **第 4 步 列出 / 拉取兴趣卡**：`list --json` 按最近更新排序，最多展示 10 张（名称可点打开创作者中心、显示更新时间，行格式同指南 `1. [name](url)（updatedAtText）`，支持复制单行 / 复制 Markdown 列表）；支持关键词搜索与刷新；空列表提示可直接新建或去创作者中心；`pull <id> ./<目录> --json` 拉取到 `~/Documents/ForgeInterestCards`（重名自动换名、绝不覆盖），拉取后自动设为协作工程；本地工程列表可切换 / 打开目录。
+  - **第 5 步 AI 协作**：修改已拉取工程 / 新建一张兴趣卡两种模式；把需求交给本机 Claude CLI 按兴趣卡技能生成 · 修改 · 发布，流式展示思考 / 工具调用 / 正文 / 完成回执；发布属对外动作，只有用户明确写「发布」才执行；完成后刷新本地工程与环境。
+  - 顶部：渠道码 chip、CLI 帮助弹窗（`interest-card-cli --help` 与版本）、官方安装指南入口；工具页采用统一 `vt-page-head` + `vt-page-body.vt-stack` + 独立滚动区 + 返回工具库；新增 `src/interest-card.js` 纯逻辑模块（状态 / 登录 / 安装 / 列表归一 + `loginGuide` 等）与 `tests/interest-card.test.js`；Rust `interest_card.rs` + 9 个命令（`interest_card_state` / `_install` / `_login_start` / `_login_wait` / `_skill` / `_list` / `_pull` / `_help` / `_chat`）全部 `async + spawn_blocking`，状态只存本机应用数据目录（不存任何令牌）。
+  - `scripts/ui_smoke.py` 同步桩与断言（工具库 8 个入口 + 兴趣卡全流程：帮助弹窗 → 安装失败给出原始命令 → 安装成功 → 登录授权等待 → 扫码 → 读技能 → 列表搜索 → 拉取 → AI 协作修改/新建）；`cargo test --lib` **964 passed / 0 failed / 6 ignored**；`npm run build`、`node tests/interest-card.test.js`、`node tests/entry-import.test.js`、Playwright 交互检查通过。
+- 工具箱新增「抖音兴趣卡」卡片；侧栏工具库角标更新为「8 个工具」；README 补充工具说明。
+
+### 修复
+- 
+
 ## [2.33.175] - 2026-12-26
 
 ### 新增

@@ -9440,6 +9440,137 @@ pub async fn creator_report(path: Option<String>) -> Result<String, String> {
         .map_err(|e| format!("读取创作者报告异常: {}", e))?
 }
 
+// ---------- 工具库 · 抖音兴趣卡（interest-card-cli 安装 / 登录 / 技能 / 列表 / 拉取 / AI 协作） ----------
+
+/// 抖音兴趣卡：环境检查（Node.js / npm / npm 官方源 / CLI / 技能入口 / Claude）+ 本机保存的安装与拉取记录。
+#[tauri::command]
+pub async fn interest_card_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::interest_card::state(&app2))
+        .await
+        .map_err(|e| format!("读取抖音兴趣卡工具状态异常：{}", e))
+}
+
+/// 抖音兴趣卡：按官方指南安装 interest-card-cli 与配套技能（`--skip-login`，渠道码 zhendi）。
+#[tauri::command]
+pub async fn interest_card_install(
+    app: tauri::AppHandle,
+    channel: Channel<crate::interest_card::InterestEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::interest_card::install(&app2, &channel))
+        .await
+        .map_err(|e| format!("安装抖音兴趣卡 CLI 异常：{}", e))?
+}
+
+/// 抖音兴趣卡：`interest-card-cli login --json`（用户明确要扫码时传 `qr: true` 走 `--qr --json`）。
+#[tauri::command]
+pub async fn interest_card_login_start(qr: Option<bool>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::interest_card::login_start(qr.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("获取兴趣卡登录授权异常：{}", e))?
+}
+
+/// 抖音兴趣卡：授权链接发出后在后台等待 `interest-card-cli login --wait --link-sent --json`，
+/// 用户确认 / 拒绝 / 过期时命令退出并返回结果（前端不用轮询）。
+#[tauri::command]
+pub async fn interest_card_login_wait(
+    channel: Channel<crate::interest_card::InterestEvent>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::interest_card::login_wait(&channel))
+        .await
+        .map_err(|e| format!("等待兴趣卡授权异常：{}", e))?
+}
+
+/// 抖音兴趣卡：读取安装返回的 `data.entrySkill`（兴趣卡技能入口 SKILL.md）。
+#[tauri::command]
+pub async fn interest_card_skill(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::interest_card::read_skill(&app2))
+        .await
+        .map_err(|e| format!("读取兴趣卡技能异常：{}", e))?
+}
+
+/// 抖音兴趣卡：`interest-card-cli list --json`（支持 `--keyword` / `--page`）。
+#[tauri::command]
+pub async fn interest_card_list(
+    keyword: Option<String>,
+    page: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::interest_card::list_cards(keyword.as_deref(), page)
+    })
+    .await
+    .map_err(|e| format!("读取兴趣卡列表异常：{}", e))?
+}
+
+/// 抖音兴趣卡：`interest-card-cli pull <id> ./<目录> --json` 拉取到本地工作目录（重名自动换名，不覆盖）。
+#[tauri::command]
+pub async fn interest_card_pull(
+    app: tauri::AppHandle,
+    id: Option<String>,
+    name: Option<String>,
+    url: Option<String>,
+    updated_at_text: Option<String>,
+    dir_name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let id = id.unwrap_or_default();
+    if id.trim().is_empty() {
+        return Err(
+            "缺少要拉取的兴趣卡 id。请先点「读取我的兴趣卡」，在列表里选择要协作的卡片再拉取。"
+                .to_string(),
+        );
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::interest_card::pull_card(
+            &app2,
+            &id,
+            name.as_deref().unwrap_or(""),
+            url.as_deref().unwrap_or(""),
+            updated_at_text.as_deref().unwrap_or(""),
+            dir_name.as_deref().unwrap_or(""),
+        )
+    })
+    .await
+    .map_err(|e| format!("拉取兴趣卡异常：{}", e))?
+}
+
+/// 抖音兴趣卡：读取 `interest-card-cli --help` 与版本（给用户看可用命令）。
+#[tauri::command]
+pub async fn interest_card_help() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::interest_card::cli_help)
+        .await
+        .map_err(|e| format!("读取 interest-card-cli 帮助异常：{}", e))?
+}
+
+/// 抖音兴趣卡：让 Claude 按兴趣卡技能协作（生成 / 修改 / 发布），流式事件通过 channel 推送。
+#[tauri::command]
+pub async fn interest_card_chat(
+    app: tauri::AppHandle,
+    request: Option<String>,
+    project_dir: Option<String>,
+    mode: Option<String>,
+    channel: Channel<crate::claude_runner::StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let request = request.unwrap_or_default();
+    let mode = mode.unwrap_or_else(|| "edit".to_string());
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::interest_card::chat(
+            &app2,
+            &request,
+            project_dir.as_deref(),
+            &mode,
+            &channel,
+        )
+    })
+    .await
+    .map_err(|e| format!("兴趣卡 AI 协作异常：{}", e))?
+}
+
 // ---------- 对话验收闭环：本地构建 / 测试 / lint 检查 ----------
 
 /// 运行本地验收（全程离线）：识别项目类型并执行可用的 lint / typecheck / build / test。

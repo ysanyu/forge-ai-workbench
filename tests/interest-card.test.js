@@ -1,0 +1,236 @@
+// 工具库 · 抖音兴趣卡（interest-card-cli）回归（node tests/interest-card.test.js）。
+// 覆盖：环境 / 状态归一、列表格式（最多 10 张）、登录结果引导（userMessage 原样、previousAttempt、二维码、错误引导）、
+// 安装结果（ok:false 带 installCommand 原样保留）、源码守卫（命令注册 / 工具箱入口 / 工具页 / 冒烟桩 / 样式）。
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import {
+  CARD_PAGE_LIMIT,
+  GUIDE_URL,
+  IC_STEPS,
+  formatCardLine,
+  loginGuide,
+  loginStatusLabel,
+  normalizeCardList,
+  normalizeEnv,
+  normalizeInstallResult,
+  normalizeInterestState,
+  normalizeLoginResult,
+  recentCards,
+  summarizeEnv,
+} from "../src/interest-card.js";
+
+const root = new URL("../", import.meta.url);
+const main = readFileSync(new URL("src/main.js", root), "utf8");
+const css = readFileSync(new URL("src/styles.css", root), "utf8");
+const libRs = readFileSync(new URL("src-tauri/src/lib.rs", root), "utf8");
+const commandsRs = readFileSync(new URL("src-tauri/src/commands.rs", root), "utf8");
+const interestRs = readFileSync(new URL("src-tauri/src/interest_card.rs", root), "utf8");
+const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
+const entryImport = readFileSync(new URL("tests/entry-import.test.js", root), "utf8");
+
+// 1) 流程步骤与常量
+assert.equal(IC_STEPS.length, 6);
+assert.deepEqual(IC_STEPS.map((s) => s.id), ["env", "install", "login", "skill", "cards", "chat"]);
+assert.ok(GUIDE_URL.includes("?c=zhendi"), "指南链接必须带渠道码 ?c=zhendi");
+assert.equal(CARD_PAGE_LIMIT, 10);
+
+// 2) 环境检查归一 + 汇总
+const env = normalizeEnv({
+  ok: false,
+  items: [
+    { id: "node", label: "Node.js", ok: true, detail: "v22.22.2", next: "" },
+    { id: "cli", label: "interest-card-cli", ok: false, detail: "尚未安装", next: "点击一键安装" },
+  ],
+  installed: false,
+  minNodeMajor: 22,
+});
+assert.equal(env.items.length, 2);
+assert.equal(env.minNodeMajor, 22);
+assert.equal(env.items[1].next, "点击一键安装");
+const sum = summarizeEnv(env);
+assert.equal(sum.total, 2);
+assert.equal(sum.ok, 1);
+assert.equal(sum.failed, 1);
+assert.equal(sum.ready, false);
+assert.deepEqual(sum.failedLabels, ["interest-card-cli"]);
+assert.equal(summarizeEnv({ ok: true, items: [{ id: "a", label: "A", ok: true }] }).ready, true);
+
+// 3) 状态归一（env / saved / localProjects / 默认值）
+const st = normalizeInterestState({
+  env,
+  installed: false,
+  saved: {
+    entrySkill: "~/.agents/skills/douyin-interest-card-cli/SKILL.md",
+    cliVersion: "1.2.3",
+    skillAgents: ["claude", "", "codex"],
+    channel: "zhendi",
+    installedAt: 123,
+    pulledProjects: [{ id: "p1", name: "咖啡因知识卡", url: "u", updatedAtText: "2 小时前", dir: "/tmp/p1", pulledAt: 9 }],
+  },
+  localProjects: [{ id: "", name: "coffee", dir: "/tmp/coffee", source: "scanned", exists: true }],
+  guideUrl: GUIDE_URL,
+  channel: "zhendi",
+  workDir: "/tmp/ForgeInterestCards",
+});
+assert.equal(st.installed, false);
+assert.equal(st.saved.entrySkill, "~/.agents/skills/douyin-interest-card-cli/SKILL.md");
+assert.deepEqual(st.saved.skillAgents, ["claude", "codex"]);
+assert.equal(st.saved.pulledProjects.length, 1);
+assert.equal(st.localProjects[0].name, "coffee");
+assert.equal(st.localProjects[0].source, "scanned");
+assert.equal(st.workDir, "/tmp/ForgeInterestCards");
+// 空输入不崩 + 默认指南 / 渠道码
+const empty = normalizeInterestState(null);
+assert.equal(empty.guideUrl, GUIDE_URL);
+assert.equal(empty.channel, "zhendi");
+assert.equal(empty.env.items.length, 0);
+assert.equal(empty.saved.pulledProjects.length, 0);
+
+// 4) 列表展示：`1. [<name>](<url>)（<updatedAtText>）`，最多 10 张
+assert.equal(
+  formatCardLine({ name: "咖啡因知识卡", url: "https://creator.douyin.com/card/p1", updatedAtText: "2 小时前" }, 0),
+  "1. [咖啡因知识卡](https://creator.douyin.com/card/p1)（2 小时前）"
+);
+assert.equal(formatCardLine({ name: "无链接卡" }, 1), "2. 无链接卡");
+const many = Array.from({ length: 14 }, (_, i) => ({ id: `p${i}`, name: `卡${i}`, url: `https://x/${i}`, updatedAtText: "刚刚" }));
+assert.equal(recentCards(many).length, 10);
+assert.equal(recentCards(many).at(-1).id, "p9");
+
+const list = normalizeCardList({
+  ok: true,
+  projects: [{ id: "p1", name: "咖啡因知识卡", url: "https://creator.douyin.com/card/p1", updatedAtText: "2 小时前" }],
+  count: 1,
+  total: null,
+  page: 2,
+  keyword: "咖啡",
+  hasMore: true,
+});
+assert.equal(list.page, 2);
+assert.equal(list.keyword, "咖啡");
+assert.equal(list.hasMore, true);
+assert.equal(list.projects[0].name, "咖啡因知识卡");
+assert.equal(normalizeCardList(null).projects.length, 0);
+
+// 5) 登录结果：userMessage 原样保留；授权链接 / 过期时间 / previousAttempt / 二维码 / 取消 / 错误
+const authMsg =
+  "请先在已登录抖音创作者中心的浏览器里打开 https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli ，在「授权兴趣卡 CLI 登录」弹窗里点击「确认授权」。";
+const awaiting = normalizeLoginResult({
+  ok: true,
+  status: "awaiting_authorization",
+  userMessage: authMsg,
+  authUrl: "https://creator.douyin.com/creator-micro/ai-application/auth?ticket=abc&from=cli",
+  expiresAtText: "10 分钟内有效",
+  previousAttempt: { status: "expired", message: "上一次链接已过期" },
+});
+assert.equal(awaiting.status, "awaiting_authorization");
+assert.equal(awaiting.userMessage, authMsg, "userMessage 必须原样保留");
+assert.ok(awaiting.authUrl.startsWith("https://creator.douyin.com/"));
+assert.equal(awaiting.expiresAtText, "10 分钟内有效");
+assert.equal(awaiting.previousAttempt.status, "expired");
+const g1 = loginGuide(awaiting);
+assert.equal(g1.tone, "wait");
+assert.equal(g1.text, authMsg, "引导文案必须原样展示 userMessage，不改写");
+assert.equal(loginStatusLabel(awaiting.status), "等待浏览器确认授权");
+
+const qr = normalizeLoginResult({
+  ok: true,
+  status: "awaiting_scan",
+  qrImagePath: "/tmp/qr.png",
+  qrDataUrl: "data:image/png;base64,AAAA",
+  expiresAtText: "5 分钟",
+});
+assert.equal(qr.status, "awaiting_scan");
+assert.ok(qr.qrDataUrl.startsWith("data:image/png;base64,"));
+assert.equal(loginGuide(qr).tone, "wait");
+assert.equal(loginStatusLabel(qr.status), "等待抖音 App 扫码确认");
+
+const logged = normalizeLoginResult({ ok: true, status: "logged_in" });
+assert.equal(loginStatusLabel(logged.status), "已登录");
+assert.equal(loginGuide(logged).tone, "ok");
+
+const cancelled = normalizeLoginResult({ ok: true, status: "cancelled" });
+assert.equal(cancelled.status, "cancelled");
+assert.equal(loginGuide(cancelled).tone, "muted");
+
+const bad = normalizeLoginResult({
+  ok: false,
+  status: "error",
+  error: "无法启动浏览器",
+  errorCode: "BROWSER_LAUNCH_FAILED",
+  hint: "请改用授权链接登录",
+});
+const gb = loginGuide(bad);
+assert.equal(gb.tone, "error");
+assert.ok(gb.text.includes("无法启动浏览器") && gb.text.includes("请改用授权链接登录"), gb.text);
+assert.equal(loginStatusLabel("unknown"), "未登录");
+
+// 6) 安装结果：ok:false 时 installCommand 原样保留（给用户终端执行）
+const fail = normalizeInstallResult({
+  ok: false,
+  stage: "install",
+  error: "没有全局安装权限",
+  errorCode: "EACCES",
+  installCommand: "npm install -g @open-dy/interest-card-cli@beta",
+  hint: "请在自己的终端执行上面的命令",
+  log: "tail",
+});
+assert.equal(fail.ok, false);
+assert.equal(fail.errorCode, "EACCES");
+assert.equal(fail.installCommand, "npm install -g @open-dy/interest-card-cli@beta");
+assert.ok(fail.hint.includes("终端"));
+const done = normalizeInstallResult({
+  ok: true,
+  stage: "done",
+  cliVersion: "1.2.3",
+  agents: ["claude"],
+  entrySkill: "/Users/demo/.agents/skills/douyin-interest-card-cli/SKILL.md",
+  entryExists: true,
+  verified: true,
+  message: "已安装 interest-card-cli 1.2.3",
+});
+assert.equal(done.ok, true);
+assert.equal(done.verified, true);
+assert.deepEqual(done.agents, ["claude"]);
+
+// 7) 源码守卫：命令注册 / 工具卡 / 工具页 / 冒烟桩 / 样式 / 入口导入顺序
+for (const cmd of [
+  "interest_card_state",
+  "interest_card_install",
+  "interest_card_login_start",
+  "interest_card_login_wait",
+  "interest_card_skill",
+  "interest_card_list",
+  "interest_card_pull",
+  "interest_card_help",
+  "interest_card_chat",
+]) {
+  assert.ok(commandsRs.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
+  assert.ok(libRs.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
+  assert.ok(main.includes(`invoke("${cmd}"`), `main.js 未调用 ${cmd}`);
+}
+assert.ok(libRs.includes("mod interest_card;"), "lib.rs 未声明 interest_card 模块");
+assert.ok(interestRs.includes("pub const CHANNEL_CODE: &str = \"zhendi\""), "渠道码必须是 zhendi");
+// 工具箱卡片 + 路由
+assert.ok(main.includes('id="toolboxInterestCard"'), "工具箱缺少抖音兴趣卡卡片");
+assert.ok(main.includes("抖音兴趣卡"), "工具箱卡片名应为抖音兴趣卡");
+assert.ok(main.includes('S.toolPage === "interest-card"'), "renderApp 缺少 interest-card 路由");
+assert.ok(main.includes("function mountInterestCardPage(host)"), "缺少 mountInterestCardPage");
+assert.ok(main.includes('from "./interest-card.js"'), "main.js 未导入 interest-card.js 纯模块");
+assert.ok(main.includes("8 个工具"), "工具库角标应显示 8 个工具");
+// 工具页硬性规范：统一页头 + 可滚动主体 + 返回入口 + 原主视图
+assert.ok(main.includes("vt-page-body vt-stack") && main.includes('id="icPage"'), "兴趣卡页应使用 vt-page-head + vt-page-body.vt-stack");
+// 浏览器 / 冒烟桩
+assert.ok(smoke.includes('case "interest_card_state":'), "冒烟桩缺少 interest_card_state");
+assert.ok(smoke.includes('case "interest_card_install":'), "冒烟桩缺少 interest_card_install");
+assert.ok(smoke.includes('case "interest_card_login_start":'), "冒烟桩缺少 interest_card_login_start");
+assert.ok(smoke.includes('case "interest_card_login_wait":'), "冒烟桩缺少 interest_card_login_wait");
+assert.ok(smoke.includes('case "interest_card_skill":'), "冒烟桩缺少 interest_card_skill");
+assert.ok(smoke.includes('case "interest_card_list":'), "冒烟桩缺少 interest_card_list");
+assert.ok(smoke.includes('case "interest_card_pull":'), "冒烟桩缺少 interest_card_pull");
+assert.ok(smoke.includes('case "interest_card_chat":'), "冒烟桩缺少 interest_card_chat");
+assert.ok(smoke.includes('"8 个工具"'), "冒烟断言需同步 8 个工具");
+assert.ok(smoke.includes("#toolboxInterestCard"), "冒烟缺少抖音兴趣卡工具卡断言");
+// 样式
+assert.ok(css.includes(".ic-"), "styles.css 缺少 .ic-* 样式");
+// 入口导入顺序同步
+assert.ok(entryImport.includes('["interest-card", "src/interest-card.js"]'), "tests/entry-import.test.js 需同步 interest-card 模块");
