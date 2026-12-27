@@ -5,6 +5,23 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.181] - 2026-12-27
+
+### 新增
+- **工具页标题栏统一紧凑 + 详细说明收进「使用方式」**：所有工具页头只保留「返回工具库 + 图标标题 + 使用方式（info）提示」，去掉多行长副标题（抖音兴趣卡 / 抖音造世界 / 画风志 / 骨架运动图鉴 / 磁盘空间 / UP 主作品解析 / 技能·工具嗅探）；使用方式弹层 `.vt-tip-pop` 加 `max-height: min(70vh,540px)` 支持长说明滚动；外观与短视频解析导出一致。
+- **工具箱卡片等高**：`.toolbox-grid` 行高一致（`grid-auto-rows:1fr`）、`.toolbox-card` 保持方形并 `overflow:hidden`、`.toolbox-desc` 固定三行高度 + 三行截断（`height:49.5px; -webkit-line-clamp:3`），不再有的高有的低；缩短「抖音造世界」卡片描述避免截断。
+- **所有工具工作时退出工作区 → 进右下角后台浮窗**：`bgToolTasks()` 新增 抖音兴趣卡（安装 / 列表 / 拉取 / 等待授权登录 / 读素材计划 / 生图 / verify / 截屏 / Claude 协作）、抖音造世界（技能安装 / Claude 协作）、磁盘空间（扫描 / 清理）以及角色质量检查 / 动画闸门 / 动捕体检 / 动作修正闸门 / 导入前闸门；修复兴趣卡 / 造世界被点浮窗重新挂载后旧流式回调打不到新 DOM 的问题（`activeChatOut` / `activeAll` 桥接到当前挂载重绘），点回浮窗可继续看协作进度与结果；冒烟补兴趣卡协作中退出→浮窗→点回全流程断言。
+- **Claude 对话框统一纪律**：
+  - **发送即清空**：抖音兴趣卡、抖音造世界、UI 单页修改、短视频解析、Blender 3D、Sculta、UP 主解析、技能嗅探的输入框在提交时立即清空（项目对话 / 原型修改原有行为保持）。
+  - **思考过程统一弹窗**：新增 `openThinkingModal` / `updateThinkModal`（200ms 刷新、自动贴底、复制、Esc 关闭）与统一按钮「查看思考过程」（`data-think-open=chat|proto|ui|ic|wc|tapdfix|codereview`），放在各 Claude 输入框上方 / 面板头部；页面内不再展示思考过程——移除对话消息 `.think` 块、原型 / UI 进度面板思考区（过程浮窗窄条改名「运行过程」）、兴趣卡 / 造世界展示区思考块、TAPD 修复控制台与代码审查面板的思考块。
+- **兴趣卡严格按资产风格生成 + 输入上方固定高度资产区 + 默认开启音效**：
+  - 提示词硬性约束：`interest_card.rs::build_chat_prompt` 的资产风格段升级为「必须严格按这份资产风格预设生成」（配色 / 造型 / 材质 / 笔触 / 光影 / 字体 / 圆角一致，不得混入其它风格，优先使用美术资产页确认的素材）；`interest_card_studio.rs::asset_prompt` 同样强制「必须严格遵循的资产风格预设」；新增默认开启音效纪律（BGM `BgmConfig.auto_play=true` + 交互音效，除非需求明确关闭）。
+  - 新增命令 `interest_card_design_assets`（`interest_card_studio::design_assets`：只读扫描工程 `design-src/` 图片，返回缩略 data URL，不写盘不删文件）；兴趣卡协作页「展示效果」顶部新增 `#icEffectAssets` 资产区（固定高度 112px、超出滚动）：合并展示 `.forge/interest-card-assets` 已生成素材与 `design-src` 工程素材，并在切回协作页 / 生图 / 协作完成后自动刷新；美术资产页提示同步强调「严格按所选资产风格生成」。
+- **测试**：新增 `tests/ui-discipline.test.js`（统一纪律静态守卫）；`tests/interest-card.test.js` / `tests/world-creator.test.js` 更新为弹窗思考过程 + 输入清空 + 资产区 + 严格风格 / 默认音效；`scripts/ui_smoke.py` 同步（思考过程弹窗、资产区、输入清空、浮窗、页面内无思考过程、`interest_card_design_assets` 桩）；Rust 新增 `design_assets_scans_design_src_images_and_asset_prompt_is_strict` 单测，`cargo test --lib` **976 passed / 0 failed / 6 ignored**。
+
+### 修复
+- **兴趣卡「旷野哥布林」审核打回复检**：先 `interest-card-cli push` 拉取沙箱侧用户最新改动（结算录像 / 分享、`capture.ts`、`landing_behavior: continue` 等）并提交本地：修复 `capture.ts` 的 `stopCapture` 超时后未释放 `recorder` 引用导致后续无法再开录的 bug；卡面顶栏「最高」文字对比度由 tertiary 提到 secondary、11px 小字（连斩 / 点按提示 / 结算统计标签）统一提到 12px 并提高结算统计标签对比度；落地页「保存视频」无录像时文案区分结算后 / 真机并给 `stopCapture` 补 catch；`interest-card-cli verify --json` 通过（exitCode 0 / All validations passed），卡面（face）与落地页（full）截图复核无乱码 / 占位符 / 溢出裁切 / 文字堆叠；已 `push` 到沙箱（commit `38a10e8`）。
+
 ## [2.33.180] - 2026-12-27
 
 ### 新增

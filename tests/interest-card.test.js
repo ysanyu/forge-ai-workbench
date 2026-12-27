@@ -232,16 +232,27 @@ assert.ok(main.includes('id="icEffectPane"') && main.includes('id="icComposePane
 assert.ok(main.includes('data-ic-act="selectCard"') && main.includes('data-ic-act="newCard"') && main.includes('id="icNewCardBtn"'), "左栏应支持选历史修改 / 下方新建");
 assert.ok(css.includes("grid-template-columns: minmax(0, 2fr) minmax(0, 3fr)"), "左右分栏应按 2:3 比例");
 assert.ok(css.includes(".ic-settings-body[hidden] { display: none !important; }"), "工具设置收起必须真正隐藏");
-// 思考过程小高度、自己滚到最新
-assert.ok(main.includes('id="icThinkingPre"') && main.includes("thinkPre.scrollTop = thinkPre.scrollHeight"), "思考过程应自动滚动到最新");
-assert.ok(css.includes(".ic-thinking pre { max-height: 110px; overflow-y: auto; }"), "思考过程应给小高度并内部滚动");
+// 统一规范：思考过程只在「查看思考过程」弹窗展示（页面内不再展示）；发送后 Claude 输入框立即清空
+assert.ok(main.includes('data-think-open="ic"') && main.includes('id="thinkModalBody"'), "兴趣卡 Claude 输入上方应有「查看思考过程」入口（弹窗展示）");
+assert.ok(!main.includes('id="icThinkingPre"') && !main.includes('class="ic-thinking"'), "页面内不再展示兴趣卡思考过程");
+assert.ok(main.includes('st.chatInput = "";'), "发送后应立即清空兴趣卡 Claude 输入框");
+// 输入上方资产区：固定高度、超出滚动；design_assets 只读扫描命令
+assert.ok(main.includes('id="icEffectAssets"') && main.includes("const loadEffectAssets = async"), "展示效果区应加载当前工程资产");
+assert.ok(main.includes('invoke("interest_card_design_assets"'), "前端应扫描工程 design-src 素材");
+assert.ok(commandsRs.includes("pub async fn interest_card_design_assets(") && libRs.includes("commands::interest_card_design_assets,"), "缺少 interest_card_design_assets 命令 / 注册");
+assert.ok(studioRs.includes("pub fn design_assets("), "interest_card_studio.rs 缺少 design_assets");
+assert.ok(css.includes(".ic-effect-assets {") && css.includes("height: 112px") && css.includes("overflow-y: auto"), "资产区应固定高度并超出滚动");
+// 严格按资产风格生成资产 + 所有兴趣卡默认开启音效
+assert.ok(studioRs.includes("必须严格遵循的资产风格预设"), "素材生图提示词必须强制严格按资产风格");
+assert.ok(interestRs.includes("必须严格按这份资产风格预设生成"), "chat 提示词应强制严格按资产风格生成卡面与资产");
+assert.ok(interestRs.includes("默认开启音效"), "chat 提示词应默认开启音效");
 // Claude 输入可配置资产风格：风格预设注入后端 chat 提示词
 assert.ok(main.includes('id="icStyle"') && main.includes("presetOptionsHtml(st.styleId"), "Claude 输入框应支持资产风格选择");
 assert.ok(main.includes("style: stylePrompt || null"), "协作请求应携带资产风格预设提示词");
 assert.ok(commandsRs.includes("style: Option<String>"), "interest_card_chat 命令应接收 style");
 assert.ok(interestRs.includes("【资产风格（用户在 Claude 输入框选择的风格预设）】"), "chat 提示词应注入资产风格段");
 assert.ok(smoke.includes('style: (args && args.style) || ""'), "冒烟桩应记录 style 参数");
-assert.ok(smoke.includes('ic_effect["preTop"] > 0') || smoke.includes("思考过程应自己滚到最新"), "冒烟应断言思考过程自动滚到最新");
+assert.ok(smoke.includes("preset-picker-overlay"), "冒烟应覆盖预设图鉴弹窗");
 // 浏览器 / 冒烟桩
 assert.ok(smoke.includes('case "interest_card_state":'), "冒烟桩缺少 interest_card_state");
 assert.ok(smoke.includes('case "interest_card_install":'), "冒烟桩缺少 interest_card_install");

@@ -4633,13 +4633,13 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .toolbox-back:hover { color: var(--text); border-color: var(--accent); background: var(--panel-2); }
 .toolbox-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 16px; max-width: 1180px;
+  grid-auto-rows: 1fr; gap: 16px; max-width: 1180px;
 }
 .toolbox-card {
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
   gap: 10px; aspect-ratio: 1 / 1; min-width: 0; padding: 16px 12px 14px;
   border-radius: 16px; border: 1px solid var(--border); background: var(--panel);
-  color: var(--text); font-family: inherit; text-align: center; cursor: pointer;
+  color: var(--text); font-family: inherit; text-align: center; cursor: pointer; overflow: hidden;
   transition: transform .15s ease, border-color .15s, background .15s, box-shadow .15s;
 }
 .toolbox-card:hover {
@@ -4663,9 +4663,9 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .toolbox-desc {
-  max-width: 100%; font-size: 11px; color: var(--muted); line-height: 1.5;
-  white-space: normal; word-break: break-word; overflow: visible;
-  display: block; -webkit-line-clamp: unset;
+  max-width: 100%; height: 49.5px; font-size: 11px; color: var(--muted); line-height: 1.5;
+  white-space: normal; word-break: break-word; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
 }
 .toolbox-card-more {
   border-style: dashed; background: transparent; cursor: default;
@@ -4714,7 +4714,8 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .vt-tip svg { color: currentColor; flex-shrink: 0; }
 .vt-tip-pop {
   position: absolute; top: calc(100% + 8px); left: 0; z-index: 60;
-  width: min(420px, 72vw); display: flex; flex-direction: column; gap: 8px;
+  width: min(440px, 72vw); max-height: min(70vh, 540px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--panel); color: var(--muted); font-size: 11.5px; line-height: 1.65;
   box-shadow: 0 12px 32px rgba(0, 0, 0, .28); text-align: left; white-space: normal;
@@ -9580,3 +9581,47 @@ body.pg-dragging, body.pg-dragging * { cursor: grabbing !important; user-select:
 .pp-foot-note { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted-2); line-height: 1.4; }
 .pp-foot .btn-sm { display: inline-flex; align-items: center; gap: 4px; height: 30px; }
 select[data-preset-picker] { cursor: pointer; }
+
+/* ============ 统一规范：Claude 思考过程弹窗 / 查看思考过程按钮（页面内不再展示思考过程） ============ */
+.think-open-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.think-open-btn.is-thinking { border-color: var(--accent-soft-border); background: var(--accent-soft); color: var(--accent-text); }
+.think-open-btn .spinner { width: 11px; height: 11px; border-width: 1.6px; }
+.preset-row .think-open-btn { margin-left: auto; }
+.peb-preset-row .think-open-btn { margin-left: auto; }
+.ui-preset-row .think-open-btn { margin-left: auto; }
+.think-modal { width: min(760px, 92vw); max-height: 88vh; }
+.think-modal-head { align-items: flex-start; gap: 12px; }
+.think-modal-titles { min-width: 0; flex: 1; }
+.think-modal-titles h2 { display: flex; align-items: center; gap: 7px; }
+.think-modal-titles h2 svg { color: var(--accent); }
+.think-modal-sub { margin-top: 4px; font-size: 11.5px; color: var(--muted); line-height: 1.5; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.think-modal-state { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--accent-text); }
+.think-modal-state .spinner { width: 11px; height: 11px; border-width: 1.6px; }
+.think-modal-state.done { color: var(--muted-2); }
+.think-modal-body-wrap { padding: 14px 20px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.think-modal-body { margin: 0; flex: 1; min-height: 160px; max-height: 62vh; overflow-y: auto; padding: 12px 14px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--sunken); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.think-modal-foot { align-items: center; gap: 8px; }
+.think-modal-foot .btn-sm { display: inline-flex; align-items: center; gap: 4px; height: 30px; }
+.think-modal-note { font-size: 10.5px; color: var(--muted-2); line-height: 1.45; flex: 1; }
+
+/* 缺陷修复控制台 / 代码审查面板里的「查看思考过程」入口 */
+.fix-console-head { display: flex; align-items: center; justify-content: flex-end; padding: 0 0 6px; }
+.fix-console-head .btn-sm { display: inline-flex; align-items: center; gap: 4px; height: 28px; }
+.crp-head-btns .think-open-btn { height: 28px; display: inline-flex; align-items: center; gap: 4px; }
+
+/* ============ 兴趣卡协作页：输入上方资产区（固定高度，超出滚动） ============ */
+.ic-effect-assets { flex: none; display: flex; flex-direction: column; gap: 5px; height: 112px; padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--panel-2); overflow: hidden; }
+.ic-effect-assets-head { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: var(--muted); }
+.ic-effect-assets-head b { font-size: 11.5px; font-weight: 700; color: var(--text); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.ic-effect-assets-head b svg { color: var(--accent); }
+.ic-effect-assets-head .ic-effect-assets-style { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.ic-effect-assets-head .ic-badge { flex: none; }
+.ic-effect-assets-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+.ic-effect-assets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; align-content: start; }
+.ic-effect-asset { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ic-effect-asset-thumb { width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--sunken); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.ic-effect-asset-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ic-effect-asset-thumb.ph { color: var(--muted-2); font-size: 10px; }
+.ic-effect-asset figcaption { font-size: 10px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+.ic-effect-asset.is-pending .ic-effect-asset-thumb { border-style: dashed; }
+.ic-effect-assets-empty { display: flex; align-items: center; height: 100%; padding: 0 2px; font-size: 11px; color: var(--muted-2); line-height: 1.5; }

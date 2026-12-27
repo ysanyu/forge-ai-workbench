@@ -550,6 +550,7 @@ pub fn run() {
             commands::interest_card_balance_read,
             commands::interest_card_balance_save,
             commands::interest_card_assets_state,
+            commands::interest_card_design_assets,
             commands::interest_card_assets_plan,
             commands::interest_card_assets_generate,
             commands::interest_card_assets_add,

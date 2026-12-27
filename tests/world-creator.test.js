@@ -120,7 +120,9 @@ const wcStateFn = main.slice(main.indexOf("function worldCreatorUiState()"), mai
 assert.ok(wcStateFn.includes("settingsOpen: false"), "工具设置默认应收起");
 assert.ok(wcStateFn.includes('mode: "new"'), "默认应为新建");
 assert.ok(main.includes('id="wcSettingsBody"') && main.includes('id="wcWork"') && main.includes('id="wcProjectsPane"') && main.includes('id="wcEffectPane"') && main.includes('id="wcComposePane"'), "造世界页应复用工具设置折叠 + 2:3 左右分栏");
-assert.ok(main.includes('id="wcNewBtn"') && main.includes('id="wcThinkingPre"'), "缺少左栏新建按钮 / 思考过程滚动锚点");
+assert.ok(main.includes('id="wcNewBtn"') && main.includes('data-think-open="wc"'), "缺少左栏新建按钮 / 查看思考过程入口");
+assert.ok(!main.includes('id="wcThinkingPre"'), "页面内不再展示造世界思考过程（改为弹窗）");
+assert.ok(main.includes('st.chatInput = "";'), "发送后应立即清空造世界 Claude 输入框");
 // 冒烟桩
 for (const cmd of ["world_creator_state", "world_creator_skill_install", "world_creator_guide", "world_creator_help", "world_creator_chat"]) {
   assert.ok(smoke.includes(`case "${cmd}":`), `冒烟桩缺少 ${cmd}`);

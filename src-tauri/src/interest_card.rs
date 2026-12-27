@@ -688,7 +688,10 @@ pub fn build_chat_prompt(
         String::new()
     } else {
         format!(
-            "\n【资产风格（用户在 Claude 输入框选择的风格预设）】\n{}\n- 卡面的配色、字体、圆角、插画 / 素材风格尽量按这份预设统一；与兴趣卡技能的规范或准入要求冲突时以技能为准。\n",
+            "\n【资产风格（用户在 Claude 输入框选择的风格预设）】\n{}\n\
+- 硬性要求：卡面 UI 与所有资产（背景、插画、图标、角色、道具、特效、字体、圆角与配色）必须严格按这份资产风格预设生成：色板 HEX、造型、材质、笔触、光影都要一致，不得混入其它风格或退回技能默认风格。\n\
+- 生成任何资产 / 图片前先按该风格确定配色与造型规则；工程「美术资产」页签已有生成 / 确认的素材时必须优先使用这些素材文件。\n\
+- 与兴趣卡技能的规范或准入要求冲突时以技能为准（但视觉风格以本预设为准）。\n",
             tail_chars(style, 4000)
         )
     };
@@ -700,6 +703,8 @@ pub fn build_chat_prompt(
 2. 所有 interest-card-cli 命令都带 `--json`，按返回的 JSON 判断下一步。\n\
 3. 修改 / 新建 / 发布前先按技能里的准入校验与确认规则执行；用户需求方向明确且校验通过时直接推进，不要反复让用户确认「建好了」。\n\n\
 【当前工程】\n- 工作目录：{dir}\n{style_section}\n\
+【默认开启音效（统一纪律）】\n\
+- 所有兴趣卡默认开启音效（除非用户本次需求明确写「不要音效 / 静音 / 关闭音效」）：普通兴趣卡在 feed/feed-card.json 配置合规 BgMusicUrl 且 BgmConfig.auto_play=true（宿主播放背景音乐，不在卡内自实现 BGM 播放器）；小游戏 / 有交互的卡片在卡面与落地页默认接入交互音效（切开 / 点击 / 得分 / 失败等关键反馈，可用 WebAudio 合成或平台合规音频，在首次用户手势里解锁），不要默认静音。\n\n\
 【用户需求】\n{request}\n\n\
 【硬性约束】\n\
 - 绝不读取、拼接或要求用户提供 Cookie / 登录令牌；登录只走 `interest-card-cli login --json`，需要用户确认时在回复里给出完整授权链接与过期时间，并停下来等用户。\n\
@@ -2286,6 +2291,7 @@ mod tests {
         assert!(prompt.contains("说明原因和用户下一步能做什么"));
         assert!(prompt.contains("--json"));
         assert!(!prompt.contains("【资产风格"), "未选资产风格时不应出现风格段: {}", prompt);
+        assert!(prompt.contains("默认开启音效"), "所有兴趣卡默认开启音效应写进提示词: {}", prompt);
 
         // 选了资产风格：风格预设注入到需求前面，并说明与技能冲突时以技能为准
         let styled = build_chat_prompt(
@@ -2297,6 +2303,7 @@ mod tests {
         );
         assert!(styled.contains("【资产风格（用户在 Claude 输入框选择的风格预设）】"), "{}", styled);
         assert!(styled.contains("水墨写意（大神）"));
+        assert!(styled.contains("必须严格按这份资产风格预设生成"), "资产风格必须为硬性要求: {}", styled);
         assert!(styled.contains("冲突时以技能为准"));
         assert!(styled.find("【资产风格").unwrap() < styled.find("【用户需求】").unwrap());
         // 风格块过长会被截断，不会无限膨胀

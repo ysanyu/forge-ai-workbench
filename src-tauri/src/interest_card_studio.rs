@@ -815,6 +815,60 @@ fn asset_view(project: &Path, item: &CardAssetItem) -> Value {
     out
 }
 
+pub const DESIGN_SRC_DIR_REL: &str = "design-src";
+const MAX_DESIGN_ASSETS: usize = 16;
+const MAX_DESIGN_ASSET_BYTES: u64 = 40 * 1024 * 1024;
+
+/// 只读扫描工程 `design-src/` 里的美术图片（生成的主视觉 / 舞台底图 / 图标 / 卡片背景等），
+/// 返回缩略 data URL 供「协作」页签输入上方的资产区展示（不写盘、不改文件、不删除任何东西）。
+pub fn design_assets(project: &Path) -> Result<Value, String> {
+    require_card_project(project)?;
+    let dir = project.join(DESIGN_SRC_DIR_REL);
+    let mut files: Vec<PathBuf> = Vec::new();
+    if dir.is_dir() {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                    continue;
+                }
+                let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if size == 0 || size > MAX_DESIGN_ASSET_BYTES {
+                    continue;
+                }
+                files.push(p);
+            }
+        }
+    }
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    files.truncate(MAX_DESIGN_ASSETS);
+    let items: Vec<Value> = files
+        .iter()
+        .map(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let preview = preview_data_url(p, PREVIEW_MAX_SIDE).unwrap_or_default();
+            json!({
+                "name": name,
+                "file": format!("{}/{}", DESIGN_SRC_DIR_REL, name),
+                "sizeBytes": size_bytes,
+                "previewDataUrl": preview,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "project": project.to_string_lossy(),
+        "dir": DESIGN_SRC_DIR_REL,
+        "exists": dir.is_dir(),
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
 pub fn assets_state(project: &Path) -> Result<Value, String> {
     require_card_project(project)?;
     let file = read_assets_dir(project);
@@ -983,7 +1037,10 @@ fn asset_prompt(style_text: &str, item: &CardAssetItem) -> String {
     let style = if style_text.trim().is_empty() {
         "（没有指定风格预设：遵循卡片工程 DESIGN.md 的视觉方向与配色，保持与整张卡一致。）".to_string()
     } else {
-        clip_chars(style_text, 1800)
+        format!(
+            "【必须严格遵循的资产风格预设（硬性要求）】\n{}\n- 配色（色板 HEX）、造型、材质、笔触、光影必须与该风格预设完全一致；不得混入其它风格、不得自由发挥成其它画风；与素材用途冲突时以风格预设的视觉语言为准。",
+            clip_chars(style_text, 2400)
+        )
     };
     format!(
         "你是资深游戏 / 兴趣卡美术设计师，请为一张抖音兴趣卡生成 1 张界面素材图片。\n\
@@ -1823,5 +1880,39 @@ mod tests {
         assert!(prompt_block(&empty).is_empty());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn design_assets_scans_design_src_images_and_asset_prompt_is_strict() {
+        let dir = temp_card("design-assets");
+        assert_eq!(design_assets(&dir).unwrap()["count"], 0, "没有 design-src 时返回空列表");
+        fs::create_dir_all(dir.join("design-src")).unwrap();
+        let png_bytes = encode_rgba_png(2, 2, &[255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]).unwrap();
+        fs::write(dir.join("design-src/hero-16x9.png"), &png_bytes).unwrap();
+        fs::write(dir.join("design-src/notes.txt"), "ignore me").unwrap();
+        let res = design_assets(&dir).unwrap();
+        assert_eq!(res["count"], 1, "{}", res);
+        let item = &res["items"][0];
+        assert_eq!(item["name"], "hero-16x9.png");
+        assert_eq!(item["file"], "design-src/hero-16x9.png");
+        assert!(item["previewDataUrl"].as_str().unwrap_or("").starts_with("data:image/png;base64,"), "应返回缩略图 data URL");
+        // 非兴趣卡工程应拒绝
+        let other = std::env::temp_dir().join(format!("forge-ic-not-card-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&other).unwrap();
+        assert!(design_assets(&other).is_err());
+
+        // 资产提示词：风格预设必须是硬性要求（严格按资产风格生成）
+        let mut it = CardAssetItem::default();
+        it.name = "草原舞台".into();
+        it.category = "bg".into();
+        let p = asset_prompt("【风格配方｜卡通渲染】\n中文配方：赛璐璐二阶硬边 + 印象派水彩", &it);
+        assert!(p.contains("必须严格遵循的资产风格预设"), "{}", p);
+        assert!(p.contains("赛璐璐二阶硬边"), "{}", p);
+        assert!(p.contains("不得混入其它风格"), "{}", p);
+        let plain = asset_prompt("", &it);
+        assert!(plain.contains("没有指定风格预设"), "{}", plain);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
     }
 }

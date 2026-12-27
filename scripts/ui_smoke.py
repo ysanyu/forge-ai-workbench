@@ -1428,13 +1428,13 @@ export default function StatusBar() {
             if (fn) fn({ index: i, message });
           };
           setTimeout(() => send(0, { type: "thinking", text: think }), 80);
-          setTimeout(() => send(1, { type: "tool", name: "Read" }), 160);
-          setTimeout(() => send(2, { type: "tool", name: "Edit" }), 240);
-          setTimeout(() => send(3, { type: "text", text: reply }), 320);
-          setTimeout(() => send(4, { type: "result", text: reply, sessionId: "stub-session" }), 420);
+          setTimeout(() => send(1, { type: "tool", name: "Read" }), 180);
+          setTimeout(() => send(2, { type: "tool", name: "Edit" }), 280);
+          setTimeout(() => send(3, { type: "text", text: reply }), 420);
+          setTimeout(() => send(4, { type: "result", text: reply, sessionId: "stub-session" }), 820);
         }
         // 必须等 result 之后再 resolve，才能模拟真实 invoke 在整段对话结束后才返回
-        return new Promise((resolve) => setTimeout(() => resolve({ sessionId: "stub-session" }), 450));
+        return new Promise((resolve) => setTimeout(() => resolve({ sessionId: "stub-session" }), 860));
       }
 
       // ---- 代码 tab ----
@@ -1594,7 +1594,10 @@ export default function StatusBar() {
           ch.onmessage({ type: "text", text: "答对时加了撒花动画。" });
           ch.onmessage({ type: "result", text: "已按技能把卡片主色换成蓝色，答对时加了撒花动画。", sessionId: "s1", isError: false });
         }
-        return { ok: true, mode: (args && args.mode) || "edit", dir: (args && args.projectDir) || "/Users/demo/Documents/ForgeInterestCards", reply: "已按技能把卡片主色换成蓝色，答对时加了撒花动画。", message: "Claude 已按兴趣卡技能处理完成。" };
+        const replyObj = { ok: true, mode: (args && args.mode) || "edit", dir: (args && args.projectDir) || "/Users/demo/Documents/ForgeInterestCards", reply: "已按技能把卡片主色换成蓝色，答对时加了撒花动画。", message: "Claude 已按兴趣卡技能处理完成。" };
+        const delay = Number(window.__icChatDelay) || 0;
+        if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve(replyObj), delay));
+        return replyObj;
       }
       case "interest_card_help":
         return { cliPath: "/Users/demo/.npm-global/bin/interest-card-cli", version: "1.2.3", help: "Usage: interest-card-cli <command>\n\nCommands:\n  login   Log in to Douyin Creator Center\n  list    List interest cards\n  pull    Pull a card to a local directory\n  create  Create a new card\n  publish Publish a card\n" };
@@ -1635,6 +1638,10 @@ export default function StatusBar() {
       }
       case "interest_card_assets_state":
         return window.__icAssetsState || { path: ".forge/interest-card-assets.json", dir: ".forge/interest-card-assets", styleId: "", exists: false, items: [], counts: { total: 0, generated: 0, confirmed: 0 } };
+      case "interest_card_design_assets": {
+        const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
+        return { project: (args && args.project) || "", dir: "design-src", exists: true, count: 1, items: [{ name: "stage-bg-16x9.webp", file: "design-src/stage-bg-16x9.webp", sizeBytes: 1234, previewDataUrl: tiny }] };
+      }
       case "interest_card_assets_plan": {
         const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
         window.__icAssetsState = {
@@ -6178,11 +6185,12 @@ def main():
         edit_h = page.eval_on_selector("#protoEditInput", "el => Math.round(el.getBoundingClientRect().height)")
         assert edit_h >= 70, f"原型问答输入框应与对话框同高（>=70px），实际 {edit_h}"
 
-        # 原型修改过程浮窗：落在预览框内左侧，不占文档流，思考内容自动贴底
+        # 原型修改过程浮窗：落在预览框内左侧，不占文档流，正文 / 提示自动贴底；思考过程只在弹窗查看
         page.evaluate("window.__protoEditDelay = 4000")
         reads_before = page.evaluate("window.__htmlReads || 0")
         page.fill("#protoEditInput", "增加更多页面")
         page.click("#protoEditDo")
+        page.wait_for_function("() => document.getElementById('protoEditInput')?.value === ''", timeout=2000)
         page.wait_for_selector("#protoProgressOverlay", timeout=5000)
         page.wait_for_timeout(200)
         geom = page.evaluate("""() => {
@@ -6193,10 +6201,7 @@ def main():
             insideLeft: overlay.left >= stage.left && overlay.left < frame.left + frame.width / 2,
             insideVertical: overlay.top >= stage.top - 1 && overlay.bottom <= stage.bottom + 1,
             frameUnchanged: Math.round(frame.height) === Math.round(stage.height - 32),
-            stick: (() => {
-              const el = document.getElementById('protoProgThink');
-              return el.scrollHeight <= el.clientHeight || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-            })(),
+            thinkGone: !document.getElementById('protoProgThink') && !document.getElementById('protoThink'),
             outerStick: (() => {
               const el = document.querySelector('#protoProgressOverlay .pi-progress');
               return !el || el.scrollHeight <= el.clientHeight || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
@@ -6204,8 +6209,18 @@ def main():
           };
         }""")
         assert geom["insideLeft"] and geom["insideVertical"] and geom["frameUnchanged"], geom
-        assert geom["stick"] and geom["outerStick"], f"思考内容应自动贴底: {geom}"
+        assert geom["thinkGone"] and geom["outerStick"], f"原型页面内不应展示思考过程，正文自动贴底: {geom}"
         shot(page, "22-原型页-修改过程浮窗")
+        # 统一规范：点 Claude 输入上方「查看思考过程」→ 弹窗展示思考过程
+        assert page.eval_on_selector("#protoProgressOverlay .ppo-rail-text", "el => el.textContent.trim()") == "运行过程", "过程浮窗窄条应改叫运行过程"
+        page.click('[data-think-open="proto"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('梳理页面结构')", timeout=4000)
+        assert page.inner_text("#thinkModalTitle") == "原型思考过程", page.inner_text("#thinkModalTitle")
+        shot(page, "22a-原型页-查看思考过程弹窗")
+        page.click(".think-modal-overlay [data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
+        page.wait_for_selector("#protoProgressOverlay", timeout=2000)
 
         # 过程浮窗可以往左收成窄条，再点开恢复
         page.click("#protoOverlayToggle")
@@ -6219,7 +6234,7 @@ def main():
           };
         }""")
         assert folded["collapsed"] and folded["width"] <= 52 and folded["rail"], folded
-        shot(page, "22b-原型页-思考过程收起")
+        shot(page, "22b-原型页-运行过程收起")
         page.click(".ppo-rail")
         page.wait_for_timeout(150)
         assert page.eval_on_selector(
@@ -6502,39 +6517,42 @@ def main():
         assert "按截图调整卡片" in proto_prompt and "【截图附件】" in proto_prompt, proto_prompt
         page.evaluate("window.__protoEditDelay = 280")
 
-        # 对话：思考与正文都按码字机输出，流式过程中必须始终贴底，结束后自动收起思考
+        # 对话：页面内不展示思考过程（点输入区上方「查看思考过程」弹窗查看）；发送后立即清空输入框
         page.click('.tab[data-tab="chat"]')
         page.wait_for_timeout(300)
         page.fill("#promptInput", "把首页标题换成深色卡片风格")
         page.click("#sendBtn")
-        page.wait_for_timeout(350)
+        assert page.eval_on_selector("#promptInput", "el => el.value") == "", "发送后 Claude 对话输入框应立即清空"
+        page.wait_for_function("() => (document.querySelector('.msg:not(.user) .bubble')?.textContent || '').length > 0", timeout=4000)
         mid = page.evaluate("""() => {
           const box = document.getElementById('messages');
-          const think = document.querySelector('.msg:not(.user) .think-body');
           const bubble = document.querySelector('.msg:not(.user) .bubble');
           return {
             atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 4,
-            thinkAtBottom: !think || think.scrollHeight <= think.clientHeight
-              || think.scrollTop + think.clientHeight >= think.scrollHeight - 2,
-            thinking: (think?.textContent || '').length,
+            thinkCount: document.querySelectorAll('#messages .think').length,
             text: (bubble?.textContent || '').length,
             busy: document.getElementById('sendBtn')?.classList.contains('is-stop') === true,
           };
         }""")
-        print(f"  · 流式中: 贴底={mid['atBottom']} 思考字数={mid['thinking']} 正文字数={mid['text']} 忙碌={mid['busy']}")
-        shot(page, "10-对话-思考码字机")
+        print(f"  · 流式中: 贴底={mid['atBottom']} 正文字数={mid['text']} 忙碌={mid['busy']}")
+        assert mid["atBottom"] and mid["thinkCount"] == 0 and mid["text"] > 0 and mid["busy"], mid
+        page.click('[data-think-open="chat"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('先确认项目结构')", timeout=4000)
+        assert "对话思考过程" in page.inner_text("#thinkModalTitle"), page.inner_text("#thinkModalTitle")
+        shot(page, "10-对话-查看思考过程弹窗")
+        page.click(".think-modal-overlay [data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
+        shot(page, "10b-对话-流式输出")
         page.wait_for_function("""() => {
-          const think = document.querySelector('.msg:not(.user) .think');
           const bubble = document.querySelector('.msg:not(.user) .bubble');
           const box = document.getElementById('messages');
-          return think && !think.classList.contains('open')
-            && bubble && bubble.textContent.includes('已经改好了')
+          return bubble && bubble.textContent.includes('已经改好了')
             && !document.getElementById('sendBtn')?.classList.contains('is-stop')
             && box.scrollHeight - box.scrollTop - box.clientHeight < 4;
         }""", timeout=15000)
         page.wait_for_timeout(200)
-        shot(page, "11-对话-完成自动收起并贴底")
-        assert mid["atBottom"] and mid["thinkAtBottom"] and mid["thinking"] > 0 and mid["busy"], mid
+        shot(page, "11-对话-完成贴底")
 
         # 消息时间 + 右侧提问记录按日期分组（默认展开，可收起）
         date_label = page.eval_on_selector(".ai-date-head .ai-date-label", "el => el.textContent")
@@ -6658,6 +6676,7 @@ def main():
         assert not page.eval_on_selector("#uiPageModify", "el => el.disabled"), "输入指令后「修改」应可用"
         page.evaluate("window.__uiPageTaskDelay = 1200")
         page.click("#uiPageModify")
+        page.wait_for_function("() => document.getElementById('uiPageInput')?.value === ''", timeout=2000)
         # 单页修改进行中：左栏上半部分显示 Claude 进度，画廊先隐藏
         assert page.eval_on_selector_all(".ui-gallery", "els => els.length") == 0, "修改进行中应隐藏画廊"
         assert "正在修改" in page.eval_on_selector(".ui-analyze-top .pip-head", "el => el.textContent"), "左栏应显示当前修改进度"
@@ -6666,11 +6685,10 @@ def main():
         assert task["index"] == 1, task
         assert "两列" in task["instruction"], task
         assert "paste-stub.png" in task["instruction"] and "【截图附件】" in task["instruction"], task
-        # 思考和回复都较长：进度面板内外滚动都应贴住最新一行
+        # 回复正文较长：进度面板内外滚动都应贴住最新一行；页面内不展示思考过程（弹窗查看）
         page.wait_for_function("""() => {
-          const think = document.getElementById('uiProgThink');
           const text = document.getElementById('uiProgText');
-          return think && think.textContent.length > 300 && text && text.textContent.length > 200;
+          return text && text.textContent.length > 200;
         }""", timeout=4000)
         page.wait_for_timeout(120)
         ui_stick = page.evaluate("""() => {
@@ -6681,13 +6699,19 @@ def main():
           };
           const top = document.querySelector('.ui-analyze-top');
           return {
-            think: stick('uiProgThink'),
+            thinkRemoved: !document.getElementById('uiProgThink'),
             text: stick('uiProgText'),
             outer: !top || top.scrollHeight <= top.clientHeight
               || top.scrollTop + top.clientHeight >= top.scrollHeight - 2,
           };
         }""")
-        assert ui_stick["think"] and ui_stick["text"] and ui_stick["outer"], f"UI 进度面板应自动贴底: {ui_stick}"
+        assert ui_stick["thinkRemoved"] and ui_stick["text"] and ui_stick["outer"], f"UI 进度面板应自动贴底且页面内不展示思考过程: {ui_stick}"
+        page.click('[data-think-open="ui"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('先看这一页的分析与截图')", timeout=4000)
+        assert "UI 设计稿思考过程" in page.inner_text("#thinkModalTitle"), page.inner_text("#thinkModalTitle")
+        page.click(".think-modal-overlay [data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
         page.wait_for_function(
             """() => document.querySelector('.ui-gcard[data-index="1"] .ui-gstatus')?.textContent.includes('已修改')""",
             timeout=5000,
@@ -8389,6 +8413,8 @@ def main():
         assert tbox["descVisible"], f"工具卡片描述应完整显示、不能被裁剪: {tbox}"
         assert tbox["cards"] >= 2, f"工具箱应有工具卡片和占位卡: {tbox}"
         assert tbox["btnActive"], "工具库按钮应有激活态"
+        tbox_heights = page.evaluate("() => [...new Set([...document.querySelectorAll('#toolboxGrid .toolbox-card')].map(c => Math.round(c.getBoundingClientRect().height)))]")
+        assert len(tbox_heights) == 1, f"工具箱卡片应等高（不要有的高有的低）: {tbox_heights}"
         assert "返回" in tbox["backText"], tbox
         shot(page, "27a-工具箱版面-方形卡片网格")
         # 点工具卡片：不弹窗，右侧主面板直接展示工具应用页面
@@ -9674,31 +9700,49 @@ def main():
         page.select_option("#icStyle", "cuphead-rubberhose")
         page.fill("#icChatInput", "把卡片主色换成蓝色，答对时加一个撒花动画")
         page.click('#icComposePane [data-ic-act="chat"]')
+        page.wait_for_function("() => document.getElementById('icChatInput')?.value === ''", timeout=2000)
         page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'edit' && window.__icChatArgs.projectDir.includes('card-p1')", timeout=3000)
         page.wait_for_function("() => document.querySelector('#icChatOut')?.textContent.includes('撒花动画')", timeout=3000)
         ic_chat = page.evaluate("() => window.__icChatArgs")
         assert "【设计规范预设" in ic_chat["style"], f"选了资产风格要随需求一起交给 Claude: {ic_chat}"
-        # 展示效果：思考过程小高度内滚并自动滚到最新；工具调用 / 回执可见
+        # 展示效果：页面内不展示思考过程；输入上方资产区固定高度、超出滚动；工具调用 / 回执可见
+        page.wait_for_function("() => document.querySelectorAll('#icEffectAssets .ic-effect-asset').length >= 1", timeout=3000)
         ic_effect = page.evaluate("""() => {
-          const pre = document.querySelector('#icChatOut .ic-thinking pre');
           const out = document.querySelector('#icChatOut');
+          const assets = document.getElementById('icEffectAssets');
+          const scroll = document.querySelector('#icEffectAssets .ic-effect-assets-scroll');
+          const ar = assets?.getBoundingClientRect();
+          const inputTop = document.getElementById('icComposePane')?.getBoundingClientRect()?.top ?? 0;
           return {
-            preMaxH: pre ? parseFloat(getComputedStyle(pre).maxHeight) || 0 : 0,
-            preClientH: pre?.clientHeight || 0,
-            preScrollH: pre?.scrollHeight || 0,
-            preTop: pre?.scrollTop || 0,
+            thinkingInPage: !!document.querySelector('#icChatOut .ic-thinking, #icChatOut #icThinkingPre'),
             outText: out?.textContent || '',
+            assetsH: ar ? Math.round(ar.height) : 0,
+            assetsAboveInput: !!(ar && ar.bottom <= inputTop + 1),
+            assetsCount: document.querySelectorAll('#icEffectAssets .ic-effect-asset').length,
+            scrollOverflow: scroll ? getComputedStyle(scroll).overflowY : '',
+            assetsText: assets?.textContent || '',
           };
         }""")
-        assert 0 < ic_effect["preMaxH"] <= 130 and ic_effect["preClientH"] <= 130, f"思考过程应给小高度: {ic_effect}"
-        assert ic_effect["preScrollH"] > ic_effect["preClientH"] and ic_effect["preTop"] > 0, f"思考过程应自己滚到最新: {ic_effect}"
+        assert not ic_effect["thinkingInPage"], f"页面内不再展示思考过程: {ic_effect}"
         assert "Read" in ic_effect["outText"] and "Claude 已按兴趣卡技能处理完成" in ic_effect["outText"], ic_effect["outText"]
+        assert 90 <= ic_effect["assetsH"] <= 130, f"资产区应固定高度: {ic_effect}"
+        assert ic_effect["assetsAboveInput"], "资产区应展示在 Claude 输入上方（展示效果区）"
+        assert ic_effect["scrollOverflow"] == "auto", f"资产区超出应滚动: {ic_effect}"
+        assert ic_effect["assetsCount"] >= 1 and "stage-bg-16x9.webp" in ic_effect["assetsText"], f"资产区应展示当前工程资产: {ic_effect}"
+        # 思考过程：点 Claude 输入上方「查看思考过程」弹窗查看
+        page.click('[data-think-open="ic"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('思考第 1 行')", timeout=3000)
+        assert "兴趣卡思考过程" in page.inner_text("#thinkModalTitle"), page.inner_text("#thinkModalTitle")
+        page.click(".think-modal-overlay [data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
         # 左栏下方「新建」→ 新建一张兴趣卡（默认新建）
         page.click("#icNewCardBtn")
         page.wait_for_function("() => document.querySelector('#icNewCardBtn')?.classList.contains('active')", timeout=2000)
         assert "新建兴趣卡" in page.inner_text("#icComposePane"), "新建时右侧应提示新建位置"
         page.fill("#icChatInput", "做一张关于咖啡因的知识卡")
         page.click('#icComposePane [data-ic-act="chat"]')
+        page.wait_for_function("() => document.getElementById('icChatInput')?.value === ''", timeout=2000)
         page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'new'", timeout=3000)
         page.wait_for_selector("#icChatOut .ic-ok-box", timeout=3000)
         # ---- 兴趣卡工作台扩展：美术资产 / 质检·验收 / 玩法设计卡·数值卡 ----
@@ -9758,7 +9802,26 @@ def main():
         page.wait_for_function("() => document.querySelector('#icPanelDesign')?.textContent.includes('数值卡已保存')", timeout=3000)
         page.click('#icTabs [data-ic-tab="collab"]')
         page.wait_for_function("() => !document.querySelector('#icWork')?.hidden && document.querySelector('#icPanelDesign')?.hidden", timeout=2000)
+        page.wait_for_function("() => document.querySelector('#icEffectAssets')?.textContent.includes('Feed 卡 9:16 背景')", timeout=3000)
+        assert page.eval_on_selector_all("#icEffectAssets .ic-effect-asset", "els => els.length") >= 2, "生成并确认的素材应同步显示在协作页资产区"
         shot(page, "27i-工具库-抖音兴趣卡")
+        # 所有工具工作时退出工作区 → 自动收进右下角后台浮窗，点浮窗可回到兴趣卡页继续看
+        page.evaluate("() => { window.__icChatDelay = 3500; }")
+        page.fill("#icChatInput", "把卡片标题改短一点")
+        page.click('#icComposePane [data-ic-act="chat"]')
+        page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.request.includes('把卡片标题改短一点')", timeout=3000)
+        page.click("#icBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#bgDock')?.classList.contains('show') && (document.querySelector('#bgDockList')?.textContent || '').includes('抖音兴趣卡')", timeout=5000)
+        page.hover("#bgDockPill")
+        page.wait_for_selector("#bgDock.show-list .bg-dock-item", timeout=2000)
+        dock_ic_text = page.inner_text("#bgDockList")
+        assert "抖音兴趣卡" in dock_ic_text and "Claude 正在协作" in dock_ic_text, f"兴趣卡工作时退出应进入右下角浮窗: {dock_ic_text}"
+        shot(page, "27i2-后台浮窗-兴趣卡协作中")
+        page.click("#bgDock .bg-dock-item")
+        page.wait_for_selector("#icPage", timeout=3000)
+        page.wait_for_selector("#icChatOut .ic-ok-box", timeout=6000)
+        page.evaluate("() => { window.__icChatDelay = 0; }")
         page.click("#icBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
@@ -9837,20 +9900,27 @@ def main():
         assert "新建世界" in page.inner_text("#wcComposePane"), "新建时右侧应提示新建位置"
         page.fill("#wcChatInput", "用造世界做一个小游戏")
         page.click('#wcComposePane [data-wc-act="chat"]')
+        page.wait_for_function("() => document.getElementById('wcChatInput')?.value === ''", timeout=2000)
         page.wait_for_function("() => window.__wcChatArgs && window.__wcChatArgs.mode === 'new'", timeout=3000)
         page.wait_for_selector("#wcChatOut .ic-ok-box", timeout=3000)
         wc_effect = page.evaluate("""() => {
-          const pre = document.querySelector('#wcChatOut .ic-thinking pre');
           const out = document.querySelector('#wcChatOut');
-          return { preMaxH: pre ? parseFloat(getComputedStyle(pre).maxHeight) || 0 : 0, preClientH: pre?.clientHeight || 0, preScrollH: pre?.scrollHeight || 0, preTop: pre?.scrollTop || 0, outText: out?.textContent || '' };
+          return { thinkingInPage: !!document.querySelector('#wcChatOut .ic-thinking, #wcChatOut #wcThinkingPre'), outText: out?.textContent || '' };
         }""")
-        assert 0 < wc_effect["preMaxH"] <= 130 and wc_effect["preScrollH"] > wc_effect["preClientH"] and wc_effect["preTop"] > 0, f"造世界思考过程也应小高度自滚到最新: {wc_effect}"
+        assert not wc_effect["thinkingInPage"], f"造世界页面内不再展示思考过程: {wc_effect}"
         assert "Claude 已按造世界技能处理完成" in wc_effect["outText"], wc_effect["outText"]
+        page.click('[data-think-open="wc"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('思考第 1 行')", timeout=3000)
+        assert "造世界思考过程" in page.inner_text("#thinkModalTitle"), page.inner_text("#thinkModalTitle")
+        page.click(".think-modal-overlay [data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
         # 选左侧项目 → 修改模式协作（带项目目录）
         page.click('#wcProjectList .ic-card-row')
         page.wait_for_function("() => document.querySelector('#wcComposePane .ic-badge')?.textContent.includes('修改')", timeout=3000)
         page.fill("#wcChatInput", "把场景换成夜晚")
         page.click('#wcComposePane [data-wc-act="chat"]')
+        page.wait_for_function("() => document.getElementById('wcChatInput')?.value === ''", timeout=2000)
         page.wait_for_function("() => window.__wcChatArgs && window.__wcChatArgs.mode === 'edit' && window.__wcChatArgs.projectDir.includes('雪地小世界')", timeout=3000)
         page.wait_for_selector("#wcChatOut .ic-ok-box", timeout=3000)
         shot(page, "27j-工具库-抖音造世界")

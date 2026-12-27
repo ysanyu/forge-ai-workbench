@@ -9712,6 +9712,18 @@ pub async fn interest_card_assets_state(app: tauri::AppHandle, project: String) 
     .map_err(|e| format!("读取兴趣卡素材库异常：{}；请重试。", e))?
 }
 
+/// 兴趣卡 · 只读扫描工程 design-src/ 里的美术图片（返回缩略 data URL，供协作页输入上方资产区展示）。
+#[tauri::command]
+pub async fn interest_card_design_assets(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::design_assets(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取兴趣卡工程素材异常：{}；请重试。", e))?
+}
+
 /// 兴趣卡 · 美术资产库：从 DESIGN.md 的「素材计划」表解析素材清单（与已有记录合并）。
 #[tauri::command]
 pub async fn interest_card_assets_plan(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {

@@ -9010,10 +9010,10 @@ function parseWriteTool(t) {
   return { path: String(path), lang: langMap[ext] || ext || "text", content: String(content), op: name };
 }
 
-/** 把进度浮窗内的滚动区钉在最下面（思考内容/正文/通知各自独立）。 */
-function stickProgressToBottom(root, ids = ["protoProgThink", "protoProgText", "protoProgNotices"]) {
+/** 把进度浮窗内的滚动区钉在最下面（正文 / 通知各自独立；思考过程只在弹窗查看）。 */
+function stickProgressToBottom(root, ids = ["protoProgText", "protoProgNotices"]) {
   if (!root) return;
-  // 思考块 / 回复正文 / 提示各自滚动，始终露出最新一行
+  // 回复正文 / 提示各自滚动，始终露出最新一行
   for (const id of ids) {
     const el = root.querySelector(`#${id}`);
     if (el) el.scrollTop = el.scrollHeight;
@@ -9024,9 +9024,9 @@ function stickProgressToBottom(root, ids = ["protoProgThink", "protoProgText", "
   }
 }
 
-/** UI 页的进度面板：思考过程、回复正文、左栏分析区都跟随最新内容滚动。 */
+/** UI 页的进度面板：回复正文、左栏分析区都跟随最新内容滚动。 */
 function stickUiProgressToBottom() {
-  for (const id of ["uiProgThink", "uiProgText", "uiProgNotices"]) {
+  for (const id of ["uiProgText", "uiProgNotices"]) {
     const el = document.getElementById(id);
     if (el) el.scrollTop = el.scrollHeight;
   }
@@ -9425,9 +9425,9 @@ function protoOverlayProgressHtml(title) {
   const collapsed = !!P.overlayCollapsed;
   return `<div class="proto-progress-overlay ${collapsed ? "is-collapsed" : ""}" id="protoProgressOverlay">
     <button class="ppo-toggle" id="protoOverlayToggle" type="button" data-proto-fold="1"
-      title="${collapsed ? "展开思考过程" : "收起思考过程（往左）"}">${collapsed ? "›" : "‹"}</button>
-    <div class="ppo-rail" data-proto-fold="1" title="展开思考过程">
-      <span class="spinner pc-spin"></span><span class="ppo-rail-text">思考过程</span>
+      title="${collapsed ? "展开运行过程" : "收起运行过程（往左）"}">${collapsed ? "›" : "‹"}</button>
+    <div class="ppo-rail" data-proto-fold="1" title="展开运行过程">
+      <span class="spinner pc-spin"></span><span class="ppo-rail-text">运行过程</span>
     </div>
     <div class="ppo-body">${protoProgressHtml(title)}</div>
   </div>`;
@@ -9493,15 +9493,158 @@ function thinkingToRender(text) {
   return `…（前 ${hidden} 字已折叠）\n${t.slice(-THINK_RENDER_LIMIT)}`;
 }
 
+/* ---------- 统一规范：所有 Claude 对话框的思考过程只在「查看思考过程」弹窗展示（页面内不再展示） ---------- */
+const THINK_MODAL = { overlay: null, timer: 0, source: "", lastText: "" };
+
+function thinkModalSource(source) {
+  switch (source) {
+    case "chat": {
+      const session = chatState(S.active?.path || "");
+      const list = session.messages || [];
+      let msg = null;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i]?.role === "assistant") {
+          msg = list[i];
+          break;
+        }
+      }
+      return { title: "对话思考过程", sub: "项目对话 · 最新一条 Claude 回复", text: msg?.thinking || "", pending: !!(msg && msg.pending) };
+    }
+    case "proto": {
+      const p = P || {};
+      return { title: "原型思考过程", sub: "原型 · 最近一次生成 / 修改", text: p.thinking || "", pending: !!(p.editing || protoTaskActive(p)) };
+    }
+    case "ui": {
+      const u = U || {};
+      return {
+        title: "UI 设计稿思考过程",
+        sub: "UI 设计稿 · 最近一次分析 / 复刻 / 修改",
+        text: u.thinking || "",
+        pending: !!(u.analyzing || u.replicating || u.pageWorking || u.designing),
+      };
+    }
+    case "ic": {
+      const s = IC || {};
+      return { title: "兴趣卡思考过程", sub: "抖音兴趣卡 · 最近一次 Claude 协作", text: s.chatThinking || "", pending: !!s.chatting };
+    }
+    case "wc": {
+      const s = WC || {};
+      return { title: "造世界思考过程", sub: "抖音造世界 · 最近一次 Claude 协作", text: s.chatThinking || "", pending: !!s.chatting };
+    }
+    case "tapdfix": {
+      const c = T && T.console;
+      return { title: "缺陷修复思考过程", sub: "TAPD 一键修复 · 最近一次修复", text: c?.thinking || "", pending: !!c?.pending };
+    }
+    case "codereview": {
+      const s = S.active?.path ? codeState(S.active.path) : null;
+      const text = s ? (s.fixing && s.fixThinking ? s.fixThinking : s.reviewThinking || s.fixThinking || "") : "";
+      const pending = !!(s && (s.reviewing || s.fixing));
+      return { title: "代码审查思考过程", sub: "代码审查 / 一键修复 · 最近一次", text, pending };
+    }
+    default:
+      return { title: "思考过程", sub: "", text: "", pending: false };
+  }
+}
+
+function updateThinkModal() {
+  const m = THINK_MODAL;
+  if (!m.overlay) return;
+  const src = thinkModalSource(m.source);
+  const titleEl = m.overlay.querySelector("#thinkModalTitle");
+  const body = m.overlay.querySelector("#thinkModalBody");
+  const state = m.overlay.querySelector("#thinkModalState");
+  const sub = m.overlay.querySelector("#thinkModalSub");
+  if (titleEl) titleEl.textContent = src.title;
+  if (body) {
+    const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+    const txt = src.text ? thinkingToRender(src.text) : src.pending ? "Claude 正在思考…" : "暂无思考过程。发送一条需要 Claude 思考的消息后再来看。";
+    if (m.lastText !== txt) {
+      m.lastText = txt;
+      body.textContent = txt;
+      if (stick) body.scrollTop = body.scrollHeight;
+    }
+  }
+  if (sub) sub.textContent = src.sub || "";
+  if (state) {
+    state.className = "think-modal-state" + (src.pending ? "" : " done");
+    state.innerHTML = src.pending ? '<span class="spinner"></span> 正在思考…' : `${icon("circle-check", 12)} 已完成`;
+  }
+  const copyBtn = m.overlay.querySelector("[data-think-copy]");
+  if (copyBtn) {
+    copyBtn.disabled = !src.text;
+    copyBtn.onclick = () => {
+      if (!src.text) return;
+      void copyTextSafe(src.text).then(() => toast("已复制思考过程", "success"));
+    };
+  }
+}
+
+function openThinkingModal(source = "chat") {
+  if (THINK_MODAL.overlay) {
+    THINK_MODAL.source = source;
+    THINK_MODAL.lastText = "";
+    updateThinkModal();
+    return;
+  }
+  const overlay = document.createElement("div");
+  overlay.className = "overlay think-modal-overlay";
+  overlay.innerHTML = `<div class="modal think-modal" role="dialog" aria-modal="true" aria-label="思考过程">
+    <div class="modal-head think-modal-head">
+      <div class="think-modal-titles">
+        <h2>${icon("sparkles", 16)} <span id="thinkModalTitle">思考过程</span></h2>
+        <div class="think-modal-sub"><span id="thinkModalSub"></span><span class="think-modal-state" id="thinkModalState"></span></div>
+      </div>
+      <button class="icon-btn" id="thinkModalClose" type="button" title="关闭（Esc）">${icon("x", 16)}</button>
+    </div>
+    <div class="modal-body think-modal-body-wrap"><pre class="think-modal-body" id="thinkModalBody"></pre></div>
+    <div class="modal-foot think-modal-foot">
+      <span class="think-modal-note">思考过程只在弹窗里查看，页面内不再展示；流式输出时自动跟随最新内容。</span>
+      <div style="flex:1"></div>
+      <button class="btn-sm" type="button" data-think-copy="1">${icon("copy", 12)} 复制</button>
+      <button class="btn-sm" type="button" data-think-close="1">关闭</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  THINK_MODAL.overlay = overlay;
+  THINK_MODAL.source = source;
+  THINK_MODAL.lastText = "";
+  const close = () => {
+    if (THINK_MODAL.timer) {
+      clearInterval(THINK_MODAL.timer);
+      THINK_MODAL.timer = 0;
+    }
+    overlay.remove();
+    THINK_MODAL.overlay = null;
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#thinkModalClose")?.addEventListener("click", close);
+  overlay.querySelector("[data-think-close]")?.addEventListener("click", close);
+  updateThinkModal();
+  THINK_MODAL.timer = setInterval(updateThinkModal, 200);
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target?.closest?.("[data-think-open]");
+  if (!b) return;
+  e.preventDefault();
+  openThinkingModal(b.dataset.thinkOpen || "chat");
+});
+
 function protoProgressHtml(title = "Claude 正在解析原型…") {
   const open = P.collapsed ? "" : "open";
   return `
     <div class="pi-progress">
       <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="prototype">${icon("square", 11)} 停止</button></div>
-      <details class="think-block" id="protoThink" ${open}>
-        <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
-        <div class="think-body" id="protoProgThink">${esc(thinkingToRender(P.thinking) || "（暂无思考内容）")}</div>
-      </details>
       <div class="pip-tools" id="protoProgTools">${(P.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="protoProgText">${esc(P.progress || "")}</div>
       <div class="pip-notices" id="protoProgNotices">${(P.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
@@ -9588,8 +9731,6 @@ function scheduleProtoProgressUpdate(p) {
 function updateProtoProgress(p = P) {
   // 只刷新当前正在展示的项目，切到别的项目后不覆盖别处 DOM
   if (p !== P || S.tab !== "proto") return;
-  const think = document.getElementById("protoProgThink");
-  if (think) think.textContent = thinkingToRender(p.thinking) || "（暂无思考内容）";
   const txt = document.getElementById("protoProgText");
   if (txt) txt.textContent = p.progress || "";
   const tools = document.getElementById("protoProgTools");
@@ -10044,6 +10185,7 @@ function renderProtoPreview(container) {
           <select id="protoPresetSel" data-preset-select data-preset-picker="design" title="点击打开设计规范预设图鉴（参考样图 + 描述）">${presetOptionsHtml(P.presetId, "design")}</select>
           <button class="btn-sm" id="protoPresetNew" type="button">＋ 自定义预设</button>
           <span class="peb-preset-hint">自动拼入 Claude 修改提示词，减少临时手写样式规范</span>
+          <button class="btn-sm think-open-btn" type="button" data-think-open="proto" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 13)} 查看思考过程</button>
         </div>
         <div class="peb-hint">${icon("message-square", 14)} 让 Claude 修改原型 · 仅可改 prototype 目录，不动项目源码 · 可直接粘贴截图 · Claude 会先分析需求再拆成子线索</div>
         <div class="paste-strip" id="protoPasteStrip" hidden></div>
@@ -11638,10 +11780,6 @@ function uProgressHtml(title, u = U) {
   return `
     <div class="pi-progress">
       <div class="pip-head"><span class="spinner"></span> ${esc(title)}<button class="btn-sm pip-stop" type="button" data-stop-task="ui">${icon("square", 11)} 停止</button></div>
-      <details class="think-block" id="uiThink" ${open}>
-        <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
-        <div class="think-body" id="uiProgThink">${esc(u.thinking || "（暂无思考内容）")}</div>
-      </details>
       <div class="pip-tools" id="uiProgTools">${(u.tools || []).map((t) => `<span class="pip-tool">${icon("wrench", 12)} ${esc(toolLabel(t))}</span>`).join("")}</div>
       <div class="pip-text" id="uiProgText">${esc(u.progress || "")}</div>
       <div class="pip-notices" id="uiProgNotices">${(u.notices || []).map((n) => `<div>ℹ️ ${esc(n)}</div>`).join("")}</div>
@@ -11696,8 +11834,6 @@ function updateCodeTypewriter(u) {
 function updateUIProgress(u = U, path) {
   // 只刷新当前正在展示的项目，避免切项目后把别的项目进度写进当前 DOM
   if (u !== U || S.tab !== "ui" || (path && S.active?.path !== path)) return;
-  const think = document.getElementById("uiProgThink");
-  if (think) think.textContent = u.thinking || "（暂无思考内容）";
   const txt = document.getElementById("uiProgText");
   if (txt) txt.textContent = u.progress || "";
   const tools = document.getElementById("uiProgTools");
@@ -12172,6 +12308,7 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
         <span class="peb-preset-label">${icon("palette", 13)} 设计规范预设</span>
         <select id="uiPresetSel" data-preset-select data-preset-picker="design" title="点击打开设计规范预设图鉴（参考样图 + 描述）">${presetOptionsHtml(cur.presetId, "design")}</select>
         <button class="btn-sm" id="uiPresetNew" type="button">＋ 自定义预设</button>
+        <button class="btn-sm think-open-btn" type="button" data-think-open="ui" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 13)} 查看思考过程</button>
       </div>
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
         placeholder="这一页 UI 要怎么改？只修改设计稿；要落成源码点「复刻此页」">${esc(cur.pageInstruction || "")}</textarea>
@@ -13300,6 +13437,7 @@ async function doUIPageTask(container, mode) {
   // 把当前设计规范预设拼进本页指令，减少临时手写规范
   const presetText = await presetPromptFor(u.presetId || defaultDesignPresetId());
   const instruction = withImageAttachments(rawInstruction, images) + (presetText ? `\n\n${presetText}` : "");
+  u.pageInstruction = "";
   u.pageWorking = true;
   u.pageMode = mode;
   u.pageError = "";
@@ -13897,27 +14035,17 @@ function fixConsoleHtml() {
       <p class="fix-tip">修复过程会实时显示在这里，不用离开当前页面。</p>
     </div>`;
   }
-  const think = c.thinking || c.pending
-    ? `<div class="think ${c.openThink ? "open" : ""}" id="fThink">
-         <button class="think-head" type="button" id="fThinkHead">
-           <span class="think-icon">${icon("sparkles", 14)}</span>
-           <span class="think-label">${c.thinking ? "思考过程" : "正在思考"}</span>
-           ${c.thinking ? `<span class="think-meta">${c.thinking.length} 字</span>` : '<span class="think-dots"><i></i><i></i><i></i></span>'}
-           <span class="think-chev">${icon("chevron-right", 13)}</span>
-         </button>
-         <div class="think-body" id="fThinkBody">${esc(c.thinking || "")}</div>
-       </div>`
-    : "";
   const tools = (c.tools || []).map((t) => `<div class="tool-call">${icon("wrench", 13)}<span>${esc(t.name)}</span></div>`).join("");
   // 提示（如"已拉取缺陷…"）单独成行，别和回复正文混在一起
   const notices = (c.notices || []).map((n) => `<div class="fix-notice">${esc(n)}</div>`).join("");
   const body = c.pending && !c.text ? '<span class="typing"></span>' : esc(c.text);
-  return `<div class="fix-console" id="fixMessages">
+  return `<div class="fix-console-head"><button class="btn-sm think-open-btn" type="button" data-think-open="tapdfix" title="查看缺陷修复的思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 12)} 查看思考过程</button></div>
+  <div class="fix-console" id="fixMessages">
     <div class="msg">
       <div class="msg-avatar">${icon("sparkles", 15)}</div>
       <div class="msg-body">
         <div class="msg-name">Claude · 修复 ${esc(c.bugTitle || "")}</div>
-        ${think}${notices}${tools}
+        ${notices}${tools}
         <div class="bubble" id="fBubble">${body}</div>
       </div>
     </div>
@@ -13931,13 +14059,7 @@ function updateFixConsole() {
   // 思考块可能在首次出现时才需要插入，整体重绘最简单，且控制台内容量小
   const stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 140;
   pane.innerHTML = fixConsoleHtml();
-  const body = document.getElementById("fThinkBody");
-  if (body) body.textContent = c.thinking || "";
   if (stick) pane.scrollTop = pane.scrollHeight;
-  document.getElementById("fThinkHead")?.addEventListener("click", () => {
-    c.openThink = !c.openThink;
-    document.getElementById("fThink")?.classList.toggle("open", c.openThink);
-  });
 }
 
 function renderTapdSetup(container) {
@@ -14474,7 +14596,7 @@ function msgHtml(m) {
   const tools = (m.tools || []).map((t) => `<div class="tool-call">${icon("wrench", 13)}<span>${esc(t.name)}</span></div>`).join("");
   const shown = m.textShown ?? m.text;
   const body = m.pending && !shown ? '<span class="typing"></span>' : esc(shown);
-  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">${icon("sparkles", 15)}</div><div class="msg-body"><div class="msg-name">Claude${timeHtml}</div>${thinkHtml(m)}${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
+  return `<div class="msg" id="msg-${m.id}"><div class="msg-avatar">${icon("sparkles", 15)}</div><div class="msg-body"><div class="msg-name">Claude${timeHtml}</div>${tools}<div class="bubble" id="bubble-${m.id}">${body}</div></div></div>`;
 }
 
 function emptyChatHtml(active) {
@@ -21583,6 +21705,7 @@ function renderChat(container) {
             <button class="preset-btn" data-preset="fe">${icon("palette", 15)}<span>改前端</span></button>
             <button class="preset-btn" data-preset="be">${icon("code-2", 15)}<span>改后端</span></button>
             <button class="preset-btn" data-preset="analyze">${icon("search", 15)}<span>分析项目</span></button>
+            <button class="btn-sm think-open-btn" type="button" data-think-open="chat" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 13)} 查看思考过程</button>
           </div>
           <div class="paste-strip" id="pasteStrip" hidden></div>
           <div class="composer-box">
@@ -23435,6 +23558,7 @@ function renderCode(container) {
             </div>
           </div>
           <div class="crp-head-btns">
+            <button class="btn-sm think-open-btn" type="button" data-think-open="codereview" title="查看代码审查 / 一键修复的思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 12)} 查看思考过程</button>
             <button class="btn-sm crp-history-btn" id="codeReviewHistoryBtn" type="button" title="查看历史审查与复查报告">历史</button>
             <button class="btn-sm crp-stop" id="codeReviewStop" type="button" data-stop-task="code" hidden>${icon("square", 11)} 停止</button>
             <button class="ce-icon-btn" id="codeReviewClose" type="button" title="关闭审查面板">${icon("x", 16)}</button>
@@ -24104,14 +24228,6 @@ function updateCodeReviewDom(st) {
           : ""
       }
       ${
-        st.fixThinking
-          ? `<details class="crp-think" ${st.fixThinking.length < 3000 ? "open" : ""}>
-              <summary>修复思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
-              <pre>${esc(thinkingToRender(st.fixThinking))}</pre>
-            </details>`
-          : ""
-      }
-      ${
         st.fixTools.length
           ? `<div class="crp-tools">${st.fixTools
               .slice(-8)
@@ -24129,12 +24245,6 @@ function updateCodeReviewDom(st) {
         ? "Claude 正在阅读代码并检查敏感信息泄露…"
         : "Claude 正在审查项目代码…";
     html += `<div class="crp-progress"><span class="spinner"></span> ${esc(label)}</div>`;
-  }
-  if (st.reviewThinking && st.reviewing) {
-    html += `<details class="crp-think" ${st.reviewThinking.length < 4000 ? "open" : ""}>
-      <summary>思考过程 <span class="think-caret">${icon("chevron-down", 13)}</span></summary>
-      <pre>${esc(thinkingToRender(st.reviewThinking))}</pre>
-    </details>`;
   }
   if (st.reviewTools.length) {
     html += `<div class="crp-tools">${st.reviewTools
@@ -28355,6 +28465,8 @@ function mountArtifactReviewPage(host) {
   renderArtifactReviewPage();
 }
 
+let DISK_STATE = null;
+
 function mountDiskToolPage(host) {
   const state = {
     data: null,
@@ -28367,6 +28479,7 @@ function mountDiskToolPage(host) {
     query: "",
     deleting: false,
   };
+  DISK_STATE = state;
   const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "disk";
   const deletableLabel = { safe: "可删除", caution: "谨慎删除", no: "不可删除" };
   const catLabel = { apps: "应用程序", developer: "开发者", documents: "文稿", photos: "照片", icloud: "iCloud 云盘", caches: "缓存", system: "系统数据", other: "其他" };
@@ -28385,8 +28498,21 @@ function mountDiskToolPage(host) {
       <div class="vt-page-head">
         <button class="toolbox-back" id="diskBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
-          <div class="vt-page-title">${icon("disc", 19)}<span>磁盘空间</span></div>
-          <div class="vt-page-subtitle">逐项说明每个文件是干什么的、能否删除；勾选后二次确认清理。只扫描当前用户目录与 /Applications，全程本机。</div>
+          <div class="vt-page-title">${icon("disc", 19)}<span>磁盘空间</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>打开后自动扫描当前用户目录与 /Applications，按类别（应用程序 / 开发者 / 文稿 / 照片 / 缓存 / 系统数据等）列出占用空间。</li>
+                  <li>逐项查看每个文件 / 目录是干什么的、能否删除（可删除 / 谨慎删除 / 不可删除）。</li>
+                  <li>勾选要清理的项目，点清理前会二次确认（默认焦点在「取消」）；只清理勾选且允许删除的缓存 / 构建产物，不删个人文稿与不可删除项。</li>
+                  <li>可按路径 / 用途搜索，或点「重新扫描」获取最新占用。</li>
+                </ol>
+                <span class="vt-tip-note">全程本机运行，不联网、不上传；只扫描当前用户目录与 /Applications，不删除用户文件。</span>
+              </span>
+            </span>
+          </div>
         </div>
       </div>
       <div class="vt-page-body vt-stack" id="diskBody">
@@ -28681,6 +28807,8 @@ function interestCardUiState() {
       studioFor: "",
       assets: null, assetsLoaded: false, assetsLoading: false, assetsError: "", assetsPlanBusy: false, assetsGenBusy: false,
       assetsBusyId: "", assetsLog: [], assetsMsg: "", assetsAddOpen: false, assetsStyleId: "",
+      // 协作页展示效果上方：当前工程资产（固定高度、超出滚动）
+      effectAssets: null, effectAssetsDir: "", effectAssetsLoading: false, effectAssetsToken: "",
       assetsAdd: { name: "", usage: "", ratio: "9:16", transparent: false, category: "bg" },
       qc: null, qcLoaded: false, qcLoading: false, qcError: "", qcVerifyBusy: false, qcShotBusy: false, qcMsg: "",
       design: null, designLoaded: false, designLoading: false, designError: "", designSaving: false, designMsg: "", designDraft: "",
@@ -28758,8 +28886,23 @@ function mountInterestCardPage(host) {
       <div class="vt-page-head">
         <button class="toolbox-back" id="icBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
-          <div class="vt-page-title">${icon("sparkles", 19)}<span>抖音兴趣卡</span></div>
-          <div class="vt-page-subtitle">环境检查 / 安装 CLI 与配套技能 / 登录授权 / 读取技能收在下方「工具设置」里；左边「历史提交」列出最近改过的兴趣卡，右边上方看效果、下方写需求交给 Claude 协作（可配资产风格）。登录只走 CLI，不读取、拼接或要求你提供 Cookie。</div>
+          <div class="vt-page-title">${icon("sparkles", 19)}<span>抖音兴趣卡</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>顶部「工具设置」默认收起：环境检查 → 安装 interest-card-cli 与配套技能 → 登录抖音创作者中心（授权链接 / 二维码）→ 读取兴趣卡技能。登录只走 CLI，不读取、拼接或要求你提供 Cookie。</li>
+                  <li>左栏「作品记录」列出最近改过的兴趣卡，点一张历史卡（未拉取会自动拉取）切到「修改」；左下角「＋ 新建兴趣卡」切回新建。</li>
+                  <li>右栏上方「展示效果」：固定高度展示当前工程资产（超出滚动）、工具调用与 Claude 回复；下方「Claude 输入」写需求、选资产风格后点「交给 Claude 协作」。</li>
+                  <li>选中的资产风格会强制要求卡面 UI 与所有资产严格按该风格生成；所有兴趣卡默认开启音效（背景音乐 + 交互音效），除非需求里明确要求关闭。</li>
+                  <li>工作台页签：协作 / 美术资产（按 DESIGN.md 素材计划生图 → 抠图 → 确认）/ 质检 · 验收（verify、卡面截图、验收清单、回填）/ 玩法设计卡 · 数值卡。</li>
+                  <li>发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行。</li>
+                </ol>
+                <span class="vt-tip-note">思考过程点「Claude 输入」右上角「查看思考过程」弹窗查看（页面内不展示）；发送后输入框自动清空。</span>
+              </span>
+            </span>
+          </div>
         </div>
         <div class="ic-head-actions">
           <span class="ic-chip" title="渠道码来自官方指南链接 ?c=zhendi，安装命令自动带上 --channel zhendi">${icon("tag", 12)} 渠道码：<code id="icChannel">${esc(channelCode())}</code></span>
@@ -29107,7 +29250,94 @@ function mountInterestCardPage(host) {
       </div>`;
   };
 
-  // ---------- 右上：展示效果（思考过程小高度自动滚到最新 + 工具调用 + 回复 / 回执） ----------
+  // ---------- 右上：展示效果（上方：当前工程资产固定高度超出滚动；下方：工具调用 + Claude 回复 / 回执） ----------
+  const effectAssetStyleName = () => {
+    const id = String(st.styleId || (st.effectAssets && st.effectAssets.styleId) || "").trim();
+    if (!id) return "";
+    const p = (designPresetsData?.presets || []).find((x) => x.id === id);
+    return p?.name || id;
+  };
+
+  const renderEffectAssets = () => {
+    const box = sec("icEffectAssets");
+    if (!box) return;
+    const dir = selectedDir();
+    const ea = st.effectAssets;
+    const styleName = effectAssetStyleName();
+    const items = [];
+    for (const it of (ea && Array.isArray(ea.items) ? ea.items : [])) {
+      if (!it || !it.exists) continue;
+      items.push({ key: `a:${it.id}`, name: it.name || it.id || "素材", preview: it.previewDataUrl || "", tag: it.confirmed ? "已确认" : "已生成" });
+    }
+    for (const it of (ea && Array.isArray(ea.design) ? ea.design : [])) {
+      items.push({ key: `d:${it.file || it.name}`, name: it.name || it.file || "工程素材", preview: it.previewDataUrl || "", tag: "工程素材" });
+    }
+    const pending = (ea && Array.isArray(ea.items) ? ea.items : []).filter((it) => it && !it.exists).length;
+    let head = `<b>${icon("image", 12)} 资产</b>`;
+    if (dir) {
+      const bits = [];
+      if (items.length) bits.push(`${items.length} 张`);
+      if (pending) bits.push(`待生成 ${pending}`);
+      if (styleName) bits.push(`风格：${styleName}`);
+      head += `<span class="ic-effect-assets-style" title="${esc(bits.join(" · ") || "当前工程暂无资产")}">${esc(bits.join(" · ") || "当前工程暂无资产")}</span>`;
+    } else {
+      head += `<span class="ic-effect-assets-style">选中一张兴趣卡工程后显示它的资产</span>`;
+    }
+    let body = "";
+    if (!dir) {
+      body = `<div class="ic-effect-assets-empty">还没有选中工程：左栏点一张历史兴趣卡，这里会固定高度展示它对应的资产（超出滚动）。</div>`;
+    } else if (!ea || st.effectAssetsLoading) {
+      body = `<div class="ic-effect-assets-empty"><span class="spinner"></span> 正在读取工程资产…</div>`;
+    } else if (!items.length) {
+      body = `<div class="ic-effect-assets-empty">${pending ? `有 ${pending} 项素材待生成：到「美术资产」页签按资产风格生成后，这里会显示缩略图。` : "还没有资产：到「美术资产」页签按资产风格生成素材，或让 Claude 生成后自动显示。"}</div>`;
+    } else {
+      body = `<div class="ic-effect-assets-grid">${items
+        .map(
+          (it) => `<figure class="ic-effect-asset" title="${esc(it.name)} · ${esc(it.tag)}">
+            <div class="ic-effect-asset-thumb">${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" />` : icon("image", 18)}</div>
+            <figcaption>${esc(it.name)}</figcaption>
+          </figure>`
+        )
+        .join("")}</div>`;
+    }
+    box.innerHTML = `<div class="ic-effect-assets-head">${head}</div><div class="ic-effect-assets-scroll">${body}</div>`;
+  };
+
+  const loadEffectAssets = async (force = false) => {
+    const dir = selectedDir();
+    if (!dir) {
+      st.effectAssets = null;
+      st.effectAssetsDir = "";
+      st.effectAssetsLoading = false;
+      st.effectAssetsToken = "";
+      renderEffectAssets();
+      return;
+    }
+    if (!force && st.effectAssetsDir === dir && st.effectAssets) {
+      renderEffectAssets();
+      return;
+    }
+    const token = `${dir}|${Date.now()}|${Math.random().toString(36).slice(2, 7)}`;
+    st.effectAssetsToken = token;
+    st.effectAssetsDir = dir;
+    st.effectAssetsLoading = true;
+    st.effectAssets = null;
+    renderEffectAssets();
+    const safe = (p) => p.catch(() => null);
+    const [assetsRes, designRes] = await Promise.all([
+      safe(invoke("interest_card_assets_state", { project: dir })),
+      safe(invoke("interest_card_design_assets", { project: dir })),
+    ]);
+    if (st.effectAssetsToken !== token) return;
+    st.effectAssetsLoading = false;
+    st.effectAssets = {
+      items: assetsRes && Array.isArray(assetsRes.items) ? assetsRes.items : [],
+      styleId: String((assetsRes && assetsRes.styleId) || ""),
+      design: designRes && Array.isArray(designRes.items) ? designRes.items : [],
+    };
+    renderEffectAssets();
+  };
+
   const renderChatOut = () => {
     const out = sec("icChatOut");
     if (!out) return;
@@ -29120,13 +29350,10 @@ function mountInterestCardPage(host) {
     if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
     if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
     if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
-    if (st.chatThinking) parts.push(`<details class="ic-thinking" open><summary>思考过程</summary><pre id="icThinkingPre">${esc(st.chatThinking)}</pre></details>`);
     if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
-    if (st.chatting && !st.chatText && !st.chatThinking && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按兴趣卡技能处理…</div>`);
+    if (st.chatting && !st.chatText && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按兴趣卡技能处理…</div>`);
     if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作效果。在下方写清你想做什么（可选资产风格）后点「交给 Claude 协作」：Claude 会先读工具设置里第 3 步的兴趣卡技能再按技能规则生成 / 修改；只有你在需求里明确写「发布」时才会执行发布。</div>`);
     out.innerHTML = parts.join("");
-    const thinkPre = out.querySelector("#icThinkingPre");
-    if (thinkPre) thinkPre.scrollTop = thinkPre.scrollHeight;
     out.scrollTop = out.scrollHeight;
   };
 
@@ -29141,10 +29368,13 @@ function mountInterestCardPage(host) {
     box.innerHTML = `
       <div class="ic-card-head">
         <div class="ic-card-title">${icon("sparkles", 15)}<span>展示效果</span>${badge}</div>
-        <div class="ic-card-actions"><span class="ic-muted">思考过程 / 工具调用 / Claude 回复</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">工具调用 / Claude 回复</span></div>
       </div>
+      <div class="ic-effect-assets" id="icEffectAssets"></div>
       <div class="ic-chat-out" id="icChatOut"></div>`;
     renderChatOut();
+    renderEffectAssets();
+    void loadEffectAssets();
   };
 
   // ---------- 右下：Claude 输入（当前选中对象 + 资产风格 + 输入框） ----------
@@ -29163,7 +29393,7 @@ function mountInterestCardPage(host) {
     box.innerHTML = `
       <div class="ic-card-head">
         <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}">${mode === "new" ? "新建" : "修改"}</span></div>
-        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的兴趣卡" : "修改左侧选中的历史作品"}</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的兴趣卡" : "修改左侧选中的历史作品"}</span><button class="btn-sm think-open-btn" type="button" data-think-open="ic" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 12)} 查看思考过程</button></div>
       </div>
       <div class="ic-chat-context">${ctx}</div>
       <div class="ic-style-row">
@@ -29172,7 +29402,7 @@ function mountInterestCardPage(host) {
       </div>
       <textarea id="icChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：做一张关于咖啡因的知识卡，答对时加一个撒花动画" : "例如：把这张卡片的主色换成蓝色，答对时加一个撒花动画，改完截个图给我"}">${esc(st.chatInput || "")}</textarea>
       <div class="ic-chat-actions">
-        <span class="ic-hint">${icon("info", 12)} 发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行。</span>
+        <span class="ic-hint">${icon("info", 12)} 发布（publish）属于对外动作：只有你在需求里明确写「发布」时 Claude 才会执行；所有兴趣卡默认开启音效（BGM + 交互音效），除非你明确要求关闭。</span>
         <button class="btn-sm primary" type="button" data-ic-act="chat" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 协作中…' : `${icon("send", 12)} 交给 Claude 协作`}</button>
       </div>`;
   };
@@ -29252,6 +29482,8 @@ function mountInterestCardPage(host) {
   const applyAssetsState = (res) => {
     if (res && res.state) st.assets = res.state;
     else if (res && res.items) st.assets = res;
+    // 素材库变化后，协作页「展示效果」上方的资产区下次渲染时重新读取
+    st.effectAssetsDir = "";
   };
   const loadAssets = async () => {
     const dir = selectedDir();
@@ -29333,7 +29565,7 @@ function mountInterestCardPage(host) {
         </div>
       </div>
       ${st.assetsMsg ? `<div class="ic-hint">${icon("info", 12)} ${esc(st.assetsMsg)}</div>` : ""}
-      <div class="ic-hint">${icon("info", 12)} 素材文件生成在工程 <code>.forge/interest-card-assets/</code>（不会同步到沙箱）；点「确认」后回到「协作」页签让 Claude 写进卡片，并用 <code>interest-card-cli transfer-file</code> 上传拿 https 地址。生图通道与「设置 → 图像生成」共用（豆包 / 本地代理网关）。</div>
+      <div class="ic-hint">${icon("info", 12)} 素材严格按上方所选资产风格预设生成（配色 / 造型 / 材质 / 笔触一致）；生成在工程 <code>.forge/interest-card-assets/</code>（不会同步到沙箱），并同步显示在「协作」页签输入上方的资产区。点「确认」后回到「协作」页签让 Claude 写进卡片，并用 <code>interest-card-cli transfer-file</code> 上传拿 https 地址。生图通道与「设置 → 图像生成」共用（豆包 / 本地代理网关）。</div>
       ${addForm}
       ${listHtml}
       ${(st.assetsLog || []).length ? `<pre class="install-log ic-install-log" id="icAssetsLog">${esc(st.assetsLog.join("\n"))}</pre>` : ""}
@@ -30064,6 +30296,7 @@ function mountInterestCardPage(host) {
       }
     }
     st.chatting = true;
+    st.chatInput = "";
     st.chatText = "";
     st.chatThinking = "";
     st.chatTools = [];
@@ -30077,7 +30310,8 @@ function mountInterestCardPage(host) {
     const schedule = () => {
       if (!timer) timer = setTimeout(() => {
         timer = 0;
-        renderChatOut();
+        if (alive()) renderChatOut();
+        else if (typeof st.activeChatOut === "function") st.activeChatOut();
       }, 80);
     };
     const channel = new Channel();
@@ -30115,6 +30349,7 @@ function mountInterestCardPage(host) {
       toast(`AI 协作失败：${st.chatError}`, "error");
     }
     st.chatting = false;
+    st.effectAssetsDir = "";
     if (timer) {
       clearTimeout(timer);
       timer = 0;
@@ -30123,6 +30358,7 @@ function mountInterestCardPage(host) {
     if (mode === "new" && st.chatResult && st.chatResult.ok) {
       await loadCards(1);
     }
+    if (typeof st.activeAll === "function") st.activeAll();
   };
 
   root.addEventListener("input", (e) => {
@@ -30188,6 +30424,7 @@ function mountInterestCardPage(host) {
       st.tab = btn.dataset.tab === "assets" ? "assets" : btn.dataset.tab === "qc" ? "qc" : btn.dataset.tab === "design" ? "design" : "collab";
       renderTabs();
       applyTabDom();
+      if (st.tab === "collab") renderEffect();
       void ensureStudio();
       return;
     }
@@ -30290,6 +30527,9 @@ function mountInterestCardPage(host) {
     if (act === "chat") return void runChat();
   });
 
+  // 后台任务完成 / 流式回调时若页面已重新挂载（切走又点浮窗回来），统一交给当前挂载重绘
+  st.activeChatOut = () => { if (alive()) renderChatOut(); };
+  st.activeAll = () => { if (alive()) renderAll(); };
   renderAll();
   void loadState(false);
   // 资产风格预设（13 个内置：3 设计规范 + 10 游戏美术风格）异步加载后补全下拉选项
@@ -30367,8 +30607,22 @@ function mountWorldCreatorPage(host) {
       <div class="vt-page-head">
         <button class="toolbox-back" id="wcBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
-          <div class="vt-page-title">${icon("globe", 19)}<span>抖音造世界</span></div>
-          <div class="vt-page-subtitle">造世界编辑器（douyin-world CLI）：环境检查 / 接入 Claude 技能 / 登录 / 工作流指南收在下方「工具设置」里；左边「我的项目」+ 底部新建，右边上方看效果、下方写需求交给 Claude 协作（涉及场景生成 / 星光消耗会先向你确认）。登录只在编辑器里用抖音扫码，不要发送密码、验证码、Cookie 或令牌。</div>
+          <div class="vt-page-title">${icon("globe", 19)}<span>抖音造世界</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>顶部「工具设置」默认收起：环境检查（douyin-world doctor）→ 接入 Claude Skill → 登录造世界编辑器 → 工作流指南。</li>
+                  <li>左栏「我的项目」列出已有造世界项目，点一个切到「修改」；左下角「＋ 新建世界 / 游戏」切回新建。</li>
+                  <li>右栏上方「展示效果」实时显示工具调用与 Claude 回复；下方「Claude 输入」写需求后点「交给 Claude 协作」，Claude 会先读造世界技能与 workflow 指南再用 douyin-world CLI 创作。</li>
+                  <li>涉及场景生成模式（高品质 / 标准）或消耗星光时，Claude 会先用文字向你确认再继续。</li>
+                  <li>登录只在造世界编辑器里用抖音扫码，不要发送密码、验证码、Cookie 或令牌。</li>
+                </ol>
+                <span class="vt-tip-note">思考过程点「Claude 输入」右上角「查看思考过程」弹窗查看（页面内不展示）；发送后输入框自动清空；切到其他页面任务照常进行，可从右下角浮窗点回来。</span>
+              </span>
+            </span>
+          </div>
         </div>
         <div class="ic-head-actions">
           <span class="ic-chip" id="wcVersionChip" title="造世界编辑器 / douyin-world CLI 版本">${icon("tag", 12)} <span id="wcVersion">检查中…</span></span>
@@ -30634,13 +30888,10 @@ function mountWorldCreatorPage(host) {
     if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
     if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
     if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
-    if (st.chatThinking) parts.push(`<details class="ic-thinking" open><summary>思考过程</summary><pre id="wcThinkingPre">${esc(st.chatThinking)}</pre></details>`);
     if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
-    if (st.chatting && !st.chatText && !st.chatThinking && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按造世界技能处理…</div>`);
+    if (st.chatting && !st.chatText && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按造世界技能处理…</div>`);
     if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作效果。在下方写清你想做什么后点「交给 Claude 协作」：Claude 会先读工具设置里接入的造世界技能再按 workflow 指南用 douyin-world 创作；涉及场景生成模式 / 星光消耗会先用文字向你确认。</div>`);
     out.innerHTML = parts.join("");
-    const thinkPre = out.querySelector("#wcThinkingPre");
-    if (thinkPre) thinkPre.scrollTop = thinkPre.scrollHeight;
     out.scrollTop = out.scrollHeight;
   };
 
@@ -30655,7 +30906,7 @@ function mountWorldCreatorPage(host) {
     box.innerHTML = `
       <div class="ic-card-head">
         <div class="ic-card-title">${icon("sparkles", 15)}<span>展示效果</span>${badge}</div>
-        <div class="ic-card-actions"><span class="ic-muted">思考过程 / 工具调用 / Claude 回复</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">工具调用 / Claude 回复</span></div>
       </div>
       <div class="ic-chat-out" id="wcChatOut"></div>`;
     renderChatOut();
@@ -30676,7 +30927,7 @@ function mountWorldCreatorPage(host) {
     box.innerHTML = `
       <div class="ic-card-head">
         <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}">${mode === "new" ? "新建" : "修改"}</span></div>
-        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的造世界项目" : "修改左侧选中的项目"}</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的造世界项目" : "修改左侧选中的项目"}</span><button class="btn-sm think-open-btn" type="button" data-think-open="wc" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 12)} 查看思考过程</button></div>
       </div>
       <div class="ic-chat-context">${ctx}</div>
       <textarea id="wcChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：用造世界做一个小游戏（雪地场景，接雪花得分，过关结算）" : "例如：把刚做的场景换成夜晚，再加一条通往小屋的小路"}">${esc(st.chatInput || "")}</textarea>
@@ -30777,6 +31028,7 @@ function mountWorldCreatorPage(host) {
       return;
     }
     st.chatting = true;
+    st.chatInput = "";
     st.chatText = "";
     st.chatThinking = "";
     st.chatTools = [];
@@ -30790,7 +31042,8 @@ function mountWorldCreatorPage(host) {
     const schedule = () => {
       if (!timer) timer = setTimeout(() => {
         timer = 0;
-        renderChatOut();
+        if (alive()) renderChatOut();
+        else if (typeof st.activeChatOut === "function") st.activeChatOut();
       }, 80);
     };
     const channel = new Channel();
@@ -30831,6 +31084,7 @@ function mountWorldCreatorPage(host) {
       timer = 0;
     }
     await loadState(false);
+    if (typeof st.activeAll === "function") st.activeAll();
   };
 
   root.addEventListener("input", (e) => {
@@ -30883,6 +31137,8 @@ function mountWorldCreatorPage(host) {
     if (act === "chat") return void runChat();
   });
 
+  st.activeChatOut = () => { if (alive()) renderChatOut(); };
+  st.activeAll = () => { if (alive()) renderAll(); };
   renderAll();
   void loadState(false);
 }
@@ -31110,7 +31366,7 @@ function toolboxPageHtml(active) {
             </svg>
           </span>
           <span class="toolbox-name">抖音造世界</span>
-          <span class="toolbox-desc">造世界编辑器 · douyin-world CLI：环境检查 / 接入 Claude 技能 / 登录 / 我的项目 / AI 协作做游戏与世界</span>
+          <span class="toolbox-desc">造世界编辑器 CLI：环境检查 / 接入技能 / 登录 / 我的项目 / AI 协作创作</span>
         </button>
         <button class="toolbox-card" id="toolboxFrameAtlas" type="button" data-tool="frame-atlas" title="打开画风志 Frame Atlas：32 种小众高级动画 / 插画画风 + 预制 Forge 风格参考样图，看图选画风，点开看用法与可复制提示词">
           <span class="toolbox-art" aria-hidden="true">
@@ -31385,8 +31641,21 @@ function mountFrameAtlasPage(host) {
     <div class="vt-page-head fa-head">
       <button class="toolbox-back" id="faBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
       <div class="vt-page-titles">
-        <div class="vt-page-title">${icon("palette", 19)}<span>画风志 · Frame Atlas</span><span class="fa-pack-tag">AI 画风技能包</span></div>
-        <div class="vt-page-subtitle">${esc(FRAME_ATLAS_SOURCE.note)}；同时收录 Forge 预制美术风格的参考样图：看图选画风，点开卡片看用法与可复制提示词（通用风格词 / 画面复现 / 动态建议 / 负面词）。</div>
+        <div class="vt-page-title">${icon("palette", 19)}<span>画风志 · Frame Atlas</span><span class="fa-pack-tag">AI 画风技能包</span>
+          <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+            ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+            <span class="vt-tip-pop">
+              <b>使用方式</b>
+              <ol>
+                <li>来源分类：「全部」/「预制 · Forge 预设」（13 个已有美术风格按描述生成的参考样图）/「Frame Atlas 包」（两辑 32 种画风）分开查看。</li>
+                <li>可按画风、材质、关键词搜索，按辑数 / 媒介筛选；「随机看一个」从当前筛选结果随机打开。</li>
+                <li>点卡片展开详情：参考图大图（双图画风可切换参考图）、色板（点色号复制）、美术拆解、用法与提示词（通用风格词 / 画面复现 / 动态建议 / 视频动态 / 负面提示词，一键复制）。</li>
+                <li>换题材复制「通用风格词」再补主体、动作、景别；复现样图用「画面复现」并把参考图一起交给模型；做短片用「动态建议」并带上「负面提示词」。</li>
+              </ol>
+              <span class="vt-tip-note">${esc(FRAME_ATLAS_SOURCE.note)}；${esc(FRAME_ATLAS_SOURCE.credit)}。</span>
+            </span>
+          </span>
+        </div>
       </div>
       <button class="fa-src-link" type="button" data-fa-external="${esc(FRAME_ATLAS_SOURCE.repo)}" title="在浏览器打开原仓库 lhlGitHub/frame-atlas">${icon("external-link", 12)} 原仓库</button>
     </div>
@@ -31549,8 +31818,20 @@ function mountSkeletonAtlasPage(host) {
       <div class="vt-page-head">
         <button class="toolbox-back" id="skBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
         <div class="vt-page-titles">
-          <div class="vt-page-title">${icon("play", 19)}<span>骨架运动图鉴</span></div>
-          <div class="vt-page-subtitle">成熟游戏动作参考（Mixamo 动作分类 · OpenPose 关键点 · 动画十二法则）整理成火柴人骨骼关键帧：可播放预览，选中后生成英雄动作 / 技能帧时自动作为骨架姿态参考。</div>
+          <div class="vt-page-title">${icon("play", 19)}<span>骨架运动图鉴</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li>左侧搜索 / 分类挑一个动作（待机、走跑跳、攻击、技能、受击、死亡等），右侧播放火柴人骨骼关键帧演示，可暂停、逐帧、调速。</li>
+                  <li>选中后可「复制动作提示词」，或「用于本项目英雄动作」写入 <code>.forge/motion-refs.json</code>。</li>
+                  <li>之后生成英雄动作 / 技能帧时，会自动把选中的骨架运动作为姿态参考带入生图提示词。</li>
+                </ol>
+                <span class="vt-tip-note">动作参考来自成熟游戏动作分类（Mixamo 动作分类 · OpenPose 关键点 · 动画十二法则），整理成 15 关节火柴人关键帧，仅作姿态参考。</span>
+              </span>
+            </span>
+          </div>
         </div>
       </div>
       <div class="vt-page-body vt-stack">
@@ -33299,6 +33580,7 @@ function mountVideoToolPage(host) {
   const doParse = async () => {
     const text = st.input.trim();
     if (!text || st.parsing || st.exporting) return;
+    st.input = "";
     st.parsing = true;
     st.parseError = "";
     st.parseErrorInfo = null;
@@ -35286,6 +35568,7 @@ function mountBlenderToolPage(host) {
       toast("未检测到 Claude CLI，无法生成场景脚本", "error");
       return;
     }
+    st.input = "";
     st.generating = true;
     st.error = "";
     st.errorInfo = null;
@@ -38553,8 +38836,20 @@ function mountCreatorToolPage(host) {
         <div class="vt-page-head">
           <button class="toolbox-back" id="ctBackBtn" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
           <div class="vt-page-titles">
-            <div class="vt-page-title">${icon("user", 19)}<span>UP 主作品解析</span></div>
-            <div class="vt-page-subtitle">多条作品拆解归纳：风格、技能栈与值得学习的点</div>
+            <div class="vt-page-title">${icon("user", 19)}<span>UP 主作品解析</span>
+              <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+                ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+                <span class="vt-tip-pop">
+                  <b>使用方式</b>
+                  <ol>
+                    <li>粘贴同一位 UP 主的多条单作品链接（每行一条），或粘贴抖音创作者主页链接自动取 Top 6 作品（需本机 douyin-ingest CLI）。</li>
+                    <li>点「开始解析」：读取主页、逐条拆解并交给 Claude 归纳风格、技能栈与值得学习的点，生成创作者画像报告。</li>
+                    <li>解析过程实时显示在右侧运行过程；切到其他页面任务仍在后台继续，可从右下角浮窗点回来。完成后保存到历史可随时重看。</li>
+                  </ol>
+                  <span class="vt-tip-note">需要本机 Claude CLI；解析过程中不会修改或删除你的项目文件。</span>
+                </span>
+              </span>
+            </div>
           </div>
         </div>
         <div class="vt-page-body vt-stack" id="ctBody">
@@ -38663,6 +38958,7 @@ function mountCreatorToolPage(host) {
   const doAnalyze = async () => {
     const input = String(st.input || "").trim();
     if (!input || st.analyzing) return;
+    st.input = "";
     st.analyzing = true;
     st.error = "";
     st.errorInfo = null;
@@ -39382,6 +39678,7 @@ function mountScultaToolPage(host) {
   const doGenerate = async () => {
     if (!canGenerateNow()) return;
     const prompt = String(st.input || "").trim();
+    st.input = "";
     st.generating = true;
     st.error = "";
     st.errorInfo = null;
@@ -39750,7 +40047,6 @@ function mountRadarToolPage(host) {
               </span>
             </span>
           </div>
-          <div class="vt-page-subtitle">用 find-skills 嗅探社区技能与工具，补充 Forge 工具卡或技术帖选题</div>
         </div>
       </div>
       <div class="vt-page-body vt-stack" id="rdBody"></div>
@@ -40347,6 +40643,7 @@ function mountRadarToolPage(host) {
     if (st.running) return;
     const query = String(st.input || "").trim();
     if (!query) return;
+    st.input = "";
     st.running = true;
     st.error = "";
     st.errorInfo = null;
@@ -42289,6 +42586,49 @@ function bgToolTasks() {
       title: "技能 / 工具嗅探",
       detail: msgs.length ? String(msgs[msgs.length - 1].text || "") : "正在嗅探社区技能与工具…",
     });
+  }
+  if (IC) {
+    if (IC.installing) tasks.push({ key: "tool:ic:install", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: "正在安装 interest-card-cli 与配套技能…" });
+    if (IC.listLoading) tasks.push({ key: "tool:ic:list", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: "正在读取作品记录…" });
+    if (IC.pullingId) tasks.push({ key: "tool:ic:pull", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: "正在拉取兴趣卡到本地…" });
+    if (IC.loginWaiting) tasks.push({ key: "tool:ic:login", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: "等待抖音创作者中心授权登录…" });
+    if (IC.assetsPlanBusy) tasks.push({ key: "tool:ic:assets-plan", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: "正在从 DESIGN.md 读取素材计划…" });
+    if (IC.assetsBusyId || IC.assetsGenBusy) {
+      const log = Array.isArray(IC.assetsLog) ? IC.assetsLog : [];
+      tasks.push({ key: "tool:ic:assets", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: log.length ? String(log[log.length - 1]) : "正在生成美术资产…" });
+    }
+    if (IC.qcVerifyBusy || IC.qcShotBusy) {
+      tasks.push({ key: "tool:ic:qc", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: IC.qcVerifyBusy ? "正在运行 interest-card-cli verify…" : "正在截取卡面截图…" });
+    }
+    if (IC.chatting) {
+      const who = IC.mode === "edit" ? IC.selectedName || "修改兴趣卡" : "新建兴趣卡";
+      const notices = Array.isArray(IC.chatNotices) ? IC.chatNotices : [];
+      const last = notices.length ? String(notices[notices.length - 1]) : "";
+      tasks.push({ key: "tool:ic:chat", source: "tool", tool: "interest-card", title: "抖音兴趣卡", detail: `${last ? `${last} · ` : ""}Claude 正在协作：${who}` });
+    }
+  }
+  if (WC) {
+    if (WC.skillInstalling) tasks.push({ key: "tool:wc:skill", source: "tool", tool: "world-creator", title: "抖音造世界", detail: "正在接入 Claude Skill…" });
+    if (WC.chatting) {
+      const who = WC.mode === "edit" ? WC.selectedName || "修改项目" : "新建世界 / 游戏";
+      const notices = Array.isArray(WC.chatNotices) ? WC.chatNotices : [];
+      const last = notices.length ? String(notices[notices.length - 1]) : "";
+      tasks.push({ key: "tool:wc:chat", source: "tool", tool: "world-creator", title: "抖音造世界", detail: `${last ? `${last} · ` : ""}Claude 正在协作：${who}` });
+    }
+  }
+  if (DISK_STATE?.scanning) tasks.push({ key: "tool:disk:scan", source: "tool", tool: "disk", title: "磁盘空间", detail: "正在扫描磁盘占用…" });
+  if (DISK_STATE?.deleting) tasks.push({ key: "tool:disk:clean", source: "tool", tool: "disk", title: "磁盘空间", detail: "正在清理所选文件…" });
+  if (CQ?.running) tasks.push({ key: "tool:character-qa", source: "tool", tool: "character-qa", title: "角色质量检查", detail: "正在检查网格 / 骨架 / 权重 / 形变…" });
+  const ag = animGateUiState();
+  if (ag?.checking || ag?.exporting) {
+    tasks.push({ key: "tool:animation", source: "tool", tool: "animation", title: "动捕动画质量闸门", detail: ag.exporting ? "正在检查并导出动作文件…" : "正在检查动作质量…" });
+  }
+  if (MH?.checking) tasks.push({ key: "tool:mocap-health", source: "tool", tool: "mocap-health", title: "动捕数据体检", detail: "正在体检动捕数据…" });
+  if (MG && (MG.checking || MG.applying || MG.gateRunning)) {
+    tasks.push({ key: "tool:motion-gate", source: "tool", tool: "motion-gate", title: "动作 AI 修正闸门", detail: MG.gateRunning ? "正在运行质量闸门…" : MG.applying ? "正在应用修正…" : "正在检查动作…" });
+  }
+  if (MIG && (MIG.checking || MIG.previewing || MIG.gateRunning)) {
+    tasks.push({ key: "tool:motion-import-gate", source: "tool", tool: "motion-import-gate", title: "导入前动作闸门", detail: MIG.gateRunning ? "正在运行质量闸门…" : MIG.previewing ? "正在预览…" : "正在检查导入动作…" });
   }
   for (const t of tasks) {
     if (!bgDock.firstSeen.has(t.key)) bgDock.firstSeen.set(t.key, now);
