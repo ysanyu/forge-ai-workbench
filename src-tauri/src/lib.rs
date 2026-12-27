@@ -1,6 +1,7 @@
 mod architect;
 mod brief_docs;
 mod cloud_deploy;
+mod world_creator;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -545,6 +546,11 @@ pub fn run() {
             commands::workbuddy_deploy_state,
             commands::workbuddy_deploy_set_config,
             commands::workbuddy_deploy,
+            commands::world_creator_state,
+            commands::world_creator_skill_install,
+            commands::world_creator_guide,
+            commands::world_creator_help,
+            commands::world_creator_chat,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

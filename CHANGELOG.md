@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.178] - 2026-12-27
+
+### 新增
+- **工具库新增「抖音造世界」工具（造世界编辑器 / douyin-world CLI）**：按官方《安装造世界编辑器》说明完成本机安装（造世界编辑器 1.0.105 → `/Applications/造世界编辑器.app`，自带 `douyin-world` CLI + `~/.local/bin/douyin-world` 软链；`doctor --json` 通过；`setup skill install --for claude` 已为 Claude 接入 `douyin-game-creator` 技能），并在工具箱新增第 9 个工具入口：
+  - 新增 `src-tauri/src/world_creator.rs` + 5 个 `async + spawn_blocking` 命令：`world_creator_state`（只读汇总 CLI 路径/版本、`doctor --json` 检查项 [`ok` 三态 true / "warn" / false]、Claude Skill 状态 [`setup skill status --json` 的 claude 项]、`instance list`、`project list`）、`world_creator_skill_install`（`setup skill install --for claude`，180s 超时，失败提示授权窗口 / 终端命令）、`world_creator_guide`（`guide <topic> --json`，主题白名单）、`world_creator_help`（`--help` + 版本）、`world_creator_chat`（Claude CLI 按造世界技能协作：`Bash(douyin-world:*)` 预授权；`mode=new` 在 `~/Documents/ForgeWorlds` 新建 / `mode=edit` 修改选中项目目录；提示词要求先读 `douyin-game-creator/SKILL.md` 与 `guide workflow`、**非交互场景没有 question 工具 → 场景生成模式（高品质/标准）与星光消耗确认必须在回复里用文字列出并停下等用户确认**；不读密码/验证码/Cookie/令牌、不删用户文件、报错说原因与下一步）。
+  - 新增纯逻辑模块 `src/world-creator.js`（doctor 三态归一汇总 / Skill 状态与 `skillReady` / 项目归一兼容 `projectPath`·`projectRoot`·`name`·`projectName` / 状态与指南归一）+ `tests/world-creator.test.js`（含源码守卫）。
+  - 工具页 `mountWorldCreatorPage`（工具箱卡片「抖音造世界」，工具库 9 个入口）：布局与抖音兴趣卡一致——顶部「工具设置」默认收起（摘要：环境就绪 / Skill 已接入 / 项目数），展开后可看 环境检查（doctor 检查项 + 未安装时给出官方安装命令复制 + 官方安装说明链接）、接入 Claude Skill（安装/修复按钮 + 输出日志）、登录造世界编辑器（打开编辑器按钮 + 抖音扫码登录提示，不发送密码/验证码/Cookie/令牌）、工作流指南（选主题读 `guide` Markdown）；主区分栏 2:3——左「我的项目」+ 底部「＋ 新建世界 / 游戏」（默认新建），右侧上方「展示效果」（思考过程固定 110px 小高度内部滚动并自动滚到最新 + 工具调用 + 回复回执）、下方「Claude 输入」；点左侧项目切修改模式（右侧显示「修改项目：名称 · 目录」）；顶部造世界版本 chip、CLI 帮助弹窗、官方安装说明入口。
+  - 工具箱新增「抖音造世界」卡片，侧栏工具库角标更新为「9 个工具」；`scripts/ui_smoke.py` 补桩（`world_creator_*`）与断言（工具库 9 个入口 + 造世界页：设置默认收起 / 2:3 分栏 / 默认新建 / Skill 安装 / 打开编辑器 / 读指南 / 选项目修改 / 思考小高度滚动 / 新建与修改协作）；`tests/entry-import.test.js` 同步模块顺序；`README.md` 补工具说明。
+  - Rust 新增 `world_creator` 6 条单测（pick_json 噪声输出 / doctor 三态 / Skill linked 与 missing / 项目数组解析 / 指南主题白名单 / chat 提示词含确认规则与安全约束）；`cargo test --lib` **970 passed / 0 failed / 6 ignored**；`npm run build`、`node tests/world-creator.test.js`、`node tests/interest-card.test.js`、`node tests/entry-import.test.js`、Playwright 造世界全流程交互检查通过。
+
+### 修复
+- 
+
 ## [2.33.177] - 2026-12-26
 
 ### 新增

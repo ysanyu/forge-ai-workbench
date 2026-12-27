@@ -102,6 +102,32 @@ export default function StatusBar() {
     workDir: "/Users/demo/Documents/ForgeInterestCards",
     creatorCenterNewUrl: "https://creator.douyin.com/creator-micro/ai-application/creator?_withType=true&space=%22ai_ext_personal%22",
   };
+  // 工具箱 · 抖音造世界（造世界编辑器 / douyin-world CLI）桩状态
+  let wcState = {
+    installed: true,
+    cliPath: "/Applications/造世界编辑器.app/Contents/Resources/addon/awc-cli/bin/douyin-world",
+    version: "1.0.105",
+    appPath: "/Applications/造世界编辑器.app",
+    appExists: true,
+    doctor: {
+      ok: true,
+      checks: [
+        { label: "来源", ok: true, detail: "安装包：/Applications/造世界编辑器.app，编辑器 1.0.105" },
+        { label: "CLI 连接", ok: "warn", detail: "命令指向这一份；已装 skill：无" },
+        { label: "Creator", ok: "warn", detail: "未找到可用的 Creator 实例描述，请启动或指定实例", code: "INSTANCE_NOT_FOUND" },
+      ],
+      error: "",
+    },
+    skill: { state: "missing", path: "", version: "", current: false, connected: false, detected: true },
+    instances: [],
+    projects: [
+      { name: "雪地小世界", projectPath: "/Users/demo/Documents/造世界/雪地小世界" },
+      { name: "森林小屋", projectPath: "/Users/demo/Documents/造世界/森林小屋" },
+    ],
+    guideUrl: "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.md",
+    workDir: "/Users/demo/Documents/ForgeWorlds",
+    skillName: "douyin-game-creator",
+  };
   let gitPushCount = 0;
   let codeReviewReports = [];
   let reviewReportSeq = 0;
@@ -1572,6 +1598,33 @@ export default function StatusBar() {
       }
       case "interest_card_help":
         return { cliPath: "/Users/demo/.npm-global/bin/interest-card-cli", version: "1.2.3", help: "Usage: interest-card-cli <command>\n\nCommands:\n  login   Log in to Douyin Creator Center\n  list    List interest cards\n  pull    Pull a card to a local directory\n  create  Create a new card\n  publish Publish a card\n" };
+      // ---- 工具箱：抖音造世界（造世界编辑器 / douyin-world CLI） ----
+      case "world_creator_state":
+        return wcState;
+      case "world_creator_skill_install": {
+        window.__wcSkillInstallCalls = (window.__wcSkillInstallCalls || 0) + 1;
+        wcState.skill = { state: "linked", path: "/Users/demo/.claude/skills/douyin-game-creator/SKILL.md", version: "1.0.105", current: true, connected: true, detected: true };
+        return { ok: true, code: 0, message: "已为 Claude 安装造世界技能（douyin-game-creator）；新开会话或重启 Claude 后生效", output: "✓ Claude Code 的 skill：/Users/demo/.claude/skills/douyin-game-creator → /Applications/造世界编辑器.app/.../douyin-game-creator" };
+      }
+      case "world_creator_guide": {
+        window.__wcGuideArgs = { topic: (args && args.topic) || "workflow" };
+        return { topic: (args && args.topic) || "workflow", text: "# 创作、验证与交付\n\n## 1. 核验目标\n\n新项目用 `project create <名称>`；再按返回目录执行 `instance start --project <目录> --mode offscreen`。\n" };
+      }
+      case "world_creator_help":
+        return { cliPath: "/Applications/造世界编辑器.app/Contents/Resources/addon/awc-cli/bin/douyin-world", version: "1.0.105", help: "douyin-world 1.0.105 — WPrefab 公共自动化 CLI\n\n业务：\n  instance     发现、启动和退出实例\n  project      项目目录、封面、来源定位与作者工作区\n  authoring    资源作者内容、WPrefab 编辑构建与正式交付\n" };
+      case "world_creator_chat": {
+        window.__wcChatArgs = { request: (args && args.request) || "", projectDir: (args && args.projectDir) || "", mode: (args && args.mode) || "new" };
+        const ch = args && args.channel;
+        if (ch && ch.onmessage) {
+          const lines = Array.from({ length: 40 }, (_, i) => `思考第 ${i + 1} 行：先读造世界技能，再按 workflow 指南调用 douyin-world…`).join("\n");
+          ch.onmessage({ type: "thinking", text: lines });
+          ch.onmessage({ type: "tool", name: "Bash" });
+          ch.onmessage({ type: "text", text: "已按造世界技能创建项目并启动实例：" });
+          ch.onmessage({ type: "text", text: "雪地小世界。" });
+          ch.onmessage({ type: "result", text: "已按造世界技能创建项目并启动实例：雪地小世界。", sessionId: "s2", isError: false });
+        }
+        return { ok: true, mode: (args && args.mode) || "new", dir: (args && args.projectDir) || "/Users/demo/Documents/ForgeWorlds", reply: "已按造世界技能创建项目并启动实例：雪地小世界。", message: "Claude 已按造世界技能处理完成。" };
+      }
       // ---- 代码页：WorkBuddy 云服务「一键部署」 ----
       case "workbuddy_deploy_state":
         return window.__deployState || { configured: false, env: "external", record: null };
@@ -8843,7 +8896,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "8 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 8 个功能工具"
+        assert "9 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 9 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -9505,13 +9558,108 @@ def main():
         page.click("#icBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 工具箱 · 抖音造世界（工具设置收起 + 2:3 分栏：我的项目 / 展示效果 + Claude 输入） ----
+        wc_box = page.evaluate("""() => {
+          const b = document.getElementById('toolboxWorldCreator');
+          return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
+        }""")
+        assert wc_box["has"] and "抖音造世界" in wc_box["name"], wc_box
+        assert "造世界编辑器" in wc_box["desc"], wc_box
+        page.click("#toolboxWorldCreator")
+        page.wait_for_selector("#wcPage", timeout=2000)
+        assert page.query_selector(".vt-modal") is None, "造世界工具不应以弹窗打开"
+        page.wait_for_function("() => document.querySelector('#wcSettingsSummary')?.textContent.includes('环境')", timeout=3000)
+        assert page.eval_on_selector("#wcSettingsBody", "el => el.hidden"), "环境检查 / Skill / 登录 / 指南默认应收起在工具设置里"
+        assert not page.is_visible("#wcEnvCard"), "收起时环境检查不可见"
+        wc_layout = page.evaluate("""() => {
+          const pg = document.querySelector('#wcPage');
+          const left = document.querySelector('#wcProjectsPane');
+          const eff = document.querySelector('#wcEffectPane');
+          const comp = document.querySelector('#wcComposePane');
+          const lr = left?.getBoundingClientRect();
+          const er = eff?.getBoundingClientRect();
+          const cr = comp?.getBoundingClientRect();
+          return {
+            head: !!pg?.querySelector('.vt-page-head'), body: !!pg?.querySelector('.vt-page-body.vt-stack'), back: !!document.querySelector('#wcBack'),
+            topbarHidden: getComputedStyle(document.querySelector('.main .topbar')).display === 'none',
+            leftW: lr?.width || 0, rightW: er?.width || 0,
+            sameRow: !!(lr && er) && lr.right <= er.left + 1,
+            effAboveCompose: !!(er && cr) && er.bottom <= cr.top + 1,
+            newActive: !!document.querySelector('#wcNewBtn.active'),
+            input: !!document.querySelector('#wcChatInput'),
+          };
+        }""")
+        assert wc_layout["head"] and wc_layout["body"] and wc_layout["back"], f"造世界页应使用统一页头 + 返回入口: {wc_layout}"
+        assert wc_layout["topbarHidden"], "工具页应占满右侧主面板"
+        assert wc_layout["sameRow"], f"我的项目与展示效果应左右分栏: {wc_layout}"
+        assert wc_layout["effAboveCompose"], f"右侧应上方展示效果、下方 Claude 输入: {wc_layout}"
+        assert wc_layout["leftW"] > 0 and wc_layout["rightW"] > 0 and abs((wc_layout["leftW"] / wc_layout["rightW"]) - (2 / 3)) < 0.12, f"左右应按 2:3 分栏: {wc_layout}"
+        assert wc_layout["newActive"] and wc_layout["input"], "默认应为新建模式且有 Claude 输入框"
+        # CLI 帮助弹窗
+        page.click('#wcPage [data-wc-act="help"]')
+        page.wait_for_selector(".ic-help-log", timeout=3000)
+        assert "douyin-world" in page.inner_text(".ic-help-log"), "CLI 帮助应展示 --help 原始输出"
+        page.click("#wcHelpClose")
+        page.wait_for_function("() => !document.querySelector('.ic-help-log')", timeout=2000)
+        # 展开工具设置：环境检查 / 接入 Claude Skill / 登录 / 工作流指南
+        page.click("#wcSettingsHead")
+        page.wait_for_selector("#wcEnvCard .ic-env-item", timeout=3000)
+        assert not page.eval_on_selector("#wcSettingsBody", "el => el.hidden"), "点「工具设置」应展开"
+        assert "来源" in page.inner_text("#wcEnvCard") and "1.0.105" in page.inner_text("#wcEnvCard")
+        page.click('#wcSkillCard [data-wc-act="skillInstall"]')
+        page.wait_for_function("() => window.__wcSkillInstallCalls === 1", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#wcSkillCard')?.textContent.includes('已为 Claude 接入造世界技能')", timeout=3000)
+        assert "douyin-game-creator/SKILL.md" in page.inner_text("#wcSkillCard"), "接入后应展示技能入口路径"
+        assert page.query_selector('#wcLoginCard [data-wc-act="openEditor"]'), "应提供打开造世界编辑器按钮"
+        page.evaluate("() => { window.__forge.openedPaths = []; }")
+        page.click('#wcLoginCard [data-wc-act="openEditor"]')
+        page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => String(p).includes('造世界编辑器.app'))", timeout=2000)
+        page.click('#wcGuideCard [data-wc-act="readGuide"]')
+        page.wait_for_selector("#wcGuideText", timeout=3000)
+        assert "创作、验证与交付" in page.inner_text("#wcGuideText"), "应渲染工作流指南"
+        assert page.evaluate("() => window.__wcGuideArgs && window.__wcGuideArgs.topic === 'workflow'")
+        # 收起工具设置 → 我的项目 / 新建 / 修改
+        page.click("#wcSettingsHead")
+        page.wait_for_function("() => document.querySelector('#wcSettingsBody')?.hidden === true", timeout=2000)
+        page.wait_for_selector("#wcProjectList .ic-card-row", timeout=3000)
+        assert page.eval_on_selector_all("#wcProjectList .ic-card-row", "els => els.length") == 2
+        page.click('#wcProjectList .ic-card-row')
+        page.wait_for_function("() => document.querySelector('#wcComposePane .ic-badge')?.textContent.includes('修改')", timeout=3000)
+        assert "修改项目" in page.inner_text("#wcComposePane"), "选左侧项目应切到修改模式"
+        assert not page.eval_on_selector("#wcNewBtn", "el => el.classList.contains('active')")
+        # 默认新建 → 新建模式协作
+        page.click("#wcNewBtn")
+        page.wait_for_function("() => document.querySelector('#wcNewBtn')?.classList.contains('active')", timeout=2000)
+        assert "新建世界" in page.inner_text("#wcComposePane"), "新建时右侧应提示新建位置"
+        page.fill("#wcChatInput", "用造世界做一个小游戏")
+        page.click('#wcComposePane [data-wc-act="chat"]')
+        page.wait_for_function("() => window.__wcChatArgs && window.__wcChatArgs.mode === 'new'", timeout=3000)
+        page.wait_for_selector("#wcChatOut .ic-ok-box", timeout=3000)
+        wc_effect = page.evaluate("""() => {
+          const pre = document.querySelector('#wcChatOut .ic-thinking pre');
+          const out = document.querySelector('#wcChatOut');
+          return { preMaxH: pre ? parseFloat(getComputedStyle(pre).maxHeight) || 0 : 0, preClientH: pre?.clientHeight || 0, preScrollH: pre?.scrollHeight || 0, preTop: pre?.scrollTop || 0, outText: out?.textContent || '' };
+        }""")
+        assert 0 < wc_effect["preMaxH"] <= 130 and wc_effect["preScrollH"] > wc_effect["preClientH"] and wc_effect["preTop"] > 0, f"造世界思考过程也应小高度自滚到最新: {wc_effect}"
+        assert "Claude 已按造世界技能处理完成" in wc_effect["outText"], wc_effect["outText"]
+        # 选左侧项目 → 修改模式协作（带项目目录）
+        page.click('#wcProjectList .ic-card-row')
+        page.wait_for_function("() => document.querySelector('#wcComposePane .ic-badge')?.textContent.includes('修改')", timeout=3000)
+        page.fill("#wcChatInput", "把场景换成夜晚")
+        page.click('#wcComposePane [data-wc-act="chat"]')
+        page.wait_for_function("() => window.__wcChatArgs && window.__wcChatArgs.mode === 'edit' && window.__wcChatArgs.projectDir.includes('雪地小世界')", timeout=3000)
+        page.wait_for_selector("#wcChatOut .ic-ok-box", timeout=3000)
+        shot(page, "27j-工具库-抖音造世界")
+        page.click("#wcBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "8 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 8 个功能工具"
+        assert "9 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 9 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -9686,7 +9834,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "8 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱八个功能入口"
+        assert "9 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱九个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)

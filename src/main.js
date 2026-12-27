@@ -138,6 +138,17 @@ import {
   recentCards,
   summarizeEnv,
 } from "./interest-card.js";
+import {
+  WORLD_INSTALL_GUIDE_URL,
+  WORLD_SKILL_NAME,
+  normalizeGuideResult,
+  normalizeWorldState,
+  skillReady,
+  skillStateLabel,
+  summarizeDoctor,
+} from "./world-creator.js";
+
+const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.sh";
 
 const app = document.getElementById("app");
 
@@ -3551,7 +3562,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">8 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">9 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3690,6 +3701,8 @@ function renderApp() {
         mountSkeletonAtlasPage(host);
       } else if (S.toolPage === "interest-card") {
         mountInterestCardPage(host);
+      } else if (S.toolPage === "world-creator") {
+        mountWorldCreatorPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -29397,6 +29410,622 @@ function mountInterestCardPage(host) {
   });
 }
 
+// ---------- 工具箱：抖音造世界（造世界编辑器 / douyin-world CLI） ----------
+
+function worldCreatorUiState() {
+  if (!WC) {
+    WC = {
+      data: null,
+      loading: true,
+      loadError: "",
+      settingsOpen: false,
+      skillInstalling: false,
+      skillResult: null,
+      guideTopic: "workflow",
+      guideLoading: false,
+      guide: null,
+      guideError: "",
+      // 默认新建；点左侧「我的项目」里的项目切换为修改
+      mode: "new",
+      selectedDir: "",
+      selectedName: "",
+      chatInput: "",
+      chatting: false,
+      chatText: "",
+      chatThinking: "",
+      chatTools: [],
+      chatNotices: [],
+      chatError: "",
+      chatResult: null,
+    };
+  }
+  return WC;
+}
+
+function mountWorldCreatorPage(host) {
+  const st = worldCreatorUiState();
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "world-creator";
+  const state = () => st.data || normalizeWorldState(null);
+  const doctor = () => state().doctor;
+  const skill = () => state().skill;
+  const projects = () => state().projects || [];
+  const workDir = () => state().workDir;
+  const guideUrl = () => state().guideUrl || WORLD_INSTALL_GUIDE_URL;
+  const appPath = () => state().appPath || "/Applications/造世界编辑器.app";
+  const selectedDir = () => String(st.selectedDir || "").trim();
+
+  const openUrl = (url, failLabel) => {
+    const u = String(url || "").trim();
+    if (!u) {
+      toast("没有可打开的链接", "info");
+      return;
+    }
+    invoke("open_external", { url: u }).catch((e) => toast(`${failLabel}：${String(e).split("\n")[0]}`, "error"));
+  };
+  const openPathSafe = async (path, failLabel) => {
+    const p = String(path || "").trim();
+    if (!p) return;
+    try {
+      await invoke("open_path", { path: p });
+    } catch (e) {
+      toast(`${failLabel}：${String(e).split("\n")[0]}`, "error");
+    }
+  };
+
+  host.innerHTML = `
+    <div class="vt-page" id="wcPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="wcBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("globe", 19)}<span>抖音造世界</span></div>
+          <div class="vt-page-subtitle">造世界编辑器（douyin-world CLI）：环境检查 / 接入 Claude 技能 / 登录 / 工作流指南收在下方「工具设置」里；左边「我的项目」+ 底部新建，右边上方看效果、下方写需求交给 Claude 协作（涉及场景生成 / 星光消耗会先向你确认）。登录只在编辑器里用抖音扫码，不要发送密码、验证码、Cookie 或令牌。</div>
+        </div>
+        <div class="ic-head-actions">
+          <span class="ic-chip" id="wcVersionChip" title="造世界编辑器 / douyin-world CLI 版本">${icon("tag", 12)} <span id="wcVersion">检查中…</span></span>
+          <button class="btn-sm" type="button" data-wc-act="help" title="查看 douyin-world --help 与版本">${icon("terminal", 12)} CLI 帮助</button>
+          <button class="btn-sm" type="button" data-wc-act="openGuide">${icon("external-link", 12)} 官方安装说明</button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="wcBody">
+        <section class="ic-settings" id="wcSettings" data-open="0">
+          <button class="ic-settings-head" id="wcSettingsHead" type="button" data-wc-act="toggleSettings" aria-expanded="false" title="环境检查 / 接入 Claude Skill / 登录编辑器 / 工作流指南">
+            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">环境检查 · 接入 Claude Skill · 登录编辑器 · 工作流指南</span></span>
+            <span class="ic-settings-right">
+              <span class="ic-settings-summary" id="wcSettingsSummary"></span>
+              <span class="ic-settings-toggle" id="wcSettingsToggle">展开 ${icon("chevron-down", 13)}</span>
+            </span>
+          </button>
+          <div class="ic-settings-body" id="wcSettingsBody" hidden>
+            <div class="ic-steps" id="wcSteps"></div>
+            <section class="ic-card" id="wcEnvCard"></section>
+            <section class="ic-card" id="wcSkillCard"></section>
+            <section class="ic-card" id="wcLoginCard"></section>
+            <section class="ic-card" id="wcGuideCard"></section>
+          </div>
+        </section>
+        <div class="ic-work" id="wcWork">
+          <section class="ic-pane ic-history-pane" id="wcProjectsPane"></section>
+          <div class="ic-right">
+            <section class="ic-pane ic-effect-pane" id="wcEffectPane"></section>
+            <section class="ic-pane ic-compose-pane" id="wcComposePane"></section>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  const root = host.querySelector("#wcPage");
+  const sec = (id) => (alive() ? host.querySelector(`#${id}`) : null);
+  host.querySelector("#wcBack").onclick = () => backToToolbox();
+
+  const renderSteps = () => {
+    const box = sec("wcSteps");
+    if (!box) return;
+    const doc = summarizeDoctor(doctor());
+    const steps = [
+      { label: "环境检查", ok: doc.ready },
+      { label: "接入 Claude Skill", ok: skillReady(skill()) },
+      { label: "打开编辑器登录", ok: !!state().installed && (doc.ready || !!state().appExists) },
+      { label: "开始创作", ok: !!(st.chatResult && st.chatResult.ok) },
+    ];
+    box.innerHTML = steps
+      .map((s, i) => `<span class="ic-step ${s.ok ? "done" : ""}"><b>${s.ok ? icon("circle-check", 12) : i + 1}</b><span>${esc(s.label)}</span></span>`)
+      .join(`<span class="ic-step-sep">${icon("chevron-right", 11)}</span>`);
+  };
+
+  const renderSettings = () => {
+    const wrap = sec("wcSettings");
+    if (!wrap) return;
+    const doc = summarizeDoctor(doctor());
+    const bits = [doc.ready ? "环境就绪" : doc.total ? `环境 ${doc.ok}/${doc.total}` : "环境未检查"];
+    bits.push(skillReady(skill()) ? "Skill 已接入" : "Skill 未接入");
+    bits.push(`${projects().length} 个项目`);
+    const sum = wrap.querySelector("#wcSettingsSummary");
+    if (sum) sum.textContent = bits.join(" · ");
+    wrap.dataset.open = st.settingsOpen ? "1" : "0";
+    const head = wrap.querySelector("#wcSettingsHead");
+    if (head) head.setAttribute("aria-expanded", st.settingsOpen ? "true" : "false");
+    const toggle = wrap.querySelector("#wcSettingsToggle");
+    if (toggle) toggle.innerHTML = `${st.settingsOpen ? "收起" : "展开"} ${icon("chevron-down", 13)}`;
+    const body = wrap.querySelector("#wcSettingsBody");
+    if (body) body.hidden = !st.settingsOpen;
+    const ver = wrap.ownerDocument.getElementById("wcVersion");
+    if (ver) ver.textContent = state().installed ? (state().version ? `造世界 v${state().version}` : "造世界已安装") : "未安装造世界编辑器";
+  };
+
+  // ---------- 工具设置：环境检查 ----------
+  const renderEnv = () => {
+    const box = sec("wcEnvCard");
+    if (!box) return;
+    const s = state();
+    const doc = summarizeDoctor(doctor());
+    let body = "";
+    if (st.loadError) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取造世界状态失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-wc-act="refresh">重试</button></div>`;
+    } else if (st.loading && !st.data) {
+      body = `<div class="ic-empty"><span class="spinner"></span> 正在检查 douyin-world / doctor / Claude Skill / 项目列表…</div>`;
+    } else if (!s.installed) {
+      body = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(doctor().error || "还没有安装造世界编辑器（douyin-world）")}</span></div>
+        <div class="ic-cmd-row">
+          <code class="ic-cmd" id="wcInstallCmd">curl -fsSL '${esc(WORLD_INSTALL_SH_URL)}' | bash</code>
+          <button class="btn-sm" type="button" data-wc-act="copyInstallCmd">${icon("copy", 12)} 复制安装命令</button>
+          <button class="btn-sm" type="button" data-wc-act="openGuide">${icon("external-link", 12)} 官方安装说明</button>
+        </div>
+        <div class="ic-hint">${icon("info", 12)} 按官方《安装造世界编辑器》说明：macOS 在终端执行上面的命令（约 650MB，会自动安装到 /Applications/造世界编辑器.app 并打开编辑器）；装好后回到这里点「重新检查」。</div>`;
+    } else {
+      const rows = doc.checks.map((c) => `
+        <div class="ic-env-item ${c.state === "ok" ? "ok" : "fail"}">
+          <span class="ic-env-ico">${c.state === "ok" ? icon("circle-check", 14) : icon("triangle-alert", 14)}</span>
+          <span class="ic-env-main">
+            <b>${esc(c.label)}${c.state === "warn" ? ` <span class="ic-badge warn">提醒</span>` : ""}</b>
+            <small>${esc(c.detail || (c.state === "ok" ? "已就绪" : "未就绪"))}</small>
+          </span>
+        </div>`).join("");
+      body = `<div class="ic-env-list">${rows || `<div class="ic-empty">doctor 没有返回检查项</div>`}</div>
+        <div class="ic-kv">
+          <span>CLI：<code>${esc(s.cliPath)}</code></span>
+          <span>版本：<code>${esc(s.version || "未知")}</code></span>
+          <span>编辑器：<code>${esc(s.appPath)}</code>${s.appExists ? "" : "（未找到）"}</span>
+        </div>
+        <div class="ic-hint">${icon("info", 12)} doctor 只读检查本机环境；“Creator 实例”提醒表示编辑器当前没有打开项目工作区，打开编辑器并登录后即可继续。</div>`;
+    }
+    const badge = st.loading && !st.data
+      ? `<span class="ic-badge">检查中…</span>`
+      : !state().installed
+        ? `<span class="ic-badge warn">未安装</span>`
+        : doc.fail
+          ? `<span class="ic-badge warn">${doc.fail} 项未通过</span>`
+          : doc.warn
+            ? `<span class="ic-badge ok">可用 · ${doc.warn} 项提醒</span>`
+            : `<span class="ic-badge ok" id="wcEnvBadge">全部通过（${doc.ok}/${doc.total}）</span>`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("scan-line", 15)}<span>环境检查</span>${badge}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm" type="button" data-wc-act="refresh" ${st.loading ? "disabled" : ""}>${st.loading ? '<span class="spinner"></span> 检查中' : `${icon("refresh-cw", 12)} 重新检查`}</button>
+        </div>
+      </div>${body}`;
+    const v = root.querySelector("#wcVersion");
+    if (v) v.textContent = !state().installed ? "未安装造世界编辑器" : state().version ? `造世界 v${state().version}` : "造世界已安装";
+  };
+
+  // ---------- 工具设置：接入 Claude Skill ----------
+  const renderSkill = () => {
+    const box = sec("wcSkillCard");
+    if (!box) return;
+    const sk = skill();
+    const ready = skillReady(sk);
+    const r = st.skillResult;
+    let body = "";
+    if (!state().installed) {
+      body = `<div class="ic-hint">${icon("info", 12)} 先装好造世界编辑器（见上方环境检查），再回来为 Claude 安装 ${esc(state().skillName || WORLD_SKILL_NAME)} 技能。</div>`;
+    } else if (ready) {
+      body = `<div class="ic-ok-box">${icon("circle-check", 14)}<span>已为 Claude 接入造世界技能（${esc(state().skillName || WORLD_SKILL_NAME)}）${sk.version ? ` · v${esc(sk.version)}` : ""}</span></div>
+        <div class="ic-kv">
+          ${sk.path ? `<span>技能入口：<code>${esc(sk.path)}</code></span>` : ""}
+          ${sk.connected ? `<span>Claude Code：已连接</span>` : ""}
+        </div>`;
+    } else {
+      body = `<div class="ic-hint">${icon("info", 12)} 还没有为 Claude 安装造世界技能：点「安装 Claude Skill」执行 <code>douyin-world setup skill install --for claude</code>（只装给 claude，不用 all）。安装时如果弹出编辑器授权窗口，请点「授权」。</div>`;
+    }
+    if (r) {
+      body += r.ok
+        ? `<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(r.message || "已安装")}</span></div>`
+        : `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(r.message || "安装没有完成")}</span></div>`;
+      if (r.output) body += `<pre class="install-log ic-install-log">${esc(r.output)}</pre>`;
+    }
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("bot", 15)}<span>接入 Claude Skill</span><span class="ic-badge ${ready ? "ok" : ""}">${esc(skillStateLabel(sk))}</span></div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-wc-act="skillInstall" ${st.skillInstalling || !state().installed ? "disabled" : ""}>${st.skillInstalling ? '<span class="spinner"></span> 安装中…' : `${icon("download", 12)} ${ready ? "修复 / 重新安装 Claude Skill" : "安装 Claude Skill"}`}</button>
+        </div>
+      </div>${body}`;
+    const logEl = box.querySelector(".ic-install-log");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  };
+
+  // ---------- 工具设置：登录编辑器 ----------
+  const renderLogin = () => {
+    const box = sec("wcLoginCard");
+    if (!box) return;
+    const s = state();
+    const appOk = !!s.appExists;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("key-round", 15)}<span>登录造世界编辑器</span><span class="ic-badge ${appOk ? "ok" : "warn"}">${appOk ? "编辑器已安装" : "未找到编辑器"}</span></div>
+        <div class="ic-card-actions">
+          <button class="btn-sm" type="button" data-wc-act="openEditor" ${appOk ? "" : "disabled"}>${icon("external-link", 12)} 打开造世界编辑器</button>
+        </div>
+      </div>
+      <div class="ic-msg">请在造世界编辑器里用抖音扫码登录；登录好后回到这里点「重新检查」。不要在聊天里发送密码、验证码、Cookie 或令牌。</div>
+      <div class="ic-hint">${icon("info", 12)} ${appOk ? `编辑器位置：<code>${esc(s.appPath)}</code>。` : "没有找到编辑器：请先按官方安装说明安装造世界编辑器。"}登录后在编辑器里打开或新建项目；「环境检查」里的 Creator 提醒会自动变成可用。</div>`;
+  };
+
+  // ---------- 工具设置：工作流指南 ----------
+  const renderGuide = () => {
+    const box = sec("wcGuideCard");
+    if (!box) return;
+    const g = st.guide;
+    let body = "";
+    if (st.guideError) body += `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.guideError)}</span></div>`;
+    if (g && g.text) {
+      body += `<div class="vt-md ic-skill-md" id="wcGuideText">${renderClueMarkdown(String(g.text))}</div>`;
+    } else if (!st.guideLoading) {
+      body += `<div class="ic-hint">${icon("info", 12)} 读取 <code>douyin-world guide &lt;主题&gt;</code> 的官方指南（Markdown）：先读 workflow 了解创作、验证与交付流程；AI 协作时 Claude 也会按技能与对应指南执行。</div>`;
+    }
+    const opts = ["workflow", "quality", "generation", "map", "prefab", "visual", "asset", "debug"]
+      .map((t) => `<option value="${t}" ${st.guideTopic === t ? "selected" : ""}>${t}</option>`).join("");
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("scroll-text", 15)}<span>工作流指南</span>${g && g.text ? `<span class="ic-badge ok">${esc(g.topic)}</span>` : ""}</div>
+        <div class="ic-card-actions">
+          <select id="wcGuideTopic" class="ic-style-select" style="flex:none;width:150px" title="选择要读取的 douyin-world guide 主题">${opts}</select>
+          <button class="btn-sm primary" type="button" data-wc-act="readGuide" ${st.guideLoading || !state().installed ? "disabled" : ""}>${st.guideLoading ? '<span class="spinner"></span> 读取中…' : `${icon("scroll-text", 12)} 读取指南`}</button>
+        </div>
+      </div>${body}`;
+  };
+
+  // ---------- 左栏：我的项目 + 底部新建 ----------
+  const renderProjects = () => {
+    const box = sec("wcProjectsPane");
+    if (!box) return;
+    const list = projects();
+    const sel = selectedDir();
+    let listHtml = "";
+    if (st.loading && !st.data) {
+      listHtml = `<div class="ic-empty"><span class="spinner"></span> 正在读取造世界项目列表…</div>`;
+    } else if (!state().installed) {
+      listHtml = `<div class="ic-hint">${icon("info", 12)} 还没有安装造世界编辑器：展开上方「工具设置」→「环境检查」按提示安装后再刷新。</div>`;
+    } else if (!list.length) {
+      listHtml = `<div class="ic-empty">还没有造世界项目：点左下角「新建世界 / 游戏」，在右侧写清想做什么，交给 Claude 用 <code>douyin-world project create</code> 创建。</div>`;
+    } else {
+      listHtml = `<ol class="ic-card-list" id="wcProjectList">${list.map((p, i) => {
+        const active = st.mode === "edit" && !!sel && p.dir === sel;
+        return `<li class="ic-card-row ${active ? "active" : ""}" data-wc-act="selectProject" data-dir="${esc(p.dir)}" data-name="${esc(p.name)}" role="button" tabindex="0" title="${esc(p.dir || "")}">
+          <span class="ic-card-idx">${i + 1}.</span>
+          <span class="ic-card-main">
+            <b class="ic-card-row-name">${esc(p.name)}</b>
+            <small title="${esc(p.dir)}">${esc(p.dir)}</small>
+          </span>
+          <span class="ic-card-row-actions">
+            ${p.dir ? `<button class="btn-sm" type="button" data-wc-act="openDir" data-dir="${esc(p.dir)}" title="在访达中打开项目目录">${icon("folder-open", 12)}</button>` : ""}
+          </span>
+        </li>`;
+      }).join("")}</ol>`;
+    }
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("list-tree", 15)}<span>我的项目</span><span class="ic-badge">${list.length ? `${list.length} 个` : "无"}</span></div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-wc-act="refresh" ${st.loading ? "disabled" : ""}>${st.loading ? '<span class="spinner"></span> 读取中' : `${icon("refresh-cw", 12)} 刷新`}</button>
+        </div>
+      </div>
+      <div class="ic-history-scroll" id="wcProjectScroll">
+        ${listHtml}
+        <div class="ic-hint">${icon("info", 12)} 点左侧项目 = 修改这个项目；点左下角「新建世界 / 游戏」= 创建新项目（默认）。在编辑器里新建的项目也会出现在这里。</div>
+      </div>
+      <div class="ic-pane-foot">
+        <button class="ic-new-card-btn ${st.mode === "new" ? "active" : ""}" id="wcNewBtn" type="button" data-wc-act="newProject" title="新建世界 / 游戏：在右侧写清想做什么，交给 Claude 创建">
+          ${icon("plus", 14)}<span>新建世界 / 游戏</span>${st.mode === "new" ? `<small>新建中：在右侧写想做什么</small>` : `<small>创建新的造世界项目</small>`}
+        </button>
+      </div>`;
+  };
+
+  // ---------- 右上：展示效果 ----------
+  const renderChatOut = () => {
+    const out = sec("wcChatOut");
+    if (!out) return;
+    const notices = st.chatNotices || [];
+    const tools = st.chatTools || [];
+    const parts = [];
+    if (st.chatResult && st.chatResult.ok) {
+      parts.push(`<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(st.chatResult.message || "Claude 已按造世界技能处理完成。")}${st.chatResult.dir ? ` <code>${esc(st.chatResult.dir)}</code>` : ""}</span></div>`);
+    }
+    if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
+    if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
+    if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
+    if (st.chatThinking) parts.push(`<details class="ic-thinking" open><summary>思考过程</summary><pre id="wcThinkingPre">${esc(st.chatThinking)}</pre></details>`);
+    if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
+    if (st.chatting && !st.chatText && !st.chatThinking && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在按造世界技能处理…</div>`);
+    if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有协作效果。在下方写清你想做什么后点「交给 Claude 协作」：Claude 会先读工具设置里接入的造世界技能再按 workflow 指南用 douyin-world 创作；涉及场景生成模式 / 星光消耗会先用文字向你确认。</div>`);
+    out.innerHTML = parts.join("");
+    const thinkPre = out.querySelector("#wcThinkingPre");
+    if (thinkPre) thinkPre.scrollTop = thinkPre.scrollHeight;
+    out.scrollTop = out.scrollHeight;
+  };
+
+  const renderEffect = () => {
+    const box = sec("wcEffectPane");
+    if (!box) return;
+    const badge = st.chatting
+      ? `<span class="ic-badge warn"><span class="spinner"></span> 协作中</span>`
+      : st.chatResult && st.chatResult.ok
+        ? `<span class="ic-badge ok">已协作</span>`
+        : `<span class="ic-badge">等待输入</span>`;
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("sparkles", 15)}<span>展示效果</span>${badge}</div>
+        <div class="ic-card-actions"><span class="ic-muted">思考过程 / 工具调用 / Claude 回复</span></div>
+      </div>
+      <div class="ic-chat-out" id="wcChatOut"></div>`;
+    renderChatOut();
+  };
+
+  // ---------- 右下：Claude 输入 ----------
+  const renderCompose = () => {
+    const box = sec("wcComposePane");
+    if (!box) return;
+    const mode = st.mode === "new" ? "new" : "edit";
+    const sel = selectedDir();
+    const selName = String(st.selectedName || "").trim();
+    const ctx = mode === "new"
+      ? `${icon("plus", 12)} 新建世界 / 游戏：工作目录 <code>${esc(workDir() || "默认工作目录")}</code>（点左侧项目改为修改）`
+      : (sel
+          ? `${icon("folder-open", 12)} 修改项目：${selName ? `<b>${esc(selName)}</b> · ` : ""}<code>${esc(sel)}</code>`
+          : `${icon("triangle-alert", 12)} 还没有选项目：在左侧「我的项目」里点一个项目即可修改；或点左下角「新建世界 / 游戏」。`);
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}">${mode === "new" ? "新建" : "修改"}</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "创建新的造世界项目" : "修改左侧选中的项目"}</span></div>
+      </div>
+      <div class="ic-chat-context">${ctx}</div>
+      <textarea id="wcChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：用造世界做一个小游戏（雪地场景，接雪花得分，过关结算）" : "例如：把刚做的场景换成夜晚，再加一条通往小屋的小路"}">${esc(st.chatInput || "")}</textarea>
+      <div class="ic-chat-actions">
+        <span class="ic-hint">${icon("info", 12)} 场景生成模式（高品质 / 标准）与消耗星光的服务会先向你确认；登录只在编辑器里用抖音扫码。</span>
+        <button class="btn-sm primary" type="button" data-wc-act="chat" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 协作中…' : `${icon("send", 12)} 交给 Claude 协作`}</button>
+      </div>`;
+  };
+
+  const renderAll = () => {
+    if (!alive()) return;
+    renderSteps();
+    renderEnv();
+    renderSkill();
+    renderLogin();
+    renderGuide();
+    renderSettings();
+    renderProjects();
+    renderEffect();
+    renderCompose();
+  };
+
+  // ---------- 动作 ----------
+  const loadState = async (showLoading) => {
+    if (showLoading) {
+      st.loading = true;
+      st.loadError = "";
+      renderEnv();
+      renderSettings();
+    }
+    try {
+      const raw = await invoke("world_creator_state");
+      st.data = normalizeWorldState(raw);
+      st.loadError = "";
+    } catch (e) {
+      st.loadError = String(e).split("\n")[0];
+      if (showLoading) st.loading = false;
+      renderEnv();
+      return;
+    }
+    st.loading = false;
+    renderAll();
+  };
+
+  const installSkill = async () => {
+    if (st.skillInstalling) return;
+    st.skillInstalling = true;
+    st.skillResult = null;
+    renderSkill();
+    try {
+      const res = await invoke("world_creator_skill_install");
+      st.skillResult = {
+        ok: !!(res && res.ok),
+        message: String((res && res.message) || ""),
+        output: String((res && res.output) || ""),
+      };
+      toast(st.skillResult.message || (st.skillResult.ok ? "已为 Claude 装好造世界技能" : "安装没有完成"), st.skillResult.ok ? "success" : "error");
+    } catch (e) {
+      st.skillResult = { ok: false, message: String(e).split("\n")[0], output: "" };
+      toast(`安装 Claude Skill 失败：${st.skillResult.message}`, "error");
+    }
+    st.skillInstalling = false;
+    await loadState(false);
+  };
+
+  const readGuide = async () => {
+    if (st.guideLoading) return;
+    st.guideLoading = true;
+    st.guideError = "";
+    renderGuide();
+    try {
+      const raw = await invoke("world_creator_guide", { topic: st.guideTopic || "workflow" });
+      st.guide = normalizeGuideResult(raw);
+    } catch (e) {
+      st.guide = null;
+      st.guideError = String(e).split("\n")[0];
+    }
+    st.guideLoading = false;
+    renderGuide();
+  };
+
+  const runChat = async () => {
+    if (st.chatting) return;
+    const request = String(st.chatInput || "").trim();
+    if (!request) {
+      toast(
+        st.mode === "new"
+          ? "请先写下你想让造世界做什么（例如：用造世界做一个小游戏）"
+          : "请先写下你想怎么改这个造世界项目",
+        "info"
+      );
+      return;
+    }
+    const mode = st.mode === "new" ? "new" : "edit";
+    const dir = selectedDir();
+    if (mode === "edit" && !dir) {
+      toast("请先在左侧「我的项目」里点一个项目，再让 Claude 修改；或点左下角「新建世界 / 游戏」。", "info");
+      return;
+    }
+    st.chatting = true;
+    st.chatText = "";
+    st.chatThinking = "";
+    st.chatTools = [];
+    st.chatNotices = [];
+    st.chatError = "";
+    st.chatResult = null;
+    renderEffect();
+    renderCompose();
+    renderSteps();
+    let timer = 0;
+    const schedule = () => {
+      if (!timer) timer = setTimeout(() => {
+        timer = 0;
+        renderChatOut();
+      }, 80);
+    };
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (!e || !e.type) return;
+      if (e.type === "text") st.chatText += String(e.text || "");
+      else if (e.type === "thinking") st.chatThinking += String(e.text || "");
+      else if (e.type === "tool") st.chatTools.push(String(e.name || "tool"));
+      else if (e.type === "notice") st.chatNotices.push(String(e.message || ""));
+      else if (e.type === "error") st.chatNotices.push(`⚠️ ${String(e.message || "")}`);
+      else if (e.type === "result" && !st.chatText && e.text) st.chatText = String(e.text);
+      else return;
+      schedule();
+    };
+    try {
+      const res = await invoke("world_creator_chat", {
+        request,
+        projectDir: mode === "edit" ? dir : null,
+        mode,
+        channel,
+      });
+      st.chatResult = {
+        ok: !!(res && res.ok),
+        mode: (res && res.mode) || mode,
+        dir: String((res && res.dir) || ""),
+        reply: String((res && res.reply) || ""),
+        message: String((res && res.message) || ""),
+      };
+      if (!st.chatText && st.chatResult.reply) st.chatText = st.chatResult.reply;
+      toast(st.chatResult.message || "Claude 已按造世界技能处理完成", "success");
+    } catch (e) {
+      st.chatError = String(e).split("\n")[0];
+      toast(`AI 协作失败：${st.chatError}`, "error");
+    }
+    st.chatting = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    await loadState(false);
+  };
+
+  root.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t && t.id === "wcChatInput") st.chatInput = t.value || "";
+  });
+  root.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t && t.id === "wcGuideTopic") st.guideTopic = t.value || "workflow";
+  });
+
+  root.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-wc-act]");
+    if (!btn) return;
+    const act = btn.dataset.wcAct || "";
+    if (act === "toggleSettings") {
+      st.settingsOpen = !st.settingsOpen;
+      renderSettings();
+      return;
+    }
+    if (act === "help") return void openWorldCreatorHelp();
+    if (act === "openGuide") return openUrl(guideUrl(), "打开官方安装说明失败");
+    if (act === "copyInstallCmd") return void copyCodeText(`curl -fsSL '${WORLD_INSTALL_SH_URL}' | bash`, "安装命令");
+    if (act === "refresh") return void loadState(true);
+    if (act === "skillInstall") return void installSkill();
+    if (act === "openEditor") return void openPathSafe(appPath(), "打开造世界编辑器失败");
+    if (act === "readGuide") return void readGuide();
+    if (act === "selectProject") {
+      const dir = String(btn.dataset.dir || "").trim();
+      if (!dir) {
+        toast("这个项目没有本地目录；请先在编辑器里确认项目位置后刷新。", "info");
+        return;
+      }
+      st.selectedDir = dir;
+      st.selectedName = String(btn.dataset.name || "");
+      st.mode = "edit";
+      renderProjects();
+      renderCompose();
+      renderEffect();
+      return;
+    }
+    if (act === "newProject") {
+      st.mode = "new";
+      renderProjects();
+      renderCompose();
+      renderEffect();
+      return;
+    }
+    if (act === "openDir") return void openPathSafe(btn.dataset.dir, "打开项目目录失败");
+    if (act === "chat") return void runChat();
+  });
+
+  renderAll();
+  void loadState(false);
+}
+
+async function openWorldCreatorHelp() {
+  try {
+    const help = await invoke("world_creator_help");
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    overlay.innerHTML = `<div class="modal" style="width:760px;max-width:92vw">
+      <div class="modal-head"><h2>douyin-world 帮助</h2><button class="icon-btn" id="wcHelpClose" type="button">${icon("x", 16)}</button></div>
+      <div class="modal-body">
+        <div class="ic-kv">
+          <span>CLI 路径：<code>${esc((help && help.cliPath) || "")}</code></span>
+          ${help && help.version ? `<span>版本：<code>${esc(help.version)}</code></span>` : ""}
+        </div>
+        <pre class="install-log ic-help-log">${esc((help && help.help) || "")}</pre>
+        <div class="ic-hint">${icon("info", 12)} 创作流程与格式约束以造世界技能（<code>douyin-game-creator</code>）和 <code>douyin-world guide &lt;主题&gt;</code> 为准；以上是 <code>douyin-world --help</code> 的原始输出。</div>
+      </div>
+      <div class="modal-foot"><button class="btn btn-primary" id="wcHelpOk" type="button">关闭</button></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector("#wcHelpClose").onclick = close;
+    overlay.querySelector("#wcHelpOk").onclick = close;
+    overlay.onclick = (e) => {
+      if (e.target === overlay) close();
+    };
+  } catch (e) {
+    toast(String(e).split("\n")[0], "error");
+  }
+}
+
 function toolboxPageHtml(active) {
   const backLabel = active ? "返回项目" : "返回工作台";
   return `
@@ -29573,6 +30202,26 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">抖音兴趣卡</span>
           <span class="toolbox-desc">环境检查 → 安装 CLI 与技能 → 登录授权 → 读技能 → 列表 / 拉取 → AI 协作生成 · 修改 · 发布</span>
         </button>
+        <button class="toolbox-card" id="toolboxWorldCreator" type="button" data-tool="world-creator" title="打开抖音造世界：造世界编辑器（douyin-world CLI）环境检查 / 接入 Claude 技能 / 登录 / 我的项目 / AI 协作做游戏与世界">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxWorldGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#38bdf8"/><stop offset="1" stop-color="#8b5cf6"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxWorldGrad)"/>
+              <circle cx="60" cy="42" r="21" fill="rgba(10,14,28,.28)" stroke="#fff" stroke-width="2.2"/>
+              <path d="M39 42h42M60 21c7 6 7 36 0 42M60 21c-7 6-7 36 0 42" stroke="#fff" stroke-width="1.8" stroke-opacity=".85"/>
+              <path d="M45 32l10-6 8 5 9-4 7 7-6 8-9-2-4 7-8-3-6 4-4-8 3-8Z" fill="#fff" fill-opacity=".9"/>
+              <path d="M51 38l4-3 4 2" stroke="#7c3aed" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="94" cy="21" r="4" fill="#fff" fill-opacity=".92"/>
+              <path d="M100 62l1.6 3.4 3.4 1.6-3.4 1.6L100 72l-1.6-3.4L95 67l3.4-1.6L100 62Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">抖音造世界</span>
+          <span class="toolbox-desc">造世界编辑器 · douyin-world CLI：环境检查 / 接入 Claude 技能 / 登录 / 我的项目 / AI 协作做游戏与世界</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -29620,6 +30269,10 @@ function bindToolboxPage() {
   });
   document.getElementById("toolboxInterestCard")?.addEventListener("click", () => {
     S.toolPage = "interest-card";
+    renderApp();
+  });
+  document.getElementById("toolboxWorldCreator")?.addEventListener("click", () => {
+    S.toolPage = "world-creator";
     renderApp();
   });
 }
@@ -29945,6 +30598,7 @@ let CT = null;
 let SC = null;
 let RD = null;
 let IC = null;
+let WC = null;
 
 function backToToolbox() {
   // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。

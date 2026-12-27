@@ -9574,6 +9574,65 @@ pub async fn interest_card_chat(
     .map_err(|e| format!("兴趣卡 AI 协作异常：{}", e))?
 }
 
+// ---------- 工具库 · 抖音造世界（造世界编辑器 / douyin-world CLI：状态 / 安装 Claude 技能 / 指南 / AI 协作） ----------
+
+/// 抖音造世界：本机安装状态 / doctor 检查项 / Claude Skill / 实例 / 项目列表（只读）。
+#[tauri::command]
+pub async fn world_creator_state() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::world_creator::state)
+        .await
+        .map_err(|e| format!("读取抖音造世界状态异常：{}；请重试。", e))
+}
+
+/// 抖音造世界：为 Claude 安装 / 修复造世界技能（`douyin-world setup skill install --for claude`）。
+#[tauri::command]
+pub async fn world_creator_skill_install() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::world_creator::install_skill)
+        .await
+        .map_err(|e| format!("安装造世界 Claude Skill 异常：{}；请重试。", e))?
+}
+
+/// 抖音造世界：读取 `douyin-world guide <topic> --json` 指南文本（默认 workflow）。
+#[tauri::command]
+pub async fn world_creator_guide(topic: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::world_creator::guide(topic.as_deref()))
+        .await
+        .map_err(|e| format!("读取造世界指南异常：{}；请重试。", e))?
+}
+
+/// 抖音造世界：`douyin-world --help` 与版本。
+#[tauri::command]
+pub async fn world_creator_help() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::world_creator::help)
+        .await
+        .map_err(|e| format!("读取 douyin-world 帮助异常：{}；请重试。", e))?
+}
+
+/// 抖音造世界：让 Claude 按造世界技能协作（新建 / 修改项目），流式事件通过 channel 推送。
+#[tauri::command]
+pub async fn world_creator_chat(
+    app: tauri::AppHandle,
+    request: Option<String>,
+    project_dir: Option<String>,
+    mode: Option<String>,
+    channel: Channel<crate::claude_runner::StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let request = request.unwrap_or_default();
+    let mode = mode.unwrap_or_else(|| "new".to_string());
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::world_creator::chat(
+            &app2,
+            &request,
+            project_dir.as_deref(),
+            &mode,
+            &channel,
+        )
+    })
+    .await
+    .map_err(|e| format!("造世界 AI 协作异常：{}；请重试。", e))?
+}
+
 // ---------- 对话验收闭环：本地构建 / 测试 / lint 检查 ----------
 
 /// 运行本地验收（全程离线）：识别项目类型并执行可用的 lint / typecheck / build / test。

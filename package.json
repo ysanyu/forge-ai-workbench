@@ -1,7 +1,7 @@
 {
   "name": "forge-app",
   "private": true,
-  "version": "2.33.177",
+  "version": "2.33.178",
   "type": "module",
   "scripts": {
     "dev": "vite",

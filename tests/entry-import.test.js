@@ -26,6 +26,7 @@ const helperFiles = [
   ["game-special", "src/game-special.js"],
   ["game-asset-library", "src/game-asset-library.js"],
   ["interest-card", "src/interest-card.js"],
+  ["world-creator", "src/world-creator.js"],
 ];
 
 // 1) 纯逻辑模块不能互相 import（无循环依赖），且按 main.js 的声明顺序加载成功。
