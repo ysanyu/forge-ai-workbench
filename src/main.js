@@ -147,6 +147,19 @@ import {
   skillStateLabel,
   summarizeDoctor,
 } from "./world-creator.js";
+import {
+  ART_STYLE_SOURCE_TABS,
+  FRAME_ATLAS_CATEGORIES,
+  FRAME_ATLAS_SOURCE,
+  FRAME_ATLAS_VOLS,
+  artStyleSummary,
+  atlasPromptTabs,
+  atlasUsageSteps,
+  buildArtStyleCards,
+  filterArtStyleCards,
+  presetsForPicker,
+  presetPickerCard,
+} from "./frame-atlas.js";
 
 const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.sh";
 
@@ -3562,7 +3575,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">9 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">10 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3703,6 +3716,8 @@ function renderApp() {
         mountInterestCardPage(host);
       } else if (S.toolPage === "world-creator") {
         mountWorldCreatorPage(host);
+      } else if (S.toolPage === "frame-atlas") {
+        mountFrameAtlasPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -5772,7 +5787,7 @@ async function renderAssets(container) {
             <div class="al-left-scroll">
               <div class="al-style-row">
                 <label class="al-style-label" for="alPreset">${icon("palette", 13)} AI 美术风格预设</label>
-                <select id="alPreset" title="AI 美术风格预设：内置游戏美术风格（固定不可覆盖）+ 设计规范预设；资产与 UI 使用同一套风格令牌">${presetOptionsHtml(styleId, "asset")}</select>
+                <select id="alPreset" data-preset-picker="asset" title="点击打开 AI 美术风格预设图鉴（参考图 + 描述）；内置游戏美术风格（固定不可覆盖）+ 设计规范预设；资产与 UI 使用同一套风格令牌">${presetOptionsHtml(styleId, "asset")}</select>
                 <button type="button" class="btn-sm" id="alApplyStyle" ${busy ? "disabled" : ""}>${icon("check", 13)} 应用风格</button>
                 <button type="button" class="btn-sm" id="alStyleNew">＋ 自定义预设</button>
               </div>
@@ -10026,7 +10041,7 @@ function renderProtoPreview(container) {
       <div class="proto-edit-bar">
         <div class="peb-preset-row">
           <span class="peb-preset-label">${icon("palette", 13)} 设计规范预设</span>
-          <select id="protoPresetSel" data-preset-select>${presetOptionsHtml(P.presetId, "design")}</select>
+          <select id="protoPresetSel" data-preset-select data-preset-picker="design" title="点击打开设计规范预设图鉴（参考样图 + 描述）">${presetOptionsHtml(P.presetId, "design")}</select>
           <button class="btn-sm" id="protoPresetNew" type="button">＋ 自定义预设</button>
           <span class="peb-preset-hint">自动拼入 Claude 修改提示词，减少临时手写样式规范</span>
         </div>
@@ -12155,7 +12170,7 @@ function uiComposerHtml(page, img, cur, working, protoSource) {
       <div class="paste-strip" id="uiPasteStrip" hidden></div>
       <div class="ui-preset-row">
         <span class="peb-preset-label">${icon("palette", 13)} 设计规范预设</span>
-        <select id="uiPresetSel" data-preset-select>${presetOptionsHtml(cur.presetId, "design")}</select>
+        <select id="uiPresetSel" data-preset-select data-preset-picker="design" title="点击打开设计规范预设图鉴（参考样图 + 描述）">${presetOptionsHtml(cur.presetId, "design")}</select>
         <button class="btn-sm" id="uiPresetNew" type="button">＋ 自定义预设</button>
       </div>
       <textarea id="uiPageInput" class="ui-composer-input" rows="2"
@@ -20837,6 +20852,138 @@ async function presetPromptFor(id) {
   } catch (e) { /* 回落到本地缓存 */ }
   return presetPromptBlockSync(pid);
 }
+/* ---------- AI 美术风格 / 设计规范预设图鉴弹窗（所有预设选择器共用：参考图 + 描述 + 点击选用） ---------- */
+function presetPickerCardHtml(card, selectedId) {
+  const sel = card.id === selectedId;
+  const thumb = card.thumb
+    ? `<img src="${esc(card.thumb)}" alt="${esc(card.name)} 参考样图" loading="lazy" decoding="async" />`
+    : `<span class="pp-noimg"${card.colors?.[0] ? ` style="background:${esc(card.colors[0])}"` : ""}><b>${esc((card.name || "预").slice(0, 1))}</b><em>无参考样图</em></span>`;
+  return `<button type="button" class="pp-card ${sel ? "is-selected" : ""}" data-pp-id="${esc(card.id)}" aria-pressed="${sel ? "true" : "false"}" title="点击选用「${esc(card.name)}」">
+    <span class="pp-thumb">${thumb}<span class="pp-badge ${card.isGameArt ? "is-game" : "is-design"}">${esc(card.category)}</span>${sel ? `<span class="pp-check">${icon("check", 12)} 当前</span>` : ""}</span>
+    <span class="pp-body">
+      <span class="pp-name">${esc(card.name)}${card.custom ? ` <em class="pp-custom">自定义</em>` : ""}</span>
+      <span class="pp-desc">${esc(card.description || "（暂无描述）")}</span>
+      ${(card.colors || []).length ? `<span class="pp-colors">${card.colors.slice(0, 7).map((c) => `<i style="background:${esc(c)}" title="${esc(c)}"></i>`).join("")}</span>` : ""}
+    </span>
+  </button>`;
+}
+
+async function openPresetPicker({ scope = "asset", selectedId = "", allowEmpty = false, emptyLabel = "", onPick } = {}) {
+  await loadDesignPresets().catch(() => null);
+  const data = designPresetsData || { presets: [] };
+  const cards = presetsForPicker(data.presets || [], scope).map(presetPickerCard);
+  document.querySelector(".overlay.preset-picker-overlay")?.remove();
+  const isDesign = scope === "design";
+  const ttl = isDesign ? "设计规范预设图鉴" : "AI 美术风格预设图鉴";
+  const sub = isDesign
+    ? "每款设计规范预设都带参考样图与描述；点击卡片即切换，规范会自动拼入原型 / UI 提示词。"
+    : "每款 AI 美术风格预设都带参考样图与描述（预制样图按预设描述生成）；点击卡片即选用，游戏美术风格用于资产生图与界面令牌。";
+  const overlay = document.createElement("div");
+  overlay.className = "overlay preset-picker-overlay";
+  overlay.innerHTML = `<div class="modal preset-picker-modal" role="dialog" aria-modal="true" aria-label="${esc(ttl)}">
+    <div class="modal-head pp-head">
+      <div class="pp-head-titles">
+        <h2>${icon("palette", 16)} ${esc(ttl)}</h2>
+        <div class="pp-sub">${esc(sub)}</div>
+      </div>
+      <button class="icon-btn" id="ppClose" type="button" title="关闭（Esc）">${icon("x", 16)}</button>
+    </div>
+    <div class="modal-body pp-scroll">
+      <div class="pp-grid">
+        ${allowEmpty ? `<button type="button" class="pp-card pp-card-empty ${selectedId ? "" : "is-selected"}" data-pp-id="" aria-pressed="${selectedId ? "false" : "true"}" title="点击选用：${esc(emptyLabel || "不指定")}">
+          <span class="pp-thumb pp-thumb-empty">${icon("wand-sparkles", 24)}</span>
+          <span class="pp-body">
+            <span class="pp-name">${esc(emptyLabel || "不指定")}${selectedId ? "" : ` <span class="pp-check-inline">${icon("check", 11)} 当前</span>`}</span>
+            <span class="pp-desc">不套用固定风格预设，按当前技能 / 项目默认规则执行。</span>
+          </span>
+        </button>` : ""}
+        ${cards.map((c) => presetPickerCardHtml(c, selectedId)).join("")}
+      </div>
+      ${cards.length ? "" : `<div class="pp-empty">还没有可用预设：可在「＋ 自定义预设」里新建一个。</div>`}
+    </div>
+    <div class="modal-foot pp-foot">
+      <span class="pp-foot-note">${icon("info", 12)} 参考样图同步收录在工具库「画风志 Frame Atlas」的「预制 · Forge 预设」分类里</span>
+      <div style="flex:1"></div>
+      <button class="btn-sm" id="ppOpenAtlas" type="button">${icon("image", 13)} 打开画风志</button>
+      <button class="btn-sm" id="ppCancel" type="button">关闭</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey, true);
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#ppClose")?.addEventListener("click", close);
+  overlay.querySelector("#ppCancel")?.addEventListener("click", close);
+  overlay.querySelector("#ppOpenAtlas")?.addEventListener("click", () => {
+    close();
+    S.toolsOpen = true;
+    S.toolPage = "frame-atlas";
+    renderApp();
+  });
+  overlay.querySelectorAll("[data-pp-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.ppId || "";
+      close();
+      if (typeof onPick === "function") onPick(id);
+    });
+  });
+}
+
+// 点击带 data-preset-picker 的预设下拉 → 打开图鉴弹窗（原生下拉里选不到图片）；选中后回写 value 并触发 change。
+function openPresetPickerForSelect(sel) {
+  if (!sel) return;
+  const scope = sel.dataset.presetPicker || "asset";
+  const opts = Array.from(sel.options || []);
+  const emptyOpt = opts.find((o) => o.value === "");
+  const cur = sel.value || "";
+  void openPresetPicker({
+    scope,
+    selectedId: cur === "__none__" ? "" : cur,
+    allowEmpty: !!emptyOpt,
+    emptyLabel: emptyOpt ? emptyOpt.textContent : "",
+    onPick: (id) => {
+      if (!sel.isConnected) return;
+      sel.value = id;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+  });
+}
+
+document.addEventListener(
+  "mousedown",
+  (e) => {
+    const sel = e.target?.closest?.("select[data-preset-picker]");
+    if (!sel) return;
+    e.preventDefault();
+    openPresetPickerForSelect(sel);
+  },
+  true
+);
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const sel = e.target?.closest?.("select[data-preset-picker]");
+    if (!sel) return;
+    if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+      e.preventDefault();
+      openPresetPickerForSelect(sel);
+    }
+  },
+  true
+);
+
 function openCustomPresetModal(onSaved) {
   const overlay = document.createElement("div");
   overlay.className = "overlay";
@@ -29021,7 +29168,7 @@ function mountInterestCardPage(host) {
       <div class="ic-chat-context">${ctx}</div>
       <div class="ic-style-row">
         <label class="ic-style-label" for="icStyle">${icon("palette", 13)} 资产风格</label>
-        <select id="icStyle" class="ic-style-select" title="选择资产风格预设后会随需求一起交给 Claude：卡面配色 / 字体 / 圆角 / 插画素材按该风格统一（与技能规范冲突时以技能为准）">${styleOptions}</select>
+        <select id="icStyle" class="ic-style-select" data-preset-picker="asset" title="点击打开 AI 美术风格预设图鉴（参考图 + 描述）；选择资产风格预设后会随需求一起交给 Claude：卡面配色 / 字体 / 圆角 / 插画素材按该风格统一（与技能规范冲突时以技能为准）">${styleOptions}</select>
       </div>
       <textarea id="icChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：做一张关于咖啡因的知识卡，答对时加一个撒花动画" : "例如：把这张卡片的主色换成蓝色，答对时加一个撒花动画，改完截个图给我"}">${esc(st.chatInput || "")}</textarea>
       <div class="ic-chat-actions">
@@ -29179,7 +29326,7 @@ function mountInterestCardPage(host) {
           <span class="ic-badge ${counts.confirmed ? "ok" : ""}">${counts.total} 项 · 已生成 ${counts.generated} · 已确认 ${counts.confirmed}</span>
         </div>
         <div class="ic-card-actions">
-          <select id="icAssetStyle" class="ic-style-select" style="flex:none;width:220px" title="素材美术风格：来自 AI 美术风格预设 / 设计规范预设（与协作页签的资产风格共用）">${styleOptions}</select>
+          <select id="icAssetStyle" class="ic-style-select" data-preset-picker="asset" style="flex:none;width:220px" title="点击打开 AI 美术风格预设图鉴（参考图 + 描述）；素材美术风格来自 AI 美术风格预设 / 设计规范预设（与协作页签的资产风格共用）">${styleOptions}</select>
           <button class="btn-sm" type="button" data-ic-act="assetsPlan" ${st.assetsPlanBusy || st.assetsGenBusy ? "disabled" : ""}>${st.assetsPlanBusy ? '<span class="spinner"></span> 读取中' : `${icon("list-tree", 12)} 从 DESIGN.md 读素材计划`}</button>
           <button class="btn-sm primary" type="button" data-ic-act="assetsGenAll" ${st.assetsGenBusy || st.assetsBusyId || !items.some((i) => !i.exists) ? "disabled" : ""}>${st.assetsGenBusy ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 12)} 生成待生成素材`}</button>
           <button class="btn-sm" type="button" data-ic-act="assetAddToggle">${icon("plus", 12)} 手动添加</button>
@@ -30965,6 +31112,31 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">抖音造世界</span>
           <span class="toolbox-desc">造世界编辑器 · douyin-world CLI：环境检查 / 接入 Claude 技能 / 登录 / 我的项目 / AI 协作做游戏与世界</span>
         </button>
+        <button class="toolbox-card" id="toolboxFrameAtlas" type="button" data-tool="frame-atlas" title="打开画风志 Frame Atlas：32 种小众高级动画 / 插画画风 + 预制 Forge 风格参考样图，看图选画风，点开看用法与可复制提示词">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxAtlasGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#f97316"/><stop offset=".55" stop-color="#e879a8"/><stop offset="1" stop-color="#6366f1"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxAtlasGrad)"/>
+              <rect x="18" y="18" width="44" height="34" rx="7" fill="rgba(10,14,28,.34)" stroke="#fff" stroke-width="2"/>
+              <path d="M24 44l10-11 8 8 6-6 8 9" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="30" cy="27" r="3.4" fill="#fff" fill-opacity=".92"/>
+              <rect x="52" y="32" width="50" height="34" rx="7" fill="#fff" fill-opacity=".94"/>
+              <rect x="58" y="38" width="22" height="5" rx="2.5" fill="#e879a8"/>
+              <rect x="58" y="47" width="38" height="3.4" rx="1.7" fill="#8b5cf6" fill-opacity=".55"/>
+              <rect x="58" y="54" width="28" height="3.4" rx="1.7" fill="#8b5cf6" fill-opacity=".35"/>
+              <circle cx="60" cy="66" r="4" fill="#f97316"/>
+              <circle cx="71" cy="66" r="4" fill="#e879a8"/>
+              <circle cx="82" cy="66" r="4" fill="#6366f1"/>
+              <path d="M100 14l1.8 3.8 3.8 1.8-3.8 1.8L100 26l-1.8-4.6-3.8-1.8 3.8-1.8L100 14Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">画风志 Frame Atlas</span>
+          <span class="toolbox-desc">32 种小众高级画风 + 预制 Forge 风格参考样图：看图选画风，复制提示词做插画与动画</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -31018,6 +31190,332 @@ function bindToolboxPage() {
     S.toolPage = "world-creator";
     renderApp();
   });
+  document.getElementById("toolboxFrameAtlas")?.addEventListener("click", () => {
+    S.toolPage = "frame-atlas";
+    renderApp();
+  });
+}
+
+/* ---------------- 工具箱：画风志（Frame Atlas：32 种画风 + 预制 Forge 风格参考样图） ---------------- */
+let FA_SESSION = 0;
+const FA_STATE = { source: "all", vol: "", category: "", query: "", detailKey: "", frame: 0, tab: "" };
+
+function frameAtlasAllCards() {
+  return buildArtStyleCards({ presets: designPresetsData?.presets || [] });
+}
+
+function frameAtlasCardHtml(card) {
+  const img = (card.images && card.images[0] && card.images[0].thumb) || "";
+  const badge = card.kind === "preset"
+    ? (card.custom ? "预制 · 自定义预设" : "预制 · Forge 预设")
+    : `Frame Atlas · VOL.0${card.vol}${card.recent ? " · 新增" : ""}`;
+  const keys = (card.keys || []).slice(0, 4).join(" · ") || card.en || card.category || "";
+  const art = img
+    ? `<img src="${esc(img)}" alt="${esc(card.name)} 参考图" loading="lazy" decoding="async" />`
+    : `<span class="fa-noimg"${card.colors?.[0] ? ` style="background:${esc(card.colors[0])}"` : ""}><b>${esc((card.name || "画").slice(0, 1))}</b><em>无参考样图</em></span>`;
+  return `<button type="button" class="fa-card" data-fa-key="${esc(card.key)}" title="点击展开详情：${esc(card.name)}">
+    <span class="fa-card-img">${art}<span class="fa-card-badge ${card.kind === "preset" ? "is-preset" : "is-atlas"}">${esc(badge)}</span>${(card.images || []).length > 1 ? `<span class="fa-card-multi">双图</span>` : ""}</span>
+    <span class="fa-card-body">
+      <span class="fa-card-name">${esc(card.name)}</span>
+      <span class="fa-card-keys">${esc(keys)}</span>
+      <span class="fa-card-desc">${esc(card.note || "（暂无描述）")}</span>
+      <span class="fa-card-foot">${(card.colors || []).slice(0, 6).map((c) => `<i style="background:${esc(c)}" title="${esc(c)}"></i>`).join("")}</span>
+    </span>
+  </button>`;
+}
+
+function openFrameAtlasDetail(key) {
+  const cards = frameAtlasAllCards();
+  const byKey = new Map(cards.map((c) => [c.key, c]));
+  if (!byKey.has(key)) return;
+  const list = filterArtStyleCards(cards, { source: FA_STATE.source, vol: FA_STATE.vol, category: FA_STATE.category, query: FA_STATE.query });
+  const poolKeys = list.map((c) => c.key);
+  if (!poolKeys.includes(key)) poolKeys.push(...cards.map((c) => c.key));
+  document.querySelector(".overlay.fa-detail-overlay")?.remove();
+  FA_STATE.detailKey = key;
+  FA_STATE.frame = 0;
+  FA_STATE.tab = "style";
+
+  const overlay = document.createElement("div");
+  overlay.className = "overlay fa-detail-overlay";
+  document.body.appendChild(overlay);
+
+  const card = () => byKey.get(FA_STATE.detailKey) || cards[0];
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const step = (delta) => {
+    if (poolKeys.length < 2) return;
+    const i = poolKeys.indexOf(FA_STATE.detailKey);
+    if (i < 0) return;
+    FA_STATE.detailKey = poolKeys[(i + delta + poolKeys.length) % poolKeys.length];
+    FA_STATE.frame = 0;
+    FA_STATE.tab = "style";
+    render();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      step(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      step(1);
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const render = () => {
+    const c = card();
+    if (!c) return;
+    const imgs = c.images || [];
+    const frame = Math.min(Math.max(0, FA_STATE.frame), Math.max(0, imgs.length - 1));
+    const img = imgs[frame] || null;
+    const tabs = atlasPromptTabs(c, frame);
+    let active = tabs.find((t) => t.key === FA_STATE.tab) || null;
+    if (!active) {
+      active = tabs.find((t) => t.key === "scene-" + frame) || tabs[0] || null;
+      FA_STATE.tab = active ? active.key : "";
+    }
+    const steps = atlasUsageSteps(c);
+    const idx = poolKeys.indexOf(c.key);
+    const isPreset = c.kind === "preset";
+    const badge = isPreset
+      ? (c.custom ? "预制 · 自定义预设" : "预制 · Forge 预设")
+      : `Frame Atlas · VOL.0${c.vol}${c.recent ? " · 新增" : ""} · ${c.category}`;
+    overlay.innerHTML = `<div class="modal fa-detail-modal" role="dialog" aria-modal="true" aria-label="${esc(c.name)}">
+      <div class="modal-head fa-detail-head">
+        <div class="fa-detail-titles">
+          <div class="fa-detail-badge ${isPreset ? "is-preset" : "is-atlas"}">${esc(badge)}</div>
+          <h2>${esc(c.name)}</h2>
+          <div class="fa-detail-en">${esc(c.en || "")}${c.caption ? ` · 《${esc(c.caption)}》` : ""}</div>
+        </div>
+        <button class="icon-btn" type="button" data-fa-close title="关闭（Esc）">${icon("x", 16)}</button>
+      </div>
+      <div class="modal-body fa-detail-body">
+        <div class="fa-detail-grid">
+          <div class="fa-detail-left">
+            <div class="fa-detail-visual">
+              ${img ? `<img class="fa-detail-img" src="${esc(img.full)}" alt="${esc(c.name)} 参考图" />` : `<div class="fa-noimg fa-noimg-lg"${c.colors?.[0] ? ` style="background:${esc(c.colors[0])}"` : ""}><b>${esc((c.name || "画").slice(0, 1))}</b><em>暂无参考样图（自定义预设）</em></div>`}
+              ${imgs.length > 1 ? `<div class="fa-detail-frames">${imgs.map((im, i) => `<button type="button" class="fa-frame-btn ${i === frame ? "active" : ""}" data-fa-frame="${i}" title="切换到参考图 ${i + 1}"><img src="${esc(im.thumb)}" alt="参考图 ${i + 1}" /></button>`).join("")}</div>` : ""}
+            </div>
+            ${(c.colors || []).length ? `<div class="fa-detail-colors">${c.colors.map((col) => `<button type="button" class="fa-color" data-fa-color="${esc(col)}" title="点击复制色号 ${esc(col)}"><i style="background:${esc(col)}"></i><span>${esc(col)}</span></button>`).join("")}</div>` : ""}
+            <div class="fa-detail-sec">
+              <h3>${isPreset ? "预设描述" : "美术拆解"}</h3>
+              <p class="fa-detail-note">${esc(c.note || "（暂无描述）")}</p>
+              ${(c.keys || []).length ? `<div class="fa-detail-tags">${c.keys.map((k) => `<span>${esc(k)}</span>`).join("")}</div>` : ""}
+              ${(c.breakdown || []).length ? `<ul class="fa-detail-breakdown">${c.breakdown.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
+              ${c.bestFor ? `<div class="fa-detail-meta"><b>适合品类：</b>${esc(c.bestFor)}</div>` : ""}
+              ${c.referenceWork ? `<div class="fa-detail-meta"><b>参考作品：</b>${esc(c.referenceWork)}</div>` : ""}
+            </div>
+          </div>
+          <div class="fa-detail-right">
+            <div class="fa-detail-sec">
+              <h3>${icon("lightbulb", 14)} 用法</h3>
+              <ol class="fa-usage-list">${steps.map((s) => `<li><b>${esc(s.title)}</b><span>${esc(s.text)}</span></li>`).join("")}</ol>
+            </div>
+            <div class="fa-detail-sec fa-prompt-sec">
+              <h3>${icon("file-text", 14)} 提示词${tabs.length ? ` <span class="fa-prompt-count">${tabs.length} 组</span>` : ""}</h3>
+              ${tabs.length ? `<div class="fa-prompt-tabs">${tabs.map((t) => `<button type="button" class="fa-prompt-tab ${active && t.key === active.key ? "active" : ""}" data-fa-tab="${esc(t.key)}">${esc(t.label)}</button>`).join("")}</div>
+              <pre class="fa-prompt-text" id="faPromptText">${esc(active.text)}</pre>
+              <div class="fa-prompt-actions">
+                <button type="button" class="btn-sm btn-primary" id="faCopyPrompt">${icon("copy", 13)} 复制「${esc(active.label)}」</button>
+                <span class="fa-prompt-tip">复制后粘贴给 Claude / AI 生图工具；复现样图时把参考图一起交给模型更接近。</span>
+              </div>` : `<div class="fa-detail-meta">该预设暂无提示词。</div>`}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot fa-detail-foot">
+        <button type="button" class="btn-sm" data-fa-step="-1" ${poolKeys.length > 1 ? "" : "disabled"}>${icon("chevron-left", 13)} 上一种</button>
+        <span class="fa-detail-pos">${idx >= 0 ? `${idx + 1} / ${poolKeys.length}` : ""}</span>
+        <button type="button" class="btn-sm" data-fa-step="1" ${poolKeys.length > 1 ? "" : "disabled"}>下一种 ${icon("chevron-right", 13)}</button>
+        <div style="flex:1"></div>
+        <span class="fa-detail-src">${isPreset ? "预制 · Forge 美术风格预设" : esc(FRAME_ATLAS_SOURCE.name + " · 策划整理 " + FRAME_ATLAS_SOURCE.author)}</span>
+        <button type="button" class="btn-sm" data-fa-close>关闭</button>
+      </div>
+    </div>`;
+    overlay.querySelectorAll("[data-fa-close]").forEach((b) => (b.onclick = close));
+    overlay.querySelectorAll("[data-fa-step]").forEach((b) => (b.onclick = () => step(Number(b.dataset.faStep))));
+    overlay.querySelectorAll("[data-fa-frame]").forEach((b) => {
+      b.onclick = () => {
+        FA_STATE.frame = Number(b.dataset.faFrame) || 0;
+        const nextTabs = atlasPromptTabs(c, FA_STATE.frame);
+        if (nextTabs.some((t) => t.key === "scene-" + FA_STATE.frame)) FA_STATE.tab = "scene-" + FA_STATE.frame;
+        render();
+      };
+    });
+    overlay.querySelectorAll("[data-fa-tab]").forEach((b) => {
+      b.onclick = () => {
+        FA_STATE.tab = b.dataset.faTab;
+        render();
+      };
+    });
+    overlay.querySelectorAll("[data-fa-color]").forEach((b) => {
+      b.onclick = () => {
+        const col = b.dataset.faColor || "";
+        void copyTextSafe(col).then(() => toast(`已复制色号 ${col}`, "success"));
+      };
+    });
+    overlay.querySelector("#faCopyPrompt")?.addEventListener("click", () => {
+      if (!active) return;
+      void copyTextSafe(active.text).then(() => toast(`已复制「${active.label}」`, "success"));
+    });
+    const body = overlay.querySelector(".fa-detail-body");
+    if (body) body.scrollTop = 0;
+  };
+  render();
+}
+
+function mountFrameAtlasPage(host) {
+  const session = ++FA_SESSION;
+  const st = FA_STATE;
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "frame-atlas" && session === FA_SESSION;
+  if (!ART_STYLE_SOURCE_TABS.some((t) => t.key === st.source)) st.source = "all";
+  if (st.category && !FRAME_ATLAS_CATEGORIES.includes(st.category)) st.category = "";
+  if (st.vol && !FRAME_ATLAS_VOLS.some((v) => v.key === st.vol)) st.vol = "";
+
+  host.innerHTML = `<div class="vt-page" id="frameAtlasPage">
+    <div class="vt-page-head fa-head">
+      <button class="toolbox-back" id="faBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+      <div class="vt-page-titles">
+        <div class="vt-page-title">${icon("palette", 19)}<span>画风志 · Frame Atlas</span><span class="fa-pack-tag">AI 画风技能包</span></div>
+        <div class="vt-page-subtitle">${esc(FRAME_ATLAS_SOURCE.note)}；同时收录 Forge 预制美术风格的参考样图：看图选画风，点开卡片看用法与可复制提示词（通用风格词 / 画面复现 / 动态建议 / 负面词）。</div>
+      </div>
+      <button class="fa-src-link" type="button" data-fa-external="${esc(FRAME_ATLAS_SOURCE.repo)}" title="在浏览器打开原仓库 lhlGitHub/frame-atlas">${icon("external-link", 12)} 原仓库</button>
+    </div>
+    <div class="vt-page-body vt-stack fa-body">
+      <div class="fa-toolbar">
+        <div class="fa-source-tabs" id="faSourceTabs" role="tablist" aria-label="画风来源分类"></div>
+        <label class="fa-search">${icon("search", 13)}<input id="faSearch" type="search" placeholder="搜索画风 / 材质 / 关键词，如 水粉、剪纸、赛璐璐" value="${esc(st.query)}" autocomplete="off" /></label>
+        <select id="faVol" title="Frame Atlas 辑数筛选"></select>
+        <select id="faCat" title="Frame Atlas 媒介分类筛选"></select>
+        <button class="btn-sm" id="faRandom" type="button" title="从当前筛选结果随机挑一个画风">${icon("sparkles", 13)} 随机看一个</button>
+      </div>
+      <div class="fa-count-row"><span id="faCount"></span><span class="fa-hint">${icon("mouse-pointer-click", 12)} 点卡片展开详情：参考图 · 描述 · 色板 · 用法 · 提示词</span></div>
+      <div class="fa-scroll" id="faScroll">
+        <div class="fa-grid" id="faGrid"></div>
+        <div class="fa-empty" id="faEmpty" hidden></div>
+      </div>
+      <div class="fa-foot">${icon("info", 12)} <span>${esc(FRAME_ATLAS_SOURCE.credit)}；原始网站 <button type="button" class="fa-linklike" data-fa-external="${esc(FRAME_ATLAS_SOURCE.site)}">${esc(FRAME_ATLAS_SOURCE.site.replace(/^https?:\/\//, ""))}</button>（策划整理 ${esc(FRAME_ATLAS_SOURCE.author)}，已内置到本机）。</span></div>
+    </div>
+  </div>`;
+
+  const renderControls = () => {
+    const tabsEl = host.querySelector("#faSourceTabs");
+    if (tabsEl) {
+      tabsEl.innerHTML = ART_STYLE_SOURCE_TABS.map(
+        (t) => `<button type="button" class="fa-source-tab ${st.source === t.key ? "active" : ""}" data-fa-source="${esc(t.key)}" role="tab" aria-selected="${st.source === t.key ? "true" : "false"}">${esc(t.label)}</button>`
+      ).join("");
+      tabsEl.querySelectorAll("[data-fa-source]").forEach((b) => {
+        b.onclick = () => {
+          st.source = b.dataset.faSource || "all";
+          if (st.source === "forge") {
+            st.vol = "";
+            st.category = "";
+          }
+          renderControls();
+          renderGrid();
+        };
+      });
+    }
+    const volEl = host.querySelector("#faVol");
+    if (volEl) {
+      volEl.innerHTML = `<option value="">全部辑数</option>${FRAME_ATLAS_VOLS.map((v) => `<option value="${esc(v.key)}" ${st.vol === v.key ? "selected" : ""}>${esc(v.label)}</option>`).join("")}`;
+      volEl.disabled = st.source === "forge";
+      volEl.title = st.source === "forge" ? "预制 Forge 预设不按辑数筛选" : "Frame Atlas 辑数筛选";
+    }
+    const catEl = host.querySelector("#faCat");
+    if (catEl) {
+      catEl.innerHTML = `<option value="">全部媒介</option>${FRAME_ATLAS_CATEGORIES.map((c) => `<option value="${esc(c)}" ${st.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}`;
+      catEl.disabled = st.source === "forge";
+      catEl.title = st.source === "forge" ? "预制 Forge 预设不按媒介筛选" : "Frame Atlas 媒介分类筛选";
+    }
+  };
+
+  const renderGrid = () => {
+    const cards = frameAtlasAllCards();
+    const list = filterArtStyleCards(cards, { source: st.source, vol: st.vol, category: st.category, query: st.query });
+    const sum = artStyleSummary(cards);
+    const grid = host.querySelector("#faGrid");
+    const empty = host.querySelector("#faEmpty");
+    const count = host.querySelector("#faCount");
+    if (!grid) return;
+    const scopeHint =
+      st.source === "forge"
+        ? `预制 Forge 预设 ${sum.presets} 个`
+        : st.source === "atlas"
+          ? `Frame Atlas ${sum.atlas} 种（第 1 辑 ${sum.vol1} / 第 2 辑 ${sum.vol2}）`
+          : `Frame Atlas ${sum.atlas} 种 + 预制 Forge 预设 ${sum.presets} 个`;
+    if (count) count.innerHTML = `<b>${list.length}</b> 个画风 · ${esc(scopeHint)} · ${sum.prompts} 组提示词 · ${sum.images} 张参考图`;
+    grid.innerHTML = list.map(frameAtlasCardHtml).join("");
+    grid.querySelectorAll("[data-fa-key]").forEach((el) => {
+      el.addEventListener("click", () => openFrameAtlasDetail(el.dataset.faKey));
+    });
+    if (empty) {
+      empty.hidden = list.length > 0;
+      if (!list.length) {
+        empty.innerHTML = `${icon("search", 16)}<div><b>没有匹配的画风</b><span>试试别的关键词（如 水粉 / 剪纸 / 定格），或切回「全部」分类。</span><button type="button" class="btn-sm" id="faReset">重置筛选</button></div>`;
+        const rb = empty.querySelector("#faReset");
+        if (rb) {
+          rb.onclick = () => {
+            st.source = "all";
+            st.vol = "";
+            st.category = "";
+            st.query = "";
+            const inp = host.querySelector("#faSearch");
+            if (inp) inp.value = "";
+            renderControls();
+            renderGrid();
+          };
+        }
+      } else {
+        empty.innerHTML = "";
+      }
+    }
+  };
+
+  host.querySelector("#faBack")?.addEventListener("click", () => backToToolbox());
+  host.querySelectorAll("[data-fa-external]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const url = b.dataset.faExternal || "";
+      if (url) invoke("open_external", { url }).catch((e) => toast(`打开链接失败：${String(e).split("\n")[0]}`, "error"));
+    });
+  });
+  host.querySelector("#faSearch")?.addEventListener("input", (e) => {
+    st.query = e.target.value || "";
+    renderGrid();
+  });
+  host.querySelector("#faVol")?.addEventListener("change", (e) => {
+    st.vol = e.target.value || "";
+    renderGrid();
+  });
+  host.querySelector("#faCat")?.addEventListener("change", (e) => {
+    st.category = e.target.value || "";
+    renderGrid();
+  });
+  host.querySelector("#faRandom")?.addEventListener("click", () => {
+    const cards = frameAtlasAllCards();
+    const list = filterArtStyleCards(cards, { source: st.source, vol: st.vol, category: st.category, query: st.query });
+    const pool = list.length ? list : cards;
+    if (!pool.length) return;
+    openFrameAtlasDetail(pool[Math.floor(Math.random() * pool.length)].key);
+  });
+
+  renderControls();
+  renderGrid();
+  // 预制预设（含自定义）由后端异步加载：加载完再补一次，避免首次进入时只有 Frame Atlas。
+  if (!designPresetsData) {
+    void loadDesignPresets().then(() => {
+      if (alive()) renderGrid();
+    });
+  }
 }
 
 /* ---------------- 工具箱：骨架运动图鉴（火柴人骨骼动作参考） ---------------- */

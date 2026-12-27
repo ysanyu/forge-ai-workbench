@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.180] - 2026-12-27
+
+### 新增
+- **工具库新增「画风志 Frame Atlas」工具（32 种画风 AI 技能包 + 预制 Forge 风格参考样图）**：把公开仓库 `lhlGitHub/frame-atlas`（画风志 · Frame Atlas，策划整理 Hailey；两辑 32 种画风 / 33 张参考图 / 33 段画面复现 + 32 条动态建议 + 19 条负面词，保留原作者署名与来源链接）内置进 Forge，并同步安装到本机 `~/Documents/ForgeInspiration/frame-atlas/` 与 Claude 技能 `~/.claude/skills/frame-atlas/`：
+  - 新增纯逻辑模块 `src/frame-atlas.js`（32 种画风数据 + 提示词分组 `atlasPromptTabs` / 用法 `atlasUsageSteps` / 来源分类筛选 `filterArtStyleCards` / 预设卡片归一 `normalizePresetCard` / 图鉴数据 `presetsForPicker`）+ `tests/frame-atlas.test.js`；参考图缩略（768×432 webp）与大图（1280w webp）放在 `public/frame-atlas/atlas/`。
+  - 工具页 `mountFrameAtlasPage`（工具箱卡片「画风志 Frame Atlas」，工具库 9 → **10 个工具**）：顶部「全部 / 预制 · Forge 预设 / Frame Atlas 包」来源分类 + 关键词搜索 + 辑数 / 媒介筛选 + 「随机看一个」；卡片网格与工具箱同密度（`minmax(168px, 1fr)`，1360 窗口下同为一排 5 张）、等高、上图下文（参考图 + 名称 + 关键词 + 描述 + 色板，双图画风带「双图」角标）；点击卡片打开详情弹窗：大图（双图可切换参考图并对应不同画面复现词）、色板（点色号复制）、美术拆解 / 标签、用法（换题材 / 研究原图 / 做短片 / 用于 Forge）与提示词页签（通用风格词 / 画面复现 / 动态建议 / 视频动态 / 负面提示词，一键复制）；上一种 / 下一种、Esc 关闭、方向键切换。
+  - **预制（Forge 预设）分类**：13 个已有美术风格预设（10 个游戏美术风格 + 3 个设计规范）按预设描述用本机图像网关生成参考样图（1280×720 webp + 768×432 缩略图，存 `public/frame-atlas/presets/`），在工具页「预制 · Forge 预设」分类独立展示（参考样图 + 预设描述 + 色板 + 视觉拆解 / 适合品类 + 风格配方提示词）；自定义预设以占位卡展示。
+- **所有 AI 美术风格预设弹窗显示参考图与描述**：新增「预设图鉴」弹窗（`openPresetPicker` / `presetPickerCardHtml`）——资产页 `#alPreset`、兴趣卡 `#icStyle` / `#icAssetStyle`、原型 `#protoPresetSel`、UI `#uiPresetSel` 点击（或键盘 Enter / 空格 / ↓）打开图鉴：卡片显示参考样图 + 名称 + 分类徽标 + 描述 + 色板，当前项高亮，点卡片即选用并回写下拉值、触发原 `change` 逻辑（兴趣卡资产风格 / 设计规范切换 / 资产页应用风格均照旧）；兴趣卡两个带默认项的下拉提供「跟随兴趣卡技能 / 不指定风格」空选项卡片；设计规范预设图鉴只列设计规范（不混入游戏美术风格）；底部可直达「画风志」工具。原有原生 `select` 保留（Playwright `select_option` 与既有逻辑兼容）。
+- `scripts/ui_smoke.py` 同步：桩数据补充预设提示词 / palette、`10 个工具` 断言、预设图鉴弹窗断言（参考图 / 描述 / 可滚动 / 点选回写 / 设计规范不混入游戏美术）、画风志工具全流程断言（等高同密度网格 / 三类来源分类 / 搜索 / 媒介筛选 / 详情与复制提示词 / 202 双图切换 / 预制预设详情）；`tests/entry-import.test.js` 同步 `frame-atlas` 模块顺序，`tests/interest-card.test.js` / `tests/world-creator.test.js` 同步 10 个工具。
+
+### 修复
+- 
+
 ## [2.33.179] - 2026-12-27
 
 ### 新增

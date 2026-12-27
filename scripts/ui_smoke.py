@@ -3802,9 +3802,9 @@ export default router;`],
       case "design_presets_list":
         return {
           presets: [
-            { id: "editorial", name: "编辑部极简", description: "克制的文字层级与留白", custom: false },
-            { id: "data-dense", name: "高密度工作台", description: "紧凑间距、等宽数字", custom: false },
-            { id: "cuphead-rubberhose", name: "橡皮管老动画（茶杯头）", description: "1930s Rubber-Hose Cel", custom: false, category: "game-art" },
+            { id: "editorial", name: "编辑部极简", description: "克制的文字层级与留白", custom: false, prompt: "【设计规范预设：编辑部极简】\n字号 12/14/16/20/25/31px，间距 4/8/12/16/24/32px，单一主色。\n" },
+            { id: "data-dense", name: "高密度工作台", description: "紧凑间距、等宽数字", custom: false, prompt: "【设计规范预设：高密度工作台】\n紧凑字阶 11/12/13/14/16px，间距 2/4/8/12/16px。\n" },
+            { id: "cuphead-rubberhose", name: "橡皮管老动画（茶杯头）", description: "1930s Rubber-Hose Cel", custom: false, category: "game-art", styleNameEn: "1930s Rubber-Hose Cel", prompt: "【风格配方｜橡皮管老动画】\n中文配方：1930年代手绘赛璐璐粗墨线、饼眼与橡皮管弹性形变，高饱和红蓝主角叠暖色水彩远景。", palette: [{ name: "茶杯红", hex: "#C82834" }, { name: "墨水蓝", hex: "#2E5B9A" }, { name: "胶片米", hex: "#F4DFB0" }] },
           ],
           rules: {},
         };
@@ -9022,7 +9022,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "9 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 9 个功能工具"
+        assert "10 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 10 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -9649,6 +9649,27 @@ def main():
         page.wait_for_function("() => document.querySelector('#icComposePane .ic-badge')?.textContent.includes('修改')", timeout=3000)
         assert not page.eval_on_selector("#icNewCardBtn", "el => el.classList.contains('active')"), "选择左侧历史后应切到修改模式"
         assert "修改历史作品" in page.inner_text("#icComposePane"), "右侧应提示正在修改左侧选中的作品"
+        # AI 美术风格预设弹窗：点预设下拉打开图鉴（参考图 + 描述），点卡片即选用
+        page.click("#icStyle")
+        page.wait_for_selector(".preset-picker-overlay .pp-card", timeout=3000)
+        pp_info = page.evaluate("""() => {
+          const cards = [...document.querySelectorAll('.preset-picker-overlay .pp-card')];
+          const target = document.querySelector('.preset-picker-overlay .pp-card[data-pp-id="cuphead-rubberhose"]');
+          const scroll = document.querySelector('.preset-picker-overlay .pp-scroll');
+          return {
+            count: cards.length,
+            hasEmpty: cards.some(c => c.dataset.ppId === ''),
+            targetImg: target?.querySelector('.pp-thumb img')?.getAttribute('src') || '',
+            targetDesc: target?.querySelector('.pp-desc')?.textContent || '',
+            scrollY: scroll ? getComputedStyle(scroll).overflowY : '',
+          };
+        }""")
+        assert pp_info["count"] >= 4 and pp_info["hasEmpty"], f"AI 美术风格预设图鉴应列出全部预设 + 跟随默认项: {pp_info}"
+        assert "cuphead-rubberhose-sm.webp" in pp_info["targetImg"], f"预设弹窗卡片应显示参考样图: {pp_info}"
+        assert "1930s" in pp_info["targetDesc"], f"预设弹窗卡片应显示描述: {pp_info}"
+        assert pp_info["scrollY"] == "auto", f"预设弹窗内容区应可滚动: {pp_info}"
+        page.click('.preset-picker-overlay .pp-card[data-pp-id="cuphead-rubberhose"]')
+        page.wait_for_function("() => !document.querySelector('.preset-picker-overlay') && document.querySelector('#icStyle')?.value === 'cuphead-rubberhose'", timeout=3000)
         # 修改模式 + 资产风格：风格预设随需求一起交给 Claude
         page.select_option("#icStyle", "cuphead-rubberhose")
         page.fill("#icChatInput", "把卡片主色换成蓝色，答对时加一个撒花动画")
@@ -9836,13 +9857,114 @@ def main():
         page.click("#wcBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 工具箱 · 画风志 Frame Atlas（32 种画风 + 预制 Forge 预设：与工具箱同密度等高卡片 / 分类 / 详情 / 复制提示词） ----
+        fa_box = page.evaluate("""() => {
+          const b = document.getElementById('toolboxFrameAtlas');
+          return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
+        }""")
+        assert fa_box["has"] and "Frame Atlas" in fa_box["name"], fa_box
+        assert "画风" in fa_box["desc"], fa_box
+        page.click("#toolboxFrameAtlas")
+        page.wait_for_selector("#frameAtlasPage", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('#faGrid .fa-card').length >= 33", timeout=5000)
+        fa_layout = page.evaluate("""() => {
+          const pg = document.querySelector('#frameAtlasPage');
+          const grid = document.querySelector('#faGrid');
+          const cards = [...grid.querySelectorAll('.fa-card')];
+          const firstRow = cards.filter(c => Math.abs(c.getBoundingClientRect().top - cards[0].getBoundingClientRect().top) < 2);
+          const heights = [...new Set(cards.map(c => Math.round(c.getBoundingClientRect().height)))];
+          const img = cards[0].querySelector('.fa-card-img img');
+          return {
+            head: !!pg.querySelector('.vt-page-head'), body: !!pg.querySelector('.vt-page-body.vt-stack'), back: !!document.querySelector('#faBack'),
+            cols: getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length,
+            firstRowCount: firstRow.length,
+            heights,
+            imgLoaded: !!img && img.complete && img.naturalWidth > 0,
+            scrollY: getComputedStyle(document.querySelector('#faScroll')).overflowY,
+            countText: document.querySelector('#faCount')?.textContent || '',
+            tabs: [...document.querySelectorAll('#faSourceTabs .fa-source-tab')].map(b => b.textContent.trim()),
+            cards: cards.length,
+          };
+        }""")
+        assert fa_layout["head"] and fa_layout["body"] and fa_layout["back"], fa_layout
+        assert fa_layout["tabs"] == ["全部", "预制 · Forge 预设", "Frame Atlas 包"], fa_layout
+        assert 5 <= fa_layout["firstRowCount"] <= 8, f"一排应与工具库密度接近（1360 窗口下同为 5 列）: {fa_layout}"
+        assert len(fa_layout["heights"]) == 1, f"画风卡片应等高: {fa_layout}"
+        assert fa_layout["imgLoaded"] and fa_layout["scrollY"] == "auto", fa_layout
+        assert "Frame Atlas" in fa_layout["countText"] and "预制 Forge 预设 3" in fa_layout["countText"], fa_layout
+        # 分类：预制（Forge 预设）与 Frame Atlas 分包展示
+        page.click('#faSourceTabs [data-fa-source="forge"]')
+        page.wait_for_function("() => document.querySelectorAll('#faGrid .fa-card').length === 3", timeout=3000)
+        assert page.evaluate("() => document.querySelector('#faVol')?.disabled === true"), "预制分类不按 Frame Atlas 辑数筛选"
+        assert page.eval_on_selector_all("#faGrid .fa-card-badge.is-preset", "els => els.length") == 3, "预制分类卡片应标记预制"
+        page.click('#faSourceTabs [data-fa-source="atlas"]')
+        page.wait_for_function("() => document.querySelectorAll('#faGrid .fa-card').length === 32", timeout=3000)
+        # 搜索 + 媒介筛选
+        page.fill("#faSearch", "水粉")
+        page.wait_for_function("() => document.querySelectorAll('#faGrid .fa-card').length < 32", timeout=3000)
+        assert "现代艺术水粉插画风" in page.inner_text("#faGrid"), "搜索水粉应命中水粉画风"
+        page.fill("#faSearch", "")
+        page.select_option("#faCat", "手工定格")
+        page.wait_for_function("() => document.querySelectorAll('#faGrid .fa-card').length === 4", timeout=3000)
+        page.select_option("#faCat", "")
+        # 详情：参考图 + 描述 + 色板 + 用法 + 提示词复制
+        page.click('#faGrid .fa-card[data-fa-key="atlas:101"]')
+        page.wait_for_selector(".fa-detail-overlay .fa-detail-modal", timeout=3000)
+        fa_detail = page.evaluate("""() => {
+          const m = document.querySelector('.fa-detail-overlay .fa-detail-modal');
+          return {
+            title: m.querySelector('h2')?.textContent.trim() || '',
+            img: m.querySelector('.fa-detail-img')?.getAttribute('src') || '',
+            note: m.querySelector('.fa-detail-note')?.textContent || '',
+            colors: m.querySelectorAll('.fa-color').length,
+            usage: m.querySelector('.fa-usage-list')?.textContent || '',
+            tabs: [...m.querySelectorAll('.fa-prompt-tab')].map(b => b.textContent.trim()),
+            prompt: m.querySelector('.fa-prompt-text')?.textContent || '',
+          };
+        }""")
+        assert fa_detail["title"] == "现代艺术水粉插画风" and "101a.webp" in fa_detail["img"], fa_detail
+        assert "干笔纹理" in fa_detail["note"] and fa_detail["colors"] >= 4, fa_detail
+        assert "换题材" in fa_detail["usage"] and "研究原图" in fa_detail["usage"] and "做短片" in fa_detail["usage"], fa_detail
+        assert fa_detail["tabs"] == ["通用风格词", "画面复现", "动态建议"], fa_detail
+        assert "现代欧洲独立艺术插画" in fa_detail["prompt"], fa_detail
+        page.evaluate("() => { window.__copiedText = ''; }")
+        page.click(".fa-detail-overlay #faCopyPrompt")
+        page.wait_for_function("() => String(window.__copiedText || '').includes('现代欧洲独立艺术插画')", timeout=2000)
+        page.click('.fa-detail-overlay .fa-prompt-tab[data-fa-tab="scene-0"]')
+        page.wait_for_function("() => document.querySelector('.fa-detail-overlay .fa-prompt-text')?.textContent.includes('风太大了')", timeout=2000)
+        page.click(".fa-detail-overlay [data-fa-close]")
+        page.wait_for_function("() => !document.querySelector('.fa-detail-overlay')", timeout=2000)
+        # 双图画风：202 两张参考图，切换参考图对应不同画面复现词
+        page.click('#faGrid .fa-card[data-fa-key="atlas:202"]')
+        page.wait_for_selector(".fa-detail-overlay .fa-frame-btn", timeout=3000)
+        assert page.eval_on_selector_all(".fa-detail-overlay .fa-frame-btn", "els => els.length") == 2, "202 应有两张参考图可切换"
+        page.click('.fa-detail-overlay .fa-frame-btn[data-fa-frame="1"]')
+        page.wait_for_function("() => document.querySelector('.fa-detail-overlay .fa-prompt-text')?.textContent.includes('女巫')", timeout=2000)
+        assert "画面复现 2" in page.inner_text(".fa-detail-overlay .fa-prompt-tabs"), "切到第二张图应对应画面复现 2"
+        page.click(".fa-detail-overlay [data-fa-close]")
+        page.wait_for_function("() => !document.querySelector('.fa-detail-overlay')", timeout=2000)
+        # 预制预设详情：参考样图 + 描述 + 风格配方提示词
+        page.click('#faSourceTabs [data-fa-source="forge"]')
+        page.wait_for_selector('#faGrid .fa-card[data-fa-key="preset:cuphead-rubberhose"]', timeout=3000)
+        page.click('#faGrid .fa-card[data-fa-key="preset:cuphead-rubberhose"]')
+        page.wait_for_selector(".fa-detail-overlay .fa-detail-modal", timeout=3000)
+        assert "presets/cuphead-rubberhose.webp" in page.eval_on_selector(".fa-detail-overlay .fa-detail-img", "el => el.getAttribute('src')"), "预制预设详情应显示参考样图"
+        assert "1930s" in page.inner_text(".fa-detail-overlay .fa-detail-note"), "预制预设详情应显示描述"
+        assert "风格配方提示词" in page.inner_text(".fa-detail-overlay .fa-prompt-sec"), "预制预设详情应展示风格配方提示词"
+        shot(page, "27k-工具库-画风志")
+        page.click(".fa-detail-overlay [data-fa-close]")
+        page.wait_for_function("() => !document.querySelector('.fa-detail-overlay')", timeout=2000)
+        page.click('#faSourceTabs [data-fa-source="all"]')
+        page.click("#faBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "9 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 9 个功能工具"
+        assert "10 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 10 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10017,7 +10139,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "9 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱九个功能入口"
+        assert "10 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)
@@ -11349,6 +11471,23 @@ def main():
           return { display: getComputedStyle(row).display, h: r.height, w: r.width, opts: sel.options.length };
         }""")
         assert preset_style["h"] >= 28 and preset_style["opts"] >= 2 and preset_style["display"] == "flex", f"设计规范预设选择器样式异常: {preset_style}"
+        # 设计规范预设弹窗：显示参考图 + 描述，只列设计规范（不混入游戏美术风格）
+        np.click("#protoPresetSel")
+        np.wait_for_selector(".preset-picker-overlay .pp-card", timeout=3000)
+        proto_pp = np.evaluate("""() => {
+          const cards = [...document.querySelectorAll('.preset-picker-overlay .pp-card')];
+          return {
+            count: cards.length,
+            gameArt: cards.filter(c => c.querySelector('.pp-badge.is-game')).length,
+            imgs: cards.filter(c => c.querySelector('.pp-thumb img')).length,
+            hasEmpty: cards.some(c => c.dataset.ppId === ''),
+            descs: cards.filter(c => (c.querySelector('.pp-desc')?.textContent || '').trim().length > 4).length,
+          };
+        }""")
+        assert proto_pp["count"] >= 2 and proto_pp["gameArt"] == 0 and not proto_pp["hasEmpty"], f"设计规范预设图鉴只列设计规范: {proto_pp}"
+        assert proto_pp["imgs"] >= 2 and proto_pp["descs"] >= 2, f"设计规范预设弹窗应显示参考图与描述: {proto_pp}"
+        np.click(".preset-picker-overlay #ppClose")
+        np.wait_for_function("() => !document.querySelector('.preset-picker-overlay')", timeout=2000)
         # 模拟 UI 审查结果 → 面板应作为浮层展示且样式完整
         np.click("#protoAuditBtn")
         np.wait_for_timeout(250)
