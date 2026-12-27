@@ -1598,6 +1598,132 @@ export default function StatusBar() {
       }
       case "interest_card_help":
         return { cliPath: "/Users/demo/.npm-global/bin/interest-card-cli", version: "1.2.3", help: "Usage: interest-card-cli <command>\n\nCommands:\n  login   Log in to Douyin Creator Center\n  list    List interest cards\n  pull    Pull a card to a local directory\n  create  Create a new card\n  publish Publish a card\n" };
+      // ---- 兴趣卡工作台扩展：玩法设计卡 / 数值卡 / 美术资产库 / 质检验收 ----
+      case "interest_card_design_read":
+        return { path: ".forge/interest-card-design.md", exists: !!window.__icDesignSaved, markdown: window.__icDesignSaved || "", chars: (window.__icDesignSaved || "").length, template: "# 兴趣卡 · 玩法设计卡\n\n## 核心玩法与交互\n（模板）" };
+      case "interest_card_design_save": {
+        window.__icDesignSaveCalls = (window.__icDesignSaveCalls || 0) + 1;
+        window.__icDesignSaved = String((args && args.markdown) || "");
+        return { path: ".forge/interest-card-design.md", exists: true, markdown: window.__icDesignSaved, chars: window.__icDesignSaved.length, template: "" };
+      }
+      case "interest_card_design_from_design_md":
+        return { ok: true, source: "DESIGN.md", markdown: "# 兴趣卡 · 玩法设计卡（从 DESIGN.md 摘录）\n\n## 核心玩法与交互\n在卡里玩一局三消小游戏。" };
+      case "interest_card_balance_read":
+        return window.__icBalanceState || {
+          path: ".forge/interest-card-balance.json", exists: false, template: true,
+          notes: "兴趣卡数值卡：模板", issues: [], valid: true,
+          params: [
+            { category: "core", key: "targetScore", label: "通关目标分", value: 100, unit: "分", min: 1, max: null, note: "达到目标分过关" },
+            { category: "score", key: "comboBonus", label: "连击加成系数", value: 1.5, unit: "倍", min: 1, max: 5, note: "" },
+          ],
+          categories: [{ id: "core", label: "核心规则" }, { id: "score", label: "计分" }],
+        };
+      case "interest_card_balance_save": {
+        window.__icBalanceSaveArgs = { notes: (args && args.notes) || "", params: JSON.parse(JSON.stringify((args && args.params) || [])) };
+        const params = (args && args.params) || [];
+        const issues = [];
+        params.forEach((p, i) => {
+          if (!String(p.key || "").trim()) issues.push({ index: i, key: "", label: p.label || "", level: "error", message: `第 ${i + 1} 行的 key 不能为空。`, fix: "填一个英文 key。" });
+        });
+        if (issues.length) {
+          window.__icBalanceSaved = false;
+          return { path: ".forge/interest-card-balance.json", exists: false, template: true, notes: (args && args.notes) || "", params, issues, valid: false, saved: false, categories: [] };
+        }
+        window.__icBalanceSaved = true;
+        window.__icBalanceState = { path: ".forge/interest-card-balance.json", exists: true, template: false, notes: (args && args.notes) || "", params, issues: [], valid: true, saved: true, categories: [], updatedAt: "2026-12-27 15:00:00" };
+        return window.__icBalanceState;
+      }
+      case "interest_card_assets_state":
+        return window.__icAssetsState || { path: ".forge/interest-card-assets.json", dir: ".forge/interest-card-assets", styleId: "", exists: false, items: [], counts: { total: 0, generated: 0, confirmed: 0 } };
+      case "interest_card_assets_plan": {
+        const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
+        window.__icAssetsState = {
+          path: ".forge/interest-card-assets.json", dir: ".forge/interest-card-assets", styleId: "", exists: true,
+          items: [
+            { id: "bg-candy-land", name: "Feed 卡 9:16 背景", category: "bg", categoryLabel: "背景", usage: "Feed 卡 9:16 背景", ratio: "9:16", transparent: false, sizeHint: "1440×2560", status: "planned", file: "", source: "plan", confirmed: false, exists: false, sizeBytes: 0, previewDataUrl: "", checks: [], issues: [], notes: "DESIGN.md 原状态：ready", createdAt: "", updatedAt: "" },
+            { id: "hero-cutout", name: "主视觉人物立绘", category: "character", categoryLabel: "角色 / 主视觉", usage: "卡面主视觉人物", ratio: "1:1", transparent: true, sizeHint: "", status: "planned", file: "", source: "plan", confirmed: false, exists: false, sizeBytes: 0, previewDataUrl: "", checks: [], issues: [], notes: "", createdAt: "", updatedAt: "" },
+          ],
+          counts: { total: 2, generated: 0, confirmed: 0 },
+        };
+        return { planFound: true, added: 2, parsed: 2, message: "已从 DESIGN.md 的素材计划读取 2 项（新增 2 项）", state: window.__icAssetsState };
+      }
+      case "interest_card_assets_generate": {
+        window.__icAssetsGenArgs = { ids: (args && args.ids) || [], presetId: (args && args.presetId) || "" };
+        const ch = args && args.channel;
+        if (ch && ch.onmessage) ch.onmessage({ type: "notice", message: "正在生成素材 1/1：Feed 卡 9:16 背景…" });
+        const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
+        const st = window.__icAssetsState;
+        const ids = new Set(window.__icAssetsGenArgs.ids);
+        let generated = 0;
+        (st ? st.items : []).forEach((it) => {
+          if (!ids.size || ids.has(it.id)) {
+            it.exists = true; it.status = "generated"; it.file = `.forge/interest-card-assets/${it.id}.png`; it.previewDataUrl = tiny;
+            it.checks = it.transparent ? ["尺寸 512×512", "透明底 ✓（自动抠图去除 40% 背景）"] : ["尺寸 512×512", "不透明背景"];
+            generated += 1;
+          }
+        });
+        if (st) st.counts = { total: st.items.length, generated: st.items.filter((i) => i.exists).length, confirmed: st.items.filter((i) => i.confirmed).length };
+        return { ok: true, generated, failed: 0, message: `已生成 ${generated} 项素材；预览确认后点「确认」`, state: st };
+      }
+      case "interest_card_assets_add": {
+        const st = window.__icAssetsState || { path: ".forge/interest-card-assets.json", dir: ".forge/interest-card-assets", styleId: "", exists: true, items: [], counts: { total: 0, generated: 0, confirmed: 0 } };
+        const id = "asset-" + (st.items.length + 1);
+        st.items.push({ id, name: (args && args.name) || "", category: (args && args.category) || "other", categoryLabel: "其他", usage: (args && args.usage) || "", ratio: (args && args.ratio) || "", transparent: !!(args && args.transparent), sizeHint: "", status: "planned", file: "", source: "manual", confirmed: false, exists: false, sizeBytes: 0, previewDataUrl: "", checks: [], issues: [], notes: "", createdAt: "", updatedAt: "" });
+        st.counts = { total: st.items.length, generated: st.items.filter((i) => i.exists).length, confirmed: st.items.filter((i) => i.confirmed).length };
+        window.__icAssetsState = st;
+        return { ok: true, id, state: st };
+      }
+      case "interest_card_assets_remove": {
+        const st = window.__icAssetsState;
+        if (st) { st.items = st.items.filter((i) => i.id !== (args && args.id)); st.counts = { total: st.items.length, generated: st.items.filter((i) => i.exists).length, confirmed: st.items.filter((i) => i.confirmed).length }; }
+        return { ok: true, state: st };
+      }
+      case "interest_card_assets_confirm": {
+        const st = window.__icAssetsState;
+        const ids = (args && args.ids) || [];
+        const want = !!args.confirmed;
+        let changed = 0;
+        (st ? st.items : []).forEach((it) => {
+          if ((!ids.length || ids.includes(it.id)) && it.exists && it.confirmed !== want) { it.confirmed = want; it.status = want ? "confirmed" : "generated"; changed += 1; }
+        });
+        if (st) st.counts = { total: st.items.length, generated: st.items.filter((i) => i.exists).length, confirmed: st.items.filter((i) => i.confirmed).length };
+        return { ok: true, changed, state: st };
+      }
+      case "interest_card_qc_state":
+        if (!window.__icQc) {
+          const labels = [
+            ["verify", "interest-card-cli verify 通过（静态 / 完整校验）"],
+            ["shot", "看过卡面截图（browser shot）：无遮挡 / 溢出 / 错位"],
+            ["assets", "素材已用 transfer-file 上传，并用 https 地址引用"],
+            ["interactive", "核心交互可完成一局：点按有反馈、可重开 / 结算"],
+            ["text", "文字完整可见可读，按钮可点"],
+            ["preview", "已用真机预览或分享确认（可选）"],
+          ];
+          window.__icQc = { path: ".forge/interest-card-qc.json", lastVerify: null, lastShot: null, checklist: labels.map(([id, label]) => ({ id, label, checked: false, note: "" })), counts: { total: 6, checked: 0, unchecked: 6 }, updatedAt: "" };
+        }
+        return window.__icQc;
+      case "interest_card_qc_verify": {
+        window.__icQcVerifyCalls = (window.__icQcVerifyCalls || 0) + 1;
+        const q = window.__icQc || { checklist: [] };
+        q.lastVerify = { at: "2026-12-27 15:00:00", ok: true, exitCode: 0, summary: "verify 通过", issues: [], raw: '{"ok":true,"data":{"summary":"verify 通过"}}' };
+        (q.checklist || []).forEach((it) => { if (it.id === "verify") it.checked = true; });
+        q.counts = { total: (q.checklist || []).length, checked: (q.checklist || []).filter((i) => i.checked).length, unchecked: (q.checklist || []).filter((i) => !i.checked).length };
+        return { ok: true, summary: "verify 通过", issues: [], state: q };
+      }
+      case "interest_card_qc_shot": {
+        window.__icQcShotCalls = (window.__icQcShotCalls || 0) + 1;
+        const q = window.__icQc || { checklist: [] };
+        const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
+        q.lastShot = { at: "2026-12-27 15:00:05", ok: true, files: ["/Users/demo/Documents/ForgeInterestCards/card-p1/.dycard/artifacts/browser/s1/card.png"], note: "", error: "", previewDataUrl: tiny, raw: "{}" };
+        return { ok: true, files: q.lastShot.files, message: "已截取卡面截图", state: q };
+      }
+      case "interest_card_qc_checklist_save": {
+        window.__icQcChecklistSaveArgs = { items: JSON.parse(JSON.stringify((args && args.items) || [])) };
+        const q = window.__icQc || {};
+        q.checklist = (args && args.items) || [];
+        q.counts = { total: q.checklist.length, checked: q.checklist.filter((i) => i.checked).length, unchecked: q.checklist.filter((i) => !i.checked).length };
+        return { ok: true, state: q };
+      }
       // ---- 工具箱：抖音造世界（造世界编辑器 / douyin-world CLI） ----
       case "world_creator_state":
         return wcState;
@@ -9554,6 +9680,63 @@ def main():
         page.click('#icComposePane [data-ic-act="chat"]')
         page.wait_for_function("() => window.__icChatArgs && window.__icChatArgs.mode === 'new'", timeout=3000)
         page.wait_for_selector("#icChatOut .ic-ok-box", timeout=3000)
+        # ---- 兴趣卡工作台扩展：美术资产 / 质检·验收 / 玩法设计卡·数值卡 ----
+        assert page.eval_on_selector_all("#icTabs .ic-tab", "els => els.length") == 4, "兴趣卡页应有 4 个工作台页签"
+        assert page.eval_on_selector("#icPanelAssets", "el => el.hidden") and page.eval_on_selector("#icPanelQc", "el => el.hidden"), "非当前页签面板应隐藏"
+        # 美术资产：读素材计划 → 选风格生成 → 确认 → 手动添加
+        page.click('#icTabs [data-ic-tab="assets"]')
+        page.wait_for_function("() => !document.querySelector('#icPanelAssets')?.hidden && document.querySelector('#icWork')?.hidden", timeout=2000)
+        page.click('#icPanelAssets [data-ic-act="assetsPlan"]')
+        page.wait_for_function("() => document.querySelectorAll('#icPanelAssets .ic-asset-card').length === 2", timeout=3000)
+        assert "待生成" in page.inner_text("#icPanelAssets")
+        page.select_option("#icAssetStyle", "cuphead-rubberhose")
+        page.click('#icPanelAssets [data-ic-act="assetGen"][data-id="bg-candy-land"]')
+        page.wait_for_function("() => window.__icAssetsGenArgs && window.__icAssetsGenArgs.ids.includes('bg-candy-land')", timeout=3000)
+        assert page.evaluate("() => window.__icAssetsGenArgs.presetId") == "cuphead-rubberhose", "素材生成应带上选中的资产风格"
+        page.wait_for_function("() => document.querySelector('#icPanelAssets .ic-asset-card')?.textContent.includes('已生成')", timeout=3000)
+        assert "正在生成素材" in page.inner_text("#icPanelAssets .ic-install-log"), "素材生成进度应实时显示"
+        page.click('#icPanelAssets [data-ic-act="assetConfirm"][data-id="bg-candy-land"]')
+        page.wait_for_function("() => document.querySelector('#icPanelAssets')?.textContent.includes('已确认 1')", timeout=3000)
+        page.click('#icPanelAssets [data-ic-act="assetAddToggle"]')
+        page.wait_for_selector("#icAssetName", timeout=2000)
+        page.fill("#icAssetName", "雪夜小屋")
+        page.fill("#icAssetUsage", "卡面背景")
+        page.click('#icPanelAssets [data-ic-act="assetAdd"]')
+        page.wait_for_function("() => document.querySelectorAll('#icPanelAssets .ic-asset-card').length === 3", timeout=3000)
+        # 质检 / 验收：verify → 卡面截图 → 勾选自动保存 → 未通过项回填
+        page.click('#icTabs [data-ic-tab="qc"]')
+        page.wait_for_function("() => !document.querySelector('#icPanelQc')?.hidden", timeout=2000)
+        page.wait_for_selector("#icPanelQc .ic-qc-item", timeout=3000)
+        assert page.eval_on_selector_all("#icPanelQc .ic-qc-item", "els => els.length") == 6
+        page.click('#icPanelQc [data-ic-act="qcVerify"]')
+        page.wait_for_function("() => window.__icQc?.lastVerify?.ok === true", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#icPanelQc')?.textContent.includes('verify 通过')", timeout=3000)
+        page.click('#icPanelQc [data-ic-act="qcShot"]')
+        page.wait_for_function("() => window.__icQc?.lastShot?.ok === true", timeout=3000)
+        page.wait_for_selector("#icPanelQc .ic-shot-img", timeout=3000)
+        page.click('#icPanelQc input[data-ic-qc-check="1"]')
+        page.wait_for_function("() => window.__icQcChecklistSaveArgs && window.__icQcChecklistSaveArgs.items[1].checked === true", timeout=3000)
+        page.click('#icPanelQc [data-ic-act="qcBackfill"]')
+        page.wait_for_function("() => !document.querySelector('#icWork')?.hidden && document.querySelector('#icChatInput')?.value.includes('未通过')", timeout=3000)
+        # 玩法设计卡 · 数值卡：从 DESIGN.md 摘录 → 保存；数值卡校验拦截 → 修正后保存
+        page.click('#icTabs [data-ic-tab="design"]')
+        page.wait_for_function("() => !document.querySelector('#icPanelDesign')?.hidden", timeout=2000)
+        page.wait_for_selector("#icDesignMd", timeout=3000)
+        page.click('#icPanelDesign [data-ic-act="designFromMd"]')
+        page.wait_for_function("() => document.querySelector('#icDesignMd')?.value.includes('三消')", timeout=3000)
+        page.click('#icPanelDesign [data-ic-act="designSave"]')
+        page.wait_for_function("() => window.__icDesignSaveCalls === 1 && (window.__icDesignSaved || '').includes('三消')", timeout=3000)
+        page.fill('#icPanelDesign td input[data-ic-bk-index="0"][data-ic-bk-field="key"]', "")
+        page.click('#icPanelDesign [data-ic-act="balanceSave"]')
+        page.wait_for_function("() => window.__icBalanceSaveArgs && window.__icBalanceSaveArgs.params[0].key === ''", timeout=3000)
+        page.wait_for_selector("#icPanelDesign .ic-bal-issues", timeout=3000)
+        assert page.evaluate("() => window.__icBalanceSaved === false"), "空 key 应被校验拦截（不保存）"
+        page.fill('#icPanelDesign td input[data-ic-bk-index="0"][data-ic-bk-field="key"]', "targetScore")
+        page.click('#icPanelDesign [data-ic-act="balanceSave"]')
+        page.wait_for_function("() => window.__icBalanceSaved === true", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#icPanelDesign')?.textContent.includes('数值卡已保存')", timeout=3000)
+        page.click('#icTabs [data-ic-tab="collab"]')
+        page.wait_for_function("() => !document.querySelector('#icWork')?.hidden && document.querySelector('#icPanelDesign')?.hidden", timeout=2000)
         shot(page, "27i-工具库-抖音兴趣卡")
         page.click("#icBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)

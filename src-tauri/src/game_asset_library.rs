@@ -1317,7 +1317,7 @@ fn doubao_image_request(
 /// - Seedream 4.0：参考图走 `/images/generations` 的 `image` 字段（HTTP 400 自动退回纯文本重试）；
 /// - 本地代理网关：参考图走 `/images/edits` 图生图（模型自动推导 `-edit` 变体），失败时退回纯文生图；
 /// - 其它通道：纯文本生图（后面仍会做身份一致性质检）。
-fn doubao_generate_image(cfg: &DoubaoConfig, prompt: &str, reference: Option<&[u8]>) -> Result<Vec<u8>, String> {
+pub(crate) fn doubao_generate_image(cfg: &DoubaoConfig, prompt: &str, reference: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()

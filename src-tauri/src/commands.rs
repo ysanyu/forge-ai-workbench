@@ -9633,6 +9633,261 @@ pub async fn world_creator_chat(
     .map_err(|e| format!("造世界 AI 协作异常：{}；请重试。", e))?
 }
 
+// ---------- 工具库 · 抖音兴趣卡工作台扩展（玩法设计卡 / 数值卡 / 美术资产库 / 质检验收） ----------
+
+/// 兴趣卡 · 玩法设计卡：读取（不存在时返回默认模板）。
+#[tauri::command]
+pub async fn interest_card_design_read(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::design_read(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取玩法设计卡异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 玩法设计卡：保存（非空、≤20000 字）。
+#[tauri::command]
+pub async fn interest_card_design_save(app: tauri::AppHandle, project: String, markdown: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::design_save(&dir, &markdown)
+    })
+    .await
+    .map_err(|e| format!("保存玩法设计卡异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 玩法设计卡：从工程自带 DESIGN.md 摘一版初稿（不写盘，前端确认后再保存）。
+#[tauri::command]
+pub async fn interest_card_design_from_design_md(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::design_from_design_md(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取 DESIGN.md 异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 数值卡：读取（不存在时返回默认模板）。
+#[tauri::command]
+pub async fn interest_card_balance_read(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::balance_read(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取数值卡异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 数值卡：保存（先校验；有 error 不写盘，返回 saved=false + issues）。
+#[tauri::command]
+pub async fn interest_card_balance_save(
+    app: tauri::AppHandle,
+    project: String,
+    notes: Option<String>,
+    params: Vec<crate::interest_card_studio::CardBalanceParam>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::balance_save(&dir, notes.as_deref().unwrap_or(""), params)
+    })
+    .await
+    .map_err(|e| format!("保存数值卡异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：状态（素材清单 + 缩略预览 data URL + 计数）。
+#[tauri::command]
+pub async fn interest_card_assets_state(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::assets_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取兴趣卡素材库异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：从 DESIGN.md 的「素材计划」表解析素材清单（与已有记录合并）。
+#[tauri::command]
+pub async fn interest_card_assets_plan(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::assets_plan(&dir)
+    })
+    .await
+    .map_err(|e| format!("规划兴趣卡素材清单异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：按素材清单生图（风格预设 + 豆包/本地网关）+ 透明底抠图 + 质检记录。
+#[tauri::command]
+pub async fn interest_card_assets_generate(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Option<Vec<String>>,
+    preset_id: Option<String>,
+    channel: Channel<crate::interest_card::InterestEvent>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::path_ext::extend_process_path();
+        let dir = project_dir(&app2, &project)?;
+        let preset_dir = presets_config_dir(&app2).ok();
+        let app_cfg = crate::config::load(&app2);
+        let doubao = crate::game_asset_library::doubao_config_from(&app_cfg);
+        let res = crate::interest_card_studio::assets_generate(
+            &dir,
+            ids,
+            preset_id,
+            preset_dir.as_deref(),
+            doubao.as_ref(),
+            &channel,
+        );
+        match &res {
+            Ok(v) => app2.state::<crate::logger::Logger>().log_for(
+                &dir,
+                "INFO",
+                "assets",
+                &format!(
+                    "兴趣卡素材生成：{}",
+                    v.get("message").and_then(|m| m.as_str()).unwrap_or("")
+                ),
+            ),
+            Err(e) => app2.state::<crate::logger::Logger>().log_for(
+                &dir,
+                "WARN",
+                "assets",
+                &format!("兴趣卡素材生成失败：{}", e),
+            ),
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("生成兴趣卡素材异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：手动添加一条素材记录。
+#[tauri::command]
+pub async fn interest_card_assets_add(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+    usage: Option<String>,
+    ratio: Option<String>,
+    transparent: Option<bool>,
+    category: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::assets_add(
+            &dir,
+            &name,
+            usage.as_deref().unwrap_or(""),
+            ratio.as_deref().unwrap_or(""),
+            transparent.unwrap_or(false),
+            category.as_deref().unwrap_or("other"),
+        )
+    })
+    .await
+    .map_err(|e| format!("添加兴趣卡素材异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：移除素材记录（不删除任何文件）。
+#[tauri::command]
+pub async fn interest_card_assets_remove(app: tauri::AppHandle, project: String, id: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::assets_remove(&dir, &id)
+    })
+    .await
+    .map_err(|e| format!("移除兴趣卡素材异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 美术资产库：确认 / 取消确认素材（只有已生成文件才能确认）。
+#[tauri::command]
+pub async fn interest_card_assets_confirm(
+    app: tauri::AppHandle,
+    project: String,
+    ids: Option<Vec<String>>,
+    confirmed: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::assets_confirm(&dir, ids, confirmed.unwrap_or(true))
+    })
+    .await
+    .map_err(|e| format!("确认兴趣卡素材异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 质检 / 验收：状态（最近 verify / 卡面截图 / 验收清单）。
+#[tauri::command]
+pub async fn interest_card_qc_state(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::qc_state(&dir)
+    })
+    .await
+    .map_err(|e| format!("读取兴趣卡质检状态异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 质检：运行 `interest-card-cli verify --json`（在卡片工程目录）。
+#[tauri::command]
+pub async fn interest_card_qc_verify(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        let res = crate::interest_card_studio::qc_verify(&dir);
+        if let Ok(v) = &res {
+            app2.state::<crate::logger::Logger>().log_for(
+                &dir,
+                "INFO",
+                "qc",
+                &format!("兴趣卡 verify：{}", v.get("summary").and_then(|s| s.as_str()).unwrap_or("")),
+            );
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("运行兴趣卡 verify 异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 质检：运行 `interest-card-cli browser open --shot card --json` 截取整张卡面截图。
+#[tauri::command]
+pub async fn interest_card_qc_shot(app: tauri::AppHandle, project: String) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::qc_shot(&dir)
+    })
+    .await
+    .map_err(|e| format!("运行兴趣卡卡面截图异常：{}；请重试。", e))?
+}
+
+/// 兴趣卡 · 验收清单：保存勾选 / 条目（≤30 项）。
+#[tauri::command]
+pub async fn interest_card_qc_checklist_save(
+    app: tauri::AppHandle,
+    project: String,
+    items: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = project_dir(&app2, &project)?;
+        crate::interest_card_studio::qc_save_checklist(&dir, items)
+    })
+    .await
+    .map_err(|e| format!("保存兴趣卡验收清单异常：{}；请重试。", e))?
+}
+
 // ---------- 对话验收闭环：本地构建 / 测试 / lint 检查 ----------
 
 /// 运行本地验收（全程离线）：识别项目类型并执行可用的 lint / typecheck / build / test。

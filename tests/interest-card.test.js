@@ -25,6 +25,7 @@ const css = readFileSync(new URL("src/styles.css", root), "utf8");
 const libRs = readFileSync(new URL("src-tauri/src/lib.rs", root), "utf8");
 const commandsRs = readFileSync(new URL("src-tauri/src/commands.rs", root), "utf8");
 const interestRs = readFileSync(new URL("src-tauri/src/interest_card.rs", root), "utf8");
+const studioRs = readFileSync(new URL("src-tauri/src/interest_card_studio.rs", root), "utf8");
 const smoke = readFileSync(new URL("scripts/ui_smoke.py", root), "utf8");
 const entryImport = readFileSync(new URL("tests/entry-import.test.js", root), "utf8");
 
@@ -256,3 +257,30 @@ assert.ok(smoke.includes("#toolboxInterestCard"), "冒烟缺少抖音兴趣卡�
 assert.ok(css.includes(".ic-"), "styles.css 缺少 .ic-* 样式");
 // 入口导入顺序同步
 assert.ok(entryImport.includes('["interest-card", "src/interest-card.js"]'), "tests/entry-import.test.js 需同步 interest-card 模块");
+
+// 工作台扩展（对齐小游戏那一套）：玩法设计卡 / 数值卡 / 美术资产库 / 质检验收
+for (const cmd of [
+  "interest_card_design_read", "interest_card_design_save", "interest_card_design_from_design_md",
+  "interest_card_balance_read", "interest_card_balance_save",
+  "interest_card_assets_state", "interest_card_assets_plan", "interest_card_assets_generate",
+  "interest_card_assets_add", "interest_card_assets_remove", "interest_card_assets_confirm",
+  "interest_card_qc_state", "interest_card_qc_verify", "interest_card_qc_shot", "interest_card_qc_checklist_save",
+]) {
+  assert.ok(commandsRs.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
+  assert.ok(libRs.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
+  assert.ok(main.includes(`invoke("${cmd}"`), `main.js 未调用 ${cmd}`);
+}
+assert.ok(libRs.includes("mod interest_card_studio;"), "lib.rs 未声明 interest_card_studio 模块");
+assert.ok(studioRs.includes("parse_design_asset_table") && studioRs.includes("cutout_to_transparent") && studioRs.includes("doubao_generate_image"), "素材库应复用素材计划解析 / 抠图 / 生图");
+assert.ok(studioRs.includes('"verify", "--json"') && studioRs.includes('"browser", "open", "--shot", "card", "--json"'), "质检应调用 interest-card-cli verify / browser shot");
+assert.ok(studioRs.includes("【玩法设计卡") && studioRs.includes("【数值卡") && studioRs.includes("【卡片美术素材库"), "提示词块应包含设计卡 / 数值卡 / 素材库");
+assert.ok(interestRs.includes("crate::interest_card_studio::prompt_block(&work_dir)"), "chat 应把设定块注入提示词（仅已有工程）");
+// 工作台页签 + 三块面板
+assert.ok(main.includes('id="icTabs"') && main.includes('id="icPanelAssets"') && main.includes('id="icPanelQc"') && main.includes('id="icPanelDesign"'), "兴趣卡页缺少工作台页签面板");
+assert.ok(main.includes("const ensureStudio = async () =>") && main.includes("applyTabDom"), "缺少页签切换 / 懒加载逻辑");
+assert.ok(css.includes(".ic-tabpanel[hidden] { display: none !important; }") && css.includes(".ic-work[hidden] { display: none !important; }"), "页签面板需正确隐藏");
+for (const needle of ["ic-asset-grid", "ic-qc-grid", "ic-design-grid", "ic-bal-table"]) assert.ok(css.includes(needle), `styles.css 缺少 ${needle}`);
+for (const cmd of ["interest_card_design_read", "interest_card_balance_read", "interest_card_assets_state", "interest_card_assets_plan", "interest_card_assets_generate", "interest_card_qc_state", "interest_card_qc_verify", "interest_card_qc_shot", "interest_card_qc_checklist_save"]) {
+  assert.ok(smoke.includes(`case "${cmd}":`), `冒烟桩缺少 ${cmd}`);
+}
+assert.ok(smoke.includes('#icTabs [data-ic-tab="assets"]') && smoke.includes('#icTabs [data-ic-tab="qc"]') && smoke.includes('#icTabs [data-ic-tab="design"]'), "冒烟应覆盖三个工作台页签");

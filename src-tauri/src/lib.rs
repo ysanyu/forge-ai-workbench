@@ -27,6 +27,7 @@ mod self_upgrade_state;
 mod status_bar;
 mod creator_tool;
 mod interest_card;
+mod interest_card_studio;
 mod builtin_skills;
 mod recipes;
 mod recovery_actions;
@@ -543,6 +544,21 @@ pub fn run() {
             commands::interest_card_pull,
             commands::interest_card_help,
             commands::interest_card_chat,
+            commands::interest_card_design_read,
+            commands::interest_card_design_save,
+            commands::interest_card_design_from_design_md,
+            commands::interest_card_balance_read,
+            commands::interest_card_balance_save,
+            commands::interest_card_assets_state,
+            commands::interest_card_assets_plan,
+            commands::interest_card_assets_generate,
+            commands::interest_card_assets_add,
+            commands::interest_card_assets_remove,
+            commands::interest_card_assets_confirm,
+            commands::interest_card_qc_state,
+            commands::interest_card_qc_verify,
+            commands::interest_card_qc_shot,
+            commands::interest_card_qc_checklist_save,
             commands::workbuddy_deploy_state,
             commands::workbuddy_deploy_set_config,
             commands::workbuddy_deploy,

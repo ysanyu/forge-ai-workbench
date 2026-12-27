@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.179] - 2026-12-27
+
+### 新增
+- **兴趣卡工作台：把「小游戏那一套」搬过来（美术资产库 / 质检·验收 / 玩法设计卡·数值卡）**：抖音兴趣卡工具页新增 4 个页签——**协作**（现有）/ **美术资产** / **质检 / 验收** / **玩法设计卡 · 数值卡**；后三个页签针对当前选中的卡片工程，未选工程时给出「去协作页签选作品」入口；所有 Forge 数据只写 `<卡片工程>/.forge/`（自动补进工程 `.gitignore`，避免被 `interest-card-cli push` 同步、不删用户文件）：
+  - **美术资产库（素材库）**：`interest_card_assets_*` 系列命令 + `.forge/interest-card-assets.json` + `.forge/interest-card-assets/`。**从 DESIGN.md 的「素材计划」表解析素材清单**（`parse_design_asset_table`：ID / 用途 / 比例 / 透明底 / 分类猜测，与已有记录合并保留已生成状态，可重复读取）；**生图**走小游戏同款通道（`doubao_config_from` 豆包 / 本地代理网关 + `game_asset_library::doubao_generate_image`）+ 选中的资产风格预设（`design_presets::preset_prompt_with`）→ **透明底自动抠图**（`game_cutout::cutout_to_transparent`，非纯色底保留原图并提示）→ 质检记录（尺寸 / 透明底 / 是否纯色底）；逐张生成即时落盘 + `Channel` 进度提示（正在生成 1/N…）、单张失败不影响其它；界面显示缩略图（保留透明的 data URL 预览）/ 分类 / 比例 / 状态 / 检查项与问题，可单张生成 · 重新生成 · 生成全部待生成 · 确认 / 取消确认 · 移除记录 · 手动添加（名称 / 用途 / 分类 / 比例 / 透明底）· 风格下拉（与协作页签资产风格共用）；确认素材通过提示词块告诉 Claude「确认文件在 `.forge/interest-card-assets/…`，写进卡片要用 `interest-card-cli transfer-file` 上传」。
+  - **质检 / 验收**：`interest_card_qc_*` 命令 + `.forge/interest-card-qc.json`。**运行 verify**（`interest-card-cli verify --json`，解析 ok / summary / issues 并保存原始输出，通过自动勾选清单 verify 项、不通过取消勾选）；**截取卡面截图**（`interest-card-cli browser open --shot card --json`，从回执收集截图文件并返回缩略预览）；**验收清单** 默认 6 项（verify 通过 / 看过卡面截图无遮挡溢出错位 / 素材已 transfer-file 上传并用 https 引用 / 核心交互可完成一局 / 文字完整可见按钮可点 / 真机预览确认），勾选自动保存；**「把未通过项回填到 Claude 输入框」** 自动切回协作页签并填入修复提示。
+  - **玩法设计卡 · 数值卡**：`interest_card_design_*` / `interest_card_balance_*` 命令 + `.forge/interest-card-design.md` / `.forge/interest-card-balance.json`。玩法设计卡 Markdown 编辑（默认模板 / **从 DESIGN.md 摘一版**：核心玩法与交互、视觉方向、素材计划），保存非空 ≤20000 字；数值卡 5 个分组（核心规则 / 计分 / 难度 / 奖励与反馈 / 其他）、默认 6 条模板参数（通关目标分 / 步数·时长上限 / 基础分 / 连击系数 / 难度递增 / 通关奖励）、表格内联编辑（增删行）、**保存前校验**（空 key / 重复 key / 空名称 / 非数字 / 上下限倒置 / 越界，error 时拒绝写盘并列出问题与修复建议）；**三块设定都会注入 Claude 协作提示词**（`interest_card_studio::prompt_block`：玩法设计卡 + 已校验数值卡 + 素材库清单（状态/文件/用途/透明底）+ 未完成验收项；仅当选中已有卡片工程时注入）。
+  - Rust 新增 `src-tauri/src/interest_card_studio.rs`（15 个 `async + spawn_blocking` 命令）+ 5 条单测（设计卡读写 / 从 DESIGN.md 摘录、数值卡校验与保存、素材计划表解析、素材增删确认、验收清单与提示词块）；`cargo test --lib` **975 passed / 0 failed / 6 ignored**；前端新增工作台页签与三块面板（`.ic-tab*` / `.ic-asset-*` / `.ic-qc-*` / `.ic-design-*` / `.ic-bal-*` 样式），`scripts/ui_smoke.py` 补 15 个桩 + 三页签断言（素材计划→选风格生成→确认→手动添加；verify→截图→勾选保存→回填；设计卡摘录保存→数值卡空 key 拦截→修正保存）；`tests/interest-card.test.js` 补源码守卫；`npm run build`、JS 测试、Playwright 工作台全流程与旧流程回归通过。
+
+### 修复
+- 
+
 ## [2.33.178] - 2026-12-27
 
 ### 新增

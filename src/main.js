@@ -28529,6 +28529,15 @@ function interestCardUiState() {
           return "";
         }
       })(),
+      // 工作台页签：collab 协作 | assets 美术资产 | qc 质检/验收 | design 玩法设计卡·数值卡
+      tab: "collab",
+      studioFor: "",
+      assets: null, assetsLoaded: false, assetsLoading: false, assetsError: "", assetsPlanBusy: false, assetsGenBusy: false,
+      assetsBusyId: "", assetsLog: [], assetsMsg: "", assetsAddOpen: false, assetsStyleId: "",
+      assetsAdd: { name: "", usage: "", ratio: "9:16", transparent: false, category: "bg" },
+      qc: null, qcLoaded: false, qcLoading: false, qcError: "", qcVerifyBusy: false, qcShotBusy: false, qcMsg: "",
+      design: null, designLoaded: false, designLoading: false, designError: "", designSaving: false, designMsg: "", designDraft: "",
+      balance: null, balanceLoaded: false, balanceLoading: false, balanceError: "", balanceSaving: false, balanceMsg: "", balanceDraft: [], balanceNotesDraft: "",
       // 第 1 步：安装 CLI 和配套技能
       installing: false,
       installLog: [],
@@ -28629,6 +28638,11 @@ function mountInterestCardPage(host) {
             <section class="ic-card" id="icSkillCard"></section>
           </div>
         </section>
+        <!-- 工作台页签：协作 / 美术资产 / 质检·验收 / 玩法设计卡·数值卡 -->
+        <div class="ic-tabs-row">
+          <div class="ic-tabs" id="icTabs" role="tablist"></div>
+          <span class="ic-tab-hint" id="icTabHint"></span>
+        </div>
         <!-- 第 4 步（历史提交）+ 第 5 步（展示效果 / Claude 输入）：左右 2:3 -->
         <div class="ic-work" id="icWork">
           <section class="ic-pane ic-history-pane" id="icHistoryPane"></section>
@@ -28637,6 +28651,9 @@ function mountInterestCardPage(host) {
             <section class="ic-pane ic-compose-pane" id="icComposePane"></section>
           </div>
         </div>
+        <div class="ic-tabpanel" id="icPanelAssets" hidden></div>
+        <div class="ic-tabpanel" id="icPanelQc" hidden></div>
+        <div class="ic-tabpanel" id="icPanelDesign" hidden></div>
       </div>
     </div>`;
 
@@ -29013,6 +29030,649 @@ function mountInterestCardPage(host) {
       </div>`;
   };
 
+  // ---------- 工作台页签：协作 / 美术资产 / 质检·验收 / 玩法设计卡·数值卡 ----------
+  const IC_TABS = [
+    { id: "collab", label: "协作" },
+    { id: "assets", label: "美术资产" },
+    { id: "qc", label: "质检 / 验收" },
+    { id: "design", label: "玩法设计卡 · 数值卡" },
+  ];
+  const IC_ASSET_CATS = [
+    ["bg", "背景"], ["character", "角色 / 主视觉"], ["prop", "道具 / 元素"], ["icon", "图标"],
+    ["title", "标题字"], ["fx", "特效"], ["cover", "封面"], ["other", "其他"],
+  ];
+  const IC_BAL_CATS = [
+    ["core", "核心规则"], ["score", "计分"], ["difficulty", "难度"], ["reward", "奖励与反馈"], ["other", "其他"],
+  ];
+  const tabOf = () => (["collab", "assets", "qc", "design"].includes(st.tab) ? st.tab : "collab");
+  const shortDirName = (p) => String(p || "").replace(/\\/g, "/").split("/").filter(Boolean).pop() || String(p || "");
+  const renderTabs = () => {
+    const bar = sec("icTabs");
+    if (!bar) return;
+    const cur = tabOf();
+    bar.innerHTML = IC_TABS.map((t) => `<button class="ic-tab ${t.id === cur ? "active" : ""}" type="button" role="tab" aria-selected="${t.id === cur ? "true" : "false"}" data-ic-act="tab" data-tab="${t.id}" data-ic-tab="${t.id}">${esc(t.label)}</button>`).join("");
+    const hint = host.querySelector("#icTabHint");
+    if (hint) {
+      const dir = selectedDir();
+      hint.textContent = dir ? `当前工程：${shortDirName(dir)}` : "先在「协作」页签左栏点一张兴趣卡（拉取 / 选中）再用这些页签";
+    }
+  };
+  const applyTabDom = () => {
+    if (!alive()) return;
+    const cur = tabOf();
+    const map = { collab: "icWork", assets: "icPanelAssets", qc: "icPanelQc", design: "icPanelDesign" };
+    for (const key of Object.keys(map)) {
+      const el = host.querySelector(`#${map[key]}`);
+      if (el) el.hidden = key !== cur;
+    }
+  };
+  const studioEmpty = (what) => `<div class="ic-tab-scroll"><div class="ic-empty">${icon("info", 16)} 还没有选中兴趣卡工程：本页签（${esc(what)}）需要针对一张已拉取的卡片工程。</div>
+    <div><button class="btn-sm primary" type="button" data-ic-act="tab" data-tab="collab">${icon("arrow-left", 12)} 去「协作」页签选一张作品</button></div></div>`;
+
+  const resetStudioFor = (dir) => {
+    st.studioFor = dir;
+    st.assets = null; st.assetsLoaded = false; st.assetsError = ""; st.assetsMsg = ""; st.assetsLog = [];
+    st.assetsAddOpen = false; st.assetsAdd = { name: "", usage: "", ratio: "9:16", transparent: false, category: "bg" };
+    st.qc = null; st.qcLoaded = false; st.qcError = ""; st.qcMsg = "";
+    st.design = null; st.designLoaded = false; st.designError = ""; st.designMsg = ""; st.designDraft = "";
+    st.balance = null; st.balanceLoaded = false; st.balanceError = ""; st.balanceMsg = ""; st.balanceDraft = []; st.balanceNotesDraft = "";
+  };
+  const ensureStudio = async () => {
+    const dir = selectedDir();
+    if (st.studioFor !== dir) resetStudioFor(dir);
+    const tab = tabOf();
+    if (!dir) {
+      if (tab === "assets") renderAssets();
+      else if (tab === "qc") renderQc();
+      else if (tab === "design") renderDesignPanel();
+      renderTabs();
+      return;
+    }
+    if (tab === "assets") {
+      if (!st.assetsLoaded) await loadAssets();
+      else renderAssets();
+    } else if (tab === "qc") {
+      if (!st.qcLoaded) await loadQc();
+      else renderQc();
+    } else if (tab === "design") {
+      if (!st.designLoaded || !st.balanceLoaded) await loadDesignBalance();
+      else renderDesignPanel();
+    }
+    renderTabs();
+  };
+
+  // ---------- 美术资产库（素材库） ----------
+  const applyAssetsState = (res) => {
+    if (res && res.state) st.assets = res.state;
+    else if (res && res.items) st.assets = res;
+  };
+  const loadAssets = async () => {
+    const dir = selectedDir();
+    if (!dir || st.assetsLoading) return;
+    st.assetsLoading = true; st.assetsError = "";
+    renderAssets();
+    try {
+      const raw = await invoke("interest_card_assets_state", { project: dir });
+      if (st.studioFor !== dir) return;
+      st.assets = raw || null;
+      st.assetsLoaded = true;
+      if (!st.assetsStyleId) st.assetsStyleId = st.styleId || (raw && raw.styleId) || "";
+    } catch (e) {
+      if (st.studioFor !== dir) return;
+      st.assetsError = String(e).split("\n")[0];
+    }
+    st.assetsLoading = false;
+    renderAssets();
+  };
+  const renderAssets = () => {
+    const box = sec("icPanelAssets");
+    if (!box) return;
+    const dir = selectedDir();
+    if (!dir) { box.innerHTML = studioEmpty("美术资产"); return; }
+    const raw = st.assets || { items: [], counts: { total: 0, generated: 0, confirmed: 0 } };
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    const counts = raw.counts || { total: items.length, generated: 0, confirmed: 0 };
+    const styleId = st.assetsStyleId || st.styleId || "";
+    const styleOptions = `<option value="">不指定风格（按卡片 DESIGN.md 视觉方向）</option>${presetOptionsHtml(styleId || "__none__", "asset")}`;
+    const catOpts = (cur) => IC_ASSET_CATS.map(([id, label]) => `<option value="${id}" ${cur === id ? "selected" : ""}>${esc(label)}</option>`).join("");
+    let listHtml = "";
+    if (st.assetsError) {
+      listHtml = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.assetsError)}</span><button class="btn-sm" type="button" data-ic-act="assetsReload">重试</button></div>`;
+    } else if (st.assetsLoading && !st.assets) {
+      listHtml = `<div class="ic-empty"><span class="spinner"></span> 正在读取素材库…</div>`;
+    } else if (!items.length) {
+      listHtml = `<div class="ic-empty">还没有素材：点上方「从 DESIGN.md 读素材计划」按素材清单生成，或在下面手动添加一条素材。</div>`;
+    } else {
+      listHtml = `<div class="ic-asset-grid">${items.map((a) => {
+        const pending = !a.exists;
+        const status = a.confirmed ? "已确认" : pending ? "待生成" : "已生成";
+        return `<div class="ic-asset-card ${a.confirmed ? "confirmed" : ""}">
+          <div class="ic-asset-thumb">${a.previewDataUrl ? `<img src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" loading="lazy" />` : `<span class="ic-asset-ph">${icon("image", 22)}<small>${pending ? "待生成" : "无预览"}</small></span>`}</div>
+          <div class="ic-asset-info">
+            <div class="ic-asset-name"><b title="${esc(a.name)}">${esc(a.name)}</b><span class="ic-badge ${a.confirmed ? "ok" : pending ? "warn" : ""}">${esc(status)}</span></div>
+            <div class="ic-asset-meta">${esc(a.categoryLabel || a.category || "其他")}${a.ratio ? ` · ${esc(a.ratio)}` : ""}${a.sizeHint ? ` · ${esc(a.sizeHint)}` : ""}${a.transparent ? " · 透明底" : ""}${a.source === "manual" ? " · 手动" : ""}</div>
+            <div class="ic-asset-usage" title="${esc(a.usage || "")}">${esc(a.usage || "（未填用途）")}</div>
+            ${(a.checks || []).length ? `<div class="ic-asset-checks">${(a.checks || []).slice(0, 3).map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : ""}
+            ${(a.issues || []).length ? `<div class="ic-asset-issues">${(a.issues || []).slice(0, 4).map((c) => `<span>${icon("triangle-alert", 11)} ${esc(c)}</span>`).join("")}</div>` : ""}
+            <div class="ic-asset-actions">
+              <button class="btn-sm primary" type="button" data-ic-act="assetGen" data-id="${esc(a.id)}" ${st.assetsGenBusy || st.assetsBusyId ? "disabled" : ""}>${st.assetsBusyId === a.id ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 12)} ${a.exists ? "重新生成" : "生成"}`}</button>
+              <button class="btn-sm ${a.confirmed ? "" : "primary"}" type="button" data-ic-act="assetConfirm" data-id="${esc(a.id)}" data-confirm="${a.confirmed ? "0" : "1"}" ${a.exists ? "" : "disabled"}>${a.confirmed ? "取消确认" : "确认"}</button>
+              <button class="btn-sm" type="button" data-ic-act="assetRemove" data-id="${esc(a.id)}" title="只移除素材记录，不删除已生成文件">${icon("trash-2", 12)}</button>
+            </div>
+          </div>
+        </div>`;
+      }).join("")}</div>`;
+    }
+    const add = st.assetsAdd || {};
+    const addForm = st.assetsAddOpen ? `<div class="ic-asset-add">
+      <input type="text" id="icAssetName" placeholder="素材名称，例如 雪夜小屋背景" value="${esc(add.name || "")}" autocomplete="off" spellcheck="false" />
+      <input type="text" id="icAssetUsage" placeholder="用途 / 放在卡面的哪里（例如 卡面背景 9:16）" value="${esc(add.usage || "")}" autocomplete="off" spellcheck="false" />
+      <select id="icAssetCategory" title="素材类型">${catOpts(add.category || "bg")}</select>
+      <select id="icAssetRatio" title="画面比例">${["9:16", "16:9", "1:1", "3:4", ""].map((r) => `<option value="${r}" ${(add.ratio || "") === r ? "selected" : ""}>${r || "比例不指定"}</option>`).join("")}</select>
+      <label class="ic-asset-checkbox"><input type="checkbox" id="icAssetTransparent" ${add.transparent ? "checked" : ""} /> 透明底（自动抠图）</label>
+      <button class="btn-sm primary" type="button" data-ic-act="assetAdd">${icon("plus", 12)} 添加素材</button>
+      <button class="btn-sm" type="button" data-ic-act="assetAddToggle">取消</button>
+    </div>` : "";
+    box.innerHTML = `<div class="ic-tab-scroll">
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("image", 15)}<span>美术资产库（卡片素材）</span>
+          <span class="ic-badge ${counts.confirmed ? "ok" : ""}">${counts.total} 项 · 已生成 ${counts.generated} · 已确认 ${counts.confirmed}</span>
+        </div>
+        <div class="ic-card-actions">
+          <select id="icAssetStyle" class="ic-style-select" style="flex:none;width:220px" title="素材美术风格：来自 AI 美术风格预设 / 设计规范预设（与协作页签的资产风格共用）">${styleOptions}</select>
+          <button class="btn-sm" type="button" data-ic-act="assetsPlan" ${st.assetsPlanBusy || st.assetsGenBusy ? "disabled" : ""}>${st.assetsPlanBusy ? '<span class="spinner"></span> 读取中' : `${icon("list-tree", 12)} 从 DESIGN.md 读素材计划`}</button>
+          <button class="btn-sm primary" type="button" data-ic-act="assetsGenAll" ${st.assetsGenBusy || st.assetsBusyId || !items.some((i) => !i.exists) ? "disabled" : ""}>${st.assetsGenBusy ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 12)} 生成待生成素材`}</button>
+          <button class="btn-sm" type="button" data-ic-act="assetAddToggle">${icon("plus", 12)} 手动添加</button>
+        </div>
+      </div>
+      ${st.assetsMsg ? `<div class="ic-hint">${icon("info", 12)} ${esc(st.assetsMsg)}</div>` : ""}
+      <div class="ic-hint">${icon("info", 12)} 素材文件生成在工程 <code>.forge/interest-card-assets/</code>（不会同步到沙箱）；点「确认」后回到「协作」页签让 Claude 写进卡片，并用 <code>interest-card-cli transfer-file</code> 上传拿 https 地址。生图通道与「设置 → 图像生成」共用（豆包 / 本地代理网关）。</div>
+      ${addForm}
+      ${listHtml}
+      ${(st.assetsLog || []).length ? `<pre class="install-log ic-install-log" id="icAssetsLog">${esc(st.assetsLog.join("\n"))}</pre>` : ""}
+    </div>`;
+    const logEl = box.querySelector("#icAssetsLog");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  };
+  const runAssetsPlan = async () => {
+    const dir = selectedDir();
+    if (!dir || st.assetsPlanBusy || st.assetsGenBusy) return;
+    st.assetsPlanBusy = true; st.assetsError = "";
+    renderAssets();
+    try {
+      const res = await invoke("interest_card_assets_plan", { project: dir });
+      if (st.studioFor !== dir) return;
+      applyAssetsState(res);
+      st.assetsMsg = String((res && res.message) || "");
+      toast(st.assetsMsg || "已读取素材计划", res && res.planFound ? "success" : "info");
+    } catch (e) {
+      st.assetsError = String(e).split("\n")[0];
+      toast(st.assetsError, "error");
+    }
+    st.assetsPlanBusy = false;
+    renderAssets();
+    renderTabs();
+  };
+  const runAssetsGenerate = async (ids) => {
+    const dir = selectedDir();
+    if (!dir || st.assetsGenBusy || st.assetsBusyId) return;
+    if (!ids || !ids.length) {
+      toast("没有要生成的素材（都已有文件了）", "info");
+      return;
+    }
+    st.assetsGenBusy = ids.length > 1;
+    st.assetsBusyId = ids.length === 1 ? ids[0] : "";
+    st.assetsLog = [];
+    st.assetsError = "";
+    renderAssets();
+    const channel = new Channel();
+    channel.onmessage = (e) => {
+      if (e && e.type === "notice" && e.message) {
+        st.assetsLog.push(String(e.message));
+        if (st.assetsLog.length > 200) st.assetsLog = st.assetsLog.slice(-120);
+        if (alive() && tabOf() === "assets") renderAssets();
+      }
+    };
+    try {
+      const res = await invoke("interest_card_assets_generate", {
+        project: dir,
+        ids,
+        presetId: st.assetsStyleId || st.styleId || null,
+        channel,
+      });
+      if (st.studioFor !== dir) return;
+      applyAssetsState(res);
+      st.assetsMsg = String((res && res.message) || "");
+      toast(st.assetsMsg || "素材生成完成", res && res.ok ? "success" : "info");
+    } catch (e) {
+      st.assetsError = String(e).split("\n")[0];
+      toast(st.assetsError, "error");
+    }
+    st.assetsBusyId = "";
+    st.assetsGenBusy = false;
+    renderAssets();
+    renderTabs();
+  };
+  const runAssetConfirm = async (id, confirmed) => {
+    const dir = selectedDir();
+    if (!dir || !id) return;
+    try {
+      const res = await invoke("interest_card_assets_confirm", { project: dir, ids: [id], confirmed });
+      if (st.studioFor !== dir) return;
+      applyAssetsState(res);
+      toast(confirmed ? "已确认素材：" + id : "已取消确认", "success");
+    } catch (e) {
+      toast(String(e).split("\n")[0], "error");
+    }
+    renderAssets();
+    renderTabs();
+  };
+  const runAssetRemove = async (id) => {
+    const dir = selectedDir();
+    if (!dir || !id) return;
+    try {
+      const res = await invoke("interest_card_assets_remove", { project: dir, id });
+      if (st.studioFor !== dir) return;
+      applyAssetsState(res);
+      toast("已移除素材记录（已生成文件保留在工程 .forge 里）", "success");
+    } catch (e) {
+      toast(String(e).split("\n")[0], "error");
+    }
+    renderAssets();
+    renderTabs();
+  };
+  const runAssetAdd = async () => {
+    const dir = selectedDir();
+    if (!dir) return;
+    const a = st.assetsAdd || {};
+    const name = String(a.name || "").trim();
+    if (!name) {
+      toast("请先填素材名称（例如 雪夜小屋背景）", "info");
+      return;
+    }
+    try {
+      const res = await invoke("interest_card_assets_add", {
+        project: dir,
+        name,
+        usage: String(a.usage || ""),
+        ratio: String(a.ratio || ""),
+        transparent: !!a.transparent,
+        category: String(a.category || "other"),
+      });
+      if (st.studioFor !== dir) return;
+      applyAssetsState(res);
+      st.assetsAdd = { name: "", usage: "", ratio: a.ratio || "9:16", transparent: false, category: a.category || "bg" };
+      st.assetsMsg = `已添加素材「${name}」`;
+      toast(st.assetsMsg, "success");
+    } catch (e) {
+      toast(String(e).split("\n")[0], "error");
+    }
+    renderAssets();
+    renderTabs();
+  };
+
+  // ---------- 质检 / 验收 ----------
+  const loadQc = async () => {
+    const dir = selectedDir();
+    if (!dir || st.qcLoading) return;
+    st.qcLoading = true; st.qcError = "";
+    renderQc();
+    try {
+      const raw = await invoke("interest_card_qc_state", { project: dir });
+      if (st.studioFor !== dir) return;
+      st.qc = raw || null;
+      st.qcLoaded = true;
+    } catch (e) {
+      if (st.studioFor !== dir) return;
+      st.qcError = String(e).split("\n")[0];
+    }
+    st.qcLoading = false;
+    renderQc();
+  };
+  const renderQc = () => {
+    const box = sec("icPanelQc");
+    if (!box) return;
+    const dir = selectedDir();
+    if (!dir) { box.innerHTML = studioEmpty("质检 / 验收"); return; }
+    const qc = st.qc || { lastVerify: null, lastShot: null, checklist: [], counts: { total: 0, checked: 0, unchecked: 0 } };
+    const v = qc.lastVerify || null;
+    const shot = qc.lastShot || null;
+    const items = Array.isArray(qc.checklist) ? qc.checklist : [];
+    const counts = qc.counts || { total: items.length, checked: items.filter((i) => i.checked).length, unchecked: items.filter((i) => !i.checked).length };
+    const errHtml = st.qcError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.qcError)}</span><button class="btn-sm" type="button" data-ic-act="qcReload">重试</button></div>` : "";
+    let verifyHtml = `${errHtml}<div class="ic-hint">${icon("info", 12)} 还没有运行过 verify：点「运行 verify」在沙箱里执行 <code>interest-card-cli verify --json</code>（本地改动记得先让 Claude push）。</div>`;
+    if (v) {
+      verifyHtml = `${errHtml}
+        <div class="${v.ok ? "ic-ok-box" : "vt-banner error"}">${icon(v.ok ? "circle-check" : "triangle-alert", 14)}<span>verify ${v.ok ? "通过" : "未通过"} · ${esc(v.summary || "")} · ${esc(v.at || "")}</span></div>
+        ${(v.issues || []).length ? `<div class="ic-qc-issues">${(v.issues || []).map((it) => `<div class="ic-qc-issue">${icon("triangle-alert", 12)} ${esc(it)}</div>`).join("")}</div>` : ""}
+        ${v.raw ? `<pre class="install-log ic-install-log">${esc(v.raw)}</pre>` : ""}`;
+    }
+    let shotHtml = `${errHtml}<div class="ic-hint">${icon("info", 12)} 还没有卡面截图：点「截取卡面截图」执行 <code>interest-card-cli browser open --shot card --json</code>（需要沙箱在线、本地改动已 push）。</div>`;
+    if (shot) {
+      if (shot.ok && shot.previewDataUrl) {
+        shotHtml = `${errHtml}<div class="ic-shot-wrap">
+          <img class="ic-shot-img" src="${esc(shot.previewDataUrl)}" alt="卡面截图" />
+          <div class="ic-shot-meta">
+            <b>最近截图 · ${esc(shot.at || "")}</b>
+            ${(shot.files || []).map((f) => `<code title="${esc(f)}">${esc(f)}</code>`).join("")}
+            <div class="ic-hint">${icon("info", 12)} 截图已保存到工程 <code>.dycard/artifacts/browser/</code>；确认无遮挡 / 溢出 / 错位后在下方清单勾选。</div>
+          </div>
+        </div>`;
+      } else {
+        shotHtml = `${errHtml}<div class="vt-banner error">${icon("triangle-alert", 14)}<span>卡面截图失败：${esc(shot.error || shot.note || "没有拿到截图文件")}${shot.at ? ` · ${esc(shot.at)}` : ""}</span></div>${shot.raw ? `<pre class="install-log ic-install-log">${esc(shot.raw)}</pre>` : ""}`;
+      }
+    }
+    const listHtml = items.map((it, i) => `<label class="ic-qc-item ${it.checked ? "done" : ""}">
+        <input type="checkbox" data-ic-qc-check="${i}" ${it.checked ? "checked" : ""} />
+        <span class="ic-qc-label">${esc(it.label)}</span>
+      </label>`).join("");
+    box.innerHTML = `<div class="ic-tab-scroll">
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("shield-check", 15)}<span>质检 / 验收</span><span class="ic-badge ${counts.unchecked === 0 && counts.total ? "ok" : ""}">清单 ${counts.checked}/${counts.total}${counts.unchecked ? ` · 剩 ${counts.unchecked} 项` : ""}</span></div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-ic-act="qcVerify" ${st.qcVerifyBusy || st.qcShotBusy ? "disabled" : ""}>${st.qcVerifyBusy ? '<span class="spinner"></span> verify 中…' : `${icon("shield-check", 12)} 运行 verify`}</button>
+          <button class="btn-sm primary" type="button" data-ic-act="qcShot" ${st.qcVerifyBusy || st.qcShotBusy ? "disabled" : ""}>${st.qcShotBusy ? '<span class="spinner"></span> 截图中…' : `${icon("image", 12)} 截取卡面截图`}</button>
+          <button class="btn-sm" type="button" data-ic-act="qcReload" ${st.qcLoading ? "disabled" : ""}>${icon("refresh-cw", 12)} 刷新</button>
+        </div>
+      </div>
+      ${st.qcMsg ? `<div class="ic-hint">${icon("info", 12)} ${esc(st.qcMsg)}</div>` : ""}
+      <div class="ic-qc-grid">
+        <section class="ic-qc-col">
+          <div class="ic-sub-title">${icon("shield-check", 13)} verify 结果</div>
+          ${verifyHtml}
+        </section>
+        <section class="ic-qc-col">
+          <div class="ic-sub-title">${icon("image", 13)} 卡面截图（375×812）</div>
+          ${shotHtml}
+        </section>
+      </div>
+      <section class="ic-qc-checklist">
+        <div class="ic-sub-title">${icon("list-checks", 13)} 验收清单 <span class="ic-muted">（勾选自动保存；未通过项可回填给 Claude 修）</span></div>
+        <div class="ic-qc-list">${listHtml}</div>
+        <div class="ic-qc-actions">
+          <button class="btn-sm primary" type="button" data-ic-act="qcBackfill" ${!counts.unchecked ? "disabled" : ""}>${icon("send", 12)} 把未通过项回填到 Claude 输入框</button>
+        </div>
+      </section>
+    </div>`;
+  };
+  const saveQcChecklist = async () => {
+    const dir = selectedDir();
+    const qc = st.qc;
+    if (!dir || !qc || !Array.isArray(qc.checklist)) return;
+    try {
+      const res = await invoke("interest_card_qc_checklist_save", {
+        project: dir,
+        items: qc.checklist.map((it) => ({ id: it.id, label: it.label, checked: !!it.checked, note: it.note || "" })),
+      });
+      if (st.studioFor !== dir) return;
+      if (res && res.state) {
+        st.qc = res.state;
+      } else {
+        const checked = qc.checklist.filter((i) => i.checked).length;
+        qc.counts = { total: qc.checklist.length, checked, unchecked: qc.checklist.length - checked };
+      }
+    } catch (e) {
+      st.qcMsg = `保存验收清单失败：${String(e).split("\n")[0]}`;
+      toast(st.qcMsg, "error");
+    }
+    renderQc();
+  };
+  const runQcVerify = async () => {
+    const dir = selectedDir();
+    if (!dir || st.qcVerifyBusy || st.qcShotBusy) return;
+    st.qcVerifyBusy = true; st.qcError = ""; st.qcMsg = "";
+    renderQc();
+    try {
+      const res = await invoke("interest_card_qc_verify", { project: dir });
+      if (st.studioFor !== dir) return;
+      if (res && res.state) st.qc = res.state;
+      st.qcMsg = res && res.ok ? `verify 通过：${res.summary || ""}` : `verify 未通过：${res && res.summary ? res.summary : "请查看下方输出"}`;
+      toast(st.qcMsg, res && res.ok ? "success" : "error");
+    } catch (e) {
+      st.qcError = String(e).split("\n")[0];
+      toast(st.qcError, "error");
+    }
+    st.qcVerifyBusy = false;
+    renderQc();
+    renderTabs();
+  };
+  const runQcShot = async () => {
+    const dir = selectedDir();
+    if (!dir || st.qcVerifyBusy || st.qcShotBusy) return;
+    st.qcShotBusy = true; st.qcError = ""; st.qcMsg = "";
+    renderQc();
+    try {
+      const res = await invoke("interest_card_qc_shot", { project: dir });
+      if (st.studioFor !== dir) return;
+      if (res && res.state) st.qc = res.state;
+      st.qcMsg = String((res && res.message) || "");
+      toast(st.qcMsg || "已截取卡面截图", res && res.ok ? "success" : "info");
+    } catch (e) {
+      st.qcError = String(e).split("\n")[0];
+      toast(st.qcError, "error");
+    }
+    st.qcShotBusy = false;
+    renderQc();
+    renderTabs();
+  };
+  const backfillQc = () => {
+    const qc = st.qc;
+    const items = (qc && Array.isArray(qc.checklist) ? qc.checklist : []).filter((i) => !i.checked);
+    if (!items.length) {
+      toast("验收清单全部通过，没有需要回填的项", "info");
+      return;
+    }
+    const lines = items.map((it) => `- [ ] ${it.label}`).join("\n");
+    st.chatInput = `请检查并修复以下未通过的验收项（来自「质检 / 验收」清单）：\n${lines}\n\n改完后提醒我重新运行 verify / 截卡面截图确认。`;
+    st.tab = "collab";
+    renderTabs();
+    applyTabDom();
+    renderCompose();
+    toast("已把未通过项填进 Claude 输入框：可补充说明后点「交给 Claude 协作」", "success");
+  };
+
+  // ---------- 玩法设计卡 · 数值卡 ----------
+  const draftFromParams = (params) => (Array.isArray(params) ? params : []).map((p) => ({
+    category: p.category || "other",
+    key: p.key || "",
+    label: p.label || "",
+    value: p.value === null || p.value === undefined ? "" : String(p.value),
+    unit: p.unit || "",
+    min: p.min === null || p.min === undefined ? "" : String(p.min),
+    max: p.max === null || p.max === undefined ? "" : String(p.max),
+    note: p.note || "",
+  }));
+  const loadDesignBalance = async () => {
+    const dir = selectedDir();
+    if (!dir || st.designLoading || st.balanceLoading) return;
+    st.designLoading = true; st.balanceLoading = true;
+    st.designError = ""; st.balanceError = "";
+    renderDesignPanel();
+    try {
+      const d = await invoke("interest_card_design_read", { project: dir });
+      if (st.studioFor !== dir) return;
+      st.design = d || null;
+      st.designDraft = (d && d.exists && d.markdown) || "";
+      st.designLoaded = true;
+    } catch (e) {
+      if (st.studioFor !== dir) return;
+      st.designError = String(e).split("\n")[0];
+      st.designLoaded = true;
+    }
+    try {
+      const b = await invoke("interest_card_balance_read", { project: dir });
+      if (st.studioFor !== dir) return;
+      st.balance = b || null;
+      st.balanceNotesDraft = String((b && b.notes) || "");
+      st.balanceDraft = draftFromParams((b && b.params) || []);
+      st.balanceLoaded = true;
+    } catch (e) {
+      if (st.studioFor !== dir) return;
+      st.balanceError = String(e).split("\n")[0];
+      st.balanceLoaded = true;
+    }
+    st.designLoading = false;
+    st.balanceLoading = false;
+    renderDesignPanel();
+  };
+  const renderDesignPanel = () => {
+    const box = sec("icPanelDesign");
+    if (!box) return;
+    const dir = selectedDir();
+    if (!dir) { box.innerHTML = studioEmpty("玩法设计卡 · 数值卡"); return; }
+    const dErr = st.designError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.designError)}</span></div>` : "";
+    const bErr = st.balanceError ? `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.balanceError)}</span></div>` : "";
+    const draft = st.balanceDraft || [];
+    const issues = (st.balance && st.balance.issues) || [];
+    const rows = draft.map((p, i) => `<tr data-ic-bk-row="${i}">
+        <td><select data-ic-bk-index="${i}" data-ic-bk-field="category" title="分组">${IC_BAL_CATS.map(([id, label]) => `<option value="${id}" ${(p.category || "other") === id ? "selected" : ""}>${label}</option>`).join("")}</select></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="label" value="${esc(p.label || "")}" placeholder="名称，例如 通关目标分" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="key" value="${esc(p.key || "")}" placeholder="key 如 targetScore" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="value" value="${esc(p.value ?? "")}" placeholder="数值" inputmode="decimal" style="text-align:right" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="unit" value="${esc(p.unit || "")}" placeholder="单位" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="min" value="${esc(p.min ?? "")}" placeholder="下限" inputmode="decimal" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="max" value="${esc(p.max ?? "")}" placeholder="上限" inputmode="decimal" /></td>
+        <td><input type="text" data-ic-bk-index="${i}" data-ic-bk-field="note" value="${esc(p.note || "")}" placeholder="备注" /></td>
+        <td><button class="btn-sm" type="button" data-ic-act="balanceRemoveRow" data-index="${i}" title="删除这一行">${icon("trash-2", 12)}</button></td>
+      </tr>`).join("");
+    const issuesHtml = issues.length
+      ? `<div class="ic-bal-issues">${issues.map((it) => `<div class="ic-qc-issue ${it.level === "error" ? "error" : ""}">${icon("triangle-alert", 12)} ${esc(it.message)}${it.fix ? ` <span class="ic-muted">— ${esc(it.fix)}</span>` : ""}</div>`).join("")}</div>`
+      : "";
+    box.innerHTML = `<div class="ic-design-grid">
+      <section class="ic-design-col">
+        <div class="ic-card-head">
+          <div class="ic-card-title">${icon("file-text", 15)}<span>玩法设计卡</span>${(st.design && st.design.exists) ? `<span class="ic-badge ok">已保存</span>` : `<span class="ic-badge">未保存</span>`}</div>
+          <div class="ic-card-actions">
+            <button class="btn-sm" type="button" data-ic-act="designFromMd" ${st.designSaving ? "disabled" : ""}>${icon("file-text", 12)} 从 DESIGN.md 摘一版</button>
+            <button class="btn-sm primary" type="button" data-ic-act="designSave" ${st.designSaving ? "disabled" : ""}>${st.designSaving ? '<span class="spinner"></span> 保存中' : `${icon("save", 12)} 保存设计卡`}</button>
+          </div>
+        </div>
+        <div class="ic-hint">${icon("info", 12)} 写清这张卡的核心玩法与交互 / 反馈 / 难度 / 计分 / 验收要点；保存后随「协作」的每条需求一起注入 Claude 提示词。保存在工程 <code>.forge/interest-card-design.md</code>。</div>
+        ${dErr}
+        ${st.designMsg ? `<div class="ic-hint">${icon("info", 12)} ${esc(st.designMsg)}</div>` : ""}
+        ${st.designLoading && !st.designLoaded ? `<div class="ic-empty"><span class="spinner"></span> 读取玩法设计卡…</div>` : ""}
+        <textarea id="icDesignMd" class="ic-design-md" spellcheck="false" placeholder="还没有玩法设计卡：可以手写，或点「从 DESIGN.md 摘一版」；也可以直接保存使用默认模板。">${esc(st.designDraft || "")}</textarea>
+      </section>
+      <section class="ic-design-col">
+        <div class="ic-card-head">
+          <div class="ic-card-title">${icon("tag", 15)}<span>数值卡</span>${(st.balance && st.balance.exists && !st.balance.template) ? `<span class="ic-badge ok">已保存</span>` : `<span class="ic-badge warn">${st.balance && st.balance.exists ? "模板" : "未保存·模板"}</span>`}</div>
+          <div class="ic-card-actions">
+            <button class="btn-sm" type="button" data-ic-act="balanceAddRow">${icon("plus", 12)} 添加一行</button>
+            <button class="btn-sm primary" type="button" data-ic-act="balanceSave" ${st.balanceSaving ? "disabled" : ""}>${st.balanceSaving ? '<span class="spinner"></span> 保存中' : `${icon("save", 12)} 保存数值卡`}</button>
+          </div>
+        </div>
+        <div class="ic-hint">${icon("info", 12)} 记录核心规则 / 计分 / 难度 / 奖励数值：保存前校验（空 key / 重复 / 越界等会拦截），并注入 Claude 提示词，保证代码与数值一致；保存在工程 <code>.forge/interest-card-balance.json</code>。</div>
+        ${bErr}
+        ${st.balanceMsg ? `<div class="ic-hint">${icon("info", 12)} ${esc(st.balanceMsg)}</div>` : ""}
+        <textarea id="icBalanceNotes" class="ic-chat-input ic-balance-notes" rows="2" placeholder="数值说明（可选）">${esc(st.balanceNotesDraft || "")}</textarea>
+        ${st.balanceLoading && !st.balanceLoaded ? `<div class="ic-empty"><span class="spinner"></span> 读取数值卡…</div>` : ""}
+        <div class="ic-bal-table-wrap">
+          <table class="ic-bal-table">
+            <thead><tr><th>分组</th><th>名称</th><th>key</th><th>数值</th><th>单位</th><th>下限</th><th>上限</th><th>备注</th><th></th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="9"><div class="ic-empty">还没有数值参数：点「添加一行」或等默认模板加载。</div></td></tr>`}</tbody>
+          </table>
+        </div>
+        ${issuesHtml}
+      </section>
+    </div>`;
+  };
+  const saveDesign = async () => {
+    const dir = selectedDir();
+    if (!dir || st.designSaving) return;
+    st.designSaving = true; st.designError = ""; st.designMsg = "";
+    renderDesignPanel();
+    try {
+      const res = await invoke("interest_card_design_save", { project: dir, markdown: String(st.designDraft || "") });
+      if (st.studioFor !== dir) return;
+      st.design = res || null;
+      st.designDraft = (res && res.markdown) || st.designDraft;
+      st.designMsg = "玩法设计卡已保存，会注入 Claude 协作提示词";
+      toast("玩法设计卡已保存", "success");
+    } catch (e) {
+      st.designError = String(e).split("\n")[0];
+      toast(st.designError, "error");
+    }
+    st.designSaving = false;
+    renderDesignPanel();
+  };
+  const designFromMd = async () => {
+    const dir = selectedDir();
+    if (!dir || st.designSaving) return;
+    try {
+      const res = await invoke("interest_card_design_from_design_md", { project: dir });
+      if (st.studioFor !== dir) return;
+      st.designDraft = String((res && res.markdown) || "");
+      st.designMsg = "已从 DESIGN.md 摘出一版（还没保存：确认后点「保存设计卡」）";
+      st.designError = "";
+    } catch (e) {
+      st.designError = String(e).split("\n")[0];
+      toast(st.designError, "error");
+    }
+    renderDesignPanel();
+  };
+  const saveBalance = async () => {
+    const dir = selectedDir();
+    if (!dir || st.balanceSaving) return;
+    const draft = st.balanceDraft || [];
+    const num = (v) => {
+      const s = String(v ?? "").trim();
+      if (!s) return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : NaN;
+    };
+    const params = [];
+    for (let i = 0; i < draft.length; i++) {
+      const p = draft[i];
+      const val = num(p.value);
+      if (val === null || Number.isNaN(val)) {
+        st.balanceError = `第 ${i + 1} 行（${p.label || p.key || "未命名"}）的数值不是有效数字：请填数字后保存。`;
+        st.balanceMsg = "";
+        renderDesignPanel();
+        toast(st.balanceError, "error");
+        return;
+      }
+      const min = num(p.min);
+      const max = num(p.max);
+      if (Number.isNaN(min) || Number.isNaN(max)) {
+        st.balanceError = `第 ${i + 1} 行的上下限不是有效数字（留空 = 不限制）。`;
+        renderDesignPanel();
+        toast(st.balanceError, "error");
+        return;
+      }
+      params.push({
+        category: p.category || "other",
+        key: String(p.key || ""),
+        label: String(p.label || ""),
+        value: val,
+        unit: String(p.unit || ""),
+        min,
+        max,
+        note: String(p.note || ""),
+      });
+    }
+    st.balanceSaving = true; st.balanceError = ""; st.balanceMsg = "";
+    renderDesignPanel();
+    try {
+      const res = await invoke("interest_card_balance_save", { project: dir, notes: String(st.balanceNotesDraft || ""), params });
+      if (st.studioFor !== dir) return;
+      const saved = !!(res && res.saved);
+      st.balance = res || null;
+      if (saved) {
+        st.balanceDraft = draftFromParams((res && res.params) || []);
+        st.balanceMsg = "数值卡已保存并通过校验，会注入 Claude 协作提示词";
+        toast("数值卡已保存", "success");
+      } else {
+        st.balanceMsg = "";
+        toast("数值卡有校验问题，未保存：请按下方提示修改", "error");
+      }
+    } catch (e) {
+      st.balanceError = String(e).split("\n")[0];
+      toast(st.balanceError, "error");
+    }
+    st.balanceSaving = false;
+    renderDesignPanel();
+  };
+
   const renderAll = () => {
     if (!alive()) return;
     renderSteps();
@@ -29024,6 +29684,11 @@ function mountInterestCardPage(host) {
     renderCards();
     renderEffect();
     renderCompose();
+    renderTabs();
+    applyTabDom();
+    renderAssets();
+    renderQc();
+    renderDesignPanel();
   };
 
   // ---------- 动作 ----------
@@ -29221,6 +29886,8 @@ function mountInterestCardPage(host) {
     renderEffect();
     renderCompose();
     renderSteps();
+    renderTabs();
+    if (tabOf() !== "collab") void ensureStudio();
   };
 
   const runChat = async () => {
@@ -29316,14 +29983,48 @@ function mountInterestCardPage(host) {
     if (!t) return;
     if (t.id === "icKeyword") st.keyword = t.value || "";
     else if (t.id === "icChatInput") st.chatInput = t.value || "";
+    else if (t.id === "icAssetName") st.assetsAdd = { ...(st.assetsAdd || {}), name: t.value || "" };
+    else if (t.id === "icAssetUsage") st.assetsAdd = { ...(st.assetsAdd || {}), usage: t.value || "" };
+    else if (t.id === "icDesignMd") st.designDraft = t.value || "";
+    else if (t.id === "icBalanceNotes") st.balanceNotesDraft = t.value || "";
+    else if (t.dataset && t.dataset.icBkIndex !== undefined && t.dataset.icBkField) {
+      const idx = Number(t.dataset.icBkIndex);
+      if (Number.isFinite(idx) && st.balanceDraft && st.balanceDraft[idx]) {
+        st.balanceDraft[idx][t.dataset.icBkField] = t.value || "";
+      }
+    }
   });
   root.addEventListener("change", (e) => {
     const t = e.target;
-    if (t && t.id === "icStyle") {
+    if (!t) return;
+    if (t.id === "icStyle") {
       st.styleId = t.value || "";
       try {
         localStorage.setItem("forge.interestCard.style", st.styleId);
       } catch (_) {}
+    } else if (t.id === "icAssetStyle") {
+      st.assetsStyleId = t.value || "";
+      st.styleId = t.value || "";
+      try {
+        localStorage.setItem("forge.interestCard.style", st.styleId);
+      } catch (_) {}
+    } else if (t.id === "icAssetTransparent") {
+      st.assetsAdd = { ...(st.assetsAdd || {}), transparent: !!t.checked };
+    } else if (t.id === "icAssetCategory") {
+      st.assetsAdd = { ...(st.assetsAdd || {}), category: t.value || "other" };
+    } else if (t.id === "icAssetRatio") {
+      st.assetsAdd = { ...(st.assetsAdd || {}), ratio: t.value || "" };
+    } else if (t.dataset && t.dataset.icQcCheck !== undefined) {
+      const idx = Number(t.dataset.icQcCheck);
+      if (st.qc && Array.isArray(st.qc.checklist) && st.qc.checklist[idx]) {
+        st.qc.checklist[idx].checked = !!t.checked;
+        const checked = st.qc.checklist.filter((i) => i.checked).length;
+        st.qc.counts = { total: st.qc.checklist.length, checked, unchecked: st.qc.checklist.length - checked };
+        void saveQcChecklist();
+      }
+    } else if (t.dataset && t.dataset.icBkIndex !== undefined && t.dataset.icBkField === "category") {
+      const idx = Number(t.dataset.icBkIndex);
+      if (Number.isFinite(idx) && st.balanceDraft && st.balanceDraft[idx]) st.balanceDraft[idx].category = t.value || "other";
     }
   });
 
@@ -29334,6 +30035,44 @@ function mountInterestCardPage(host) {
     if (act === "toggleSettings") {
       st.settingsOpen = !st.settingsOpen;
       renderSettings();
+      return;
+    }
+    if (act === "tab") {
+      st.tab = btn.dataset.tab === "assets" ? "assets" : btn.dataset.tab === "qc" ? "qc" : btn.dataset.tab === "design" ? "design" : "collab";
+      renderTabs();
+      applyTabDom();
+      void ensureStudio();
+      return;
+    }
+    if (act === "assetsReload") { st.assetsLoaded = false; return void loadAssets(); }
+    if (act === "assetsPlan") return void runAssetsPlan();
+    if (act === "assetsGenAll") {
+      const items = st.assets && Array.isArray(st.assets.items) ? st.assets.items : [];
+      return void runAssetsGenerate(items.filter((i) => !i.exists).map((i) => i.id));
+    }
+    if (act === "assetGen") return void runAssetsGenerate([btn.dataset.id || ""].filter(Boolean));
+    if (act === "assetConfirm") return void runAssetConfirm(btn.dataset.id || "", btn.dataset.confirm === "1");
+    if (act === "assetRemove") return void runAssetRemove(btn.dataset.id || "");
+    if (act === "assetAddToggle") { st.assetsAddOpen = !st.assetsAddOpen; renderAssets(); return; }
+    if (act === "assetAdd") return void runAssetAdd();
+    if (act === "qcReload") { st.qcLoaded = false; return void loadQc(); }
+    if (act === "qcVerify") return void runQcVerify();
+    if (act === "qcShot") return void runQcShot();
+    if (act === "qcBackfill") return backfillQc();
+    if (act === "designSave") return void saveDesign();
+    if (act === "designFromMd") return void designFromMd();
+    if (act === "balanceSave") return void saveBalance();
+    if (act === "balanceAddRow") {
+      st.balanceDraft = [...(st.balanceDraft || []), { category: "other", key: "", label: "", value: "0", unit: "", min: "", max: "", note: "" }];
+      renderDesignPanel();
+      return;
+    }
+    if (act === "balanceRemoveRow") {
+      const idx = Number(btn.dataset.index);
+      if (Number.isFinite(idx) && st.balanceDraft && st.balanceDraft[idx]) {
+        st.balanceDraft.splice(idx, 1);
+        renderDesignPanel();
+      }
       return;
     }
     if (act === "openGuide") return openUrl(guideUrl(), "打开官方安装指南失败");
@@ -29364,6 +30103,8 @@ function mountInterestCardPage(host) {
         renderCards();
         renderCompose();
         renderEffect();
+        renderTabs();
+        if (tabOf() !== "collab") void ensureStudio();
         toast(`正在修改：${st.selectedName || st.selectedDir}`, "info");
         return;
       }
@@ -29394,6 +30135,8 @@ function mountInterestCardPage(host) {
       renderCards();
       renderCompose();
       renderEffect();
+      renderTabs();
+      if (tabOf() !== "collab") void ensureStudio();
       return;
     }
     if (act === "openDir") return void openDir(btn.dataset.dir);

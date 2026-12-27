@@ -2061,7 +2061,15 @@ pub fn chat(
         }
     };
     let style_block = style.unwrap_or("");
-    let prompt = build_chat_prompt(&entry, req, &mode_label, &work_dir, style_block);
+    let mut prompt = build_chat_prompt(&entry, req, &mode_label, &work_dir, style_block);
+    // 选中已有卡片工程时，把 Forge 里维护的玩法设计卡 / 数值卡 / 素材库 / 未完成验收项带给 Claude
+    if mode != "new" {
+        let extra_block = crate::interest_card_studio::prompt_block(&work_dir);
+        if !extra_block.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&extra_block);
+        }
+    }
     // 只预授权 interest-card-cli 命令（读写文件走 acceptEdits 默认允许的 Edit / Write / Read）。
     let extra = vec![
         "Bash(interest-card-cli:*)".to_string(),
