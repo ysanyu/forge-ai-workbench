@@ -14401,3 +14401,88 @@ pub async fn zero_anim_encode_video(
     .await
     .map_err(|e| format!("导出 MP4 异常：{}；请重试。", e))?
 }
+
+// ---------- 工具库 · 懒人电子衣柜（衣物照片自动拆解 + 超现实拼贴立体模特即时试衣） ----------
+
+/// 电子衣柜：状态（单品 / 拆解缩略图 / 偏好档案 / 搭配反馈 / 本机视觉拆解是否可用）。
+#[tauri::command]
+pub async fn wardrobe_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        let mut st = crate::wardrobe::state_in(&root)?;
+        if let Some(obj) = st.as_object_mut() {
+            obj.insert("vision".into(), crate::wardrobe::vision_status(Some(&cfg)));
+        }
+        Ok(st)
+    })
+    .await
+    .map_err(|e| format!("读取电子衣柜状态异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：导入一张照片 → 自动拆出多件单品（本机网关视觉模型；不可用时本地裁切兜底）→ 抠图 → 分类归档。
+#[tauri::command]
+pub async fn wardrobe_import_photo(app: tauri::AppHandle, path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        crate::wardrobe::import_photo_in(&root, Some(&cfg), &path)
+    })
+    .await
+    .map_err(|e| format!("拆解衣物图片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：读取单件单品透明 PNG（data URL，供超现实拼贴模特本地拼贴试衣；不调用生图）。
+#[tauri::command]
+pub async fn wardrobe_item_png(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::item_png_in(&root, &id)
+    })
+    .await
+    .map_err(|e| format!("读取单品图片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：改单品分类 / 名称 / 颜色 / 收藏。
+#[tauri::command]
+pub async fn wardrobe_update_item(id: String, patch: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::update_item_in(&root, &id, &patch)
+    })
+    .await
+    .map_err(|e| format!("更新单品异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：移出衣柜（只把本工具生成的单品文件移到衣柜 trash/，不删除用户原图）。
+#[tauri::command]
+pub async fn wardrobe_remove_item(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::remove_item_in(&root, &id)
+    })
+    .await
+    .map_err(|e| format!("移出衣柜异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：保存偏好档案（「它认识你了」：城市 / 身材特点 / 不穿颜色 / 喜欢风格）。
+#[tauri::command]
+pub async fn wardrobe_save_profile(profile: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::save_profile_in(&root, &profile)
+    })
+    .await
+    .map_err(|e| format!("保存衣柜偏好异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：记录搭配反馈（like 喜欢 / dislike 不太喜欢 / worn 今天穿了），供自动搭配参考。
+#[tauri::command]
+pub async fn wardrobe_record_outfit(outfit: serde_json::Value, kind: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::record_outfit_in(&root, &outfit, &kind)
+    })
+    .await
+    .map_err(|e| format!("记录搭配反馈异常：{}；请重试。", e))?
+}

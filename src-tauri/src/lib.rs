@@ -4,6 +4,7 @@ mod cloud_deploy;
 mod world_creator;
 mod zero_anim;
 mod combat_feel;
+mod wardrobe;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -577,6 +578,13 @@ pub fn run() {
             commands::zero_anim_save_check,
             commands::zero_anim_write_frames,
             commands::zero_anim_encode_video,
+            commands::wardrobe_state,
+            commands::wardrobe_import_photo,
+            commands::wardrobe_item_png,
+            commands::wardrobe_update_item,
+            commands::wardrobe_remove_item,
+            commands::wardrobe_save_profile,
+            commands::wardrobe_record_outfit,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

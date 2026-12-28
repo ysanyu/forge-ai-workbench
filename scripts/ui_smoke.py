@@ -137,6 +137,41 @@ export default function StatusBar() {
   function zaBaseWork(dir, name, style, material, aspect, width, height, duration, fps) {
     return { dir, name, style, material, aspect, width, height, duration, fps, prompt: name, status: "generated", createdAt: "2026-12-28 10:00:00", updatedAt: "2026-12-28 10:00:00", check: null, exports: [] };
   }
+
+  // 工具箱 · 懒人电子衣柜（照片拆解 + 超现实拼贴立体模特即时试衣）桩状态
+  function wdSvg(kind, color) {
+    const bg = "transparent";
+    let body = "";
+    if (kind === "top") body = `<path d="M55 42 L88 22 L108 40 L132 22 L165 42 L152 64 L134 54 L132 124 L88 124 L86 54 L68 64 Z" fill="${color}" stroke="#241f2c" stroke-width="5" stroke-linejoin="round"/><path d="M92 70 h36 M92 84 h24" stroke="#241f2c" stroke-width="4" stroke-linecap="round" opacity=".55"/>`;
+    else if (kind === "outerwear") body = `<path d="M52 40 L86 24 L110 44 L134 24 L168 40 L180 180 L152 184 L146 84 L138 124 L82 124 L74 84 L68 184 L40 180 Z" fill="${color}" stroke="#241f2c" stroke-width="5" stroke-linejoin="round"/>`;
+    else if (kind === "pants") body = `<path d="M84 30 H136 L132 180 H110 L108 92 H104 L100 180 H78 Z" fill="${color}" stroke="#241f2c" stroke-width="5" stroke-linejoin="round"/><path d="M86 60 h48" stroke="#241f2c" stroke-width="4" opacity=".45"/>`;
+    else if (kind === "shoes") body = `<path d="M40 120 q10 -34 34 -32 l18 16 q24 6 36 22 l6 20 q-4 12 -22 10 l-64 -8 q-12 -10 -8 -28 Z" fill="${color}" stroke="#241f2c" stroke-width="5" stroke-linejoin="round"/><path d="M112 120 q10 -34 34 -32 l18 16 q24 6 36 22 l6 20 q-4 12 -22 10 l-64 -8 q-12 -10 -8 -28 Z" transform="translate(46,6) scale(.72)" fill="${color}" stroke="#241f2c" stroke-width="6" stroke-linejoin="round"/>`;
+    else body = `<path d="M70 40 h60 l20 100 h-100 Z" fill="${color}" stroke="#241f2c" stroke-width="5" stroke-linejoin="round"/>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220" viewBox="0 0 220 220"><g fill="${bg}">${body}</g></svg>`);
+  }
+  let wdItems = [
+    { id: "wd-top-1", name: "白色印花长袖上衣", category: "top", categoryLabel: "上衣", color: "白色", colorHex: "#f4f0e6", style: ["甜酷", "印花"], note: "飞鸟印花", preview: wdSvg("top", "#f4f0e6"), palette: ["#f4f0e6"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:00:00" },
+    { id: "wd-outer-1", name: "红色短款开衫", category: "outerwear", categoryLabel: "外套", color: "红色", colorHex: "#d8394a", style: ["复古", "短款"], note: "短款开衫", preview: wdSvg("outerwear", "#c23b2c"), palette: ["#8e0319"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:01:00" },
+    { id: "wd-pants-1", name: "藏蓝工装阔腿裤", category: "pants", categoryLabel: "裤子", color: "藏蓝", colorHex: "#26355c", style: ["工装", "休闲"], note: "工装口袋", preview: wdSvg("pants", "#26355c"), palette: ["#1b1d2c"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:02:00" },
+    { id: "wd-shoes-1", name: "黑色厚底短靴", category: "shoes", categoryLabel: "鞋子", color: "黑色", colorHex: "#2b2b33", style: ["酷", "百搭"], note: "厚底", preview: wdSvg("shoes", "#2b2b33"), palette: ["#2b2b33"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:03:00" },
+    { id: "wd-top-2", name: "碎花抹胸上衣", category: "top", categoryLabel: "上衣", color: "花色", colorHex: "#e9c8b8", style: ["甜美", "法式"], note: "碎花抹胸", preview: wdSvg("top", "#e9c8b8"), palette: ["#dad2bd"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:04:00" },
+  ];
+  let wdProfile = { city: "广州", body: "肩膀宽", avoidColors: ["荧光绿"], styles: ["复古", "通勤"] };
+  let wdOutfits = [];
+  let wdImportSeq = 0;
+  function wdStatePayload() {
+    const by = {};
+    for (const it of wdItems) by[it.category] = (by[it.category] || 0) + 1;
+    return {
+      workRoot: "/Users/demo/Documents/ForgeWardrobe",
+      items: JSON.parse(JSON.stringify(wdItems)),
+      profile: JSON.parse(JSON.stringify(wdProfile)),
+      outfits: JSON.parse(JSON.stringify(wdOutfits)),
+      vision: { available: true, model: "cn:glm-5.3-flash", note: "本机网关视觉拆解已就绪（只走本机 127.0.0.1，不上传外网）" },
+      stats: { total: wdItems.length, byCategory: by },
+      updatedAt: "2026-12-29 10:05:00",
+    };
+  }
   window.__zaWorks = [
     Object.assign(zaBaseWork("/Users/demo/Documents/ForgeZeroAnim/papercraft-w1", "小狐狸的秋日归途", "papercraft", "", "16:9", 1280, 720, 4, 12), {
       status: "exported",
@@ -1839,6 +1874,73 @@ export default function StatusBar() {
       }
       case "world_creator_help":
         return { cliPath: "/Applications/造世界编辑器.app/Contents/Resources/addon/awc-cli/bin/douyin-world", version: "1.0.105", help: "douyin-world 1.0.105 — WPrefab 公共自动化 CLI\n\n业务：\n  instance     发现、启动和退出实例\n  project      项目目录、封面、来源定位与作者工作区\n  authoring    资源作者内容、WPrefab 编辑构建与正式交付\n" };
+      // ---- 工具箱：懒人电子衣柜（照片拆解 / 超现实拼贴立体模特即时试衣） ----
+      case "wardrobe_state":
+        return wdStatePayload();
+      case "wardrobe_item_png": {
+        (window.__wdPngCalls ||= []).push(args.id);
+        const it = wdItems.find((x) => x.id === args.id);
+        if (!it) throw new Error("找不到这件单品：请刷新衣柜后重试。");
+        return { ok: true, id: it.id, dataUrl: wdSvg(it.category, it.colorHex || "#c9b8a8") };
+      }
+      case "wardrobe_import_photo": {
+        (window.__wdImportArgs ||= []).push(args.path);
+        const delay = Number(window.__wdImportDelay) || 0;
+        const path = String(args.path || "");
+        const finish = () => {
+          const batch = Array.isArray(window.__wdImportBatch) && window.__wdImportBatch.length
+            ? window.__wdImportBatch
+            : [
+                { name: "米色风衣外套", category: "outerwear", color: "米色" },
+                { name: "白色帆布鞋", category: "shoes", color: "白色" },
+              ];
+          const added = [];
+          for (const b of batch) {
+            wdImportSeq += 1;
+            const it = {
+              id: `wd-imp-${wdImportSeq}`, name: b.name, category: b.category, categoryLabel: b.category === "outerwear" ? "外套" : "鞋子",
+              color: b.color, colorHex: b.color === "米色" ? "#e6d3b3" : "#f4f0e6", style: ["新款"], note: "",
+              preview: wdSvg(b.category, b.category === "outerwear" ? "#d9b98a" : "#f4f0e6"), palette: [], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:10:00",
+            };
+            wdItems.unshift(it);
+            added.push(it);
+          }
+          const base = path.split("/").pop() || "照片";
+          return { ok: true, added, addedCount: added.length, total: wdItems.length, vision: true, warnings: [], message: `已从「${base}」拆出 ${added.length} 件单品并归档` };
+        };
+        if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve(finish()), delay));
+        return finish();
+      }
+      case "wardrobe_update_item": {
+        (window.__wdUpdateArgs ||= []).push({ id: args.id, patch: args.patch || {} });
+        const it = wdItems.find((x) => x.id === args.id);
+        if (!it) throw new Error("找不到这件单品：它可能已被移出衣柜，请刷新衣柜后重试。");
+        if (args.patch && typeof args.patch === "object") {
+          if (args.patch.name) it.name = String(args.patch.name);
+          if (args.patch.category) { it.category = String(args.patch.category); it.categoryLabel = ({ top: "上衣", outerwear: "外套", dress: "连衣裙", pants: "裤子", skirt: "半身裙", shoes: "鞋子", bag: "包", accessory: "配饰", other: "其他" })[it.category] || "其他"; }
+          if (args.patch.color) it.color = String(args.patch.color);
+          if (typeof args.patch.favorite === "boolean") it.favorite = args.patch.favorite;
+        }
+        return { ok: true, item: JSON.parse(JSON.stringify(it)) };
+      }
+      case "wardrobe_remove_item": {
+        (window.__wdRemoveArgs ||= []).push(args.id);
+        wdItems = wdItems.filter((x) => x.id !== args.id);
+        return { ok: true, removed: args.id, total: wdItems.length };
+      }
+      case "wardrobe_save_profile": {
+        window.__wdProfileArgs = JSON.parse(JSON.stringify(args.profile || {}));
+        const p = args.profile || {};
+        const arr = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,，、；;/|]+/).map((x) => x.trim()).filter(Boolean));
+        wdProfile = { city: String(p.city || ""), body: String(p.body || ""), avoidColors: arr(p.avoidColors), styles: arr(p.styles) };
+        return { ok: true, profile: JSON.parse(JSON.stringify(wdProfile)) };
+      }
+      case "wardrobe_record_outfit": {
+        (window.__wdRecordArgs ||= []).push({ kind: args.kind, outfit: JSON.parse(JSON.stringify(args.outfit || {})) });
+        wdOutfits.push(Object.assign({ at: "2026-12-29 10:20:00", kind: args.kind }, args.outfit || {}));
+        if (wdOutfits.length > 60) wdOutfits = wdOutfits.slice(-60);
+        return { ok: true, kind: args.kind, count: wdOutfits.length };
+      }
       // ---- 工具箱：零生图动画（无生图 / 纯代码渲染 → 导出 MP4） ----
       case "zero_anim_state":
         return {
@@ -9258,7 +9360,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 11 个功能工具"
+        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 12 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10245,7 +10347,7 @@ def main():
         }""")
         assert za_card["has"] and za_card["name"] == "零生图动画", za_card
         assert "不生图" in za_card["desc"] and "MP4" in za_card["desc"], za_card
-        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 11 个功能工具"
+        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 12 个功能工具"
         page.click("#toolboxZeroAnim")
         page.wait_for_selector("#zaPage", timeout=3000)
         page.wait_for_function("() => document.querySelectorAll('#zaWorksList .za-work-row').length === 2", timeout=8000)
@@ -10417,13 +10519,161 @@ def main():
         page.click("#zaBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 工具箱 · 懒人电子衣柜（照片自动拆解单品 + 超现实拼贴立体模特即时试衣，不生图） ----
+        wd_card = page.evaluate("""() => {
+          const b = document.getElementById('toolboxWardrobe');
+          return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
+        }""")
+        assert wd_card["has"] and wd_card["name"] == "懒人电子衣柜", wd_card
+        assert "不生图" in wd_card["desc"] and "拼贴" in wd_card["desc"], wd_card
+        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 12 个功能工具"
+        page.click("#toolboxWardrobe")
+        page.wait_for_selector("#wdPage", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 5", timeout=5000)
+        wd_init = page.evaluate("""() => {
+          const pg = document.querySelector('#wdPage');
+          const work = document.querySelector('#wdWork');
+          return {
+            head: !!pg.querySelector('.vt-page-head'), body: !!pg.querySelector('.vt-page-body.vt-stack'), back: !!document.querySelector('#wdBack'),
+            tip: (pg.querySelector('.vt-tip-label')?.textContent || '').includes('使用方式'),
+            settingsHidden: document.querySelector('#wdSettingsBody')?.hidden === true,
+            splitCols: getComputedStyle(work).gridTemplateColumns.split(' ').filter(Boolean).length,
+            cards: document.querySelectorAll('#wdGrid .wd-card').length,
+            chip: document.querySelector('#wdHeadChip')?.textContent || '',
+            canvas: !!document.querySelector('#wdCanvas'),
+            stageW: Math.round(document.querySelector('#wdCanvas')?.getBoundingClientRect().width || 0),
+            stageH: Math.round(document.querySelector('#wdCanvas')?.getBoundingClientRect().height || 0),
+          };
+        }""")
+        assert wd_init["head"] and wd_init["body"] and wd_init["back"] and wd_init["tip"], wd_init
+        assert wd_init["settingsHidden"], "电子衣柜工具设置（偏好）应默认收起"
+        assert wd_init["splitCols"] == 2 and wd_init["cards"] == 5 and wd_init["canvas"], wd_init
+        assert "衣柜 5 件" in wd_init["chip"] and "上衣 3" in wd_init["chip"], wd_init
+        assert wd_init["stageW"] >= 180 and wd_init["stageH"] >= 230, f"试衣间画布应适配显示: {wd_init}"
+        # 画布必须真实画出非空白画面（超现实拼贴背景 + 立体模特）
+        page.wait_for_timeout(250)
+        wd_canvas_0 = page.evaluate("""() => {
+          const c = document.getElementById('wdCanvas');
+          const ctx = c.getContext('2d');
+          const d = ctx.getImageData(0, 0, c.width, c.height).data;
+          const seen = new Set();
+          let sum = 0, n = 0;
+          for (let i = 0; i < d.length; i += 4 * 97) {
+            seen.add((d[i] >> 4) * 256 + (d[i + 1] >> 4) * 16 + (d[i + 2] >> 4));
+            sum += d[i] + d[i + 1] + d[i + 2];
+            n += 1;
+          }
+          return { colors: seen.size, mean: Math.round(sum / Math.max(1, n) / 3), len: d.length };
+        }""")
+        assert wd_canvas_0["colors"] > 40, f"超现实拼贴立体模特画布应有丰富色彩（非空白）: {wd_canvas_0}"
+        # 选择上衣 / 裤子 / 鞋子 → 直接上身（本地拼贴合成，无生图调用）；画布签名应立即变化
+        page.click('#wdGrid .wd-card[data-id="wd-top-1"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 1", timeout=3000)
+        page.click('#wdGrid .wd-card[data-id="wd-pants-1"]')
+        page.click('#wdGrid .wd-card[data-id="wd-shoes-1"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 3", timeout=3000)
+        page.wait_for_timeout(180)
+        wd_sel = page.evaluate("""() => ({
+          compose: document.querySelector('#wdComposePane')?.textContent || '',
+          slotsOn: document.querySelectorAll('#wdComposePane .wd-slot-chip.on').length,
+          sig: (() => { const c = document.getElementById('wdCanvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4 * 131) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0; return h; })(),
+        })""")
+        assert wd_sel["slotsOn"] == 3 and "已上身 3 件" in wd_sel["compose"], wd_sel
+        assert "白色印花长袖上衣" in wd_sel["compose"] and "藏蓝工装阔腿裤" in wd_sel["compose"] and "黑色厚底短靴" in wd_sel["compose"], wd_sel["compose"][:300]
+        assert wd_sel["sig"] != 0, "上身后面布应重绘"
+        # 自动搭配 → 上衣 + 裤子 + 鞋子齐全 + 理由文案；换一套仍有效
+        page.click('[data-wd-act="auto"]')
+        page.wait_for_function("() => (document.querySelector('.wd-outfit-title')?.textContent || '').length > 3", timeout=3000)
+        wd_auto = page.evaluate("""() => ({
+          title: document.querySelector('.wd-outfit-title')?.textContent || '',
+          reason: document.querySelector('.wd-outfit-reason')?.textContent || '',
+          selected: document.querySelectorAll('#wdGrid .wd-card.selected').length,
+          slots: [...document.querySelectorAll('#wdComposePane .wd-slot-chip')].map(e => e.className + '|' + e.textContent.trim()),
+        })""")
+        assert wd_auto["selected"] >= 3, wd_auto
+        assert any("上衣" in x and "on" in x for x in wd_auto["slots"]) and any("下装" in x and "on" in x for x in wd_auto["slots"]) and any("鞋子" in x and "on" in x for x in wd_auto["slots"]), wd_auto["slots"]
+        assert len(wd_auto["reason"]) > 10 and "配色" in wd_auto["reason"] or "撞色" in wd_auto["reason"] or "打底" in wd_auto["reason"] or "叠" in wd_auto["reason"] or "同色" in wd_auto["reason"], wd_auto
+        page.click('[data-wd-act="respin"]')
+        page.wait_for_timeout(120)
+        assert page.evaluate("() => document.querySelectorAll('#wdGrid .wd-card.selected').length") >= 3, "换一套后仍应有完整搭配"
+        # 喜欢 / 今天穿了 → 记录反馈（自动搭配参考）
+        page.click('[data-wd-act="like"]')
+        page.wait_for_function("() => (window.__wdRecordArgs || []).some(r => r.kind === 'like')", timeout=3000)
+        page.click('[data-wd-act="worn"]')
+        page.wait_for_function("() => (window.__wdRecordArgs || []).some(r => r.kind === 'worn')", timeout=3000)
+        wd_rec = page.evaluate("() => window.__wdRecordArgs")
+        assert wd_rec[0]["kind"] == "like" and len(wd_rec[0]["outfit"].get("itemIds", [])) >= 3, wd_rec
+        assert wd_rec[0]["outfit"].get("title"), wd_rec[0]
+        # 清空
+        page.click('[data-wd-act="clear"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 0", timeout=3000)
+        # 分类筛选 + 搜索
+        page.click('#wdCats [data-cat="top"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 2", timeout=3000)
+        page.fill("#wdSearch", "碎花")
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 1", timeout=3000)
+        assert "碎花抹胸上衣" in page.inner_text("#wdGrid"), "搜索应命中小碎花抹胸"
+        page.fill("#wdSearch", "")
+        page.click('#wdCats [data-cat="all"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 5", timeout=3000)
+        # 手动改分类（改完可上身）+ 收藏
+        page.select_option('.wd-cat-select[data-wd-cat="wd-top-2"]', "skirt")
+        page.wait_for_function("() => (window.__wdUpdateArgs || []).some(a => a.id === 'wd-top-2' && a.patch.category === 'skirt')", timeout=3000)
+        page.click('[data-wd-act="fav"][data-id="wd-pants-1"]')
+        page.wait_for_function("() => (window.__wdUpdateArgs || []).some(a => a.id === 'wd-pants-1' && a.patch.favorite === true)", timeout=3000)
+        assert page.query_selector('#wdGrid .wd-card[data-id="wd-pants-1"] .wd-card-fav'), "收藏后卡片应显示 ★"
+        # 偏好设置（它认识你了）
+        page.click('#wdSettingsHead')
+        page.wait_for_function("() => !document.querySelector('#wdSettingsBody')?.hidden", timeout=2000)
+        page.fill("#wdCity", "广州")
+        page.fill("#wdBodyShape", "小个子")
+        page.fill("#wdAvoid", "橙色、荧光绿")
+        page.fill("#wdStyles", "甜美、通勤")
+        page.click('[data-wd-act="saveProfile"]')
+        page.wait_for_function("() => window.__wdProfileArgs && window.__wdProfileArgs.city === '广州'", timeout=3000)
+        wd_prof = page.evaluate("() => window.__wdProfileArgs")
+        assert wd_prof["avoidColors"] == ["橙色", "荧光绿"] and wd_prof["styles"] == ["甜美", "通勤"] and wd_prof["body"] == "小个子", wd_prof
+        page.wait_for_function("() => (document.querySelector('#wdSettingsBody')?.textContent || '').includes('已保存')", timeout=3000)
+        page.click('#wdSettingsHead')
+        # 添加图片：自动拆解（后台进行）→ 离开页面进右下角浮窗 → 点回继续
+        page.evaluate("() => { window.__openDialogPaths = ['/Users/demo/img/1.jpg', '/Users/demo/img/2.jpg']; window.__wdImportArgs = []; window.__wdImportDelay = 700; }")
+        page.click("#wdAddBtn")
+        page.wait_for_function("() => (window.__wdImportArgs || []).length >= 1", timeout=4000)
+        page.wait_for_function("() => (document.querySelector('#wdImport')?.textContent || '').includes('正在拆解')", timeout=3000)
+        page.click("#wdBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+        page.wait_for_function("() => (document.querySelector('#bgDockList')?.textContent || '').includes('懒人电子衣柜')", timeout=5000)
+        dock_txt = page.inner_text("#bgDockList")
+        assert "正在拆解衣物照片" in dock_txt, f"后台浮窗应显示电子衣柜拆解中: {dock_txt}"
+        page.evaluate("""() => document.querySelector('#bgDockList [data-bg-key="tool:wd:import"]')?.click()""")
+        page.wait_for_selector("#wdPage", timeout=3000)
+        page.wait_for_function("() => (window.__wdImportArgs || []).length === 2 && !document.querySelector('#wdImport')?.hidden && (document.querySelector('#wdImport')?.textContent || '').includes('上次导入')", timeout=8000)
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 9", timeout=4000)
+        wd_imp = page.evaluate("() => ({ log: document.querySelector('#wdImport')?.textContent || '', args: window.__wdImportArgs, chip: document.querySelector('#wdHeadChip')?.textContent || '' })")
+        assert "新增 4 件" in wd_imp["log"] and wd_imp["args"] == ["/Users/demo/img/1.jpg", "/Users/demo/img/2.jpg"], wd_imp
+        assert "衣柜 9 件" in wd_imp["chip"], wd_imp
+        shot(page, "27m-工具库-懒人电子衣柜")
+        # 移出衣柜：二次确认默认危险操作（取消不移出，确认后移到 trash 并保留原图由后端保证）
+        page.click('[data-wd-act="removeItem"][data-id="wd-top-2"]')
+        page.wait_for_selector("#cfOk", timeout=2000)
+        page.click("#cfCancel")
+        page.wait_for_function("() => !document.querySelector('#cfOk')", timeout=2000)
+        assert not page.evaluate("() => (window.__wdRemoveArgs || []).length > 0"), "取消不得移出衣柜"
+        page.click('[data-wd-act="removeItem"][data-id="wd-top-2"]')
+        page.wait_for_selector("#cfOk", timeout=2000)
+        page.click("#cfOk")
+        page.wait_for_function("() => (window.__wdRemoveArgs || []).includes('wd-top-2')", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 8", timeout=3000)
+        page.click("#wdBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 11 个功能工具"
+        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 12 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10598,7 +10848,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "11 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十一个功能入口"
+        assert "12 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十二个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)

@@ -178,6 +178,29 @@ import {
   workStatusKind,
   workStatusLabel,
 } from "./zero-anim.js";
+import {
+  EMPTY_SELECTION,
+  WD_CATEGORIES,
+  WD_SLOTS,
+  autoMatchOutfit,
+  categoryLabel,
+  colorHex,
+  feedbackStats,
+  filterItems,
+  nextSeed,
+  normalizeItem,
+  normalizeProfile,
+  normalizeWardrobeState,
+  outfitRecordFromSelection,
+  outfitTitleFromSelection,
+  profileFromForm,
+  profileSummary,
+  resolveSelected,
+  slotForItem,
+  slotLabel,
+  toggleSelection,
+} from "./wardrobe.js";
+import { WARDROBE_ART, drawWardrobeArt } from "./wardrobe-art.js";
 
 const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.sh";
 
@@ -3593,7 +3616,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">11 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">12 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3738,6 +3761,8 @@ function renderApp() {
         mountFrameAtlasPage(host);
       } else if (S.toolPage === "zero-anim") {
         mountZeroAnimPage(host);
+      } else if (S.toolPage === "wardrobe") {
+        mountWardrobePage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -32459,6 +32484,749 @@ function mountZeroAnimPage(host) {
 }
 
 
+/* ================= 工具箱 · 懒人电子衣柜（照片自动拆解单品 + 超现实拼贴立体模特即时试衣） ================= */
+// 思路来源：抖音 @NanXi《懒人电子衣柜制作教程答疑！！》——直接丢购物截图 / 穿搭照 / 拼贴图，自动拆出多件单品、
+// 抠图、分类归档；点选上衣 / 裤子 / 鞋子就上身到超现实艺术拼贴立体模特（本地拼贴合成，不调用生图，无需等待）。
+let WD_VIEW = null;
+
+function wardrobeUiState() {
+  if (!WD) {
+    WD = {
+      data: null, loading: true, loadError: "",
+      settingsOpen: false,
+      cat: "all", query: "",
+      selected: { upper: "", outer: "", lower: "", shoes: "", bag: "", accessory: "" },
+      images: new Map(), imgEls: new Map(), imagePending: new Set(),
+      importing: false, importTotal: 0, importDone: 0, importCurrent: "", importAdded: 0, importErrors: [], importLog: [],
+      outfit: null, seed: 7,
+      profileDraft: null, savingProfile: false, profileMsg: "",
+      busyItem: "",
+      artT: 0, px: 0, py: 0, lastDraw: 0,
+    };
+  }
+  return WD;
+}
+
+function wdBasename(p) {
+  const s = String(p || "");
+  return s.split(/[\\/]/).filter(Boolean).pop() || s;
+}
+
+function wdProfileDraftFrom(profile) {
+  const p = normalizeProfile(profile || {});
+  return {
+    city: p.city,
+    body: p.body,
+    avoidColors: p.avoidColors.join("、"),
+    styles: p.styles.join("、"),
+  };
+}
+
+function wdRefresh(what = "all") {
+  if (WD_VIEW && WD_VIEW.alive && WD_VIEW.alive()) WD_VIEW.refresh(what);
+}
+
+function wdSelectedItems() {
+  const st = wardrobeUiState();
+  return resolveSelected(st.selected, (st.data && st.data.items) || []);
+}
+
+async function wardrobeLoadState(showLoading = true) {
+  const st = wardrobeUiState();
+  if (showLoading) {
+    st.loading = true;
+    st.loadError = "";
+    wdRefresh("all");
+  }
+  try {
+    const raw = await invoke("wardrobe_state");
+    st.data = normalizeWardrobeState(raw);
+    st.loading = false;
+    const ids = new Set(st.data.items.map((i) => i.id));
+    for (const k of Object.keys(st.selected)) {
+      if (st.selected[k] && !ids.has(st.selected[k])) st.selected[k] = "";
+    }
+    for (const id of [...st.images.keys()]) {
+      if (!ids.has(id)) { st.images.delete(id); st.imgEls.delete(id); }
+    }
+    if (!st.profileDraft) st.profileDraft = wdProfileDraftFrom(st.data.profile);
+  } catch (e) {
+    st.loading = false;
+    st.loadError = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  wdRefresh("all");
+  void wdPrefetchImages();
+}
+
+async function wdFetchItemImage(id) {
+  const st = wardrobeUiState();
+  if (!id || st.images.has(id) || st.imagePending.has(id)) return;
+  st.imagePending.add(id);
+  try {
+    const res = await invoke("wardrobe_item_png", { id });
+    if (res && res.dataUrl) {
+      st.images.set(id, String(res.dataUrl));
+      const img = new Image();
+      img.onload = () => { st.imgEls.set(id, img); };
+      img.src = String(res.dataUrl);
+    }
+  } catch (e) {
+    /* 单张读取失败不阻塞其他单品 */
+  }
+  st.imagePending.delete(id);
+}
+
+function wdPrefetchImages() {
+  const st = wardrobeUiState();
+  const items = (st.data && st.data.items) || [];
+  let i = 0;
+  const step = async () => {
+    if (i >= items.length) return;
+    const it = items[i];
+    i += 1;
+    if (it && it.id && !st.images.has(it.id)) await wdFetchItemImage(it.id);
+    if (i < items.length) setTimeout(step, 0);
+  };
+  void step();
+}
+
+async function wardrobePickAndImport() {
+  const st = wardrobeUiState();
+  if (st.importing) return;
+  let picked = null;
+  try {
+    picked = await open({
+      multiple: true,
+      title: "选择衣物图片（购物截图 / 穿搭照 / 平铺拼图都可以）",
+      filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp"] }],
+    });
+  } catch (e) {
+    toast(`打开图片选择框失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+    return;
+  }
+  const paths = (Array.isArray(picked) ? picked : picked ? [picked] : []).map((p) => String(p || "").trim()).filter(Boolean);
+  if (!paths.length) return;
+  void wardrobeImportPaths(paths);
+}
+
+async function wardrobeImportPaths(paths) {
+  const st = wardrobeUiState();
+  if (st.importing) return;
+  const list = (paths || []).map((p) => String(p || "").trim()).filter(Boolean);
+  if (!list.length) return;
+  st.importing = true;
+  if (typeof updateBackgroundDock === "function") updateBackgroundDock();
+  st.importTotal = list.length;
+  st.importDone = 0;
+  st.importAdded = 0;
+  st.importErrors = [];
+  st.importLog = [];
+  st.importCurrent = wdBasename(list[0]);
+  wdRefresh("all");
+  for (let i = 0; i < list.length; i += 1) {
+    st.importCurrent = wdBasename(list[i]);
+    st.importDone = i;
+    wdRefresh("import");
+    try {
+      const res = await invoke("wardrobe_import_photo", { path: list[i] });
+      const n = Number(res && res.addedCount) || 0;
+      st.importAdded += n;
+      st.importLog.push(String((res && res.message) || `已拆解 ${n} 件`));
+      if (res && Array.isArray(res.warnings)) st.importLog.push(...res.warnings.map(String));
+    } catch (e) {
+      const msg = String(e && e.message ? e.message : e).split("\n")[0];
+      st.importErrors.push(`${wdBasename(list[i])}：${msg}`);
+      st.importLog.push(`失败：${wdBasename(list[i])}：${msg}`);
+    }
+    st.importDone = i + 1;
+    await wardrobeLoadState(false);
+    wdRefresh("all");
+  }
+  st.importing = false;
+  st.importCurrent = "";
+  if (typeof updateBackgroundDock === "function") updateBackgroundDock();
+  if (st.importErrors.length) toast(`拆解完成：新增 ${st.importAdded} 件，${st.importErrors.length} 张失败`, "error");
+  else toast(`拆解归档完成：新增 ${st.importAdded} 件单品`, "success");
+  wdRefresh("all");
+}
+
+function wardrobeToggleItem(id) {
+  const st = wardrobeUiState();
+  const items = (st.data && st.data.items) || [];
+  const it = items.find((x) => x.id === id);
+  if (!it) return;
+  const slot = slotForItem(it);
+  if (!slot) {
+    toast("这件还是「其他」分类：先把卡片下方分类改成 上衣 / 裤子 / 鞋子 等，就能上身试穿。", "info");
+    return;
+  }
+  st.selected = toggleSelection(it, st.selected, items);
+  st.outfit = null;
+  void wdFetchItemImage(id);
+  wdRefresh("all");
+}
+
+function wardrobeClearSelection() {
+  const st = wardrobeUiState();
+  st.selected = Object.assign({}, EMPTY_SELECTION);
+  st.outfit = null;
+  wdRefresh("all");
+}
+
+function wardrobeClearSlot(slot) {
+  const st = wardrobeUiState();
+  if (Object.prototype.hasOwnProperty.call(st.selected, slot)) st.selected[slot] = "";
+  st.outfit = null;
+  wdRefresh("all");
+}
+
+function wardrobeAutoMatch() {
+  const st = wardrobeUiState();
+  if (!st.data) return;
+  const usable = st.data.items.filter((it) => slotForItem(it));
+  if (!usable.length) {
+    toast("衣柜里还没有可搭配的单品：先点「＋ 添加图片」导入衣物照片。", "info");
+    return;
+  }
+  const res = autoMatchOutfit(st.data.items, st.data.profile, st.data.outfits, { seed: st.seed });
+  st.seed = nextSeed(st.seed);
+  st.selected = Object.assign({}, EMPTY_SELECTION, res.selected);
+  st.outfit = { title: res.title, reason: res.reason, missing: res.missing || [], itemIds: res.itemIds || [], seed: res.seed };
+  for (const id of res.itemIds || []) void wdFetchItemImage(id);
+  wdRefresh("all");
+  if (res.missing && res.missing.length) toast(`还缺 ${res.missing.join("、")} 单品：已先用现有单品搭配`, "info");
+}
+
+async function wardrobeFeedback(kind) {
+  const st = wardrobeUiState();
+  const items = (st.data && st.data.items) || [];
+  const rec = outfitRecordFromSelection(st.selected, items, {
+    title: st.outfit ? st.outfit.title : "",
+    reason: st.outfit ? st.outfit.reason : "",
+  });
+  if (!rec.itemIds.length) {
+    toast("先选几件衣服（或点「自动搭配」）再反馈。", "info");
+    return;
+  }
+  try {
+    await invoke("wardrobe_record_outfit", { outfit: rec, kind });
+    const entry = { at: new Date().toLocaleString("zh-CN", { hour12: false }), kind, title: rec.title, reason: rec.reason, itemIds: rec.itemIds };
+    if (st.data) st.data.outfits = (st.data.outfits || []).concat([entry]).slice(-60);
+    toast(
+      kind === "like" ? "已记下喜欢这套：自动搭配会多参考这些单品"
+        : kind === "dislike" ? "已记下不太喜欢：下次自动搭配会尽量避开这些单品"
+          : "已记录今天穿了这套",
+      "success"
+    );
+    if (st.outfit) st.outfit = Object.assign({}, st.outfit, { title: rec.title });
+    wdRefresh("compose");
+  } catch (e) {
+    toast(`记录失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+  }
+}
+
+async function wardrobeUpdateItem(id, patch) {
+  const st = wardrobeUiState();
+  if (st.busyItem) return;
+  st.busyItem = id;
+  try {
+    const res = await invoke("wardrobe_update_item", { id, patch });
+    if (res && res.item && st.data) {
+      const idx = st.data.items.findIndex((x) => x.id === id);
+      if (idx >= 0) st.data.items[idx] = normalizeItem(res.item);
+      if (patch && patch.category) {
+        const it = st.data.items[idx];
+        const newSlot = slotForItem(it);
+        for (const k of Object.keys(st.selected)) {
+          if (st.selected[k] === id && k !== newSlot) st.selected[k] = "";
+        }
+        st.outfit = null;
+      }
+      toast(patch && patch.category ? `已改成「${categoryLabel(patch.category)}」：点上身即可试穿` : "已更新", "success");
+    }
+  } catch (e) {
+    toast(`更新失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+  }
+  st.busyItem = "";
+  wdRefresh("all");
+}
+
+async function wardrobeRemoveItem(id) {
+  const st = wardrobeUiState();
+  const it = ((st.data && st.data.items) || []).find((x) => x.id === id);
+  if (!it) return;
+  const ok = await confirmDialog({
+    title: "移出衣柜",
+    message: `把「${it.name}」移出衣柜？\n\n只会把本工具生成的抠图移到衣柜 trash/ 目录；原图副本与你的原始图片都会保留，不会删除。`,
+    okText: "移出衣柜",
+    cancelText: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await invoke("wardrobe_remove_item", { id });
+    if (st.data) st.data.items = st.data.items.filter((x) => x.id !== id);
+    for (const k of Object.keys(st.selected)) if (st.selected[k] === id) st.selected[k] = "";
+    st.images.delete(id);
+    st.imgEls.delete(id);
+    st.outfit = null;
+    toast("已移出衣柜（原图副本保留在 sources/）", "success");
+  } catch (e) {
+    toast(`移出失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+  }
+  wdRefresh("all");
+}
+
+async function wardrobeSaveProfile() {
+  const st = wardrobeUiState();
+  if (st.savingProfile) return;
+  const draft = st.profileDraft || {};
+  const profile = profileFromForm(draft);
+  st.savingProfile = true;
+  st.profileMsg = "";
+  wdRefresh("settings");
+  try {
+    const res = await invoke("wardrobe_save_profile", { profile });
+    if (st.data) st.data.profile = normalizeProfile((res && res.profile) || profile);
+    st.profileDraft = wdProfileDraftFrom(st.data.profile);
+    st.profileMsg = "已保存：自动搭配会按你的偏好来挑";
+    toast(st.profileMsg, "success");
+  } catch (e) {
+    st.profileMsg = `保存失败：${String(e && e.message ? e.message : e).split("\n")[0]}`;
+    toast(st.profileMsg, "error");
+  }
+  st.savingProfile = false;
+  wdRefresh("settings");
+  wdRefresh("compose");
+}
+
+function mountWardrobePage(host) {
+  const st = wardrobeUiState();
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "wardrobe";
+  const root = (sel) => (alive() ? host.querySelector(sel) : null);
+
+  host.innerHTML = `
+    <div class="vt-page" id="wdPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="wdBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("archive", 19)}<span>懒人电子衣柜</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li><b>添加衣服照片</b>：点左上「＋ 添加图片」，直接选购物截图 / 以前的穿搭照 / 网上穿搭拼图——不用逐件平铺拍；本机视觉模型会自动拆出多件单品、抠图、命名、按 上衣 / 外套 / 连衣裙 / 裤子 / 半身裙 / 鞋子 / 包 / 配饰 分类归档（被挡住一大半的单品再补拍一张即可）。</li>
+                  <li><b>即时上身试衣（不生图）</b>：点左栏任意单品卡片 → 超现实艺术拼贴立体模特立刻拼贴上身（上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰可同时叠搭）；<b>全程本地 Canvas 拼贴合成，不调用生图 / 融合模型，无需等待</b>。再点一次取下，或在穿搭面板按槽位 × 取下。</li>
+                  <li><b>自动搭配</b>：点「自动搭配」按颜色协调 + 偏好档案 + 喜欢 / 不喜欢 / 最近穿过反馈即时挑一套（上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰）；「换一套」换一组。还缺某类单品时会提示，不阻塞。</li>
+                  <li><b>让它认识你</b>：展开「工具设置 → 它认识你了」，填城市 / 身材特点（如 肩膀宽、小个子）/ 不穿的颜色 / 喜欢的风格；每套搭配下方点「喜欢 / 不太喜欢 / 今天穿了」，自动搭配会记住。</li>
+                  <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可上身）、点 ★ 收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
+                  <li><b>本机数据</b>：衣柜存 <code>~/Documents/ForgeWardrobe/</code>（wardrobe.json / items / thumbs / sources）；照片拆解只走本机网关（127.0.0.1），不上传外网，视觉模型不可用时自动退回本地裁切为「其他」分类。</li>
+                </ol>
+                <span class="vt-tip-note">试衣间是超现实艺术拼贴风立体模特（撕纸 / 半调网点 / 剪报 / 关节点纸娃娃），衣物以拼贴方式叠到模特身上——像杂志剪报拼贴，而不是 AI 融合生图。</span>
+              </span>
+            </span>
+          </div>
+        </div>
+        <div class="ic-head-actions">
+          <span class="ic-chip" id="wdHeadChip" title="衣柜单品统计">衣柜 0 件</span>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="wdBody">
+        <section class="ic-settings" id="wdSettings" data-open="0">
+          <button class="ic-settings-head" id="wdSettingsHead" type="button" data-wd-act="toggleSettings" aria-expanded="false" title="偏好设置（它认识你了）/ 衣柜与拆解设置">
+            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">它认识你了（偏好）· 衣柜目录 · 拆解说明</span></span>
+            <span class="ic-settings-right">
+              <span class="ic-settings-summary" id="wdSettingsSummary"></span>
+              <span class="ic-settings-toggle" id="wdSettingsToggle">展开 ${icon("chevron-down", 13)}</span>
+            </span>
+          </button>
+          <div class="ic-settings-body" id="wdSettingsBody" hidden></div>
+        </section>
+        <div class="ic-work" id="wdWork">
+          <section class="ic-pane ic-history-pane" id="wdLeftPane">
+            <div class="ic-card-head">
+              <div class="ic-card-title">${icon("archive", 15)}<span>我的衣柜</span><span class="ic-badge" id="wdItemsCount">0 件</span></div>
+              <div class="ic-card-actions">
+                <button class="btn-sm primary" id="wdAddBtn" type="button" data-wd-act="addImages" title="选择购物截图 / 穿搭照 / 平铺拼图：自动拆解多件单品并分类归档">${icon("plus", 12)} 添加图片</button>
+                <button class="btn-sm" type="button" data-wd-act="refresh" title="刷新衣柜">${icon("refresh-cw", 12)}</button>
+              </div>
+            </div>
+            <div class="wd-toolbar">
+              <input id="wdSearch" class="wd-search" type="search" placeholder="搜名称、颜色、风格，比如「黑色」「针织」" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="wd-cats" id="wdCats"></div>
+            <div class="wd-import" id="wdImport" hidden></div>
+            <div class="ic-history-scroll" id="wdScroll">
+              <div class="wd-grid" id="wdGrid"></div>
+              <div id="wdEmpty"></div>
+            </div>
+          </section>
+          <div class="ic-right">
+            <section class="ic-pane ic-effect-pane wd-art-pane" id="wdArtPane">
+              <div class="ic-card-head">
+                <div class="ic-card-title">${icon("sparkles", 15)}<span>试衣间 · 超现实拼贴立体模特</span><span class="ic-badge ok">即时上身 · 不生图</span></div>
+                <div class="ic-card-actions"><span class="ic-muted">点左侧单品 / 自动搭配，本地即点即穿</span></div>
+              </div>
+              <div class="wd-stage" id="wdStage">
+                <canvas id="wdCanvas" width="1440" height="1840" aria-label="超现实艺术拼贴立体模特试衣间"></canvas>
+              </div>
+            </section>
+            <section class="ic-pane ic-compose-pane" id="wdComposePane"></section>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  const page = host.querySelector("#wdPage");
+  if (page && page.querySelector("#wdBack")) page.querySelector("#wdBack").onclick = () => backToToolbox();
+
+  const fitCanvas = () => {
+    const stage = root("#wdStage");
+    const cv = root("#wdCanvas");
+    if (!stage || !cv) return;
+    const r = stage.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const scale = Math.min((r.width - 10) / WARDROBE_ART.w, (r.height - 10) / WARDROBE_ART.h);
+    cv.style.width = `${Math.max(90, Math.floor(WARDROBE_ART.w * scale))}px`;
+    cv.style.height = `${Math.max(115, Math.floor(WARDROBE_ART.h * scale))}px`;
+  };
+
+  const redrawArt = () => {
+    const cv = root("#wdCanvas");
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    const items = (st.data && st.data.items) || [];
+    const sel = {};
+    for (const s of WD_SLOTS) {
+      const id = st.selected[s.id];
+      if (!id) continue;
+      const it = items.find((x) => x.id === id);
+      if (!it) continue;
+      const img = st.imgEls.get(id) || null;
+      sel[s.id] = { item: it, img };
+    }
+    try {
+      drawWardrobeArt(ctx, { t: st.artT, px: st.px, py: st.py, selection: sel });
+    } catch (e) {
+      /* 绘制异常不打断页面 */
+    }
+  };
+
+  const renderHead = () => {
+    const chip = root("#wdHeadChip");
+    const items = (st.data && st.data.items) || [];
+    const by = {};
+    for (const it of items) by[it.category] = (by[it.category] || 0) + 1;
+    const topN = (by.top || 0) + (by.outerwear || 0) + (by.dress || 0);
+    const bottomN = (by.pants || 0) + (by.skirt || 0);
+    if (chip) chip.textContent = `衣柜 ${items.length} 件 · 上衣 ${topN} · 下装 ${bottomN} · 鞋 ${by.shoes || 0}`;
+  };
+
+  const renderSettings = () => {
+    const wrap = root("#wdSettings");
+    const body = root("#wdSettingsBody");
+    if (!wrap || !body) return;
+    wrap.dataset.open = st.settingsOpen ? "1" : "0";
+    const head = root("#wdSettingsHead");
+    if (head) head.setAttribute("aria-expanded", st.settingsOpen ? "true" : "false");
+    const toggle = root("#wdSettingsToggle");
+    if (toggle) toggle.innerHTML = `${st.settingsOpen ? "收起" : "展开"} ${icon("chevron-down", 13)}`;
+    body.hidden = !st.settingsOpen;
+    const d = st.data;
+    const prof = st.profileDraft || wdProfileDraftFrom((d && d.profile) || {});
+    const sum = root("#wdSettingsSummary");
+    if (sum) sum.textContent = `${profileSummary((d && d.profile) || {}) !== "" && (d && d.profile) ? (d.profile.city ? `城市 ${d.profile.city} · ` : "") + `${(d.profile.styles || []).length ? d.profile.styles.join(" / ") : "未填风格"} · ` : ""}${(d && d.vision && d.vision.available) ? "本机视觉拆解就绪" : "本地裁切兜底"} · ${(d && d.items && d.items.length) || 0} 件`;
+    body.innerHTML = `
+      <section class="ic-card">
+        <div class="ic-card-head"><div class="ic-card-title">${icon("user", 15)}<span>它认识你了 · 偏好设置</span></div><div class="ic-card-actions"><span class="ic-muted">自动搭配会参考这些</span></div></div>
+        <div class="wd-profile-form">
+          <label class="wd-field"><span>城市</span><input id="wdCity" type="text" maxlength="16" placeholder="如 广州" value="${esc(prof.city || "")}" /></label>
+          <label class="wd-field wd-field-wide"><span>身材特点</span><input id="wdBodyShape" type="text" maxlength="60" placeholder="如 肩膀宽 / 小个子 / 梨形身材 / 偏瘦" value="${esc(prof.body || "")}" /></label>
+          <label class="wd-field"><span>不穿的颜色</span><input id="wdAvoid" type="text" maxlength="60" placeholder="如 荧光绿、橙色（顿号 / 逗号分隔）" value="${esc(prof.avoidColors || "")}" /></label>
+          <label class="wd-field"><span>喜欢的风格</span><input id="wdStyles" type="text" maxlength="60" placeholder="如 复古、通勤、甜美、工装" value="${esc(prof.styles || "")}" /></label>
+        </div>
+        <div class="ic-chat-actions">
+          <span class="ic-hint">${icon("info", 12)} ${esc(st.profileMsg || "告诉它「我肩膀宽，不穿荧光色，喜欢复古」——保存后自动搭配优先按此挑选。")}</span>
+          <button class="btn-sm primary" type="button" data-wd-act="saveProfile" ${st.savingProfile ? "disabled" : ""}>${st.savingProfile ? '<span class="spinner"></span> 保存中…' : `${icon("save", 12)} 保存偏好`}</button>
+        </div>
+      </section>
+      <section class="ic-card">
+        <div class="ic-card-head">
+          <div class="ic-card-title">${icon("scan-line", 15)}<span>衣柜与拆解</span><span class="ic-badge ${d && d.vision && d.vision.available ? "ok" : "warn"}">${d && d.vision && d.vision.available ? "本机视觉拆解就绪" : "本地裁切兜底"}</span></div>
+          <div class="ic-card-actions"><button class="btn-sm" type="button" data-wd-act="openDir">${icon("folder-open", 12)} 打开衣柜目录</button></div>
+        </div>
+        <div class="ic-kv"><span>衣柜目录：<code>${esc((d && d.workRoot) || "")}</code></span></div>
+        <div class="ic-hint">${icon("info", 12)} ${esc((d && d.vision && d.vision.note) || "照片自动拆解：购物截图 / 穿搭照 / 平铺拼图 → 拆出多件单品 → 抠图 → 分类归档。")} 原图副本存 <code>sources/</code>，单品透明 PNG 存 <code>items/</code>；不改动、不删除你的原始图片。</div>
+        <div class="ic-hint">${icon("sparkles", 12)} 试衣间是超现实艺术拼贴立体模特：点选上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰 → 本地 Canvas 拼贴合成即时上身（<b>不调用生图 / 融合模型，无需等待</b>）；自动搭配按颜色协调、偏好、喜欢 / 不喜欢反馈本地即时计算。</div>
+      </section>`;
+  };
+
+  const renderImportBanner = () => {
+    const box = root("#wdImport");
+    if (!box) return;
+    const hasLog = st.importLog.length || st.importErrors.length;
+    if (!st.importing && !hasLog) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    if (st.importing) {
+      const cur = Math.min(st.importDone + 1, st.importTotal);
+      const pct = st.importTotal ? Math.round((st.importDone / st.importTotal) * 100) : 0;
+      box.innerHTML = `<div class="wd-import-row"><span class="spinner"></span><span>正在拆解第 ${cur}/${st.importTotal} 张：<b>${esc(st.importCurrent)}</b>（自动拆解 → 抠图 → 分类归档）</span></div>
+        <div class="wd-import-bar"><i style="width:${pct}%"></i></div>`;
+      return;
+    }
+    const errs = st.importErrors.length ? `<div class="wd-import-err">${st.importErrors.map((e) => `<div>${icon("triangle-alert", 11)} ${esc(e)}</div>`).join("")}</div>` : "";
+    const logs = st.importLog.slice(-3).map((l) => `<div class="wd-import-log">${esc(l)}</div>`).join("");
+    box.innerHTML = `<div class="wd-import-row">${icon("circle-check", 13)}<span>上次导入：新增 <b>${st.importAdded}</b> 件单品</span><button class="btn-sm" type="button" data-wd-act="dismissImport" title="收起导入结果">收起</button></div>${errs}${logs}`;
+  };
+
+  const renderLeft = () => {
+    const countEl = root("#wdItemsCount");
+    if (!countEl) return;
+    const items = (st.data && st.data.items) || [];
+    countEl.textContent = `${items.length} 件`;
+    // 分类筛选 chips（按当前搜索统计数量）
+    const catsBox = root("#wdCats");
+    if (catsBox) {
+      const searched = filterItems(items, { cat: "all", query: st.query });
+      const counts = {};
+      for (const it of searched) counts[it.category] = (counts[it.category] || 0) + 1;
+      const chips = [{ id: "all", label: "全部", n: searched.length }];
+      for (const c of WD_CATEGORIES) {
+        if (counts[c.id] || st.cat === c.id) chips.push({ id: c.id, label: c.label, n: counts[c.id] || 0 });
+      }
+      catsBox.innerHTML = chips.map((c) => `<button type="button" class="wd-chip ${st.cat === c.id ? "active" : ""}" data-wd-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+    }
+    renderImportBanner();
+    const grid = root("#wdGrid");
+    const empty = root("#wdEmpty");
+    if (!grid || !empty) return;
+    const list = filterItems(items, { cat: st.cat, query: st.query });
+    if (st.loadError) {
+      grid.innerHTML = "";
+      empty.innerHTML = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取衣柜失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-wd-act="refresh">重试</button></div>`;
+      return;
+    }
+    if (st.loading && !st.data) {
+      grid.innerHTML = "";
+      empty.innerHTML = `<div class="ic-empty"><span class="spinner"></span> 正在读取衣柜…</div>`;
+      return;
+    }
+    if (!items.length) {
+      grid.innerHTML = "";
+      empty.innerHTML = `<div class="wd-empty-card">
+        <div class="wd-empty-ico">${icon("archive", 26)}</div>
+        <b>衣柜还是空的</b>
+        <span>点上方「＋ 添加图片」选购物截图 / 穿搭照 / 拼贴图——不用逐件平铺拍，自动拆出多件单品、抠图、分类归档，随后点单品就能穿上右侧的超现实拼贴立体模特。</span>
+      </div>`;
+      return;
+    }
+    if (!list.length) {
+      grid.innerHTML = "";
+      empty.innerHTML = `<div class="ic-hint">${icon("info", 12)} 没有匹配的单品：换个关键词或分类试试。</div>`;
+      return;
+    }
+    empty.innerHTML = "";
+    grid.innerHTML = list.map((it) => {
+      const slotKey = Object.keys(st.selected).find((k) => st.selected[k] === it.id) || "";
+      const busy = st.busyItem === it.id;
+      return `<article class="wd-card ${slotKey ? "selected" : ""}" data-wd-act="toggleItem" data-id="${esc(it.id)}" role="button" tabindex="0" title="${esc(it.name)}${it.note ? " · " + esc(it.note) : ""}${slotKey ? "（点击取下）" : "（点击即时上身）"}">
+        <div class="wd-card-img">
+          ${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" decoding="async" />` : `<span class="wd-card-noimg">${icon("image", 22)}</span>`}
+          ${slotKey ? `<span class="wd-card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
+          ${it.favorite ? `<span class="wd-card-fav" title="已收藏：自动搭配优先">★</span>` : ""}
+          ${it.cutout === false ? `<span class="wd-card-photo" title="复杂背景保留矩形（超现实拼贴按杂志剪报处理）">剪报</span>` : ""}
+        </div>
+        <div class="wd-card-name">${esc(it.name)}</div>
+        <div class="wd-card-meta"><i class="wd-color-dot" style="background:${esc(it.colorHex || colorHex(it.color))}"></i><span>${esc(it.color || "未知")}${it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : ""}</span></div>
+        <div class="wd-card-foot">
+          <select class="wd-cat-select" data-wd-cat="${esc(it.id)}" title="修改分类（改完即可上身）" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
+          <button class="wd-mini-btn ${it.favorite ? "on" : ""}" type="button" data-wd-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" ${busy ? "disabled" : ""}>★</button>
+          <button class="wd-mini-btn" type="button" data-wd-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>${icon("x", 11)}</button>
+        </div>
+      </article>`;
+    }).join("");
+  };
+
+  const renderCompose = () => {
+    const box = root("#wdComposePane");
+    if (!box) return;
+    const items = (st.data && st.data.items) || [];
+    const sel = wdSelectedItems();
+    const hasAny = WD_SLOTS.some((s) => !!sel[s.id]);
+    const dressOn = !!(sel.upper && sel.upper.category === "dress");
+    const slotChips = WD_SLOTS.map((s) => {
+      const it = sel[s.id];
+      const skipped = s.id === "lower" && dressOn;
+      return `<span class="wd-slot-chip ${it ? "on" : ""} ${skipped ? "skip" : ""}" title="${esc(s.hint)}">
+        <b>${esc(s.label)}</b>
+        <span class="wd-slot-name">${it ? esc(it.name) : skipped ? "连衣裙已覆盖" : "未选"}</span>
+        ${it ? `<button type="button" class="wd-slot-x" data-wd-act="clearSlot" data-slot="${esc(s.id)}" title="取下这件">${icon("x", 10)}</button>` : ""}
+      </span>`;
+    }).join("");
+    const outfit = st.outfit;
+    const title = outfit ? outfit.title : hasAny ? outfitTitleFromSelection(st.selected, items) : "";
+    const reason = outfit
+      ? outfit.reason
+      : hasAny
+        ? "手动拼贴：点左侧单品可随时更换；点「自动搭配」按颜色 / 偏好 / 反馈帮你挑一套。"
+        : "点左侧衣柜里的单品（上衣 / 裤子 / 鞋子…）→ 超现实拼贴立体模特即时上身，不用等生图；也可以点「自动搭配」让衣柜帮你挑一套。";
+    const prof = (st.data && st.data.profile) || {};
+    const fb = feedbackStats((st.data && st.data.outfits) || []);
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>穿搭面板</span>${hasAny ? `<span class="ic-badge ok">已上身 ${Object.values(sel).filter(Boolean).length} 件</span>` : `<span class="ic-badge">未选</span>`}</div>
+        <div class="ic-card-actions">
+          <button class="btn-sm primary" type="button" data-wd-act="auto" title="本地规则即时搭配：颜色协调 + 偏好 + 喜欢 / 不喜欢反馈">${icon("sparkles", 12)} 自动搭配</button>
+          <button class="btn-sm" type="button" data-wd-act="respin" title="换一套（换一组搭配）">${icon("refresh-cw", 12)} 换一套</button>
+          <button class="btn-sm" type="button" data-wd-act="clear" ${hasAny || outfit ? "" : "disabled"}>清空</button>
+        </div>
+      </div>
+      <div class="wd-slots">${slotChips}</div>
+      <div class="wd-outfit">
+        ${title ? `<div class="wd-outfit-title">${esc(title)}</div>` : ""}
+        <div class="wd-outfit-reason">${esc(reason)}</div>
+      </div>
+      <div class="ic-chat-actions">
+        <span class="ic-hint">${icon("info", 12)} ${esc(profileSummary(prof))}${fb.like || fb.dislike || fb.worn ? ` · 反馈：喜欢 ${fb.like} / 不喜欢 ${fb.dislike} / 穿过 ${fb.worn}` : ""}</span>
+        <span class="wd-feedback">
+          <button class="btn-sm" type="button" data-wd-act="like" ${hasAny ? "" : "disabled"} title="喜欢这套：自动搭配会多参考这些单品">${icon("circle-check", 12)} 喜欢</button>
+          <button class="btn-sm" type="button" data-wd-act="dislike" ${hasAny ? "" : "disabled"} title="不太喜欢：下次自动搭配会尽量避开这些单品">${icon("circle-x", 12)} 不太喜欢</button>
+          <button class="btn-sm primary" type="button" data-wd-act="worn" ${hasAny ? "" : "disabled"} title="记录今天穿了这套">今天穿了</button>
+        </span>
+      </div>`;
+  };
+
+  const renderAll = () => {
+    if (!alive()) return;
+    renderHead();
+    renderSettings();
+    renderLeft();
+    renderCompose();
+    fitCanvas();
+    redrawArt();
+  };
+
+  const refresh = (what = "all") => {
+    if (!alive()) return;
+    if (what === "all") return renderAll();
+    if (what === "left") { renderLeft(); return; }
+    if (what === "import") { renderImportBanner(); return; }
+    if (what === "settings") { renderSettings(); return; }
+    if (what === "compose") { renderCompose(); return; }
+    if (what === "head") { renderHead(); return; }
+    renderAll();
+  };
+
+  WD_VIEW = { alive, refresh };
+
+  // 指针视差
+  const cv = root("#wdCanvas");
+  if (cv) {
+    cv.addEventListener("pointermove", (ev) => {
+      const r = cv.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      st.px = Math.max(-1, Math.min(1, ((ev.clientX - r.left) / r.width) * 2 - 1));
+      st.py = Math.max(-1, Math.min(1, ((ev.clientY - r.top) / r.height) * 2 - 1));
+    });
+    cv.addEventListener("pointerleave", () => { st.px = 0; st.py = 0; });
+  }
+  const onResize = () => {
+    if (!alive()) { window.removeEventListener("resize", onResize); return; }
+    fitCanvas();
+  };
+  window.addEventListener("resize", onResize);
+
+  // 30fps 轻量重绘（漂浮纸星 / 蝴蝶 + 指针视差），离开页面自动停止
+  let raf = 0;
+  let last = 0;
+  const tick = (ts) => {
+    if (!alive()) return;
+    raf = requestAnimationFrame(tick);
+    const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0.016;
+    last = ts;
+    st.artT += dt;
+    if (ts - st.lastDraw < 33) return;
+    st.lastDraw = ts;
+    if (!document.hidden) redrawArt();
+  };
+  raf = requestAnimationFrame(tick);
+
+  page.addEventListener("click", (ev) => {
+    const sel = ev.target.closest(".wd-cat-select");
+    if (sel) return;
+    const btn = ev.target.closest("[data-wd-act]");
+    if (!btn) return;
+    const act = btn.dataset.wdAct || "";
+    if (act === "toggleSettings") { st.settingsOpen = !st.settingsOpen; renderSettings(); return; }
+    if (act === "addImages") { void wardrobePickAndImport(); return; }
+    if (act === "refresh") { void wardrobeLoadState(true); return; }
+    if (act === "toggleItem") { wardrobeToggleItem(btn.dataset.id || ""); return; }
+    if (act === "fav") {
+      ev.stopPropagation();
+      const it = ((st.data && st.data.items) || []).find((x) => x.id === btn.dataset.id);
+      if (it) void wardrobeUpdateItem(it.id, { favorite: !it.favorite });
+      return;
+    }
+    if (act === "removeItem") { ev.stopPropagation(); void wardrobeRemoveItem(btn.dataset.id || ""); return; }
+    if (act === "cat") { st.cat = btn.dataset.cat || "all"; renderLeft(); return; }
+    if (act === "dismissImport") { st.importLog = []; st.importErrors = []; st.importAdded = 0; st.importDone = 0; st.importTotal = 0; renderImportBanner(); return; }
+    if (act === "clearSlot") { wardrobeClearSlot(btn.dataset.slot || ""); return; }
+    if (act === "auto" || act === "respin") { wardrobeAutoMatch(); return; }
+    if (act === "clear") { wardrobeClearSelection(); return; }
+    if (act === "like") { void wardrobeFeedback("like"); return; }
+    if (act === "dislike") { void wardrobeFeedback("dislike"); return; }
+    if (act === "worn") { void wardrobeFeedback("worn"); return; }
+    if (act === "saveProfile") { void wardrobeSaveProfile(); return; }
+    if (act === "openDir") {
+      const dir = (st.data && st.data.workRoot) || "";
+      if (dir) invoke("reveal_in_finder", { path: dir }).catch((e) => toast(`打开衣柜目录失败：${String(e).split("\n")[0]}`, "error"));
+      return;
+    }
+  });
+
+  page.addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (t && t.matches && t.matches(".wd-cat-select")) {
+      const id = t.dataset.wdCat || "";
+      void wardrobeUpdateItem(id, { category: t.value || "other" });
+    }
+  });
+
+  page.addEventListener("input", (ev) => {
+    const t = ev.target;
+    if (!t || !t.id) return;
+    if (t.id === "wdSearch") {
+      st.query = t.value || "";
+      renderLeft();
+      return;
+    }
+    if (!st.profileDraft) st.profileDraft = wdProfileDraftFrom((st.data && st.data.profile) || {});
+    if (t.id === "wdCity") st.profileDraft.city = t.value || "";
+    else if (t.id === "wdBodyShape") st.profileDraft.body = t.value || "";
+    else if (t.id === "wdAvoid") st.profileDraft.avoidColors = t.value || "";
+    else if (t.id === "wdStyles") st.profileDraft.styles = t.value || "";
+  });
+
+  page.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const card = ev.target.closest && ev.target.closest(".wd-card");
+    if (card && ev.target === card) {
+      ev.preventDefault();
+      wardrobeToggleItem(card.dataset.id || "");
+    }
+  });
+
+  // 若离开页面期间导入完成：回到页面时用已有状态直接展示（数据在 WD 模块状态里）
+  renderAll();
+  void wardrobeLoadState(true);
+}
+
 function toolboxPageHtml(active) {
   const backLabel = active ? "返回项目" : "返回工作台";
   return `
@@ -32701,6 +33469,33 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">零生图动画</span>
           <span class="toolbox-desc">一句话做纸雕 / 手作定格小动画，纯代码渲染不生图，导出 MP4</span>
         </button>
+        <button class="toolbox-card" id="toolboxWardrobe" type="button" data-tool="wardrobe" title="打开懒人电子衣柜：照片自动拆解多件单品归档，超现实艺术拼贴立体模特即时试衣（不生图，点击即上身）">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxWardrobeGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#f3a9b9"/><stop offset=".55" stop-color="#e9553f"/><stop offset="1" stop-color="#3350b5"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxWardrobeGrad)"/>
+              <rect x="12" y="13" width="28" height="30" rx="6" fill="#fbf5e6" fill-opacity=".92"/>
+              <path d="M36 15l3 3-3 3-3-3 3-3Z" fill="#3350b5"/>
+              <circle cx="19" cy="18" r="3" fill="#3350b5"/>
+              <circle cx="33" cy="18" r="3" fill="#3350b5"/>
+              <rect x="12" y="47" width="28" height="24" rx="6" fill="rgba(10,14,28,.28)"/>
+              <path d="M18 55h16M18 60h12M18 65h8" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-opacity=".85"/>
+              <circle cx="76" cy="22" r="9" fill="#fbf5e6"/>
+              <path d="M76 13c5 0 8 4 8 9 0 6-4 10-8 10V13Z" fill="#241f2c" fill-opacity=".85"/>
+              <path d="M60 44h32l10 24H50l10-24Z" fill="#fbf5e6" fill-opacity=".92"/>
+              <path d="M60 44h32l10 24H50l10-24Z" stroke="#fff" stroke-width="1.6"/>
+              <path d="M54 53h44" stroke="#e9553f" stroke-width="3" stroke-linecap="round"/>
+              <path d="M52 68l-4 8M100 68l4 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-opacity=".8"/>
+              <path d="M103 40l1.7 3.6 3.6 1.7-3.6 1.7L103 51l-1.7-4-3.6-1.7 3.6-1.7L103 40Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">懒人电子衣柜</span>
+          <span class="toolbox-desc">照片自动拆解单品归档 · 超现实拼贴立体模特即时试衣（不生图）</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -32760,6 +33555,10 @@ function bindToolboxPage() {
   });
   document.getElementById("toolboxZeroAnim")?.addEventListener("click", () => {
     S.toolPage = "zero-anim";
+    renderApp();
+  });
+  document.getElementById("toolboxWardrobe")?.addEventListener("click", () => {
+    S.toolPage = "wardrobe";
     renderApp();
   });
 }
@@ -33434,11 +34233,13 @@ let RD = null;
 let IC = null;
 let WC = null;
 let ZA = null;
+let WD = null;
 
 function backToToolbox() {
   // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。
   S.toolPage = "";
   renderApp();
+  if (typeof updateBackgroundDock === "function") updateBackgroundDock();
 }
 
 function videoUiState() {
@@ -43942,6 +44743,11 @@ function bgToolTasks() {
   }
   if (MIG && (MIG.checking || MIG.previewing || MIG.gateRunning)) {
     tasks.push({ key: "tool:motion-import-gate", source: "tool", tool: "motion-import-gate", title: "导入前动作闸门", detail: MIG.gateRunning ? "正在运行质量闸门…" : MIG.previewing ? "正在预览…" : "正在检查导入动作…" });
+  }
+  if (WD && WD.importing) {
+    const cur = WD.importCurrent ? `：${WD.importCurrent}` : "";
+    const idx = Math.min((WD.importDone || 0) + 1, WD.importTotal || 1);
+    tasks.push({ key: "tool:wd:import", source: "tool", tool: "wardrobe", title: "懒人电子衣柜", detail: `正在拆解衣物照片（第 ${idx}/${WD.importTotal || 1} 张${cur}）· 已归档 ${WD.importAdded || 0} 件` });
   }
   if (ZA) {
     if (ZA.chatting) {

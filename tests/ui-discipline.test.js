@@ -20,11 +20,11 @@ const studioRs = readFileSync(new URL("src-tauri/src/interest_card_studio.rs", r
 assert.ok(!main.includes("vt-page-subtitle"), "工具页不应再有长篇副标题（统一收进「使用方式」提示）");
 assert.ok((main.match(/vt-tip-label">使用方式/g) || []).length >= 12, "各工具页（含 disk/IC/WC/画风志/骨架/UP 主/嗅探等）都应有「使用方式」提示");
 assert.ok(css.includes(".vt-tip-pop") && /\.vt-tip-pop\s*\{[^}]*max-height/.test(css), "使用方式提示过长时应可滚动");
-for (const marker of ['id="icPage"', 'id="wcPage"', 'id="frameAtlasPage"', 'id="diskPage"', 'id="skeletonPage"', 'id="ctPage"', 'id="rdPage"']) {
+for (const marker of ['id="icPage"', 'id="wcPage"', 'id="frameAtlasPage"', 'id="diskPage"', 'id="skeletonPage"', 'id="ctPage"', 'id="rdPage"', 'id="wdPage"']) {
   assert.ok(main.includes(marker), `缺少工具页 ${marker}`);
 }
 // 每个工具页标题栏都带使用方式 tip（按页头片段粗略检查：页面 id 之前最近的 vt-page-head 段内出现 vt-tip-label）
-for (const [id, pageId] of [["diskPage", "id=\"diskPage\""], ["icPage", "id=\"icPage\""], ["wcPage", "id=\"wcPage\""], ["frameAtlasPage", "id=\"frameAtlasPage\""], ["skeletonPage", "id=\"skeletonPage\""], ["ctPage", "id=\"ctPage\""], ["rdPage", "id=\"rdPage\""]]) {
+for (const [id, pageId] of [["diskPage", "id=\"diskPage\""], ["icPage", "id=\"icPage\""], ["wcPage", "id=\"wcPage\""], ["frameAtlasPage", "id=\"frameAtlasPage\""], ["skeletonPage", "id=\"skeletonPage\""], ["ctPage", "id=\"ctPage\""], ["rdPage", "id=\"rdPage\""], ["wdPage", "id=\"wdPage\""]]) {
   const at = main.indexOf(pageId);
   assert.ok(at > 0, `缺少 ${id}`);
   const headEnd = main.indexOf("vt-page-body", at);
@@ -45,7 +45,7 @@ assert.ok(smoke.includes("工具箱卡片应等高"), "冒烟应校验工具箱�
 const bgStart = main.indexOf("function bgToolTasks()");
 const bgEnd = main.indexOf("function bgProjectTasks()");
 const bg = main.slice(bgStart, bgEnd);
-for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:za:chat", "tool:za:probe", "tool:za:export", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
+for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:za:chat", "tool:za:probe", "tool:za:export", "tool:wd:import", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
   assert.ok(bg.includes(key), `后台浮窗缺少 ${key} 任务来源`);
 }
 assert.ok(main.includes("DISK_STATE = state"), "磁盘工具状态需暴露给后台浮窗");
@@ -126,6 +126,26 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(zeroRs.includes("Math.random(") && zaMod.includes("minDiff"), "静态检查应拦截 Math.random 等不确定源");
   assert.ok(zeroRs.includes("零生图") && zeroRs.includes("不调用任何图像生成"), "Claude 提示词必须写清零生图约束");
   assert.ok(smoke.includes("#toolboxZeroAnim") && smoke.includes("#zaPage"), "冒烟应覆盖零生图动画工具页");
+}
+
+// 8) 懒人电子衣柜：超现实艺术拼贴立体模特即时试衣（不生图）+ 照片自动拆解归档
+{
+  const wdMod = readFileSync(new URL("src/wardrobe.js", root), "utf8");
+  const wdArt = readFileSync(new URL("src/wardrobe-art.js", root), "utf8");
+  const wdRs = readFileSync(new URL("src-tauri/src/wardrobe.rs", root), "utf8");
+  assert.ok(main.includes('id="wdPage"') && main.includes("mountWardrobePage"), "缺少电子衣柜页面");
+  assert.ok(main.includes('id="toolboxWardrobe"') && main.includes("懒人电子衣柜"), "工具箱缺少懒人电子衣柜卡片");
+  assert.ok(main.includes('S.toolPage === "wardrobe"'), "缺少电子衣柜路由");
+  assert.ok(main.includes("tool:wd:import"), "后台浮窗缺少电子衣柜拆解任务");
+  const wdMount = main.slice(main.indexOf("function mountWardrobePage"), main.indexOf("function toolboxPageHtml"));
+  assert.ok(wdMount.includes("vt-tip-label") && wdMount.includes("使用方式"), "电子衣柜页头缺少「使用方式」提示");
+  assert.ok(!/doubao|hunyuan|generate_image|asset_library_|image_gen/i.test(main.slice(main.indexOf("function wardrobeUiState()"), main.indexOf("function toolboxPageHtml"))), "试衣必须本地即时拼贴，不得调用生图 / 融合模型");
+  assert.ok(wdArt.includes("超现实") && wdArt.includes("drawWardrobeArt") && wdArt.includes("placementFor"), "缺少超现实拼贴立体模特画布绘制");
+  assert.ok(wdMod.includes("autoMatchOutfit") && wdMod.includes("toggleSelection") && wdMod.includes("profileFromForm"), "缺少本地自动搭配 / 槽位选择逻辑");
+  assert.ok(wdRs.includes("pub fn import_photo_in") && wdRs.includes("pub fn wardrobe_cutout") && wdRs.includes("pub fn vision_available"), "缺少照片拆解 / 抠图 / 本机视觉能力");
+  assert.ok(/[^:\n]sources[^\n]*trash|trash[^\n]*sources/.test("") || (wdRs.includes("sources") && wdRs.includes("trash") && wdRs.includes("rename")), "移出衣柜只能移动应用生成产物、保留原图副本（不删用户文件）");
+  assert.ok(css.includes(".wd-stage") && css.includes("#wdComposePane") && css.includes(".wd-grid"), "缺少电子衣柜样式");
+  assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
 }
 
 console.log("ui-discipline tests passed");

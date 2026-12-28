@@ -29,6 +29,8 @@ const helperFiles = [
   ["world-creator", "src/world-creator.js"],
   ["frame-atlas", "src/frame-atlas.js"],
   ["zero-anim", "src/zero-anim.js"],
+  ["wardrobe", "src/wardrobe.js"],
+  ["wardrobe-art", "src/wardrobe-art.js"],
 ];
 
 // 1) 纯逻辑模块不能互相 import（无循环依赖），且按 main.js 的声明顺序加载成功。
