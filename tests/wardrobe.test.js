@@ -324,11 +324,12 @@ for (const cmd of [
   "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item",
   "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit",
   "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon",
+  "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop",
 ]) {
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
 }
-for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit"]) {
+for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop"]) {
   assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
 }
 // 试衣路径：必须走 AI 试穿（后端图生图），而不是本地拼贴 / 骨架
@@ -359,6 +360,25 @@ assert.ok(rs.includes("model/") || rs.includes("MODEL_REL") || rs.includes("MODE
 assert.ok(rs.includes("TRYON_REL") && rs.includes("MAX_TRYONS"), "AI 试穿结果应按组合缓存到 tryon/");
 // 试衣入口不再调用任何“本地拼贴”作为主路径
 assert.ok(!rs.includes("前端本地拼贴合成"), "Rust 文档不应再写本地拼贴试衣");
+// 手机 H5 访问：Forge 内置轻量 HTTP 服务 + 手机页面（手机只做界面，AI 仍在电脑上跑）
+const h5rs = read("src-tauri/src/wardrobe_h5.rs");
+const h5html = read("src-tauri/resources/wardrobe-h5/index.html");
+const h5css = read("src-tauri/resources/wardrobe-h5/h5.css");
+const h5js = read("src-tauri/resources/wardrobe-h5/h5.js");
+assert.ok(h5rs.includes("pub fn start_for_app") && h5rs.includes("pub fn spawn_server") && h5rs.includes("DEFAULT_PORT"), "Rust 应内置手机 H5 HTTP 服务");
+assert.ok(h5rs.includes("let prefix = format!(\"{}/\", prefix_no_slash)") || h5rs.includes("prefix_no_slash"), "手机访问应带随机口令路径");
+assert.ok(h5rs.includes("\"api/state\"") && h5rs.includes("\"api/tryon\"") && h5rs.includes("\"api/import\"") && h5rs.includes("\"api/model/generate\""), "H5 接口应覆盖状态 / 上传 / 模特 / 试穿");
+assert.ok(h5rs.includes("include_str!(\"../resources/wardrobe-h5/index.html\")") && h5rs.includes("include_str!(\"../../src/wardrobe.js\")"), "H5 资源内嵌 + 复用桌面纯逻辑 wardrobe.js");
+assert.ok(h5html.includes("viewport") && h5css.includes("@media") && h5js.includes("./wardrobe.js") && h5js.includes("fetch(\"api/\" + path") && h5js.includes("import?name="), "手机页面应移动端适配 + 复用 wardrobe.js + 相册上传");
+assert.ok(h5js.includes("autoMatchOutfit") && h5js.includes("tryonSelectionIds") && h5js.includes("api/model?rev="), "手机页面应支持自动搭配 / 试穿选品 / 模特图");
+assert.ok(main.includes("wardrobe_h5_start") && main.includes("wardrobe_h5_stop") && main.includes("wardrobe_h5_status"), "前端应接入手机 H5 命令");
+assert.ok(main.includes("手机 H5 访问") && main.includes("wdH5Toggle") && main.includes('data-wd-act="h5Copy"'), "工具设置应有手机 H5 访问卡片（开启 / 复制链接）");
+assert.ok(css.includes(".wd-h5-url"), "缺少手机 H5 地址样式");
+for (const c of ["wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop"]) {
+  assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
+}
+assert.ok(smoke.includes("手机 H5 访问") && smoke.includes("abc123def"), "冒烟应校验手机 H5 开启 / 复制 / 关闭");
+
 // 冒烟：桩 + 全流程断言
 for (const c of [
   "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item", "wardrobe_remove_item",

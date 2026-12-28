@@ -32510,6 +32510,7 @@ function wardrobeUiState() {
       tryonStatus: "idle", tryonKey: "", tryonFor: "", tryonDataUrl: "", tryonError: "",
       tryonCached: false, tryonTookMs: 0, tryonImg: null, tryonTimer: 0,
       tryonBusy: false, tryonBusyKey: "", tryonCache: new Map(),
+      h5: { running: false, primary: "", urls: [], port: 0, loading: false, error: "" },
       artT: 0, px: 0, py: 0, lastDraw: 0,
     };
   }
@@ -32537,6 +32538,62 @@ function wdRefresh(what = "all") {
 
 function wdDockTick() {
   if (typeof updateBackgroundDock === "function") updateBackgroundDock();
+}
+
+/** 手机 H5 访问：同步运行状态（进入工具页时调用）。 */
+async function wdH5Sync() {
+  const st = wardrobeUiState();
+  try {
+    const res = await invoke("wardrobe_h5_status");
+    if (res && res.running) {
+      st.h5 = Object.assign({}, st.h5, {
+        running: true,
+        primary: String(res.primary || ""),
+        urls: Array.isArray(res.urls) ? res.urls.map(String) : [],
+        port: Number(res.port) || 0,
+        error: "",
+      });
+    } else if (!st.h5.loading) {
+      st.h5 = Object.assign({}, st.h5, { running: false, primary: "", urls: [], port: 0 });
+    }
+  } catch (e) {
+    /* 状态查询失败不打扰：按钮仍可开启 */
+  }
+  wdRefresh("settings"); wdRefresh("head");
+}
+
+/** 手机 H5 访问：开启 / 关闭（同一 Wi-Fi 下手机浏览器打开；AI 仍在电脑上跑）。 */
+async function wdH5Toggle() {
+  const st = wardrobeUiState();
+  if (st.h5.loading) return;
+  st.h5.loading = true;
+  st.h5.error = "";
+  wdRefresh("settings"); wdRefresh("head");
+  try {
+    if (st.h5.running) {
+      await invoke("wardrobe_h5_stop");
+      st.h5 = Object.assign({}, st.h5, { running: false, primary: "", urls: [], port: 0 });
+      toast("已关闭手机 H5 访问", "info");
+    } else {
+      const res = await invoke("wardrobe_h5_start");
+      if (res && res.running) {
+        st.h5 = Object.assign({}, st.h5, {
+          running: true,
+          primary: String(res.primary || ""),
+          urls: Array.isArray(res.urls) ? res.urls.map(String) : [],
+          port: Number(res.port) || 0,
+        });
+        toast(`手机 H5 已开启：手机连同一个 Wi-Fi，打开 ${res.primary}`, "success");
+      } else {
+        throw new Error("服务没有启动成功，请重试。");
+      }
+    }
+  } catch (e) {
+    st.h5.error = String(e && e.message ? e.message : e).split("\n")[0];
+    toast(`手机 H5 开关失败：${st.h5.error}`, "error");
+  }
+  st.h5.loading = false;
+  wdRefresh("settings"); wdRefresh("head");
 }
 
 function wdSelectedItems() {
@@ -33061,6 +33118,7 @@ function mountWardrobePage(host) {
                   <li><b>自动搭配</b>：点「自动搭配」按颜色协调 + 偏好档案 + 喜欢 / 不喜欢 / 最近穿过反馈即时挑一套（上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰），选好会自动 AI 试穿；「换一套」换一组。还缺某类单品时会提示，不阻塞。</li>
                   <li><b>让它认识你</b>：展开「工具设置 → 它认识你了」，填城市 / 身材特点（如 肩膀宽、小个子）/ 不穿的颜色 / 喜欢的风格；每套搭配下方点「喜欢 / 不太喜欢 / 今天穿了」，自动搭配会记住。</li>
                   <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可试穿）、点 ★ 收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
+                  <li><b>手机 H5 也能用</b>：点右上「手机访问」或「工具设置 → 手机 H5 访问 → 开启手机访问」，手机和电脑连同一个 Wi-Fi，用手机浏览器打开显示的地址（可添加到主屏幕）——手机只做界面（逛衣柜 / 相册选图上传 / 自动搭配 / 点 AI 试穿），照片拆解、生图模特、AI 试穿仍在这台电脑上完成，Key 不出本机；衣柜数据与电脑共用同一份。</li>
                   <li><b>本机数据</b>：衣柜存 <code>~/Documents/ForgeWardrobe/</code>（wardrobe.json / items / thumbs / sources / model / tryon）；照片拆解只走本机网关（127.0.0.1）；生图走「设置 → 图像生成」配置的通道（本机网关混元只走 127.0.0.1 / 豆包 Seedream）；视觉模型不可用时自动退回本地裁切为「其他」分类。</li>
                 </ol>
                 <span class="vt-tip-note">试衣间是「AI 试穿（融合生图）」：专属模特是生图通道生成的真实全身照，试穿是图生图把单品真正穿到模特身上，不是把衣服图贴在旁边。</span>
@@ -33069,6 +33127,7 @@ function mountWardrobePage(host) {
           </div>
         </div>
         <div class="ic-head-actions">
+          <button class="btn-sm" id="wdH5Btn" type="button" data-wd-act="h5Toggle" title="手机 H5 访问：同一 Wi-Fi 下用手机浏览器逛衣柜 + AI 试穿（AI 仍在电脑上跑）">${icon("globe", 12)} <span id="wdH5BtnText">手机访问</span></button>
           <span class="ic-chip" id="wdHeadChip" title="衣柜单品统计">衣柜 0 件</span>
         </div>
       </div>
@@ -33164,6 +33223,13 @@ function mountWardrobePage(host) {
     const topN = (by.top || 0) + (by.outerwear || 0) + (by.dress || 0);
     const bottomN = (by.pants || 0) + (by.skirt || 0);
     if (chip) chip.textContent = `衣柜 ${items.length} 件 · 上衣 ${topN} · 下装 ${bottomN} · 鞋 ${by.shoes || 0}`;
+    const h5Btn = root("#wdH5Btn");
+    const h5Txt = root("#wdH5BtnText");
+    if (h5Btn) {
+      h5Btn.classList.toggle("primary", !!st.h5.running);
+      h5Btn.title = st.h5.running ? `手机 H5 已开启：${st.h5.primary}（点击关闭）` : "手机 H5 访问：同一 Wi-Fi 下用手机浏览器逛衣柜 + AI 试穿（AI 仍在电脑上跑）";
+    }
+    if (h5Txt) h5Txt.textContent = st.h5.loading ? "处理中…" : st.h5.running ? "手机访问 · 已开" : "手机访问";
   };
 
   const renderArtHead = () => {
@@ -33219,6 +33285,17 @@ function mountWardrobePage(host) {
         </div>
         <div class="ic-hint">${icon("info", 12)} ${esc(modelStatus)}</div>
         <div class="ic-hint">${icon("sparkles", 12)} ${esc(ig.note || "")}；模特照片存 <code>model/</code>，换模特后旧 AI 试穿缓存自动失效。</div>
+      </section>
+      <section class="ic-card" id="wdH5Card">
+        <div class="ic-card-head">
+          <div class="ic-card-title">${icon("globe", 15)}<span>手机 H5 访问</span><span class="ic-badge ${st.h5.running ? "ok" : ""}">${st.h5.running ? "已开启" : "未开启"}</span></div>
+          <div class="ic-card-actions">
+            <button class="btn-sm ${st.h5.running ? "" : "primary"}" type="button" data-wd-act="h5Toggle" ${st.h5.loading ? "disabled" : ""}>${st.h5.loading ? '<span class="spinner"></span> 处理中…' : st.h5.running ? "关闭手机访问" : "开启手机访问"}</button>
+          </div>
+        </div>
+        ${st.h5.running ? `<div class="wd-h5-url"><span>手机浏览器打开：</span><code id="wdH5Url">${esc(st.h5.primary)}</code><button class="btn-sm" type="button" data-wd-act="h5Copy" title="复制手机访问地址">${icon("copy", 12)} 复制链接</button></div>${st.h5.urls.length > 1 ? `<div class="ic-hint">本机自测地址：${st.h5.urls.slice(1).map((u) => `<code>${esc(u)}</code>`).join(" ")}</div>` : ""}` : ""}
+        ${st.h5.error ? `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(st.h5.error)}</div>` : ""}
+        <div class="ic-hint">${icon("info", 12)} 手机只做界面：照片拆解、AI 生图模特、AI 试穿都在这台电脑上完成（本机网关混元 / 豆包），Key 不出本机；手机和电脑连<b>同一个 Wi-Fi</b>，用手机浏览器打开上面的地址（可「添加到主屏幕」当 App 用），衣柜数据与电脑共用 <code>~/Documents/ForgeWardrobe</code>。使用期间电脑上的 Forge 要保持开着；首次开启若系统弹出「允许传入连接」请点允许。</div>
       </section>
       <section class="ic-card">
         <div class="ic-card-head"><div class="ic-card-title">${icon("user", 15)}<span>它认识你了 · 偏好设置</span></div><div class="ic-card-actions"><span class="ic-muted">自动搭配会参考这些</span></div></div>
@@ -33501,6 +33578,14 @@ function mountWardrobePage(host) {
     if (act === "dislike") { void wardrobeFeedback("dislike"); return; }
     if (act === "worn") { void wardrobeFeedback("worn"); return; }
     if (act === "saveProfile") { void wardrobeSaveProfile(); return; }
+    if (act === "h5Toggle") { void wdH5Toggle(); return; }
+    if (act === "h5Copy") {
+      const url = (st.h5 && st.h5.primary) || "";
+      if (url) {
+        void copyTextSafe(url).then(() => toast("已复制手机访问地址", "success")).catch(() => toast(`复制失败：请手动复制 ${url}`, "error"));
+      }
+      return;
+    }
     if (act === "tryon") {
       if (st.tryonTimer) { clearTimeout(st.tryonTimer); st.tryonTimer = 0; }
       if (st.tryonStatus === "ok") void wdRunTryon({ force: true });
@@ -33568,6 +33653,7 @@ function mountWardrobePage(host) {
   // 若离开页面期间导入 / 试穿完成：回到页面时用已有状态直接展示（数据在 WD 模块状态里）
   renderAll();
   void wardrobeLoadState(true);
+  void wdH5Sync();
 }
 
 function toolboxPageHtml(active) {

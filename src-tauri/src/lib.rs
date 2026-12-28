@@ -5,6 +5,7 @@ mod world_creator;
 mod zero_anim;
 mod combat_feel;
 mod wardrobe;
+mod wardrobe_h5;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -588,6 +589,9 @@ pub fn run() {
             commands::wardrobe_model_generate,
             commands::wardrobe_model_png,
             commands::wardrobe_tryon,
+            commands::wardrobe_h5_start,
+            commands::wardrobe_h5_status,
+            commands::wardrobe_h5_stop,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

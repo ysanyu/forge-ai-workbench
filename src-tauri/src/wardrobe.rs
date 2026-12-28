@@ -2126,6 +2126,25 @@ pub fn model_png_in(root: &Path) -> Result<Value, String> {
     }))
 }
 
+/// 当前专属模特照片文件路径（存在时；手机 H5 直接按文件返回 PNG，不走 data URL）。
+pub fn model_file_path(root: &Path) -> Option<PathBuf> {
+    let meta = load_meta(root).ok()?;
+    if meta.model.file.trim().is_empty() {
+        return None;
+    }
+    let p = root.join(&meta.model.file);
+    if p.is_file() { Some(p) } else { None }
+}
+
+/// 某套组合的 AI 试穿成片文件路径（key 只允许字母数字 / 短横线 / 下划线，防路径穿越）。
+pub fn tryon_file_path(root: &Path, key: &str) -> Option<PathBuf> {
+    if key.is_empty() || key.len() > 80 || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let p = root.join(TRYON_REL).join(format!("{}.png", key));
+    if p.is_file() { Some(p) } else { None }
+}
+
 /// AI 试穿：把模特全身照 + 每件所选单品作为多张参考图发给图生图，生成模特真实穿上这套衣服的全身照。
 /// 同一（模特版本 + 单品组合）命中缓存直接返回（`cached: true`，秒出）；`force = true` 强制重新生成。
 pub fn tryon_in(

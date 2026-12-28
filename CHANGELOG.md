@@ -5,6 +5,15 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.186] - 2026-12-29
+
+### 新增
+- **懒人电子衣柜手机版：同一 Wi-Fi 手机 H5 访问（手机只做界面，AI 仍在电脑上跑）**：能做——手机只是界面，照片拆解、专属模特生图、AI 试穿继续由电脑上的 Forge 调本机网关混元 / 豆包完成，Key 不出本机；衣柜数据与电脑共用 `~/Documents/ForgeWardrobe/`。
+  - **Forge 内置轻量 HTTP 服务（`src-tauri/src/wardrobe_h5.rs` + 3 个命令 `wardrobe_h5_start` / `wardrobe_h5_status` / `wardrobe_h5_stop`，共 530 命令）**：手写 HTTP/1.1（无新增依赖），只绑 `0.0.0.0` + 随机 10 位口令路径 `/t/<token>/`（无口令 403），默认端口 18765（被占顺延 12 个）；内嵌 `resources/wardrobe-h5/{index.html,h5.css,h5.js}` 并直接复用桌面纯逻辑 `src/wardrobe.js`（分类 / 槽位 / 自动搭配 / 试穿选品顺序 / 本地缓存键）；API 全部走 `wardrobe.rs` 同一套逻辑：`api/state`、`api/import?name=`（原文 POST 图片字节 → 临时文件 → 视觉拆解归档 → 用完即删）、`api/model`、`api/model/generate`、`api/tryon`（回 `imageUrl: api/tryon/<key>.png`，不回 2MB base64）、`api/tryon/<key>.png`（key 白名单防路径穿越）、`api/item/update|remove`、`api/profile`、`api/outfit`；修复 macOS accept 继承监听 socket 非阻塞标志导致大图写到 ~327KB 被截断（`ERR_CONTENT_LENGTH_MISMATCH`）的问题（`handle_connection` 显式 `set_nonblocking(false)`）。
+  - **手机 H5 页面**（暖纸拼贴风，底部三 tab）：**试衣间** = AI 试穿成片 / 专属模特大图 + 加载遮罩 + 状态条 + AI 试穿 / 重新试穿 / 自动搭配 / 换一套 / 清空 + 槽位 chips + 喜欢 / 不太喜欢 / 今天穿了；**我的衣柜** = ＋添加照片（`input type=file accept=image/* multiple`，手机相册 / 拍照）+ 搜索 + 分类 chips + 2 列卡片（缩略图 / 分类下拉 / ★ 收藏 / 移出确认）；**偏好** = 专属模特（女 / 男模特 + 重新生成二次确认）+ 偏好档案（城市 / 身材 / 不穿颜色 / 喜欢的风格）+ 关于手机版；选中单品 650ms 防抖自动 AI 试穿、同一组合本地缓存秒出；连不上电脑时给出「同一 Wi-Fi / Forge 开着」提示。
+  - **桌面工具页**：头部新增「手机访问」按钮 + 工具设置新增「手机 H5 访问」卡片（开启 / 关闭、显示带口令的手机地址、复制链接、本机自测地址、同一 Wi-Fi 与系统「允许传入连接」提示）；使用方式提示补手机 H5 用法。
+  - **验证**：Rust `wardrobe_h5` 4 条单测（URL 编码 / 口令路径与地址 / 内嵌资源复用 wardrobe.js / 真实 HTTP 往返：403、302、静态页、state、无生图通道人话错误、原文 POST 上传 PNG 归档 sources、改分类收藏、偏好 / 反馈、非法扩展名、移出后 sources 保留、停服后端口关闭）+ 1 条 `#[ignore]` live（真实衣柜起服务 120 秒）；Playwright 手机视口（390×844）实测真实衣柜：8 件单品、模特图 1024×1536、选「碎花抹胸上衣 + 红色长袖短款开衫 + 深蓝工装阔腿裤」命中磁盘缓存秒出 AI 试穿成片、偏好页、错口令 403；`cargo test --lib` 1015 passed / 11 ignored；`tests/wardrobe.test.js` 补 H5 命令 / 资源 / 冒烟守卫；`scripts/ui_smoke.py` 新增 `wardrobe_h5_start/status/stop` 桩与开启 → 显示地址 → 复制链接 → 关闭断言；铁律 22 加 ⑦、坑点加坑40。
+
 ## [2.33.185] - 2026-12-29
 
 ### 新增

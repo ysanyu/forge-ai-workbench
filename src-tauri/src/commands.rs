@@ -14522,3 +14522,27 @@ pub async fn wardrobe_tryon(app: tauri::AppHandle, item_ids: Vec<String>, force:
     .await
     .map_err(|e| format!("AI 试穿异常：{}；请重试。", e))?
 }
+
+/// 电子衣柜 · 手机 H5 访问：启动（同一 Wi-Fi 下用手机浏览器打开，AI 仍在电脑上跑）。
+#[tauri::command]
+pub async fn wardrobe_h5_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::wardrobe_h5::start_for_app(&app))
+        .await
+        .map_err(|e| format!("开启手机 H5 访问异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜 · 手机 H5 访问：当前状态（地址 / 是否运行中）。
+#[tauri::command]
+pub async fn wardrobe_h5_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::wardrobe_h5::status_now)
+        .await
+        .map_err(|e| format!("读取手机 H5 状态异常：{}；请重试。", e))
+}
+
+/// 电子衣柜 · 手机 H5 访问：关闭服务。
+#[tauri::command]
+pub async fn wardrobe_h5_stop() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::wardrobe_h5::stop_now)
+        .await
+        .map_err(|e| format!("关闭手机 H5 访问异常：{}；请重试。", e))
+}

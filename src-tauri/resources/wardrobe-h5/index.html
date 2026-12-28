@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f2e8d4">
+<title>懒人电子衣柜 · 手机版</title>
+<link rel="stylesheet" href="h5.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">衣</span>
+      <div class="brand-txt"><b>懒人电子衣柜</b><small>AI 模特 · AI 真实试穿</small></div>
+    </div>
+    <span class="count-chip" id="countChip">衣柜 0 件</span>
+  </header>
+
+  <main id="main">
+    <section class="pane" id="paneTry" aria-label="试衣间"></section>
+
+    <section class="pane" id="paneCloset" hidden aria-label="我的衣柜">
+      <div class="upload-row">
+        <label class="btn primary" for="fileInput" id="addBtn">＋ 添加照片</label>
+        <input id="fileInput" type="file" accept="image/*" multiple hidden>
+        <button class="btn" id="refreshBtn" type="button">刷新</button>
+      </div>
+      <div class="import-box" id="importBox" hidden></div>
+      <div class="search-row">
+        <input id="searchInput" type="search" placeholder="搜名称、颜色、风格，比如「黑色」「针织」" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="chips" id="catChips"></div>
+      <div class="grid" id="closetGrid"></div>
+      <div id="closetEmpty"></div>
+    </section>
+
+    <section class="pane" id="paneMe" hidden aria-label="偏好与设置"></section>
+  </main>
+
+  <nav class="bottom-nav" id="bottomNav" aria-label="主导航">
+    <button type="button" data-tab="try" class="on"><span class="nav-ico">◎</span><span>试衣间</span></button>
+    <button type="button" data-tab="closet"><span class="nav-ico">▦</span><span>我的衣柜</span></button>
+    <button type="button" data-tab="me"><span class="nav-ico">☺</span><span>偏好</span></button>
+  </nav>
+  <div id="toast" hidden></div>
+  <div id="netErr" class="net-err" hidden></div>
+</div>
+<script type="module" src="h5.js"></script>
+</body>
+</html>

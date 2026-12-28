@@ -2010,6 +2010,20 @@ export default function StatusBar() {
         if (wdOutfits.length > 60) wdOutfits = wdOutfits.slice(-60);
         return { ok: true, kind: args.kind, count: wdOutfits.length };
       }
+      case "wardrobe_h5_status":
+        return window.__wdH5Running
+          ? { ok: true, running: true, port: 18765, token: "abc123def", primary: "http://192.168.1.23:18765/t/abc123def/", urls: ["http://192.168.1.23:18765/t/abc123def/", "http://127.0.0.1:18765/t/abc123def/"], note: "手机和电脑连同一个 Wi-Fi" }
+          : { ok: true, running: false };
+      case "wardrobe_h5_start": {
+        (window.__wdH5Args ||= []).push("start");
+        window.__wdH5Running = true;
+        return { ok: true, running: true, port: 18765, token: "abc123def", primary: "http://192.168.1.23:18765/t/abc123def/", urls: ["http://192.168.1.23:18765/t/abc123def/", "http://127.0.0.1:18765/t/abc123def/"], note: "手机和电脑连同一个 Wi-Fi" };
+      }
+      case "wardrobe_h5_stop": {
+        (window.__wdH5Args ||= []).push("stop");
+        window.__wdH5Running = false;
+        return { ok: true, running: false };
+      }
       // ---- 工具箱：零生图动画（无生图 / 纯代码渲染 → 导出 MP4） ----
       case "zero_anim_state":
         return {
@@ -10762,6 +10776,23 @@ def main():
         page.click('#wdSettingsHead')
         page.wait_for_function("() => !document.querySelector('#wdSettingsBody')?.hidden", timeout=2000)
         assert page.query_selector("#wdModelVariant"), "工具设置应提供专属模特类型选择"
+        # 手机 H5 访问：开启 → 显示手机地址（带口令路径）→ 复制链接 → 关闭
+        page.click('#wdH5Card [data-wd-act="h5Toggle"]')
+        page.wait_for_function("() => (window.__wdH5Args || []).includes('start')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdH5Card')?.textContent || '').includes('192.168.1.23:18765/t/abc123def/')", timeout=3000)
+        wd_h5 = page.evaluate("""() => ({
+          args: window.__wdH5Args || [],
+          card: document.querySelector('#wdH5Card')?.textContent || '',
+          url: document.querySelector('#wdH5Url')?.textContent || '',
+          headBtn: document.querySelector('#wdH5BtnText')?.textContent || '',
+        })""")
+        assert wd_h5["url"] == "http://192.168.1.23:18765/t/abc123def/" and "已开启" in wd_h5["card"] and "已开" in wd_h5["headBtn"], wd_h5
+        page.click('#wdH5Card [data-wd-act="h5Copy"]')
+        page.wait_for_function("() => (window.__copiedText || '').includes('192.168.1.23:18765/t/abc123def/')", timeout=2000)
+        page.click('#wdH5Card [data-wd-act="h5Toggle"]')
+        page.wait_for_function("() => (window.__wdH5Args || []).includes('stop')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdH5Card')?.textContent || '').includes('未开启')", timeout=3000)
+        assert "已开" not in page.evaluate("() => document.querySelector('#wdH5BtnText')?.textContent || ''"), "关闭后头部按钮应回到未开启"
         page.select_option("#wdModelVariant", "male")
         wd_gen_before = page.evaluate("() => (window.__wdModelGenArgs || []).length")
         page.click('[data-wd-act="genModel"]')
