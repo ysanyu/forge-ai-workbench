@@ -1,6 +1,6 @@
 // 懒人电子衣柜 · 纯逻辑测试（node tests/wardrobe.test.js）
 // 覆盖：分类 / 槽位 / 状态归一 / 搜索过滤 / 单人台选衣与换装互斥 / 自动搭配（颜色 + 偏好 + 反馈 + 身材）/
-// 超现实拼贴立体模特落位计算 / 源码守卫（工具页、命令注册、冒烟、零生图即时上身）。
+// AI 试穿选品顺序与本地缓存键 / 试衣画布相框落位 / 源码守卫（工具页、命令注册、冒烟、AI 生图模特 + AI 试穿）。
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
@@ -11,8 +11,9 @@ import {
   outfitTitleFromSelection, outfitRecordFromSelection,
   autoMatchOutfit, nextSeed, profileFromForm, profileSummary,
   feedbackStats, itemSubtitle,
+  tryonSelectionIds, tryonLocalKey,
 } from "../src/wardrobe.js";
-import { WARDROBE_ART, SLOT_BOXES, placementFor, drawWardrobeArt, WARDROBE_ART_META } from "../src/wardrobe-art.js";
+import { WARDROBE_ART, PHOTO_FRAME, PHOTO_INNER, fitPhotoRect, drawWardrobeArt, WARDROBE_ART_META } from "../src/wardrobe-art.js";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -71,11 +72,26 @@ const state = normalizeWardrobeState({
   profile: { city: "广州" },
   outfits: [{ kind: "like", itemIds: ["t1"] }],
   vision: { available: true, model: "cn:glm-5.3-flash", note: "ok" },
+  model: { exists: true, revision: 2, variant: "male", createdAt: "2026-12-29 10:00:00", width: 1024, height: 1536 },
+  tryons: [{ key: "r2-w-t1", itemIds: ["t1"], title: "白色印花长袖上衣", createdAt: "2026-12-29 10:01:00" }, { nope: true }],
+  imageGen: { available: true, provider: "local", providerLabel: "本机网关 · 混元生图", model: "cn:hunyuan-image-alpha / cn:hunyuan-image-alpha-edit", note: "本机网关" },
 });
 assert.equal(state.items.length, 2);
 assert.deepEqual(state.stats.byCategory, { top: 1, pants: 1 });
 assert.equal(state.vision.available, true);
 assert.equal(state.outfits.length, 1);
+assert.equal(state.model.exists, true);
+assert.equal(state.model.revision, 2);
+assert.equal(state.model.variant, "male");
+assert.equal(state.tryons.length, 1);
+assert.equal(state.tryons[0].key, "r2-w-t1");
+assert.equal(state.imageGen.available, true);
+assert.equal(state.imageGen.provider, "local");
+const emptyState = normalizeWardrobeState({});
+assert.equal(emptyState.model.exists, false);
+assert.equal(emptyState.model.variant, "female");
+assert.equal(emptyState.imageGen.available, false);
+assert.deepEqual(emptyState.tryons, []);
 
 const items = [
   top1,
@@ -258,26 +274,37 @@ assert.ok(profileSummary({}).includes("还没告诉衣柜你的偏好"));
 assert.deepEqual(feedbackStats([{ kind: "like" }, { kind: "worn" }, { kind: "like" }, { kind: "dislike" }]), { like: 2, dislike: 1, worn: 1 });
 assert.equal(itemSubtitle(byId("t1")), "上衣 · 白色");
 
-// ---------- 7) 超现实拼贴立体模特：画布尺寸 / 槽位落位 / 非空白绘制入口 ----------
-assert.deepEqual(WARDROBE_ART, { w: 720, h: 920 });
-assert.equal(WARDROBE_ART_META.name, "surreal-collage-mannequin");
-for (const key of ["upper", "dress", "outer", "pants", "skirt", "shoes", "bag", "accNeck", "accWrist", "accEar", "accDefault"]) {
-  assert.ok(SLOT_BOXES[key], `缺少衣物落位盒 ${key}`);
-}
-assert.equal(typeof drawWardrobeArt, "function");
-const put = placementFor({ category: "top", name: "上衣" }, "upper", 400, 300);
-assert.ok(Math.abs(put.w - 384) < 0.001 && Math.abs(put.h - 288) < 0.001, "上衣按 contain 落位");
-assert.ok(Math.abs(put.w / put.h - 400 / 300) < 0.01, "落位应保持原图比例");
-assert.ok(put.x >= 0 && put.x + put.w <= WARDROBE_ART.w && put.y >= 0 && put.y + put.h <= WARDROBE_ART.h);
-const putShoes = placementFor({ category: "shoes", name: "短靴" }, "shoes", 220, 220);
-assert.ok(putShoes.y + putShoes.h <= 920 && putShoes.y > 600, "鞋子落位在脚部");
-const putNeck = placementFor({ category: "accessory", name: "银色细链项链" }, "accessory", 160, 80);
-const putWrist = placementFor({ category: "accessory", name: "银色串珠手链" }, "accessory", 160, 80);
-assert.ok(putNeck.y < putWrist.y, "项链落在颈部、手链落在腕部");
-const putDress = placementFor({ category: "dress", name: "网纱连衣裙" }, "upper", 300, 500);
-assert.ok(putDress.y + putDress.h <= 920 && putDress.h > 400, "连衣裙落位覆盖上身到腿部");
+// ---------- 7) AI 试穿：选品顺序 / 本地缓存键 / 试衣画布相框落位 ----------
+const orderedIds = tryonSelectionIds(
+  { upper: "t1", outer: "o1", lower: "p1", shoes: "s1", bag: "b1", accessory: "a1" },
+  items
+);
+assert.deepEqual(orderedIds, ["t1", "o1", "p1", "s1", "b1", "a1"], "试穿单品应固定按 上衣→外套→下装→鞋→包→配饰 排列");
+assert.deepEqual(tryonSelectionIds({ upper: "d1", lower: "p1" }, items), ["d1"], "连衣裙上身时不再带下装");
+assert.deepEqual(tryonSelectionIds({ upper: "ghost", lower: "p1" }, items), ["p1"], "找不到的单品自动跳过");
+assert.deepEqual(tryonSelectionIds(Object.assign({}, EMPTY_SELECTION), items), []);
+assert.equal(tryonLocalKey(2, ["t1", "p1"]), "r2:t1,p1");
+assert.notEqual(tryonLocalKey(2, ["t1"]), tryonLocalKey(3, ["t1"]), "换模特版本后缓存键必须变化");
 
-// ---------- 8) 源码守卫：工具页 / 路由 / 命令 / 后台浮窗 / 冒烟 / 零生图即时上身 ----------
+assert.deepEqual(WARDROBE_ART, { w: 720, h: 920 });
+assert.equal(WARDROBE_ART_META.name, "ai-tryon-photo-frame");
+assert.ok(PHOTO_FRAME.x >= 0 && PHOTO_FRAME.x + PHOTO_FRAME.w <= WARDROBE_ART.w, "相框应在画布内");
+assert.ok(PHOTO_FRAME.y >= 0 && PHOTO_FRAME.y + PHOTO_FRAME.h <= WARDROBE_ART.h, "相框应在画布内");
+assert.ok(PHOTO_INNER.w >= 400 && PHOTO_INNER.h >= 600, "照片内框应足够大");
+assert.equal(typeof drawWardrobeArt, "function");
+// 1024×1536 全身照按 cover 铺满内框（比例接近 2:3，几乎不裁切）
+const fit = fitPhotoRect(1024, 1536);
+assert.ok(Math.abs(fit.w / fit.h - 1024 / 1536) < 0.001, "照片落位应保持原图比例");
+assert.ok(fit.w >= PHOTO_INNER.w - 0.001 && fit.h >= PHOTO_INNER.h - 0.001, "照片应铺满内框（cover）");
+assert.ok(Math.abs((fit.x + fit.w / 2) - (PHOTO_INNER.x + PHOTO_INNER.w / 2)) < 0.001, "照片应水平居中");
+// 横图进竖框：按高度铺满，左右超出被内框裁切
+const wide = fitPhotoRect(1600, 900);
+assert.ok(wide.w > wide.h && Math.abs(wide.h - PHOTO_INNER.h) < 0.001, "横图应按高度铺满内框");
+// 画布不再手绘骨架 / 拼贴模特
+const artSrc = read("src/wardrobe-art.js");
+assert.ok(!artSrc.includes("drawMannequin") && !artSrc.includes("jointPin") && !artSrc.includes("SLOT_BOXES"), "画布不应再手绘骨架 / 拼贴落位盒");
+
+// ---------- 8) 源码守卫：工具页 / 路由 / 命令 / 后台浮窗 / 冒烟 / AI 生图模特 + AI 试穿 ----------
 const main = read("src/main.js");
 const css = read("src/styles.css");
 const smoke = read("scripts/ui_smoke.py");
@@ -291,30 +318,55 @@ assert.ok(main.includes('S.toolPage === "wardrobe"') && main.includes("mountWard
 assert.ok(main.includes('id="wdPage"') && main.includes('id="wdCanvas"') && main.includes('id="wdWork"'), "缺少电子衣柜页面结构");
 const wdMount = main.slice(main.indexOf("function mountWardrobePage"), main.indexOf("function toolboxPageHtml"));
 assert.ok(wdMount.includes("vt-tip-label") && wdMount.includes("使用方式"), "电子衣柜页头应有「使用方式」提示");
-assert.ok(wdMount.includes("超现实") && wdMount.includes("即时上身 · 不生图"), "页面应写明超现实拼贴 + 即时上身不生图");
-for (const cmd of ["wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit"]) {
-  assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
+assert.ok(wdMount.includes("专属模特") && wdMount.includes("AI 试穿") && wdMount.includes("AI 真实试穿"), "页面应写明 AI 生图专属模特 + AI 真实试穿");
+assert.ok(!wdMount.includes("超现实") && !wdMount.includes("不生图"), "不应再宣传超现实拼贴 / 不生图");
+for (const cmd of [
+  "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item",
+  "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit",
+  "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon",
+]) {
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
 }
-// 即时上身：点选即本地 Canvas 拼贴重绘；试衣路径里不得调用任何生图 / 融合命令
+for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit"]) {
+  assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
+}
+// 试衣路径：必须走 AI 试穿（后端图生图），而不是本地拼贴 / 骨架
 const wdBlock = main.slice(main.indexOf("function wardrobeUiState()"), main.indexOf("function toolboxPageHtml"));
-assert.ok(!/doubao|hunyuan|generate_image|asset_library_|image_gen|localImage/i.test(wdBlock), "试衣间必须本地拼贴即时上身，不得调用生图 / 融合模型");
-assert.ok(wdBlock.includes("drawWardrobeArt(") && wdBlock.includes("wdPrefetchImages"), "应走本地 Canvas 绘制与单品图预取");
+assert.ok(wdBlock.includes("wardrobe_tryon") && wdBlock.includes("wardrobe_model_generate") && wdBlock.includes("wardrobe_model_png"), "试衣必须调用 AI 试穿 / 模特生图命令");
+assert.ok(wdBlock.includes("tryonSelectionIds") && wdBlock.includes("tryonLocalKey"), "试衣应走试穿选品与缓存键");
+assert.ok(!wdBlock.includes("drawMannequin") && !wdBlock.includes("placementFor"), "试衣不应再本地拼贴落位");
 assert.ok(main.includes("tool:wd:import") && main.includes("正在拆解衣物照片"), "后台浮窗缺少电子衣柜拆解任务");
+assert.ok(main.includes("tool:wd:model") && main.includes("正在生成专属模特"), "后台浮窗缺电子衣柜专属模特生成任务");
+assert.ok(main.includes("tool:wd:tryon") && main.includes("AI 试穿中"), "后台浮窗缺电子衣柜 AI 试穿任务");
 assert.ok(css.includes(".wd-grid") && css.includes(".wd-card") && css.includes(".wd-stage") && css.includes("#wdComposePane"), "styles.css 缺少电子衣柜样式 / 可滚动搭配面板");
+assert.ok(css.includes(".wd-tryon-note") && css.includes(".wd-model-row"), "styles.css 缺少 AI 试穿状态 / 模特设置样式");
 assert.ok(/\.ic-settings-body\[hidden\]\s*\{[^}]*display:\s*none/.test(css), "工具设置默认收起应有隐藏样式");
 // 后端：本机视觉拆解 + 抠图 + 分类 + 归档 + 不删原图
 assert.ok(rs.includes("VISION_PROMPT") && rs.includes("bbox") && rs.includes("category"), "Rust 应包含视觉拆解提示词与 bbox / 分类");
 assert.ok(rs.includes("fn is_local_gateway") && rs.includes("pub fn vision_available"), "视觉拆解只应走本机网关");
 assert.ok(rs.includes("pub fn wardrobe_cutout") && rs.includes("keep_main_components") && rs.includes("content_band"), "Rust 应包含抠图 / 去掉截图黑边 / 保留主体连通域");
 assert.ok(rs.includes("pub fn import_photo_in") && rs.includes("sources") && rs.includes("trash"), "原图副本归档 sources/，移出到 trash/ 不删原图");
-assert.ok(rs.includes("pub fn auto") || rs.includes("heuristic_bbox"), "视觉模型不可用时应回退本地裁切");
+// 后端：AI 生图专属模特 + AI 试穿（多图参考图生图 + 抹胸方向 / 叠穿穿法提示词 + 缓存 + 去水印）
+assert.ok(rs.includes("pub fn model_prompt") && rs.includes("pub fn model_generate_in") && rs.includes("pub fn model_png_in"), "Rust 应包含专属模特生成 / 读取");
+assert.ok(rs.includes("pub fn image_gen_status") && rs.includes("hunyuan-image-alpha-edit"), "应走配置的豆包 / 本机网关混元生图通道（-edit 模型试穿）");
+assert.ok(rs.includes("pub fn tryon_prompt") && rs.includes("pub fn tryon_in") && rs.includes("pub fn tryon_key"), "Rust 应包含 AI 试穿提示词 / 缓存 / 执行");
+assert.ok(rs.includes("pub fn wearing_instruction") && rs.includes("上缘在腋下水平线附近") && rs.includes("不要上下颠倒"), "抹胸等单品必须写清贴合位置与方向");
+assert.ok(rs.includes("前襟自然敞开") && rs.includes("裤腰在自然腰线") && rs.includes("锁骨位置") && rs.includes("腋下腰侧"), "外套叠穿 / 裤子 / 项链 / 包都要写清穿法");
+assert.ok(rs.includes("\"image\"] = if images.len() == 1"), "试穿必须把模特 + 每件单品作为多张参考图（image 数组）发给图生图");
+assert.ok(rs.includes("pub fn clean_watermark") && rs.includes("pub fn image_looks_blank"), "生图结果要抹水印 + 拒绝空白图");
+assert.ok(rs.includes("model/") || rs.includes("MODEL_REL") || rs.includes("MODEL_REL"), "模特应存 model/ 目录");
+assert.ok(rs.includes("TRYON_REL") && rs.includes("MAX_TRYONS"), "AI 试穿结果应按组合缓存到 tryon/");
+// 试衣入口不再调用任何“本地拼贴”作为主路径
+assert.ok(!rs.includes("前端本地拼贴合成"), "Rust 文档不应再写本地拼贴试衣");
 // 冒烟：桩 + 全流程断言
-for (const c of ["wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit"]) {
+for (const c of [
+  "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item", "wardrobe_remove_item",
+  "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon",
+]) {
   assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
 }
 assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes('"12 个工具"'), "冒烟应覆盖懒人电子衣柜入口与 12 个工具");
-assert.ok(smoke.includes("超现实拼贴立体模特") && smoke.includes("正在拆解衣物照片"), "冒烟应校验拼贴立体模特与后台浮窗拆解任务");
+assert.ok(smoke.includes("专属模特已就绪") && smoke.includes("AI 试穿中") && smoke.includes("正在拆解衣物照片"), "冒烟应校验专属模特 / AI 试穿 / 拆解后台浮窗任务");
 
 console.log("wardrobe tests passed");

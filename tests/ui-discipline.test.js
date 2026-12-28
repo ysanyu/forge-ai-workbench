@@ -45,7 +45,7 @@ assert.ok(smoke.includes("工具箱卡片应等高"), "冒烟应校验工具箱�
 const bgStart = main.indexOf("function bgToolTasks()");
 const bgEnd = main.indexOf("function bgProjectTasks()");
 const bg = main.slice(bgStart, bgEnd);
-for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:za:chat", "tool:za:probe", "tool:za:export", "tool:wd:import", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
+for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:za:chat", "tool:za:probe", "tool:za:export", "tool:wd:import", "tool:wd:model", "tool:wd:tryon", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
   assert.ok(bg.includes(key), `后台浮窗缺少 ${key} 任务来源`);
 }
 assert.ok(main.includes("DISK_STATE = state"), "磁盘工具状态需暴露给后台浮窗");
@@ -128,7 +128,7 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(smoke.includes("#toolboxZeroAnim") && smoke.includes("#zaPage"), "冒烟应覆盖零生图动画工具页");
 }
 
-// 8) 懒人电子衣柜：超现实艺术拼贴立体模特即时试衣（不生图）+ 照片自动拆解归档
+// 8) 懒人电子衣柜：AI 生图专属模特 + AI 真实试穿（贴合身体、方向正确）+ 照片自动拆解归档
 {
   const wdMod = readFileSync(new URL("src/wardrobe.js", root), "utf8");
   const wdArt = readFileSync(new URL("src/wardrobe-art.js", root), "utf8");
@@ -136,15 +136,17 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(main.includes('id="wdPage"') && main.includes("mountWardrobePage"), "缺少电子衣柜页面");
   assert.ok(main.includes('id="toolboxWardrobe"') && main.includes("懒人电子衣柜"), "工具箱缺少懒人电子衣柜卡片");
   assert.ok(main.includes('S.toolPage === "wardrobe"'), "缺少电子衣柜路由");
-  assert.ok(main.includes("tool:wd:import"), "后台浮窗缺少电子衣柜拆解任务");
+  assert.ok(main.includes("tool:wd:import") && main.includes("tool:wd:model") && main.includes("tool:wd:tryon"), "后台浮窗缺少电子衣柜拆解 / 生成模特 / AI 试穿任务");
   const wdMount = main.slice(main.indexOf("function mountWardrobePage"), main.indexOf("function toolboxPageHtml"));
   assert.ok(wdMount.includes("vt-tip-label") && wdMount.includes("使用方式"), "电子衣柜页头缺少「使用方式」提示");
-  assert.ok(!/doubao|hunyuan|generate_image|asset_library_|image_gen/i.test(main.slice(main.indexOf("function wardrobeUiState()"), main.indexOf("function toolboxPageHtml"))), "试衣必须本地即时拼贴，不得调用生图 / 融合模型");
-  assert.ok(wdArt.includes("超现实") && wdArt.includes("drawWardrobeArt") && wdArt.includes("placementFor"), "缺少超现实拼贴立体模特画布绘制");
-  assert.ok(wdMod.includes("autoMatchOutfit") && wdMod.includes("toggleSelection") && wdMod.includes("profileFromForm"), "缺少本地自动搭配 / 槽位选择逻辑");
+  const wdLogic = main.slice(main.indexOf("function wardrobeUiState()"), main.indexOf("function toolboxPageHtml"));
+  assert.ok(wdLogic.includes('invoke("wardrobe_tryon"') && wdLogic.includes('invoke("wardrobe_model_generate"'), "试衣必须走 AI 试穿 / 模特生图命令");
+  assert.ok(!wdArt.includes("drawMannequin") && wdArt.includes("drawWardrobeArt") && wdArt.includes("fitPhotoRect"), "画布应展示 AI 模特 / 试穿成片而不是手绘骨架");
+  assert.ok(wdMod.includes("autoMatchOutfit") && wdMod.includes("toggleSelection") && wdMod.includes("profileFromForm") && wdMod.includes("tryonSelectionIds"), "缺少本地自动搭配 / 槽位选择 / 试穿选品逻辑");
   assert.ok(wdRs.includes("pub fn import_photo_in") && wdRs.includes("pub fn wardrobe_cutout") && wdRs.includes("pub fn vision_available"), "缺少照片拆解 / 抠图 / 本机视觉能力");
+  assert.ok(wdRs.includes("pub fn model_generate_in") && wdRs.includes("pub fn tryon_in") && wdRs.includes("pub fn tryon_prompt") && wdRs.includes("pub fn wearing_instruction"), "缺少 AI 生图模特 / AI 试穿（含穿法方向提示词）");
   assert.ok(/[^:\n]sources[^\n]*trash|trash[^\n]*sources/.test("") || (wdRs.includes("sources") && wdRs.includes("trash") && wdRs.includes("rename")), "移出衣柜只能移动应用生成产物、保留原图副本（不删用户文件）");
-  assert.ok(css.includes(".wd-stage") && css.includes("#wdComposePane") && css.includes(".wd-grid"), "缺少电子衣柜样式");
+  assert.ok(css.includes(".wd-stage") && css.includes("#wdComposePane") && css.includes(".wd-grid") && css.includes(".wd-tryon-note"), "缺少电子衣柜样式");
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
 }
 

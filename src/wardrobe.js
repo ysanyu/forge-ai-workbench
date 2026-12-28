@@ -112,6 +112,8 @@ export function normalizeWardrobeState(raw) {
   const byCategory = {};
   for (const it of items) byCategory[it.category] = (byCategory[it.category] || 0) + 1;
   const v = r.vision && typeof r.vision === "object" ? r.vision : {};
+  const m = r.model && typeof r.model === "object" ? r.model : {};
+  const ig = r.imageGen && typeof r.imageGen === "object" ? r.imageGen : {};
   return {
     workRoot: str(r.workRoot),
     items,
@@ -119,6 +121,32 @@ export function normalizeWardrobeState(raw) {
     outfits: Array.isArray(r.outfits) ? r.outfits.filter((o) => o && typeof o === "object").slice(-60) : [],
     stats: { total: items.length, byCategory },
     vision: { available: !!v.available, model: str(v.model), note: str(v.note) },
+    model: {
+      exists: !!m.exists,
+      revision: Number(m.revision) || 0,
+      variant: str(m.variant) || "female",
+      createdAt: str(m.createdAt),
+      width: Number(m.width) || 0,
+      height: Number(m.height) || 0,
+    },
+    tryons: Array.isArray(r.tryons)
+      ? r.tryons
+          .filter((t) => t && typeof t === "object" && t.key)
+          .slice(-24)
+          .map((t) => ({
+            key: str(t.key),
+            itemIds: Array.isArray(t.itemIds) ? t.itemIds.map((x) => str(x)).filter(Boolean) : [],
+            title: str(t.title),
+            createdAt: str(t.createdAt),
+          }))
+      : [],
+    imageGen: {
+      available: !!ig.available,
+      provider: str(ig.provider),
+      providerLabel: str(ig.providerLabel),
+      model: str(ig.model),
+      note: str(ig.note),
+    },
     updatedAt: str(r.updatedAt),
   };
 }
@@ -186,6 +214,30 @@ export function resolveSelected(selected, items) {
   const out = {};
   for (const s of WD_SLOTS) out[s.id] = sel[s.id] ? selectedItemById(sel[s.id], items) : null;
   return out;
+}
+
+/**
+ * AI 试穿要发给后端的单品 id（固定顺序：上衣 / 连衣裙 → 外套 → 下装 → 鞋 → 包 → 配饰；
+ * 连衣裙上身时不带下装）。空柜 / 找不到的单品自动跳过。
+ */
+export function tryonSelectionIds(selected, items) {
+  const sel = Object.assign({}, EMPTY_SELECTION, selected || {});
+  const list = Array.isArray(items) ? items : [];
+  const find = (id) => list.find((it) => it.id === id) || null;
+  const upper = sel.upper ? find(sel.upper) : null;
+  const dressOn = !!(upper && upper.category === "dress");
+  const out = [];
+  for (const slot of WD_SLOTS.map((s) => s.id)) {
+    if (slot === "lower" && dressOn) continue;
+    const id = sel[slot];
+    if (id && find(id)) out.push(id);
+  }
+  return out;
+}
+
+/** AI 试穿本地缓存键：模特版本 + 按顺序的单品 id（换模特即失效）。 */
+export function tryonLocalKey(revision, ids) {
+  return `r${Number(revision) || 0}:${(ids || []).join(",")}`;
 }
 
 export function outfitTitleFromSelection(selected, items) {

@@ -199,6 +199,8 @@ import {
   slotForItem,
   slotLabel,
   toggleSelection,
+  tryonLocalKey,
+  tryonSelectionIds,
 } from "./wardrobe.js";
 import { WARDROBE_ART, drawWardrobeArt } from "./wardrobe-art.js";
 
@@ -32484,9 +32486,11 @@ function mountZeroAnimPage(host) {
 }
 
 
-/* ================= 工具箱 · 懒人电子衣柜（照片自动拆解单品 + 超现实拼贴立体模特即时试衣） ================= */
-// 思路来源：抖音 @NanXi《懒人电子衣柜制作教程答疑！！》——直接丢购物截图 / 穿搭照 / 拼贴图，自动拆出多件单品、
-// 抠图、分类归档；点选上衣 / 裤子 / 鞋子就上身到超现实艺术拼贴立体模特（本地拼贴合成，不调用生图，无需等待）。
+/* ================= 工具箱 · 懒人电子衣柜（照片自动拆解单品 + AI 生图专属模特 + AI 真实试穿） ================= */
+// 思路来源：抖音 @NanXi《懒人电子衣柜制作教程答疑！！》（自动拆解单品归档 / 自动搭配）
+// + 抖音 @阿海说AI 介绍的 OOTDiffusion 思路「一个人 + 一件衣服 = 这个人穿这件衣服」：
+// 专属模特由应用生图通道（豆包 / 本机网关混元）生成真实摄影棚全身照；试穿由 AI 图生图把所选单品真正穿到模特身上
+// （上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰可叠搭），同组合缓存秒出。
 let WD_VIEW = null;
 
 function wardrobeUiState() {
@@ -32496,11 +32500,16 @@ function wardrobeUiState() {
       settingsOpen: false,
       cat: "all", query: "",
       selected: { upper: "", outer: "", lower: "", shoes: "", bag: "", accessory: "" },
-      images: new Map(), imgEls: new Map(), imagePending: new Set(),
       importing: false, importTotal: 0, importDone: 0, importCurrent: "", importAdded: 0, importErrors: [], importLog: [],
       outfit: null, seed: 7,
       profileDraft: null, savingProfile: false, profileMsg: "",
       busyItem: "",
+      // AI 专属模特 + AI 试穿
+      modelImg: null, modelDataUrl: "", modelRev: 0,
+      modeling: false, modelError: "",
+      tryonStatus: "idle", tryonKey: "", tryonFor: "", tryonDataUrl: "", tryonError: "",
+      tryonCached: false, tryonTookMs: 0, tryonImg: null, tryonTimer: 0,
+      tryonBusy: false, tryonBusyKey: "", tryonCache: new Map(),
       artT: 0, px: 0, py: 0, lastDraw: 0,
     };
   }
@@ -32526,9 +32535,46 @@ function wdRefresh(what = "all") {
   if (WD_VIEW && WD_VIEW.alive && WD_VIEW.alive()) WD_VIEW.refresh(what);
 }
 
+function wdDockTick() {
+  if (typeof updateBackgroundDock === "function") updateBackgroundDock();
+}
+
 function wdSelectedItems() {
   const st = wardrobeUiState();
   return resolveSelected(st.selected, (st.data && st.data.items) || []);
+}
+
+function wdItems() {
+  const st = wardrobeUiState();
+  return (st.data && st.data.items) || [];
+}
+
+function wdImageGen() {
+  const st = wardrobeUiState();
+  return (st.data && st.data.imageGen) || { available: false, provider: "", providerLabel: "", model: "", note: "" };
+}
+
+function wdModelOk() {
+  const st = wardrobeUiState();
+  return !!(st.data && st.data.model && st.data.model.exists);
+}
+
+function wdModelRevision() {
+  const st = wardrobeUiState();
+  return (st.data && st.data.model && Number(st.data.model.revision)) || 0;
+}
+
+function wdSelectionIds() {
+  const st = wardrobeUiState();
+  return tryonSelectionIds(st.selected, wdItems());
+}
+
+function wdSelectionLabel(ids, items) {
+  const list = items || wdItems();
+  return ids.map((id) => {
+    const it = list.find((x) => x.id === id);
+    return it ? it.name : id;
+  }).join(" + ");
 }
 
 async function wardrobeLoadState(showLoading = true) {
@@ -32546,48 +32592,230 @@ async function wardrobeLoadState(showLoading = true) {
     for (const k of Object.keys(st.selected)) {
       if (st.selected[k] && !ids.has(st.selected[k])) st.selected[k] = "";
     }
-    for (const id of [...st.images.keys()]) {
-      if (!ids.has(id)) { st.images.delete(id); st.imgEls.delete(id); }
-    }
     if (!st.profileDraft) st.profileDraft = wdProfileDraftFrom(st.data.profile);
   } catch (e) {
     st.loading = false;
     st.loadError = String(e && e.message ? e.message : e).split("\n")[0];
   }
   wdRefresh("all");
-  void wdPrefetchImages();
+  wdSyncModelAndTryon();
 }
 
-async function wdFetchItemImage(id) {
+/** 状态刷新后：模特照片对齐（没有就自动生成）；已有选择时按缓存 / 自动 AI 试穿。 */
+function wdSyncModelAndTryon() {
   const st = wardrobeUiState();
-  if (!id || st.images.has(id) || st.imagePending.has(id)) return;
-  st.imagePending.add(id);
+  if (!st.data) return;
+  const model = st.data.model || {};
+  if (model.exists) {
+    if (!st.modelImg || st.modelRev !== Number(model.revision || 0)) void wdLoadModelImage();
+    if (wdSelectionIds().length && st.tryonStatus !== "ok" && st.tryonStatus !== "loading") wdScheduleTryon(0);
+  } else {
+    st.modelImg = null;
+    st.modelDataUrl = "";
+    st.modelRev = 0;
+    if (wdImageGen().available && !st.modeling) void wdGenerateModel();
+  }
+}
+
+async function wdLoadModelImage() {
+  const st = wardrobeUiState();
   try {
-    const res = await invoke("wardrobe_item_png", { id });
-    if (res && res.dataUrl) {
-      st.images.set(id, String(res.dataUrl));
-      const img = new Image();
-      img.onload = () => { st.imgEls.set(id, img); };
-      img.src = String(res.dataUrl);
+    const res = await invoke("wardrobe_model_png");
+    if (!res || !res.dataUrl) return;
+    const url = String(res.dataUrl);
+    st.modelDataUrl = url;
+    st.modelRev = Number(res.revision) || wdModelRevision();
+    const img = new Image();
+    img.onload = () => {
+      if (st.modelDataUrl !== url) return;
+      st.modelImg = img;
+      wdRefresh("art");
+      if (wdSelectionIds().length && st.tryonStatus !== "ok" && st.tryonStatus !== "loading") wdScheduleTryon(60);
+    };
+    img.src = url;
+  } catch (e) {
+    /* 模特图读取失败不阻塞页面：下次刷新再读 */
+  }
+}
+
+/** 生成专属模特全身照（豆包 / 混元文生图）；成功后旧试穿缓存失效并按当前选择自动试穿。 */
+async function wdGenerateModel(variant) {
+  const st = wardrobeUiState();
+  if (st.modeling) return;
+  const ig = wdImageGen();
+  if (!ig.available) {
+    st.modelError = ig.note || "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元）后再生成模特。";
+    wdRefresh("all");
+    return;
+  }
+  const v = variant || (st.data && st.data.model && st.data.model.variant) || "female";
+  st.modeling = true;
+  st.modelError = "";
+  wdDockTick();
+  wdRefresh("all");
+  try {
+    const res = await invoke("wardrobe_model_generate", { variant: v });
+    if (res && res.model) {
+      if (st.data) st.data.model = normalizeWardrobeState({ model: res.model }).model;
+      if (st.data && Array.isArray(res.tryons)) st.data.tryons = [];
+      st.tryonCache.clear();
+      st.tryonStatus = "idle"; st.tryonKey = ""; st.tryonFor = ""; st.tryonDataUrl = ""; st.tryonError = "";
+      st.tryonImg = null; st.tryonCached = false; st.tryonTookMs = 0;
+      if (res.dataUrl) {
+        const url = String(res.dataUrl);
+        st.modelDataUrl = url;
+        st.modelRev = Number(res.model.revision) || 0;
+        const img = new Image();
+        img.onload = () => {
+          if (st.modelDataUrl !== url) return;
+          st.modelImg = img;
+          wdRefresh("art");
+        };
+        img.src = url;
+      }
+      toast(`专属模特已生成（${res.model.variant === "male" ? "男模特" : "女模特"}）：点选单品即可 AI 试穿`, "success");
     }
   } catch (e) {
-    /* 单张读取失败不阻塞其他单品 */
+    st.modelError = String(e && e.message ? e.message : e).split("\n")[0];
+    toast(`生成专属模特失败：${st.modelError}`, "error");
   }
-  st.imagePending.delete(id);
+  st.modeling = false;
+  wdDockTick();
+  wdRefresh("all");
+  if (wdModelOk() && wdSelectionIds().length) wdScheduleTryon(150);
 }
 
-function wdPrefetchImages() {
+function wdApplyTryonData(key, dataUrl, info = {}) {
   const st = wardrobeUiState();
-  const items = (st.data && st.data.items) || [];
-  let i = 0;
-  const step = async () => {
-    if (i >= items.length) return;
-    const it = items[i];
-    i += 1;
-    if (it && it.id && !st.images.has(it.id)) await wdFetchItemImage(it.id);
-    if (i < items.length) setTimeout(step, 0);
-  };
-  void step();
+  st.tryonCache.set(key, dataUrl);
+  st.tryonKey = key;
+  st.tryonDataUrl = String(dataUrl || "");
+  st.tryonStatus = "ok";
+  st.tryonError = "";
+  st.tryonCached = !!info.cached;
+  st.tryonTookMs = Number(info.tookMs) || 0;
+  const url = st.tryonDataUrl;
+  if (!url) return;
+  if (st.tryonDataUrl === url) {
+    const img = new Image();
+    img.onload = () => {
+      if (st.tryonDataUrl === url) { st.tryonImg = img; wdRefresh("art"); }
+    };
+    img.src = url;
+  }
+}
+
+/** 选择变了：防抖后按（模特版本 + 单品组合）查本地缓存 → 命中秒出；未命中自动跑 AI 试穿。 */
+function wdScheduleTryon(delay = 650) {
+  const st = wardrobeUiState();
+  if (st.tryonTimer) { clearTimeout(st.tryonTimer); st.tryonTimer = 0; }
+  const items = wdItems();
+  const ids = wdSelectionIds();
+  if (!ids.length) {
+    st.tryonStatus = "idle"; st.tryonKey = ""; st.tryonFor = ""; st.tryonDataUrl = ""; st.tryonError = "";
+    st.tryonImg = null; st.tryonCached = false; st.tryonTookMs = 0;
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+    return;
+  }
+  const rev = wdModelRevision();
+  const key = tryonLocalKey(rev, ids);
+  const label = wdSelectionLabel(ids, items);
+  st.tryonKey = key;
+  st.tryonFor = label;
+  st.tryonError = "";
+  if (st.tryonCache.has(key)) {
+    wdApplyTryonData(key, st.tryonCache.get(key), { cached: true });
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+    return;
+  }
+  if (!(st.tryonStatus === "ok" && st.tryonKey === key && st.tryonDataUrl)) {
+    st.tryonStatus = "loading";
+    st.tryonDataUrl = "";
+    st.tryonImg = null;
+    st.tryonCached = false;
+    st.tryonTookMs = 0;
+  }
+  wdDockTick();
+  wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  st.tryonTimer = setTimeout(() => {
+    st.tryonTimer = 0;
+    void wdRunTryon();
+  }, Math.max(0, Number(delay) || 0));
+}
+
+/** 调后端 AI 试穿（模特 + 单品多图参考 → 图生图）；同一组合后端命中缓存会直接返回。 */
+async function wdRunTryon(opts = {}) {
+  const st = wardrobeUiState();
+  const force = !!opts.force;
+  const items = wdItems();
+  const ids = wdSelectionIds();
+  if (!ids.length) return;
+  const ig = wdImageGen();
+  if (!ig.available) {
+    st.tryonStatus = "error";
+    st.tryonError = ig.note || "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元）后再试穿。";
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  if (!wdModelOk()) {
+    st.tryonStatus = "error";
+    st.tryonError = st.modelError || "还没有专属模特：先等专属模特生成好，再试穿。";
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  const rev = wdModelRevision();
+  const key = tryonLocalKey(rev, ids);
+  const label = wdSelectionLabel(ids, items);
+  if (!force && st.tryonCache.has(key)) {
+    wdApplyTryonData(key, st.tryonCache.get(key), { cached: true });
+    st.tryonFor = label;
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  if (st.tryonBusy && st.tryonBusyKey === key && !force) return;
+  st.tryonBusy = true;
+  st.tryonBusyKey = key;
+  st.tryonKey = key;
+  st.tryonFor = label;
+  st.tryonStatus = "loading";
+  st.tryonError = "";
+  st.tryonDataUrl = "";
+  st.tryonImg = null;
+  st.tryonCached = false;
+  st.tryonTookMs = 0;
+  wdDockTick();
+  wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  try {
+    const res = await invoke("wardrobe_tryon", { itemIds: ids, force });
+    if (!res || !res.dataUrl) throw new Error("AI 试穿没有返回图片：请重试。");
+    const dataUrl = String(res.dataUrl);
+    st.tryonCache.set(key, dataUrl);
+    if (st.tryonBusyKey === key) { st.tryonBusy = false; st.tryonBusyKey = ""; }
+    const nowIds = wdSelectionIds();
+    const nowKey = tryonLocalKey(wdModelRevision(), nowIds);
+    if (nowKey === key) {
+      wdApplyTryonData(key, dataUrl, { cached: !!res.cached, tookMs: res.tookMs });
+      st.tryonFor = label;
+    }
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  } catch (e) {
+    if (st.tryonBusyKey === key) { st.tryonBusy = false; st.tryonBusyKey = ""; }
+    const msg = String(e && e.message ? e.message : e).split("\n")[0];
+    const nowIds = wdSelectionIds();
+    const nowKey = tryonLocalKey(wdModelRevision(), nowIds);
+    if (nowKey === key) {
+      st.tryonStatus = "error";
+      st.tryonError = msg;
+      st.tryonDataUrl = "";
+      st.tryonImg = null;
+      toast(`AI 试穿失败：${msg}`, "error");
+    }
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  }
 }
 
 async function wardrobePickAndImport() {
@@ -32652,18 +32880,18 @@ async function wardrobeImportPaths(paths) {
 
 function wardrobeToggleItem(id) {
   const st = wardrobeUiState();
-  const items = (st.data && st.data.items) || [];
+  const items = wdItems();
   const it = items.find((x) => x.id === id);
   if (!it) return;
   const slot = slotForItem(it);
   if (!slot) {
-    toast("这件还是「其他」分类：先把卡片下方分类改成 上衣 / 裤子 / 鞋子 等，就能上身试穿。", "info");
+    toast("这件还是「其他」分类：先把卡片下方分类改成 上衣 / 裤子 / 鞋子 等，就能 AI 试穿。", "info");
     return;
   }
   st.selected = toggleSelection(it, st.selected, items);
   st.outfit = null;
-  void wdFetchItemImage(id);
   wdRefresh("all");
+  wdScheduleTryon(650);
 }
 
 function wardrobeClearSelection() {
@@ -32671,6 +32899,7 @@ function wardrobeClearSelection() {
   st.selected = Object.assign({}, EMPTY_SELECTION);
   st.outfit = null;
   wdRefresh("all");
+  wdScheduleTryon(0);
 }
 
 function wardrobeClearSlot(slot) {
@@ -32678,6 +32907,7 @@ function wardrobeClearSlot(slot) {
   if (Object.prototype.hasOwnProperty.call(st.selected, slot)) st.selected[slot] = "";
   st.outfit = null;
   wdRefresh("all");
+  wdScheduleTryon(650);
 }
 
 function wardrobeAutoMatch() {
@@ -32692,14 +32922,14 @@ function wardrobeAutoMatch() {
   st.seed = nextSeed(st.seed);
   st.selected = Object.assign({}, EMPTY_SELECTION, res.selected);
   st.outfit = { title: res.title, reason: res.reason, missing: res.missing || [], itemIds: res.itemIds || [], seed: res.seed };
-  for (const id of res.itemIds || []) void wdFetchItemImage(id);
   wdRefresh("all");
   if (res.missing && res.missing.length) toast(`还缺 ${res.missing.join("、")} 单品：已先用现有单品搭配`, "info");
+  wdScheduleTryon(450);
 }
 
 async function wardrobeFeedback(kind) {
   const st = wardrobeUiState();
-  const items = (st.data && st.data.items) || [];
+  const items = wdItems();
   const rec = outfitRecordFromSelection(st.selected, items, {
     title: st.outfit ? st.outfit.title : "",
     reason: st.outfit ? st.outfit.reason : "",
@@ -32737,12 +32967,14 @@ async function wardrobeUpdateItem(id, patch) {
       if (patch && patch.category) {
         const it = st.data.items[idx];
         const newSlot = slotForItem(it);
+        let changed = false;
         for (const k of Object.keys(st.selected)) {
-          if (st.selected[k] === id && k !== newSlot) st.selected[k] = "";
+          if (st.selected[k] === id && k !== newSlot) { st.selected[k] = ""; changed = true; }
         }
         st.outfit = null;
+        if (changed) wdScheduleTryon(650);
       }
-      toast(patch && patch.category ? `已改成「${categoryLabel(patch.category)}」：点上身即可试穿` : "已更新", "success");
+      toast(patch && patch.category ? `已改成「${categoryLabel(patch.category)}」：点选即可 AI 试穿` : "已更新", "success");
     }
   } catch (e) {
     toast(`更新失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
@@ -32753,11 +32985,11 @@ async function wardrobeUpdateItem(id, patch) {
 
 async function wardrobeRemoveItem(id) {
   const st = wardrobeUiState();
-  const it = ((st.data && st.data.items) || []).find((x) => x.id === id);
+  const it = wdItems().find((x) => x.id === id);
   if (!it) return;
   const ok = await confirmDialog({
     title: "移出衣柜",
-    message: `把「${it.name}」移出衣柜？\n\n只会把本工具生成的抠图移到衣柜 trash/ 目录；原图副本与你的原始图片都会保留，不会删除。`,
+    message: `把「${it.name}」移出衣柜？\n\n只会把本工具生成的抠图移到衣柜 trash/ 目录；原图副本与你的原始图片都会保留，不会删除。含这件单品的 AI 试穿缓存会一并失效。`,
     okText: "移出衣柜",
     cancelText: "取消",
     danger: true,
@@ -32766,11 +32998,18 @@ async function wardrobeRemoveItem(id) {
   try {
     await invoke("wardrobe_remove_item", { id });
     if (st.data) st.data.items = st.data.items.filter((x) => x.id !== id);
-    for (const k of Object.keys(st.selected)) if (st.selected[k] === id) st.selected[k] = "";
-    st.images.delete(id);
-    st.imgEls.delete(id);
+    let changed = false;
+    for (const k of Object.keys(st.selected)) {
+      if (st.selected[k] === id) { st.selected[k] = ""; changed = true; }
+    }
+    // 本地点缓存里含这件单品的试穿结果一起失效
+    for (const k of [...st.tryonCache.keys()]) {
+      const idsPart = k.split(":")[1] || "";
+      if (idsPart.split(",").includes(id)) st.tryonCache.delete(k);
+    }
     st.outfit = null;
     toast("已移出衣柜（原图副本保留在 sources/）", "success");
+    if (changed) wdScheduleTryon(0);
   } catch (e) {
     toast(`移出失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
   }
@@ -32817,13 +33056,14 @@ function mountWardrobePage(host) {
                 <b>使用方式</b>
                 <ol>
                   <li><b>添加衣服照片</b>：点左上「＋ 添加图片」，直接选购物截图 / 以前的穿搭照 / 网上穿搭拼图——不用逐件平铺拍；本机视觉模型会自动拆出多件单品、抠图、命名、按 上衣 / 外套 / 连衣裙 / 裤子 / 半身裙 / 鞋子 / 包 / 配饰 分类归档（被挡住一大半的单品再补拍一张即可）。</li>
-                  <li><b>即时上身试衣（不生图）</b>：点左栏任意单品卡片 → 超现实艺术拼贴立体模特立刻拼贴上身（上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰可同时叠搭）；<b>全程本地 Canvas 拼贴合成，不调用生图 / 融合模型，无需等待</b>。再点一次取下，或在穿搭面板按槽位 × 取下。</li>
-                  <li><b>自动搭配</b>：点「自动搭配」按颜色协调 + 偏好档案 + 喜欢 / 不喜欢 / 最近穿过反馈即时挑一套（上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰）；「换一套」换一组。还缺某类单品时会提示，不阻塞。</li>
+                  <li><b>专属模特（AI 生图）</b>：进入工具会自动调用「设置 → 图像生成」里的豆包 / 本机网关（混元）生图，生成一张真实摄影棚全身照（正面站姿、浅灰背景、白色打底，约 10~20 秒），缓存在衣柜 <code>model/</code>；可在「工具设置」里选男 / 女模特或重新生成。</li>
+                  <li><b>AI 真实试穿（贴合身体、方向正确）</b>：点左栏单品卡片（上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰可叠搭）→ AI 把「模特全身照 + 每件单品图」一起交给图生图，让模特真正穿上这些衣服——抹胸穿在胸部（上缘在腋下、不颠倒）、裤子腰线对齐、开衫敞开套在外层、项链在锁骨…保持模特的脸 / 发型 / 站姿 / 背景不变；约 15~25 秒，同一组合会缓存、再点秒出；不满意可点「重新试穿」。</li>
+                  <li><b>自动搭配</b>：点「自动搭配」按颜色协调 + 偏好档案 + 喜欢 / 不喜欢 / 最近穿过反馈即时挑一套（上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰），选好会自动 AI 试穿；「换一套」换一组。还缺某类单品时会提示，不阻塞。</li>
                   <li><b>让它认识你</b>：展开「工具设置 → 它认识你了」，填城市 / 身材特点（如 肩膀宽、小个子）/ 不穿的颜色 / 喜欢的风格；每套搭配下方点「喜欢 / 不太喜欢 / 今天穿了」，自动搭配会记住。</li>
-                  <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可上身）、点 ★ 收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
-                  <li><b>本机数据</b>：衣柜存 <code>~/Documents/ForgeWardrobe/</code>（wardrobe.json / items / thumbs / sources）；照片拆解只走本机网关（127.0.0.1），不上传外网，视觉模型不可用时自动退回本地裁切为「其他」分类。</li>
+                  <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可试穿）、点 ★ 收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
+                  <li><b>本机数据</b>：衣柜存 <code>~/Documents/ForgeWardrobe/</code>（wardrobe.json / items / thumbs / sources / model / tryon）；照片拆解只走本机网关（127.0.0.1）；生图走「设置 → 图像生成」配置的通道（本机网关混元只走 127.0.0.1 / 豆包 Seedream）；视觉模型不可用时自动退回本地裁切为「其他」分类。</li>
                 </ol>
-                <span class="vt-tip-note">试衣间是超现实艺术拼贴风立体模特（撕纸 / 半调网点 / 剪报 / 关节点纸娃娃），衣物以拼贴方式叠到模特身上——像杂志剪报拼贴，而不是 AI 融合生图。</span>
+                <span class="vt-tip-note">试衣间是「AI 试穿（融合生图）」：专属模特是生图通道生成的真实全身照，试穿是图生图把单品真正穿到模特身上，不是把衣服图贴在旁边。</span>
               </span>
             </span>
           </div>
@@ -32834,8 +33074,8 @@ function mountWardrobePage(host) {
       </div>
       <div class="vt-page-body vt-stack" id="wdBody">
         <section class="ic-settings" id="wdSettings" data-open="0">
-          <button class="ic-settings-head" id="wdSettingsHead" type="button" data-wd-act="toggleSettings" aria-expanded="false" title="偏好设置（它认识你了）/ 衣柜与拆解设置">
-            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">它认识你了（偏好）· 衣柜目录 · 拆解说明</span></span>
+          <button class="ic-settings-head" id="wdSettingsHead" type="button" data-wd-act="toggleSettings" aria-expanded="false" title="专属模特 / 偏好设置（它认识你了）/ 衣柜与拆解设置">
+            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">专属模特 · 它认识你了（偏好）· 衣柜目录 · 拆解说明</span></span>
             <span class="ic-settings-right">
               <span class="ic-settings-summary" id="wdSettingsSummary"></span>
               <span class="ic-settings-toggle" id="wdSettingsToggle">展开 ${icon("chevron-down", 13)}</span>
@@ -32865,11 +33105,11 @@ function mountWardrobePage(host) {
           <div class="ic-right">
             <section class="ic-pane ic-effect-pane wd-art-pane" id="wdArtPane">
               <div class="ic-card-head">
-                <div class="ic-card-title">${icon("sparkles", 15)}<span>试衣间 · 超现实拼贴立体模特</span><span class="ic-badge ok">即时上身 · 不生图</span></div>
-                <div class="ic-card-actions"><span class="ic-muted">点左侧单品 / 自动搭配，本地即点即穿</span></div>
+                <div class="ic-card-title">${icon("sparkles", 15)}<span>试衣间 · AI 模特上身</span><span class="ic-badge" id="wdTryonBadge">专属模特</span></div>
+                <div class="ic-card-actions"><span class="ic-muted" id="wdArtMeta"></span></div>
               </div>
               <div class="wd-stage" id="wdStage">
-                <canvas id="wdCanvas" width="1440" height="1840" aria-label="超现实艺术拼贴立体模特试衣间"></canvas>
+                <canvas id="wdCanvas" width="1440" height="1840" aria-label="AI 专属模特试衣间：选单品后 AI 生成模特真实上身照"></canvas>
               </div>
             </section>
             <section class="ic-pane ic-compose-pane" id="wdComposePane"></section>
@@ -32897,18 +33137,20 @@ function mountWardrobePage(host) {
     const ctx = cv.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(2, 0, 0, 2, 0, 0);
-    const items = (st.data && st.data.items) || [];
-    const sel = {};
-    for (const s of WD_SLOTS) {
-      const id = st.selected[s.id];
-      if (!id) continue;
-      const it = items.find((x) => x.id === id);
-      if (!it) continue;
-      const img = st.imgEls.get(id) || null;
-      sel[s.id] = { item: it, img };
-    }
+    const ig = wdImageGen();
+    const ids = wdSelectionIds();
+    const loading = st.modeling || st.tryonStatus === "loading";
+    const loadingText = st.modeling ? "正在生成专属模特…" : "AI 试穿中…";
+    let emptyText = "";
+    if (!ig.available && !st.modelImg) emptyText = "先到 设置 → 图像生成 配置生图通道";
+    else if (st.modelError && !st.modelImg) emptyText = "生成模特失败：点下方重新生成";
+    const hintText = (!loading && !ids.length && st.modelImg) ? "点左侧单品，AI 试穿到模特身上" : "";
     try {
-      drawWardrobeArt(ctx, { t: st.artT, px: st.px, py: st.py, selection: sel });
+      drawWardrobeArt(ctx, {
+        t: st.artT, px: st.px, py: st.py,
+        modelImg: st.modelImg, tryonImg: st.tryonImg,
+        loading, loadingText, emptyText, hintText,
+      });
     } catch (e) {
       /* 绘制异常不打断页面 */
     }
@@ -32916,12 +33158,27 @@ function mountWardrobePage(host) {
 
   const renderHead = () => {
     const chip = root("#wdHeadChip");
-    const items = (st.data && st.data.items) || [];
+    const items = wdItems();
     const by = {};
     for (const it of items) by[it.category] = (by[it.category] || 0) + 1;
     const topN = (by.top || 0) + (by.outerwear || 0) + (by.dress || 0);
     const bottomN = (by.pants || 0) + (by.skirt || 0);
     if (chip) chip.textContent = `衣柜 ${items.length} 件 · 上衣 ${topN} · 下装 ${bottomN} · 鞋 ${by.shoes || 0}`;
+  };
+
+  const renderArtHead = () => {
+    const badge = root("#wdTryonBadge");
+    const metaEl = root("#wdArtMeta");
+    const ig = wdImageGen();
+    const modelOk = wdModelOk();
+    let text = "待生成模特", cls = "";
+    if (st.modeling) { text = "正在生成模特…"; cls = "warn"; }
+    else if (st.tryonStatus === "loading") { text = "AI 试穿中…"; cls = "warn"; }
+    else if (st.tryonStatus === "ok") { text = "AI 试穿成片"; cls = "ok"; }
+    else if (st.tryonStatus === "error") { text = "试穿失败"; cls = "warn"; }
+    else if (modelOk) { text = "专属模特已就绪"; cls = "ok"; }
+    if (badge) { badge.textContent = text; badge.className = `ic-badge ${cls}`; }
+    if (metaEl) metaEl.textContent = ig.available ? `${ig.providerLabel || "AI 生图"}${ig.model ? " · " + ig.model : ""}` : "未配置生图通道";
   };
 
   const renderSettings = () => {
@@ -32936,9 +33193,33 @@ function mountWardrobePage(host) {
     body.hidden = !st.settingsOpen;
     const d = st.data;
     const prof = st.profileDraft || wdProfileDraftFrom((d && d.profile) || {});
+    const ig = wdImageGen();
+    const model = (d && d.model) || {};
     const sum = root("#wdSettingsSummary");
-    if (sum) sum.textContent = `${profileSummary((d && d.profile) || {}) !== "" && (d && d.profile) ? (d.profile.city ? `城市 ${d.profile.city} · ` : "") + `${(d.profile.styles || []).length ? d.profile.styles.join(" / ") : "未填风格"} · ` : ""}${(d && d.vision && d.vision.available) ? "本机视觉拆解就绪" : "本地裁切兜底"} · ${(d && d.items && d.items.length) || 0} 件`;
+    if (sum) sum.textContent = `${model.exists ? `模特 ${model.variant === "male" ? "男" : "女"}·第 ${model.revision || 1} 版` : "模特未生成"} · ${ig.available ? `${ig.providerLabel || "生图就绪"}` : "生图未配置"} · ${(d && d.items && d.items.length) || 0} 件`;
+    const modelStatus = st.modeling
+      ? `<span class="spinner"></span> 正在生成专属模特全身照…`
+      : model.exists
+        ? `当前模特：${model.variant === "male" ? "男模特" : "女模特"} · 第 ${model.revision || 1} 版 · ${esc(model.createdAt || "")} 生成（${Number(model.width) || 0}×${Number(model.height) || 0}）`
+        : (st.modelError ? `生成失败：${esc(st.modelError)}` : "还没有专属模特：点「生成 / 重新生成模特」即可。");
     body.innerHTML = `
+      <section class="ic-card">
+        <div class="ic-card-head">
+          <div class="ic-card-title">${icon("user", 15)}<span>专属模特（AI 生图全身照）</span><span class="ic-badge ${ig.available ? "ok" : "warn"}">${ig.available ? esc(ig.providerLabel || "生图就绪") : "未配置生图通道"}</span></div>
+          <div class="ic-card-actions"><span class="ic-muted">${esc(ig.model || "")}</span></div>
+        </div>
+        <div class="wd-model-row">
+          <label class="wd-field"><span>模特类型</span>
+            <select id="wdModelVariant" class="wd-cat-select" title="换一种专属模特">
+              <option value="female" ${(model.variant || "female") === "female" ? "selected" : ""}>女模特（默认）</option>
+              <option value="male" ${model.variant === "male" ? "selected" : ""}>男模特</option>
+            </select>
+          </label>
+          <button class="btn-sm primary" type="button" data-wd-act="genModel" ${st.modeling || !ig.available ? "disabled" : ""}>${st.modeling ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 12)} 生成 / 重新生成模特`}</button>
+        </div>
+        <div class="ic-hint">${icon("info", 12)} ${esc(modelStatus)}</div>
+        <div class="ic-hint">${icon("sparkles", 12)} ${esc(ig.note || "")}；模特照片存 <code>model/</code>，换模特后旧 AI 试穿缓存自动失效。</div>
+      </section>
       <section class="ic-card">
         <div class="ic-card-head"><div class="ic-card-title">${icon("user", 15)}<span>它认识你了 · 偏好设置</span></div><div class="ic-card-actions"><span class="ic-muted">自动搭配会参考这些</span></div></div>
         <div class="wd-profile-form">
@@ -32958,8 +33239,8 @@ function mountWardrobePage(host) {
           <div class="ic-card-actions"><button class="btn-sm" type="button" data-wd-act="openDir">${icon("folder-open", 12)} 打开衣柜目录</button></div>
         </div>
         <div class="ic-kv"><span>衣柜目录：<code>${esc((d && d.workRoot) || "")}</code></span></div>
-        <div class="ic-hint">${icon("info", 12)} ${esc((d && d.vision && d.vision.note) || "照片自动拆解：购物截图 / 穿搭照 / 平铺拼图 → 拆出多件单品 → 抠图 → 分类归档。")} 原图副本存 <code>sources/</code>，单品透明 PNG 存 <code>items/</code>；不改动、不删除你的原始图片。</div>
-        <div class="ic-hint">${icon("sparkles", 12)} 试衣间是超现实艺术拼贴立体模特：点选上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰 → 本地 Canvas 拼贴合成即时上身（<b>不调用生图 / 融合模型，无需等待</b>）；自动搭配按颜色协调、偏好、喜欢 / 不喜欢反馈本地即时计算。</div>
+        <div class="ic-hint">${icon("info", 12)} ${esc((d && d.vision && d.vision.note) || "照片自动拆解：购物截图 / 穿搭照 / 平铺拼图 → 拆出多件单品 → 抠图 → 分类归档。")} 原图副本存 <code>sources/</code>，单品透明 PNG 存 <code>items/</code>，专属模特存 <code>model/</code>，AI 试穿成片存 <code>tryon/</code>；不改动、不删除你的原始图片。</div>
+        <div class="ic-hint">${icon("sparkles", 12)} AI 试穿：点选上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰 → 把模特全身照与每件单品一起交给图生图，让模特真正穿上（贴合身体、方向正确）；同一组合缓存秒出；自动搭配按颜色协调、偏好、喜欢 / 不喜欢反馈本地即时计算。</div>
       </section>`;
   };
 
@@ -32988,7 +33269,7 @@ function mountWardrobePage(host) {
   const renderLeft = () => {
     const countEl = root("#wdItemsCount");
     if (!countEl) return;
-    const items = (st.data && st.data.items) || [];
+    const items = wdItems();
     countEl.textContent = `${items.length} 件`;
     // 分类筛选 chips（按当前搜索统计数量）
     const catsBox = root("#wdCats");
@@ -33022,7 +33303,7 @@ function mountWardrobePage(host) {
       empty.innerHTML = `<div class="wd-empty-card">
         <div class="wd-empty-ico">${icon("archive", 26)}</div>
         <b>衣柜还是空的</b>
-        <span>点上方「＋ 添加图片」选购物截图 / 穿搭照 / 拼贴图——不用逐件平铺拍，自动拆出多件单品、抠图、分类归档，随后点单品就能穿上右侧的超现实拼贴立体模特。</span>
+        <span>点上方「＋ 添加图片」选购物截图 / 穿搭照 / 拼贴图——不用逐件平铺拍，自动拆出多件单品、抠图、分类归档，随后点单品，AI 会把它们真正穿到专属模特身上。</span>
       </div>`;
       return;
     }
@@ -33035,17 +33316,17 @@ function mountWardrobePage(host) {
     grid.innerHTML = list.map((it) => {
       const slotKey = Object.keys(st.selected).find((k) => st.selected[k] === it.id) || "";
       const busy = st.busyItem === it.id;
-      return `<article class="wd-card ${slotKey ? "selected" : ""}" data-wd-act="toggleItem" data-id="${esc(it.id)}" role="button" tabindex="0" title="${esc(it.name)}${it.note ? " · " + esc(it.note) : ""}${slotKey ? "（点击取下）" : "（点击即时上身）"}">
+      return `<article class="wd-card ${slotKey ? "selected" : ""}" data-wd-act="toggleItem" data-id="${esc(it.id)}" role="button" tabindex="0" title="${esc(it.name)}${it.note ? " · " + esc(it.note) : ""}${slotKey ? "（点击取下）" : "（点击选中，自动 AI 试穿）"}">
         <div class="wd-card-img">
           ${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" decoding="async" />` : `<span class="wd-card-noimg">${icon("image", 22)}</span>`}
           ${slotKey ? `<span class="wd-card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
           ${it.favorite ? `<span class="wd-card-fav" title="已收藏：自动搭配优先">★</span>` : ""}
-          ${it.cutout === false ? `<span class="wd-card-photo" title="复杂背景保留矩形（超现实拼贴按杂志剪报处理）">剪报</span>` : ""}
+          ${it.cutout === false ? `<span class="wd-card-photo" title="复杂背景保留矩形（AI 试穿时作为单品参考图）">原图</span>` : ""}
         </div>
         <div class="wd-card-name">${esc(it.name)}</div>
         <div class="wd-card-meta"><i class="wd-color-dot" style="background:${esc(it.colorHex || colorHex(it.color))}"></i><span>${esc(it.color || "未知")}${it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : ""}</span></div>
         <div class="wd-card-foot">
-          <select class="wd-cat-select" data-wd-cat="${esc(it.id)}" title="修改分类（改完即可上身）" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
+          <select class="wd-cat-select" data-wd-cat="${esc(it.id)}" title="修改分类（改完即可试穿）" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
           <button class="wd-mini-btn ${it.favorite ? "on" : ""}" type="button" data-wd-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" ${busy ? "disabled" : ""}>★</button>
           <button class="wd-mini-btn" type="button" data-wd-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>${icon("x", 11)}</button>
         </div>
@@ -33056,10 +33337,14 @@ function mountWardrobePage(host) {
   const renderCompose = () => {
     const box = root("#wdComposePane");
     if (!box) return;
-    const items = (st.data && st.data.items) || [];
+    const items = wdItems();
     const sel = wdSelectedItems();
     const hasAny = WD_SLOTS.some((s) => !!sel[s.id]);
     const dressOn = !!(sel.upper && sel.upper.category === "dress");
+    const ig = wdImageGen();
+    const modelOk = wdModelOk();
+    const loading = st.tryonStatus === "loading";
+    const ok = st.tryonStatus === "ok";
     const slotChips = WD_SLOTS.map((s) => {
       const it = sel[s.id];
       const skipped = s.id === "lower" && dressOn;
@@ -33074,19 +33359,50 @@ function mountWardrobePage(host) {
     const reason = outfit
       ? outfit.reason
       : hasAny
-        ? "手动拼贴：点左侧单品可随时更换；点「自动搭配」按颜色 / 偏好 / 反馈帮你挑一套。"
-        : "点左侧衣柜里的单品（上衣 / 裤子 / 鞋子…）→ 超现实拼贴立体模特即时上身，不用等生图；也可以点「自动搭配」让衣柜帮你挑一套。";
+        ? "已选好的单品会自动 AI 试穿；点左侧单品可随时更换，点「自动搭配」按颜色 / 偏好 / 反馈帮你挑一套。"
+        : "点左侧衣柜里的单品（上衣 / 裤子 / 鞋子…）→ AI 用专属模特全身照 + 每件单品生成真实上身照；也可以点「自动搭配」让衣柜帮你挑一套。";
     const prof = (st.data && st.data.profile) || {};
     const fb = feedbackStats((st.data && st.data.outfits) || []);
+    let tryonBtn = "";
+    if (loading) {
+      tryonBtn = `<button class="btn-sm primary" type="button" disabled title="AI 正在生成试穿照"><span class="spinner"></span> AI 试穿中…</button>`;
+    } else if (ok) {
+      tryonBtn = `<button class="btn-sm" type="button" data-wd-act="tryon" title="重新生成这一套的 AI 试穿（会重新调用生图，约 15~25 秒）">${icon("refresh-cw", 12)} 重新试穿</button>`;
+    } else {
+      const canTry = hasAny && ig.available && modelOk;
+      tryonBtn = `<button class="btn-sm primary" type="button" data-wd-act="tryon" ${canTry ? "" : "disabled"} title="AI 用专属模特 + 所选单品生成真实上身照（贴合身体、方向正确）">${icon("sparkles", 12)} AI 试穿</button>`;
+    }
+    let noteHtml = "";
+    if (!ig.available) {
+      noteHtml = `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(ig.note || "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元）后再生成模特 / AI 试穿。")}</div>`;
+    } else if (st.modeling) {
+      noteHtml = `<div class="wd-tryon-note"><span class="spinner"></span> 正在生成专属模特全身照（${esc(ig.providerLabel || "豆包 / 混元生图")}，约 10~20 秒）…</div>`;
+    } else if (st.modelError) {
+      noteHtml = `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(st.modelError)} <button class="btn-sm" type="button" data-wd-act="genModel">重新生成模特</button></div>`;
+    } else if (!modelOk) {
+      noteHtml = `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} 还没有专属模特：点「生成 / 重新生成模特」稍等片刻即可。</div>`;
+    } else if (loading) {
+      noteHtml = `<div class="wd-tryon-note"><span class="spinner"></span> AI 正在试穿${st.tryonFor ? `：<b>${esc(st.tryonFor)}</b>` : ""}（约 15~25 秒，好后自动显示；可先切去别的页面，完成后右下角浮窗提醒）…</div>`;
+    } else if (st.tryonStatus === "error") {
+      noteHtml = `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(st.tryonError || "AI 试穿失败")} <button class="btn-sm" type="button" data-wd-act="tryon">重试</button></div>`;
+    } else if (ok) {
+      noteHtml = `<div class="wd-tryon-note ok">${icon("circle-check", 12)} AI 试穿完成${st.tryonCached ? "（同一组合已缓存，秒出）" : ""}${st.tryonTookMs ? ` · 用时 ${Math.max(1, Math.round(st.tryonTookMs / 1000))} 秒` : ""}：真实上身效果在右侧试衣间；不满意可点「重新试穿」。</div>`;
+    } else if (hasAny) {
+      noteHtml = `<div class="wd-tryon-note">${icon("info", 12)} 选好单品后会自动 AI 试穿（约 15~25 秒）；同一组合已缓存就秒出。</div>`;
+    } else {
+      noteHtml = `<div class="wd-tryon-note">${icon("info", 12)} 点左侧单品 → 自动 AI 试穿到专属模特身上（真实上身、贴合身体、方向正确）。</div>`;
+    }
     box.innerHTML = `
       <div class="ic-card-head">
-        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>穿搭面板</span>${hasAny ? `<span class="ic-badge ok">已上身 ${Object.values(sel).filter(Boolean).length} 件</span>` : `<span class="ic-badge">未选</span>`}</div>
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>穿搭面板</span>${hasAny ? `<span class="ic-badge ok">已选 ${Object.values(sel).filter(Boolean).length} 件</span>` : `<span class="ic-badge">未选</span>`}</div>
         <div class="ic-card-actions">
-          <button class="btn-sm primary" type="button" data-wd-act="auto" title="本地规则即时搭配：颜色协调 + 偏好 + 喜欢 / 不喜欢反馈">${icon("sparkles", 12)} 自动搭配</button>
+          ${tryonBtn}
+          <button class="btn-sm" type="button" data-wd-act="auto" title="本地规则即时搭配：颜色协调 + 偏好 + 喜欢 / 不喜欢反馈；选好自动 AI 试穿">${icon("sparkles", 12)} 自动搭配</button>
           <button class="btn-sm" type="button" data-wd-act="respin" title="换一套（换一组搭配）">${icon("refresh-cw", 12)} 换一套</button>
           <button class="btn-sm" type="button" data-wd-act="clear" ${hasAny || outfit ? "" : "disabled"}>清空</button>
         </div>
       </div>
+      ${noteHtml}
       <div class="wd-slots">${slotChips}</div>
       <div class="wd-outfit">
         ${title ? `<div class="wd-outfit-title">${esc(title)}</div>` : ""}
@@ -33105,6 +33421,7 @@ function mountWardrobePage(host) {
   const renderAll = () => {
     if (!alive()) return;
     renderHead();
+    renderArtHead();
     renderSettings();
     renderLeft();
     renderCompose();
@@ -33119,7 +33436,8 @@ function mountWardrobePage(host) {
     if (what === "import") { renderImportBanner(); return; }
     if (what === "settings") { renderSettings(); return; }
     if (what === "compose") { renderCompose(); return; }
-    if (what === "head") { renderHead(); return; }
+    if (what === "head") { renderHead(); renderArtHead(); return; }
+    if (what === "art") { fitCanvas(); redrawArt(); return; }
     renderAll();
   };
 
@@ -33142,7 +33460,7 @@ function mountWardrobePage(host) {
   };
   window.addEventListener("resize", onResize);
 
-  // 30fps 轻量重绘（漂浮纸星 / 蝴蝶 + 指针视差），离开页面自动停止
+  // ~16fps 轻量重绘（漂浮纸星 + 指针视差），离开页面自动停止
   let raf = 0;
   let last = 0;
   const tick = (ts) => {
@@ -33151,7 +33469,7 @@ function mountWardrobePage(host) {
     const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0.016;
     last = ts;
     st.artT += dt;
-    if (ts - st.lastDraw < 33) return;
+    if (ts - st.lastDraw < 60) return;
     st.lastDraw = ts;
     if (!document.hidden) redrawArt();
   };
@@ -33169,7 +33487,7 @@ function mountWardrobePage(host) {
     if (act === "toggleItem") { wardrobeToggleItem(btn.dataset.id || ""); return; }
     if (act === "fav") {
       ev.stopPropagation();
-      const it = ((st.data && st.data.items) || []).find((x) => x.id === btn.dataset.id);
+      const it = wdItems().find((x) => x.id === btn.dataset.id);
       if (it) void wardrobeUpdateItem(it.id, { favorite: !it.favorite });
       return;
     }
@@ -33183,6 +33501,31 @@ function mountWardrobePage(host) {
     if (act === "dislike") { void wardrobeFeedback("dislike"); return; }
     if (act === "worn") { void wardrobeFeedback("worn"); return; }
     if (act === "saveProfile") { void wardrobeSaveProfile(); return; }
+    if (act === "tryon") {
+      if (st.tryonTimer) { clearTimeout(st.tryonTimer); st.tryonTimer = 0; }
+      if (st.tryonStatus === "ok") void wdRunTryon({ force: true });
+      else if (!(st.tryonBusy && st.tryonBusyKey === st.tryonKey)) void wdRunTryon();
+      return;
+    }
+    if (act === "genModel") {
+      if (st.modeling) return;
+      const selEl = root("#wdModelVariant");
+      const variant = (selEl && selEl.value) || (st.data && st.data.model && st.data.model.variant) || "female";
+      if (wdModelOk()) {
+        void (async () => {
+          const ok = await confirmDialog({
+            title: "重新生成专属模特",
+            message: "重新生成会替换当前专属模特（旧照片移到衣柜 trash/model/ 保留），已缓存的 AI 试穿结果会失效、需要重新试穿。\n\n大约需要 10~20 秒，继续吗？",
+            okText: "重新生成",
+            cancelText: "取消",
+          });
+          if (ok) await wdGenerateModel(variant);
+        })();
+      } else {
+        void wdGenerateModel(variant);
+      }
+      return;
+    }
     if (act === "openDir") {
       const dir = (st.data && st.data.workRoot) || "";
       if (dir) invoke("reveal_in_finder", { path: dir }).catch((e) => toast(`打开衣柜目录失败：${String(e).split("\n")[0]}`, "error"));
@@ -33192,7 +33535,7 @@ function mountWardrobePage(host) {
 
   page.addEventListener("change", (ev) => {
     const t = ev.target;
-    if (t && t.matches && t.matches(".wd-cat-select")) {
+    if (t && t.matches && t.matches(".wd-cat-select[data-wd-cat]")) {
       const id = t.dataset.wdCat || "";
       void wardrobeUpdateItem(id, { category: t.value || "other" });
     }
@@ -33222,7 +33565,7 @@ function mountWardrobePage(host) {
     }
   });
 
-  // 若离开页面期间导入完成：回到页面时用已有状态直接展示（数据在 WD 模块状态里）
+  // 若离开页面期间导入 / 试穿完成：回到页面时用已有状态直接展示（数据在 WD 模块状态里）
   renderAll();
   void wardrobeLoadState(true);
 }
@@ -33469,7 +33812,7 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">零生图动画</span>
           <span class="toolbox-desc">一句话做纸雕 / 手作定格小动画，纯代码渲染不生图，导出 MP4</span>
         </button>
-        <button class="toolbox-card" id="toolboxWardrobe" type="button" data-tool="wardrobe" title="打开懒人电子衣柜：照片自动拆解多件单品归档，超现实艺术拼贴立体模特即时试衣（不生图，点击即上身）">
+        <button class="toolbox-card" id="toolboxWardrobe" type="button" data-tool="wardrobe" title="打开懒人电子衣柜：照片自动拆解多件单品归档，AI 生图专属模特全身照 + AI 真实试穿（贴合身体、方向正确）">
           <span class="toolbox-art" aria-hidden="true">
             <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
               <defs>
@@ -33494,7 +33837,7 @@ function toolboxPageHtml(active) {
             </svg>
           </span>
           <span class="toolbox-name">懒人电子衣柜</span>
-          <span class="toolbox-desc">照片自动拆解单品归档 · 超现实拼贴立体模特即时试衣（不生图）</span>
+          <span class="toolbox-desc">照片自动拆解单品归档 · AI 生图全身模特 + AI 真实试穿搭配</span>
         </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
@@ -44748,6 +45091,13 @@ function bgToolTasks() {
     const cur = WD.importCurrent ? `：${WD.importCurrent}` : "";
     const idx = Math.min((WD.importDone || 0) + 1, WD.importTotal || 1);
     tasks.push({ key: "tool:wd:import", source: "tool", tool: "wardrobe", title: "懒人电子衣柜", detail: `正在拆解衣物照片（第 ${idx}/${WD.importTotal || 1} 张${cur}）· 已归档 ${WD.importAdded || 0} 件` });
+  }
+  if (WD && WD.modeling) {
+    tasks.push({ key: "tool:wd:model", source: "tool", tool: "wardrobe", title: "懒人电子衣柜", detail: "正在生成专属模特全身照（豆包 / 混元生图，约 10~20 秒）…" });
+  }
+  if (WD && WD.tryonStatus === "loading") {
+    const who = WD.tryonFor ? `：${WD.tryonFor}` : "";
+    tasks.push({ key: "tool:wd:tryon", source: "tool", tool: "wardrobe", title: "懒人电子衣柜", detail: `AI 试穿中${who}（约 15~25 秒，完成后可点回查看）…` });
   }
   if (ZA) {
     if (ZA.chatting) {

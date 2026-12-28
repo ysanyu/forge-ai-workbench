@@ -1,7 +1,8 @@
-//! 工具库 · 懒人电子衣柜（衣物照片自动拆解 + 分类归档 + 超现实拼贴立体模特即时试衣）。
+//! 工具库 · 懒人电子衣柜（衣物照片自动拆解 + 分类归档 + AI 生图全身模特 + AI 试穿）。
 //!
 //! 思路来源：抖音 @NanXi《懒人电子衣柜制作教程答疑！！》——不用逐件平铺拍，直接把购物截图 / 穿搭照 /
 //! 穿搭拼图丢进来，自动拆出多件单品、抠图、命名、分类、分颜色，挂进「我的衣柜」；再按天气 / 偏好自动搭配。
+//! 试衣参考抖音 @阿海说AI 介绍的 OOTDiffusion 思路（一个人 + 一件衣服 = 这个人穿这件衣服）做了落地：
 //!
 //! 本模块负责后端（数据本机 `~/Documents/ForgeWardrobe/`，不删除用户原图、不外传）：
 //! 1. 拆解：本机网关视觉模型（`cn:glm-5.3-flash` low / 失败回退 `cn:fast-model`）识别图里所有可穿戴单品
@@ -11,14 +12,19 @@
 //!    缩到 ≤512px 存 `items/<id>.png` + 160px 缩略图 `thumbs/<id>.png`；原图副本存 `sources/`。
 //! 3. 衣柜元数据 `wardrobe.json`：单品（名称 / 分类 / 颜色 / 风格 / 调色板 / 来源 / 收藏）、偏好档案（城市 / 身材 /
 //!    不穿颜色 / 喜欢风格）、搭配反馈记录（喜欢 / 不太喜欢 / 今天穿了，供自动搭配参考）。
-//! 4. 试衣（上身）完全在**前端本地拼贴合成**（`src/wardrobe-art.js` 超现实艺术拼贴立体模特 Canvas），
-//!    点击上衣 / 裤子 / 鞋子即时上身——**不调用生图 / 融合模型，无需等待**。
+//! 4. 专属模特：调用应用「图像生成」通道（豆包 Seedream / 本机网关混元 `cn:hunyuan-image-alpha`）生成一张
+//!    真实摄影棚全身照（正面站姿、浅灰背景、白色打底），存 `model/<variant>-r<rev>.png`；用完即缓存，换模特 rev+1。
+//! 5. AI 试穿：把「模特全身照 + 所选单品图」作为多张参考图一起发给图生图（本机网关 `/v1/images/edits`
+//!    `cn:hunyuan-image-alpha-edit`，豆包走 `/v1/images/generations` 的 `image` 数组），在提示词里逐件写清穿法
+//!    （抹胸上缘在腋下、裤子腰线、开衫敞开套外面、项链在锁骨…），生成模特真实穿上这套衣服的全身照；
+//!    结果按（模特版本 + 单品组合）缓存到 `tryon/<key>.png`，同一套再点秒出；生图结果右下角水印统一抹平。
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const WORK_ROOT_FOLDER: &str = "ForgeWardrobe";
 pub const WORK_MARKER: &str = "forge-wardrobe";
@@ -27,6 +33,12 @@ const SOURCES_REL: &str = "sources";
 const ITEMS_REL: &str = "items";
 const THUMBS_REL: &str = "thumbs";
 const TRASH_REL: &str = "trash";
+const MODEL_REL: &str = "model";
+const TRYON_REL: &str = "tryon";
+/// 试穿结果缓存最多保留多少套（应用生成的缓存，超出的旧缓存文件会被清理）。
+const MAX_TRYONS: usize = 24;
+/// 生图通道每次返回的图片长边至少这么大，否则视为异常返回。
+const MIN_GEN_EDGE: u32 = 256;
 
 /// 视觉拆解模型（本机网关）：glm-5.3-flash 低思考快（约 3~5 秒 / 张）且懂中文服饰；失败回退 fast-model。
 const VISION_MODEL_FAST: &str = "cn:glm-5.3-flash";
@@ -169,6 +181,44 @@ impl Default for WardrobeProfile {
     }
 }
 
+/// 专属模特（AI 生图生成的全身照）。`revision` 每次重新生成 +1，用来区分试穿缓存。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WardrobeModel {
+    #[serde(default)]
+    pub revision: u32,
+    /// female / male
+    #[serde(default)]
+    pub variant: String,
+    /// 相对衣柜根目录的文件路径，例如 `model/female-r1.png`
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+/// 一套 AI 试穿结果（按 模特版本 + 单品组合 缓存）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WardrobeTryon {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub item_ids: Vec<String>,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WardrobeMeta {
@@ -183,6 +233,10 @@ pub struct WardrobeMeta {
     #[serde(default)]
     pub outfits: Vec<Value>,
     #[serde(default)]
+    pub model: WardrobeModel,
+    #[serde(default)]
+    pub tryons: Vec<WardrobeTryon>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -194,13 +248,15 @@ impl Default for WardrobeMeta {
             profile: WardrobeProfile::default(),
             items: Vec::new(),
             outfits: Vec::new(),
+            model: WardrobeModel::default(),
+            tryons: Vec::new(),
             updated_at: String::new(),
         }
     }
 }
 
 fn ensure_root(root: &Path) -> Result<(), String> {
-    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL] {
+    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL, MODEL_REL, TRYON_REL] {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
         fs::create_dir_all(&dir).map_err(|e| format!("创建衣柜目录失败（{}）：{}；请检查目录权限。", dir.display(), e))?;
     }
@@ -1144,17 +1200,42 @@ fn item_summary(item: &WardrobeItem, root: &Path) -> Value {
     v
 }
 
+fn model_summary(root: &Path, m: &WardrobeModel) -> Value {
+    let exists = !m.file.trim().is_empty() && root.join(&m.file).is_file();
+    json!({
+        "exists": exists,
+        "revision": m.revision,
+        "variant": if m.variant.trim().is_empty() { "female" } else { m.variant.as_str() },
+        "createdAt": m.created_at,
+        "width": m.width,
+        "height": m.height,
+    })
+}
+
 fn state_from_meta(root: &Path, meta: &WardrobeMeta) -> Value {
     let items: Vec<Value> = meta.items.iter().map(|it| item_summary(it, root)).collect();
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for it in &meta.items {
         *counts.entry(it.category.clone()).or_insert(0) += 1;
     }
+    let tryons: Vec<Value> = meta
+        .tryons
+        .iter()
+        .filter(|t| !t.file.trim().is_empty() && root.join(&t.file).is_file())
+        .map(|t| json!({
+            "key": t.key,
+            "itemIds": t.item_ids,
+            "title": t.title,
+            "createdAt": t.created_at,
+        }))
+        .collect();
     json!({
         "workRoot": root.to_string_lossy().to_string(),
         "items": items,
         "profile": meta.profile,
         "outfits": meta.outfits,
+        "model": model_summary(root, &meta.model),
+        "tryons": tryons,
         "stats": { "total": meta.items.len(), "byCategory": counts },
         "updatedAt": meta.updated_at,
     })
@@ -1295,6 +1376,23 @@ pub fn remove_item_in(root: &Path, id: &str) -> Result<Value, String> {
         if src.is_file() {
             if let Some(name) = src.file_name() {
                 let _ = fs::rename(&src, trash_dir.join(name));
+            }
+        }
+    }
+    // 含这件单品的 AI 试穿缓存（应用生成的缓存图）一并失效清理
+    let mut evicted: Vec<String> = Vec::new();
+    meta.tryons.retain(|t| {
+        let hit = t.item_ids.iter().any(|x| x == id);
+        if hit {
+            evicted.push(t.file.clone());
+        }
+        !hit
+    });
+    for rel in evicted {
+        if !rel.trim().is_empty() {
+            let p = root.join(&rel);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
             }
         }
     }
@@ -1506,6 +1604,651 @@ fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let g = u8::from_str_radix(&h[2..4], 16).ok()?;
     let b = u8::from_str_radix(&h[4..6], 16).ok()?;
     Some((r, g, b))
+}
+
+// ---------------------------------------------------------------------------
+// 专属模特（AI 生图）+ AI 试穿（模特 + 单品多图参考 → 图生图）
+// ---------------------------------------------------------------------------
+
+/// 生图通道配置：豆包 Seedream / 本机网关（混元）。未配置时返回说人话的错误。
+fn image_gen_config(cfg: Option<&crate::config::Config>) -> Result<crate::game_asset_library::DoubaoConfig, String> {
+    cfg.and_then(crate::game_asset_library::doubao_config_from)
+        .filter(|c| !c.api_key.trim().is_empty())
+        .ok_or_else(|| "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元）后重试。".to_string())
+}
+
+/// 生图通道是否走本机网关（混元）：编辑走 `/v1/images/edits` + `-edit` 模型。
+fn provider_is_local(cfg: &crate::game_asset_library::DoubaoConfig) -> bool {
+    is_local_gateway(&cfg.base_url)
+}
+
+/// 本地网关图生图模型：默认 `cn:hunyuan-image-alpha` → `cn:hunyuan-image-alpha-edit`。
+fn edit_model_for(cfg: &crate::game_asset_library::DoubaoConfig) -> String {
+    if !provider_is_local(cfg) {
+        return cfg.model.clone();
+    }
+    let m = cfg.model.trim();
+    if m.to_ascii_lowercase().contains("edit") {
+        m.to_string()
+    } else {
+        format!("{}-edit", m)
+    }
+}
+
+/// 竖构图 2:3 全身照的请求尺寸（本地网关实测 1024×1536；豆包 Seedream 4 用 1664×2496）。
+fn image_size_for(cfg: &crate::game_asset_library::DoubaoConfig) -> &'static str {
+    if provider_is_local(cfg) { "1024x1536" } else { "1664x2496" }
+}
+
+/// 图像生成通道状态（只回是否可用 / 通道名 / 模型名，不回 Key）。
+pub fn image_gen_status(cfg: Option<&crate::config::Config>) -> Value {
+    match cfg.and_then(crate::game_asset_library::doubao_config_from) {
+        Some(c) if !c.api_key.trim().is_empty() => {
+            let local = provider_is_local(&c);
+            json!({
+                "available": true,
+                "provider": if local { "local" } else { "doubao" },
+                "providerLabel": if local { "本机网关 · 混元生图" } else { "豆包 Seedream 生图" },
+                "model": if local { format!("{} / {}", c.model, edit_model_for(&c)) } else { c.model.clone() },
+                "note": if local {
+                    "专属模特（文生图）与 AI 试穿（图生图）走本机网关混元生图，只走本机 127.0.0.1，不上传外网"
+                } else {
+                    "专属模特（文生图）与 AI 试穿（图生图）走豆包 Seedream 生图"
+                }
+            })
+        }
+        _ => json!({
+            "available": false,
+            "provider": "",
+            "providerLabel": "",
+            "model": "",
+            "note": "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元），配置后即可生成专属模特与 AI 试穿",
+        }),
+    }
+}
+
+pub fn normalize_model_variant(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "male" | "man" | "男" | "男模" | "男模特" => "male",
+        _ => "female",
+    }
+}
+
+/// 专属模特全身照的文生图提示词：正面站姿、浅灰影棚背景、简洁打底、全身完整入镜、留出脚下空白。
+pub fn model_prompt(variant: &str) -> String {
+    let (who, hair, top) = if normalize_model_variant(variant) == "male" {
+        ("一位 26 岁左右的年轻中国男性模特", "黑色短发", "简约的白色修身圆领短袖 T 恤")
+    } else {
+        ("一位 24 岁左右的年轻中国女性模特", "棕黑色长卷发带刘海", "简约的白色修身吊带背心")
+    };
+    let ta = if normalize_model_variant(variant) == "male" { "他" } else { "她" };
+    format!(
+        "一张真实摄影棚全身人像照片：{who}，正面站立面向镜头、自然微笑，{hair}，身材匀称修长。\
+{ta}穿着{top}和浅灰色高腰短裤，赤脚。双臂自然垂在身体两侧并稍微离开身体，双腿并拢站直。\
+纯浅灰色摄影棚背景（干净无缝的浅灰渐变），柔和均匀的棚拍灯光。\
+竖构图 2:3：人物正面全身居中、略偏上，头顶上方留约 6% 空白，脚底下方留出约 10% 空白，从头顶到脚底完整入镜。\
+真实照片质感，高清，85mm 人像镜头。画面里只有{ta}一个人，不要文字、不要水印、不要 logo、不要裁切。"
+    )
+}
+
+/// 把生成图片的字节转成内联 data URL（PNG / JPEG / WebP）。
+fn data_url_bytes(bytes: &[u8]) -> Option<String> {
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return None;
+    };
+    Some(format!("data:{};base64,{}", mime, B64.encode(bytes)))
+}
+
+fn data_url_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("读取图片失败（{}）：{}；请确认文件还在。", path.display(), e))?;
+    data_url_bytes(&bytes).ok_or_else(|| format!("图片格式不支持（{}）：请重新导入这张图片。", path.display()))
+}
+
+/// 调用图像生成通道：
+/// - 文生图（无参考图）：`/v1/images/generations`；
+/// - 本机网关图生图：`/v1/images/edits` + `-edit` 模型，多张参考图放进 `image` 数组；
+/// - 豆包 Seedream 4：`/v1/images/generations` 的 `image` 数组（多图参考）。
+fn image_api_call(
+    cfg: &crate::game_asset_library::DoubaoConfig,
+    prompt: &str,
+    images: &[String],
+    size: &str,
+) -> Result<Vec<u8>, String> {
+    let local = provider_is_local(cfg);
+    let (endpoint, model) = if images.is_empty() {
+        ("/images/generations", cfg.model.clone())
+    } else if local {
+        ("/images/edits", edit_model_for(cfg))
+    } else {
+        ("/images/generations", cfg.model.clone())
+    };
+    let url = format!("{}{}", cfg.base_url.trim_end_matches('/'), endpoint);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("初始化生图请求失败：{}；请重试。", e))?;
+    let mut payload = json!({
+        "model": model,
+        "prompt": prompt,
+        "size": size,
+        "response_format": "url",
+        "watermark": false,
+    });
+    if !images.is_empty() {
+        // 多图参考（模特 + 每件单品各一张）：网关与 Seedream 4 都接受 image 数组
+        payload["image"] = if images.len() == 1 { json!(images[0]) } else { json!(images) };
+    }
+    let resp = client
+        .post(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", cfg.api_key))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&payload)
+        .send()
+        .map_err(|e| format!("请求生图服务失败：{}；请检查本机网络与生图网关是否在运行后重试。", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("读取生图返回失败：{}", e))?;
+    if !status.is_success() {
+        let brief: String = text.trim().chars().take(260).collect();
+        let code = status.as_u16();
+        return Err(match code {
+            401 | 403 => format!("生图鉴权失败（HTTP {}）：请到「设置 → 图像生成」检查 API Key 后重试。", code),
+            400 => format!("生图请求被拒绝（HTTP 400）：{}；请检查「设置 → 图像生成」的通道 / 模型配置。", brief),
+            429 => "生图额度不足或请求太频繁（HTTP 429）：稍等片刻再试，或到「设置 → 图像生成」检查额度。".to_string(),
+            _ => format!("生图服务返回错误（HTTP {}）：{}", code, brief),
+        });
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("生图返回不是合法 JSON：{}；请重试。", e))?;
+    let item = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .ok_or_else(|| "生图服务没有返回图片：请检查「设置 → 图像生成」的模型是否支持图像生成后重试。".to_string())?;
+    if let Some(b64) = item.get("b64_json").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+        let bytes = B64.decode(b64.trim()).map_err(|e| format!("解码生图结果失败：{}", e))?;
+        if bytes.len() > 1000 {
+            return Ok(bytes);
+        }
+        return Err("生图返回的图片数据过短：请重试。".to_string());
+    }
+    let img_url = item
+        .get("url")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "生图返回里没有图片 URL 或 b64_json：请重试。".to_string())?;
+    let img_resp = client
+        .get(img_url)
+        .send()
+        .map_err(|e| format!("下载生成图片失败：{}；请重试。", e))?;
+    if !img_resp.status().is_success() {
+        return Err(format!("下载生成图片失败（HTTP {}）：请重试。", img_resp.status().as_u16()));
+    }
+    let bytes = img_resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("读取生成图片失败：{}", e))?;
+    if bytes.len() < 1000 {
+        return Err("生成图片内容为空或过短：请重试。".to_string());
+    }
+    Ok(bytes)
+}
+
+/// 解码生图返回的图片字节（PNG 直接解；JPEG / WebP 借本机 ffmpeg 转一次 PNG）。
+fn decode_image_bytes(bytes: &[u8]) -> Result<crate::game_anim_demo::ImageRgba, String> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return decode_png_rgba(bytes);
+    }
+    let ext = if bytes.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return Err("生图返回的不是可识别的图片（PNG / JPEG / WebP）：请重试。".to_string());
+    };
+    let tmp = std::env::temp_dir().join(format!("forge-wardrobe-gen-{}.{}", uuid::Uuid::new_v4(), ext));
+    fs::write(&tmp, bytes).map_err(|e| format!("写入临时图片失败：{}", e))?;
+    let out = crate::game_anim_demo::decode_any(&tmp);
+    let _ = fs::remove_file(&tmp);
+    out.map_err(|e| format!("解码生成图片失败（{}）：请重试。", e))
+}
+
+/// 生成结果是不是空白 / 纯色 / 过小（不把空白当成功）。
+pub fn image_looks_blank(img: &crate::game_anim_demo::ImageRgba) -> bool {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if img.w < MIN_GEN_EDGE || img.h < MIN_GEN_EDGE || img.px.len() < w * h * 4 {
+        return true;
+    }
+    let total = w * h;
+    let step = (total / 2000).max(1);
+    let mut n = 0f64;
+    let mut sum = 0f64;
+    let mut sum2 = 0f64;
+    let mut idx = 0usize;
+    while idx < total {
+        let i = idx * 4;
+        let lum = 0.2126 * img.px[i] as f64 + 0.7152 * img.px[i + 1] as f64 + 0.0722 * img.px[i + 2] as f64;
+        sum += lum;
+        sum2 += lum * lum;
+        n += 1.0;
+        idx += step;
+    }
+    if n < 8.0 {
+        return true;
+    }
+    let mean = sum / n;
+    let var = (sum2 / n - mean * mean).max(0.0);
+    var < 12.0 * 12.0
+}
+
+/// 抹平生图结果右下角的「AI生成 WORKBUDDY」水印：用同一行左侧的纯背景色铺平 + 左 / 上边缘羽化。
+/// 只动最右下角 19% × 5.2% 的区域（全身照里是纯背景地面，碰不到人物），不裁剪、不改构图。
+pub fn clean_watermark(img: &mut crate::game_anim_demo::ImageRgba) {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < 64 || h < 64 || img.px.len() < w * h * 4 {
+        return;
+    }
+    let box_w = ((w as f64 * 0.19).round() as usize).max(8).min(w);
+    let box_h = ((h as f64 * 0.052).round() as usize).max(6).min(h);
+    let x0 = w - box_w;
+    let y0 = h - box_h;
+    let sample_start = x0.saturating_sub(10);
+    let sample_end = x0.saturating_sub(4).max(sample_start + 1).min(w);
+    let feather_x = 10usize.min(box_w);
+    let feather_y = 8usize.min(box_h);
+    let orig = img.px.clone();
+    let mut row_colors: Vec<[f64; 3]> = Vec::with_capacity(box_h);
+    for y in y0..h {
+        let mut acc = [0f64; 3];
+        let mut n = 0f64;
+        for x in sample_start..sample_end {
+            let i = (y * w + x) * 4;
+            acc[0] += orig[i] as f64;
+            acc[1] += orig[i + 1] as f64;
+            acc[2] += orig[i + 2] as f64;
+            n += 1.0;
+        }
+        let c = if n > 0.0 { [acc[0] / n, acc[1] / n, acc[2] / n] } else { [235.0, 235.0, 235.0] };
+        row_colors.push(c);
+        for x in x0..w {
+            let i = (y * w + x) * 4;
+            img.px[i] = c[0].round().clamp(0.0, 255.0) as u8;
+            img.px[i + 1] = c[1].round().clamp(0.0, 255.0) as u8;
+            img.px[i + 2] = c[2].round().clamp(0.0, 255.0) as u8;
+            img.px[i + 3] = 255;
+        }
+    }
+    // 左边缘：从原像素渐变到填充色
+    for y in y0..h {
+        let c = row_colors[y - y0];
+        for k in 0..feather_x {
+            let t = (k + 1) as f64 / (feather_x + 1) as f64;
+            let i = (y * w + x0 + k) * 4;
+            for ch in 0..3 {
+                let o = orig[i + ch] as f64;
+                img.px[i + ch] = (o * (1.0 - t) + c[ch] * t).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    // 上边缘：从原像素渐变到填充
+    for k in 0..feather_y {
+        let y = y0 + k;
+        let t = (k + 1) as f64 / (feather_y + 1) as f64;
+        for x in x0..w {
+            let i = (y * w + x) * 4;
+            for ch in 0..3 {
+                let o = orig[i + ch] as f64;
+                img.px[i + ch] = (o * (1.0 - t) + img.px[i + ch] as f64 * t).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 试穿参考图 / 提示词里单品的排列顺序：内搭 → 外套 → 下装 → 鞋 → 包 → 配饰。
+fn slot_order(cat: &str) -> u8 {
+    match normalize_category(cat) {
+        "top" | "dress" => 0,
+        "outerwear" => 1,
+        "pants" | "skirt" => 2,
+        "shoes" => 3,
+        "bag" => 4,
+        "accessory" => 5,
+        _ => 9,
+    }
+}
+
+/// 每类单品怎么穿（写进试穿提示词，解决「抹胸分不清方向 / 裤子穿反 / 开衫不会叠穿」等问题）。
+pub fn wearing_instruction(item: &WardrobeItem) -> String {
+    let hay = format!("{} {} {}", item.name, item.note, item.style.join(" ")).to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| hay.contains(k));
+    match normalize_category(&item.category) {
+        "top" => {
+            if has(&["抹胸", "无肩带", "裹胸", "tube"]) {
+                "无肩带抹胸，正确穿在胸部：上缘在腋下水平线附近、下缘在腰线上方，左右与图案方向正确、不要上下颠倒，贴合胸部与身体曲线，自然露出肩膀和手臂".to_string()
+            } else if has(&["挂脖", "系带挂脖", "halter"]) {
+                "挂脖式穿法：系带挂在颈后、领口在上，衣身贴合上身，不要穿反或上下颠倒".to_string()
+            } else if has(&["吊带", "背心", "吊带背心"]) {
+                "吊带穿在肩上，领口在上、衣摆朝下，贴合上身，不要穿反或上下颠倒".to_string()
+            } else if has(&["长袖", "袖", "开衫", "衬衫", "外套"]) {
+                "穿在上半身：领口在上、衣摆朝下，两条袖子分别穿在左右手臂上，贴合身体，不要穿反或上下颠倒".to_string()
+            } else {
+                "穿在上半身：领口在上、衣摆朝下，方向正确、贴合身体，不要穿反或上下颠倒".to_string()
+            }
+        }
+        "outerwear" => {
+            "穿在上衣外面（有内搭时前襟自然敞开、露出里面的内搭上衣；没有内搭时直接穿），两条袖子穿在手臂上，贴合身体".to_string()
+        }
+        "dress" => {
+            "整件穿在身上、取代原来的上衣和短裤；领口 / 一字肩在上，裙摆自然垂下到参考图对应的长度，贴合身体曲线，不要穿反".to_string()
+        }
+        "pants" => {
+            if has(&["短裤", "热裤"]) {
+                "穿在腰部以下：裤腰在自然腰线处，两个裤腿朝下到大腿中部，门襟与口袋在正面外侧、不要穿反".to_string()
+            } else {
+                "穿在腰部以下：裤腰在自然腰线处，两条裤腿朝下、裤脚垂到脚踝附近（长裤），门襟、纽扣与口袋在正面外侧、不要穿反".to_string()
+            }
+        }
+        "skirt" => "穿在腰部以下：裙腰在自然腰线处，裙摆自然垂下，正面朝外、不要穿反".to_string(),
+        "shoes" => "穿在双脚上，左右脚各一只、鞋尖朝前、不要穿反".to_string(),
+        "bag" => {
+            if has(&["腋下"]) {
+                "挎在一侧肩膀上：肩带搭在肩上，包身自然垂在腋下腰侧".to_string()
+            } else if has(&["斜挎", "crossbody"]) {
+                "斜挎在身上：肩带从肩斜过胸前，包身在另一侧腰胯处".to_string()
+            } else if has(&["双肩", "背包"]) {
+                "双肩背在背上，两条肩带搭在双肩".to_string()
+            } else if has(&["手提", "手拿", "拎"]) {
+                "用手拎着或拿在身侧，包身自然垂下".to_string()
+            } else {
+                "挎在一侧肩膀上或拎在手里，包身自然垂在身侧，肩带搭在肩上".to_string()
+            }
+        }
+        "accessory" => {
+            if has(&["项链", "锁骨链", "吊坠", "choker", "necklace"]) {
+                "项链戴在脖子上、锁骨位置，吊坠自然垂下".to_string()
+            } else if has(&["耳环", "耳钉", "耳夹", "耳坠", "earring"]) {
+                "戴在耳垂上".to_string()
+            } else if has(&["手链", "手镯", "手表", "腕", "bracelet", "watch"]) {
+                "戴在手腕上".to_string()
+            } else if has(&["戒指", "ring"]) {
+                "戴在手指上".to_string()
+            } else if has(&["帽子", "帽", "hat"]) {
+                "戴在头上".to_string()
+            } else if has(&["围巾", "丝巾", "围脖"]) {
+                "围在脖子上，自然垂下".to_string()
+            } else if has(&["眼镜", "墨镜"]) {
+                "戴在眼睛上".to_string()
+            } else {
+                "自然佩戴在身体合适的位置（项链在锁骨、手链在手腕、耳环在耳垂、帽子在头上）".to_string()
+            }
+        }
+        _ => "造型搭配在身体合适的位置".to_string(),
+    }
+}
+
+fn item_brief(item: &WardrobeItem) -> String {
+    let mut out = format!("（{}", category_label(&item.category));
+    let color = item.color.trim();
+    if !color.is_empty() && color != "未知" && color != "待识别" {
+        out.push_str(&format!("，颜色：{}", color));
+    }
+    let note = normalize_ws(&item.note);
+    if !note.is_empty() {
+        out.push_str(&format!("，款式细节：{}", clip_chars(&note, 40)));
+    }
+    out.push('）');
+    out
+}
+
+/// 试穿提示词：逐张说明参考图、逐件写清穿法、保留模特身份与构图、替换打底衣物。
+pub fn tryon_prompt(picked: &[&WardrobeItem], model_variant: &str) -> String {
+    let n = picked.len();
+    let male = normalize_model_variant(model_variant) == "male";
+    let base_top = if male { "白色短袖 T 恤" } else { "白色吊带背心" };
+    let mut s = String::new();
+    s.push_str(&format!("参考图共 {} 张：第 1 张是正面站立的模特全身照；", n + 1));
+    for (i, it) in picked.iter().enumerate() {
+        s.push_str(&format!("第 {} 张是「{}」{}", i + 2, it.name, item_brief(it)));
+        s.push_str(if i + 1 == n { "。\n" } else { "；" });
+    }
+    s.push_str("请基于第 1 张的模特完成真实 AI 试穿，生成一张模特穿着这些单品的全身照：\n");
+    for it in picked.iter() {
+        s.push_str(&format!("- {}：「{}」——{}；\n", category_label(&it.category), it.name, wearing_instruction(it)));
+    }
+    s.push_str("衣服要真正穿在模特身上、贴合身体轮廓并带自然的褶皱与光影，不要像贴图一样浮在身上；保留每件单品原有的颜色、花纹、图案方向与款式细节。\n");
+    let replace_top = picked.iter().any(|it| matches!(normalize_category(&it.category), "top" | "dress"));
+    let replace_bottom = picked.iter().any(|it| matches!(normalize_category(&it.category), "pants" | "skirt" | "dress"));
+    if replace_top {
+        s.push_str(&format!("模特原来的{}被新穿的上衣完全替换（或遮住），不要露出来；", base_top));
+    }
+    if replace_bottom {
+        s.push_str("模特原来的浅灰色短裤被新穿的下装完全替换（或遮住），不要露出来；");
+    }
+    if !replace_top && !replace_bottom {
+        s.push_str(&format!("模特原来的{}和浅灰色短裤保留不变，只加上面选中的单品；", base_top));
+    }
+    s.push_str(&format!(
+        "保持第 1 张模特的脸、发型、表情、站姿、身材比例、赤脚和浅灰色摄影棚背景与原图完全一致。\n\
+只输出一张模特单人正面全身照，竖构图 2:3，头顶到脚底完整入镜、居中。不要拼接图，不要保留参考图边框，不要文字、不要水印、不要 logo。"
+    ));
+    s
+}
+
+/// 试穿缓存键：`{模特版本}-{单品 id 按槽位顺序用 - 连接}`（只含字母数字与短横线，可安全做文件名）。
+pub fn tryon_key(revision: u32, ids: &[String]) -> String {
+    let clean: Vec<String> = ids
+        .iter()
+        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    format!("r{}-{}", revision, clean.join("-"))
+}
+
+fn tryon_title(picked: &[&WardrobeItem]) -> String {
+    clip_chars(&picked.iter().map(|it| it.name.as_str()).collect::<Vec<_>>().join(" + "), 60)
+}
+
+/// 生成专属模特全身照（豆包 / 混元文生图）→ 抹平水印 → 存 `model/<variant>-r<rev>.png`。
+/// 旧模特照片移到 `trash/model/` 保留不删；旧试穿缓存（应用生成的缓存）随模特更换失效清理。
+pub fn model_generate_in(root: &Path, cfg: Option<&crate::config::Config>, variant: &str) -> Result<Value, String> {
+    let gcfg = image_gen_config(cfg)?;
+    ensure_root(root)?;
+    let variant = normalize_model_variant(variant);
+    let prompt = model_prompt(variant);
+    let size = image_size_for(&gcfg);
+    let bytes = image_api_call(&gcfg, &prompt, &[], size)?;
+    let mut img = decode_image_bytes(&bytes)?;
+    if image_looks_blank(&img) {
+        return Err("生成的模特图片是空白 / 异常（可能是生图服务返回了占位图）：已放弃保存，请重试。".to_string());
+    }
+    clean_watermark(&mut img);
+    let mut meta = load_meta(root)?;
+    let rev = meta.model.revision + 1;
+    let rel = format!("{}/{}-r{}.png", MODEL_REL, variant, rev);
+    let png = encode_png_rgba(&img)?;
+    fs::write(root.join(&rel), &png)
+        .map_err(|e| format!("保存模特照片失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    // 旧模特照片（应用生成）：移到 trash/model/ 保留，不删除
+    if !meta.model.file.trim().is_empty() && meta.model.file != rel {
+        let old = root.join(&meta.model.file);
+        if old.is_file() {
+            let dir = root.join(TRASH_REL).join("model");
+            let _ = fs::create_dir_all(&dir);
+            if let Some(name) = old.file_name() {
+                let _ = fs::rename(&old, dir.join(name));
+            }
+        }
+    }
+    // 旧试穿缓存随模特更换失效：仅清理应用生成的缓存文件
+    for t in meta.tryons.drain(..) {
+        if !t.file.trim().is_empty() {
+            let p = root.join(&t.file);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    meta.model = WardrobeModel {
+        revision: rev,
+        variant: variant.to_string(),
+        file: rel,
+        prompt,
+        created_at: now_str(),
+        width: img.w,
+        height: img.h,
+    };
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "model": model_summary(root, &meta.model),
+        "dataUrl": format!("data:image/png;base64,{}", B64.encode(&png)),
+    }))
+}
+
+/// 读取当前专属模特全身照（data URL，前端画布显示用）。
+pub fn model_png_in(root: &Path) -> Result<Value, String> {
+    let meta = load_meta(root)?;
+    if meta.model.file.trim().is_empty() || !root.join(&meta.model.file).is_file() {
+        return Err("还没有生成模特照片：点「生成专属模特」稍等片刻（约 10~20 秒）即可。".to_string());
+    }
+    let bytes = fs::read(root.join(&meta.model.file))
+        .map_err(|e| format!("读取模特照片失败（{}）：{}；请重新生成模特。", meta.model.file, e))?;
+    let data = data_url_bytes(&bytes).ok_or_else(|| "模特照片文件损坏：请重新生成模特。".to_string())?;
+    Ok(json!({
+        "ok": true,
+        "revision": meta.model.revision,
+        "variant": meta.model.variant,
+        "dataUrl": data,
+    }))
+}
+
+/// AI 试穿：把模特全身照 + 每件所选单品作为多张参考图发给图生图，生成模特真实穿上这套衣服的全身照。
+/// 同一（模特版本 + 单品组合）命中缓存直接返回（`cached: true`，秒出）；`force = true` 强制重新生成。
+pub fn tryon_in(
+    root: &Path,
+    cfg: Option<&crate::config::Config>,
+    item_ids: &[String],
+    force: bool,
+) -> Result<Value, String> {
+    let gcfg = image_gen_config(cfg)?;
+    ensure_root(root)?;
+    let mut meta = load_meta(root)?;
+    if meta.model.file.trim().is_empty() || !root.join(&meta.model.file).is_file() {
+        return Err("还没有模特照片：请先点「生成专属模特」（约 10~20 秒）再试穿。".to_string());
+    }
+    let mut picked: Vec<WardrobeItem> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for raw in item_ids {
+        let id = raw.trim();
+        if id.is_empty() || seen.iter().any(|x| x == id) {
+            continue;
+        }
+        seen.push(id.to_string());
+        let Some(it) = meta.items.iter().find(|x| x.id == id) else {
+            return Err(format!("找不到单品「{}」：它可能已被移出衣柜，请刷新衣柜后重试。", id));
+        };
+        if normalize_category(&it.category) == "other" {
+            return Err(format!("「{}」还是「其他」分类：先在卡片下方改成 上衣 / 裤子 / 鞋子 等再试穿。", it.name));
+        }
+        picked.push(it.clone());
+    }
+    if picked.is_empty() {
+        return Err("先选几件单品（或点「自动搭配」），再让 AI 试穿。".to_string());
+    }
+    if picked.len() > 8 {
+        return Err("一次最多试穿 8 件单品：请少选几件再试。".to_string());
+    }
+    picked.sort_by(|a, b| {
+        slot_order(&a.category)
+            .cmp(&slot_order(&b.category))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let ids: Vec<String> = picked.iter().map(|it| it.id.clone()).collect();
+    let rev = meta.model.revision;
+    let key = tryon_key(rev, &ids);
+    let rel = format!("{}/{}.png", TRYON_REL, key);
+    let title = tryon_title(&picked.iter().collect::<Vec<_>>());
+    let json_url = |png: &[u8]| format!("data:image/png;base64,{}", B64.encode(png));
+    // 1) 命中缓存：秒出，不调用生图
+    if !force && root.join(&rel).is_file() {
+        if let Ok(bytes) = fs::read(root.join(&rel)) {
+            if !meta.tryons.iter().any(|t| t.key == key) {
+                meta.tryons.push(WardrobeTryon {
+                    key: key.clone(),
+                    item_ids: ids.clone(),
+                    file: rel.clone(),
+                    title: title.clone(),
+                    created_at: now_str(),
+                });
+                let _ = save_meta(root, &mut meta);
+            }
+            return Ok(json!({
+                "ok": true,
+                "cached": true,
+                "key": key,
+                "itemIds": ids,
+                "title": title,
+                "revision": rev,
+                "dataUrl": json_url(&bytes),
+            }));
+        }
+    }
+    // 2) 调图生图：第 1 张模特 + 后面每件单品各一张参考图
+    let mut images: Vec<String> = Vec::with_capacity(1 + picked.len());
+    images.push(data_url_file(&root.join(&meta.model.file))?);
+    for it in &picked {
+        let p = root.join(&it.file);
+        if !p.is_file() {
+            return Err(format!("单品「{}」的图片文件不见了（{}）：请重新导入这张图片后重试。", it.name, it.file));
+        }
+        images.push(data_url_file(&p)?);
+    }
+    let refs: Vec<&WardrobeItem> = picked.iter().collect();
+    let prompt = tryon_prompt(&refs, &meta.model.variant);
+    let size = image_size_for(&gcfg);
+    let t0 = std::time::Instant::now();
+    let bytes = image_api_call(&gcfg, &prompt, &images, size)?;
+    let mut img = decode_image_bytes(&bytes)?;
+    if image_looks_blank(&img) {
+        return Err("AI 试穿返回的图片是空白 / 异常：请重试，或换一套单品再试。".to_string());
+    }
+    clean_watermark(&mut img);
+    let png = encode_png_rgba(&img)?;
+    fs::write(root.join(&rel), &png)
+        .map_err(|e| format!("保存 AI 试穿结果失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    meta.tryons.retain(|t| t.key != key);
+    meta.tryons.push(WardrobeTryon {
+        key: key.clone(),
+        item_ids: ids.clone(),
+        file: rel.clone(),
+        title: title.clone(),
+        created_at: now_str(),
+    });
+    // 超过上限：清理最旧的试穿缓存（应用生成的缓存文件，不是用户文件）
+    while meta.tryons.len() > MAX_TRYONS {
+        let old = meta.tryons.remove(0);
+        if !old.file.trim().is_empty() {
+            let p = root.join(&old.file);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "cached": false,
+        "key": key,
+        "itemIds": ids,
+        "title": title,
+        "revision": rev,
+        "tookMs": t0.elapsed().as_millis() as u64,
+        "dataUrl": json_url(&png),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1764,5 +2507,166 @@ mod tests {
         cfg.local_image_base_url = Some("https://ark.cn-beijing.volces.com/api/v3".into());
         // doubao_config_from 会把本地通道的 ark 地址回退到 127.0.0.1
         assert_eq!(vision_status(Some(&cfg))["available"], true);
+    }
+
+    #[test]
+    fn image_gen_status_reports_provider_without_key() {
+        let mut cfg = crate::config::Config::default();
+        let st = image_gen_status(Some(&cfg));
+        assert_eq!(st["available"], false);
+        assert!(st["note"].as_str().unwrap().contains("图像生成"), "未配置时提示去设置 → 图像生成");
+        cfg.image_provider = Some("local".into());
+        cfg.local_image_api_key = Some("k".into());
+        cfg.local_image_base_url = Some("http://127.0.0.1:7863/v1".into());
+        let st = image_gen_status(Some(&cfg));
+        assert_eq!(st["available"], true);
+        assert_eq!(st["provider"], "local");
+        assert!(st["model"].as_str().unwrap().contains("hunyuan-image-alpha-edit"), "本地网关应使用 -edit 模型试穿");
+        assert!(!st.to_string().contains("\"k\""), "状态里不能回传 Key");
+    }
+
+    #[test]
+    fn model_prompt_and_tryon_prompt_cover_fit_and_orientation() {
+        let p = model_prompt("female");
+        assert!(p.contains("全身") && p.contains("浅灰") && p.contains("正面站立"), "模特提示词要写清全身 / 正面 / 影棚背景");
+        assert!(model_prompt("male").contains("男性"));
+        let top = WardrobeItem {
+            id: "t1".into(),
+            name: "碎花抹胸上衣".into(),
+            category: "top".into(),
+            color: "花色".into(),
+            note: "米底碎花无肩带抹胸".into(),
+            ..Default::default()
+        };
+        let pants = WardrobeItem {
+            id: "p1".into(),
+            name: "深蓝工装阔腿裤".into(),
+            category: "pants".into(),
+            color: "蓝".into(),
+            note: "高腰工装口袋阔腿长裤".into(),
+            ..Default::default()
+        };
+        let cardigan = WardrobeItem {
+            id: "o1".into(),
+            name: "红色长袖短款开衫".into(),
+            category: "outerwear".into(),
+            color: "红".into(),
+            note: "长袖开衫".into(),
+            ..Default::default()
+        };
+        let refs = vec![&top, &pants, &cardigan];
+        let prompt = tryon_prompt(&refs, "female");
+        assert!(prompt.contains("参考图共 4 张") && prompt.contains("第 1 张是正面站立的模特"), "{}", prompt);
+        assert!(prompt.contains("第 2 张是「碎花抹胸上衣」") && prompt.contains("第 3 张是「深蓝工装阔腿裤」"), "{}", prompt);
+        assert!(prompt.contains("上缘在腋下水平线附近") && prompt.contains("不要上下颠倒"), "抹胸要写清穿在胸部且方向正确: {}", prompt);
+        assert!(prompt.contains("前襟自然敞开"), "开衫要写清叠穿敞开: {}", prompt);
+        assert!(prompt.contains("裤腰在自然腰线") && prompt.contains("裤脚垂到脚踝"), "{}", prompt);
+        assert!(prompt.contains("白色吊带背心") && prompt.contains("浅灰色短裤") && prompt.contains("完全替换"), "{}", prompt);
+        assert!(prompt.contains("不要拼接图") && prompt.contains("不要水印"), "必须要求单人全身照而不是拼接图: {}", prompt);
+        // 只选配饰：保留打底衣物
+        let bag = WardrobeItem { id: "b1".into(), name: "银色串珠腋下包".into(), category: "bag".into(), note: "单肩挎在右侧腋下".into(), ..Default::default() };
+        let neck = WardrobeItem { id: "a1".into(), name: "银色细链项链".into(), category: "accessory".into(), note: "锁骨处细项链".into(), ..Default::default() };
+        let only_acc = tryon_prompt(&[&bag, &neck], "female");
+        assert!(only_acc.contains("保留不变"), "只选配饰时应保留原来的打底衣物: {}", only_acc);
+        assert!(only_acc.contains("腋下腰侧") && only_acc.contains("锁骨位置"), "{}", only_acc);
+        // 男模的打底描述
+        let male_prompt = tryon_prompt(&[&top], "male");
+        assert!(male_prompt.contains("白色短袖 T 恤"), "{}", male_prompt);
+    }
+
+    #[test]
+    fn tryon_key_is_stable_and_filename_safe() {
+        let a = vec!["w-abc123".to_string(), "w-def456".to_string()];
+        let k = tryon_key(3, &a);
+        assert_eq!(k, "r3-w-abc123-w-def456");
+        assert!(k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_ne!(tryon_key(3, &a), tryon_key(4, &a), "换模特后缓存键必须变化");
+        let weird = vec!["../etc/passwd".to_string()];
+        assert!(!tryon_key(1, &weird).contains('/'), "缓存键不能含路径分隔符");
+    }
+
+    #[test]
+    fn clean_watermark_removes_bottom_right_text_and_keeps_subject() {
+        // 模拟 400×600 浅灰背景 + 中间深色人形 + 右下角白色水印
+        let (w, h) = (400u32, 600u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                px[i] = 200; px[i + 1] = 200; px[i + 2] = 200; px[i + 3] = 255;
+                if (150..250).contains(&x) && (60..520).contains(&y) {
+                    px[i] = 60; px[i + 1] = 40; px[i + 2] = 30;
+                }
+                // 右下角水印（约 95% 高度以下、85% 宽度以右）
+                if y >= (h as f64 * 0.96) as u32 && x >= (w as f64 * 0.85) as u32 {
+                    px[i] = 255; px[i + 1] = 255; px[i + 2] = 255;
+                }
+            }
+        }
+        let mut img = crate::game_anim_demo::ImageRgba { w, h, px };
+        clean_watermark(&mut img);
+        let at = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [img.px[i], img.px[i + 1], img.px[i + 2]]
+        };
+        let corner = at(w - 5, h - 5);
+        assert!((corner[0] as i32 - 200).abs() <= 6 && (corner[1] as i32 - 200).abs() <= 6, "水印区应被背景色铺平: {:?}", corner);
+        // 人物底部（脚）不受影响
+        assert_eq!(at(200, 510), [60, 40, 30]);
+        assert_eq!(at(200, 300), [60, 40, 30]);
+    }
+
+    #[test]
+    fn blank_generation_is_rejected() {
+        let (w, h) = (300u32, 400u32);
+        let flat = crate::game_anim_demo::ImageRgba { w, h, px: vec![230u8; (w * h * 4) as usize] };
+        assert!(image_looks_blank(&flat), "纯色应判为空白");
+        let tiny = crate::game_anim_demo::ImageRgba { w: 64, h: 64, px: vec![0u8; 64 * 64 * 4] };
+        assert!(image_looks_blank(&tiny), "过小应判为空白");
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (120..180).contains(&x) && (80..320).contains(&y) { 40u8 } else { 220u8 };
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let real = crate::game_anim_demo::ImageRgba { w, h, px };
+        assert!(!image_looks_blank(&real), "有主体的图不应判为空白");
+    }
+
+    #[test]
+    #[ignore = "live：真实调用本机生图网关生成专属模特 + 用测试衣柜的抹胸 / 裤子 / 开衫做一次 AI 试穿（手动运行 cargo test --lib wardrobe::tests::live_model_and_tryon -- --ignored --nocapture）"]
+    fn live_model_and_tryon_for_real_wardrobe() {
+        let root = PathBuf::from(default_work_root());
+        let cfg_path = home_dir()
+            .map(|h| h.join("Library/Application Support/com.forge.workbench/forge-config.json"))
+            .unwrap();
+        let cfg: crate::config::Config = fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let m = model_generate_in(&root, Some(&cfg), "female").expect("生成模特");
+        eprintln!("MODEL rev={} size={}x{} file={}", m["model"]["revision"], m["model"]["width"], m["model"]["height"], m["model"]["file"]);
+        let st = state_in(&root).unwrap();
+        let items = st["items"].as_array().cloned().unwrap_or_default();
+        let pick = |name: &str| {
+            items
+                .iter()
+                .find(|it| it["name"].as_str().unwrap_or("").contains(name))
+                .and_then(|it| it["id"].as_str().map(str::to_string))
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for part in ["抹胸", "阔腿裤", "开衫"] {
+            if let Some(id) = pick(part) {
+                ids.push(id);
+            }
+        }
+        eprintln!("TRYON items = {:?}", ids);
+        let r = tryon_in(&root, Some(&cfg), &ids, false).expect("AI 试穿");
+        eprintln!("TRYON ok cached={} key={} title={} took={}ms", r["cached"], r["key"], r["title"], r["tookMs"]);
+        // 第二次同组合应命中缓存
+        let r2 = tryon_in(&root, Some(&cfg), &ids, false).expect("AI 试穿缓存");
+        assert_eq!(r2["cached"], true, "同一组合第二次应命中缓存");
+        assert!(r["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
     }
 }

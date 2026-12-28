@@ -9694,7 +9694,7 @@ select[data-preset-picker] { cursor: pointer; }
   .za-style-row { grid-template-columns: 1fr; }
 }
 
-/* ============ 工具箱 · 懒人电子衣柜（照片拆解单品 + 超现实拼贴立体模特即时试衣） ============ */
+/* ============ 工具箱 · 懒人电子衣柜（照片拆解单品 + AI 生图专属模特 + AI 真实试穿） ============ */
 .wd-toolbar { flex: none; display: flex; align-items: center; gap: 6px; }
 .wd-search {
   flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: var(--radius-sm);
@@ -9803,6 +9803,18 @@ select[data-preset-picker] { cursor: pointer; }
   background: var(--bg); color: var(--text); font-size: 12px; font-family: inherit; min-width: 0;
 }
 .wd-field input:focus { outline: none; border-color: var(--accent); }
+.wd-model-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.wd-model-row .wd-field { min-width: 150px; }
+.wd-model-row .wd-cat-select { height: 30px; padding: 0 8px; }
+.wd-tryon-note {
+  display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; font-size: 11.5px; line-height: 1.55;
+  color: var(--muted); padding: 6px 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle); background: var(--sunken);
+}
+.wd-tryon-note > .spinner { flex: none; margin-top: 2px; }
+.wd-tryon-note.ok { color: var(--accent-text); border-color: var(--accent-soft-border); background: var(--accent-soft); }
+.wd-tryon-note.error { color: var(--danger-text); border-color: rgba(255, 92, 92, .35); background: rgba(255, 92, 92, .08); }
+.wd-tryon-note b { color: var(--text); }
 #wdComposePane .ic-chat-actions { gap: 8px; }
 @media (max-width: 980px) {
   .wd-profile-form { grid-template-columns: 1fr; }

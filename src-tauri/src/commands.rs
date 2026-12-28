@@ -14413,6 +14413,7 @@ pub async fn wardrobe_state(app: tauri::AppHandle) -> Result<serde_json::Value, 
         let mut st = crate::wardrobe::state_in(&root)?;
         if let Some(obj) = st.as_object_mut() {
             obj.insert("vision".into(), crate::wardrobe::vision_status(Some(&cfg)));
+            obj.insert("imageGen".into(), crate::wardrobe::image_gen_status(Some(&cfg)));
         }
         Ok(st)
     })
@@ -14485,4 +14486,39 @@ pub async fn wardrobe_record_outfit(outfit: serde_json::Value, kind: String) -> 
     })
     .await
     .map_err(|e| format!("记录搭配反馈异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：生成专属模特全身照（豆包 / 混元文生图，正面站姿、浅灰影棚背景）→ 缓存到 model/。
+#[tauri::command]
+pub async fn wardrobe_model_generate(app: tauri::AppHandle, variant: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        crate::wardrobe::model_generate_in(&root, Some(&cfg), variant.as_deref().unwrap_or("female"))
+    })
+    .await
+    .map_err(|e| format!("生成专属模特异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：读取当前专属模特全身照（data URL，画布显示用）。
+#[tauri::command]
+pub async fn wardrobe_model_png() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::model_png_in(&root)
+    })
+    .await
+    .map_err(|e| format!("读取模特照片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：AI 试穿（模特 + 所选单品多图参考 → 图生图），同组合命中缓存秒出；`force` 强制重新生成。
+#[tauri::command]
+pub async fn wardrobe_tryon(app: tauri::AppHandle, item_ids: Vec<String>, force: Option<bool>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        crate::wardrobe::tryon_in(&root, Some(&cfg), &item_ids, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("AI 试穿异常：{}；请重试。", e))?
 }
