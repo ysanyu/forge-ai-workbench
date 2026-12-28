@@ -2,6 +2,7 @@ mod architect;
 mod brief_docs;
 mod cloud_deploy;
 mod world_creator;
+mod zero_anim;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -568,6 +569,13 @@ pub fn run() {
             commands::world_creator_guide,
             commands::world_creator_help,
             commands::world_creator_chat,
+            commands::zero_anim_state,
+            commands::zero_anim_create,
+            commands::zero_anim_read,
+            commands::zero_anim_chat,
+            commands::zero_anim_save_check,
+            commands::zero_anim_write_frames,
+            commands::zero_anim_encode_video,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

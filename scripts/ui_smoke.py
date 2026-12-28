@@ -128,6 +128,94 @@ export default function StatusBar() {
     workDir: "/Users/demo/Documents/ForgeWorlds",
     skillName: "douyin-game-creator",
   };
+
+  // 工具箱 · 零生图动画（无生图 / 纯代码渲染 → 导出 MP4）桩状态
+  const ZA_RUNTIME = __ZA_RUNTIME_JSON__;
+  const ZA_PAPER = __ZA_PAPER_JSON__;
+  const ZA_CRAFT = __ZA_CRAFT_JSON__;
+  const ZA_TPL = __ZA_TPL_JSON__;
+  function zaBaseWork(dir, name, style, material, aspect, width, height, duration, fps) {
+    return { dir, name, style, material, aspect, width, height, duration, fps, prompt: name, status: "generated", createdAt: "2026-12-28 10:00:00", updatedAt: "2026-12-28 10:00:00", check: null, exports: [] };
+  }
+  window.__zaWorks = [
+    Object.assign(zaBaseWork("/Users/demo/Documents/ForgeZeroAnim/papercraft-w1", "小狐狸的秋日归途", "papercraft", "", "16:9", 1280, 720, 4, 12), {
+      status: "exported",
+      check: { ok: true, issues: [], summary: "画面非空白 · 有运动变化（最大帧差 21.0）", metrics: { maxDiff: 21.0 }, at: "2026-12-28 10:01:00" },
+      exports: [{ path: "/Users/demo/Documents/ForgeZeroAnim/papercraft-w1/exports/小狐狸的秋日归途-20261228-100200.mp4", file: "小狐狸的秋日归途-20261228-100200.mp4", sizeBytes: 1048576, durationSec: 4.0, width: 1280, height: 720, verified: true, issues: [], createdAt: "2026-12-28 10:02:00" }],
+    }),
+    Object.assign(zaBaseWork("/Users/demo/Documents/ForgeZeroAnim/craft-w2", "黏土企鹅煎蛋", "craft", "clay", "9:16", 720, 1280, 4, 12), {
+      updatedAt: "2026-12-28 10:00:30",
+    }),
+  ];
+  window.__zaChatArgs = [];
+  window.__zaCreateArgs = [];
+  window.__zaChecks = [];
+  window.__zaBlankFixed = {};
+  window.__zaReadArgs = null;
+  function zaPaperScene(w, h, dur, fps, title) {
+    return `
+      ForgePaper.define({
+        title: "${title || "冒烟纸雕"}", width: ${w}, height: ${h}, fps: ${fps}, duration: ${dur},
+        palette: "autumn", seed: 7, hero: { kind: "fox" },
+        timeline: [{ t: 0, time: "day" }, { t: ${dur * 0.6}, time: "night" }],
+        props: [
+          { type: "house", z: 0.28, side: "right", offset: 120, size: 1.05 },
+          { type: "lamp", z: 0.2, side: "right", offset: 44 },
+          { type: "tree", z: 0.18, side: "left", offset: 86, size: 1.1 },
+          { type: "pine", z: 0.45, side: "left", offset: 100, size: 1 },
+          { type: "tree", z: 0.6, side: "right", offset: 96, size: 1.2 },
+          { type: "tent", z: 0.8, side: "right", offset: 90 },
+          { type: "campfire", z: 0.86, side: "right", offset: 64 },
+          { type: "tower", z: 0.88, side: "left", offset: 130 }
+        ],
+        captions: [{ t: 0.3, until: ${Math.max(0.8, dur - 0.3)}, text: "零生图纸雕冒烟" }]
+      });`;
+  }
+  function zaCraftScene(w, h, dur, fps, material, title) {
+    return `
+      ForgeCraft.define({
+        title: "${title || "冒烟定格"}", width: ${w}, height: ${h}, fps: ${fps}, duration: ${dur},
+        material: "${material || "clay"}", palette: "warm", backdrop: "kitchen", seed: 7,
+        actors: [{ kind: "penguin", x: 0.42, y: 0.82, size: 1 }, { kind: "chick", x: 0.74, y: 0.83, size: 0.7 }],
+        props: [{ kind: "pan", x: 0.2, y: 0.84, size: 0.9 }, { kind: "star", x: 0.82, y: 0.2, size: 0.6 }],
+        events: [
+          { t: 0, actor: 0, action: "popIn", duration: 0.45 },
+          { t: 0.6, actor: 0, action: "wave", duration: 0.9 },
+          { t: 1.5, actor: 0, action: "jump", duration: 0.7 },
+          { t: 2.2, actor: 0, action: "walkTo", duration: 1.1, toX: 0.6 },
+          { t: 0.4, actor: 1, action: "hop", duration: 1.0 },
+          { t: 3.2, actor: 0, action: "happy", duration: 0.6 }
+        ],
+        captions: [{ t: 0.3, until: ${Math.max(0.8, dur - 0.3)}, text: "零生图定格冒烟" }]
+      });`;
+  }
+  function zaBlankScene(w, h, dur, fps) {
+    return `
+      ForgeAnim.define({
+        title: "空白测试", width: ${w}, height: ${h}, fps: ${fps}, duration: ${dur}, style: "papercraft",
+        renderFrame(t) {
+          const c = document.getElementById("stage").getContext("2d");
+          c.fillStyle = "#223355"; c.fillRect(0, 0, ${w}, ${h});
+        }
+      });`;
+  }
+  function zaAssemble(scene) {
+    const escS = (s) => String(s).replace(/<\/script/g, "<\\/script");
+    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; connect-src \'none\'" />';
+    return ZA_TPL
+      .replace('<meta name="viewport" content="width=device-width, initial-scale=1" />', '<meta name="viewport" content="width=device-width, initial-scale=1" />' + csp)
+      .replace('<script src="engines/forge-anim-runtime.js"></script>', '<script>\n' + escS(ZA_RUNTIME) + '\n</script>')
+      .replace('<script src="engines/forge-papercraft.js"></script>', '<script>\n' + escS(ZA_PAPER) + '\n</script>')
+      .replace('<script src="engines/forge-craft.js"></script>', '<script>\n' + escS(ZA_CRAFT) + '\n</script>')
+      .replace('<script src="scene.js"></script>', '<script>\n' + escS(scene) + '\n</script>');
+  }
+  function zaSceneForWork(w) {
+    const dir = String((w && w.dir) || "");
+    if (dir.includes("blank") && !window.__zaBlankFixed[dir]) return zaBlankScene(w.width, w.height, w.duration, w.fps);
+    if (w.style === "craft") return zaCraftScene(w.width, w.height, w.duration, w.fps, w.material, w.name);
+    return zaPaperScene(w.width, w.height, w.duration, w.fps, w.name);
+  }
+  function zaFindWork(dir) { return window.__zaWorks.find((w) => w.dir === dir) || null; }
   let gitPushCount = 0;
   let codeReviewReports = [];
   let reviewReportSeq = 0;
@@ -1745,6 +1833,106 @@ export default function StatusBar() {
       }
       case "world_creator_help":
         return { cliPath: "/Applications/造世界编辑器.app/Contents/Resources/addon/awc-cli/bin/douyin-world", version: "1.0.105", help: "douyin-world 1.0.105 — WPrefab 公共自动化 CLI\n\n业务：\n  instance     发现、启动和退出实例\n  project      项目目录、封面、来源定位与作者工作区\n  authoring    资源作者内容、WPrefab 编辑构建与正式交付\n" };
+      // ---- 工具箱：零生图动画（无生图 / 纯代码渲染 → 导出 MP4） ----
+      case "zero_anim_state":
+        return {
+          workRoot: "/Users/demo/Documents/ForgeZeroAnim",
+          engineVersion: "1.0.0",
+          ffmpeg: { available: true, path: "/opt/homebrew/bin/ffmpeg" },
+          ffprobe: { available: true },
+          claude: { available: true, path: "/usr/local/bin/claude" },
+          works: window.__zaWorks,
+        };
+      case "zero_anim_create": {
+        window.__zaCreateArgs.push({ request: args.request, style: args.style, aspect: args.aspect, duration: args.duration, fps: args.fps, material: args.material });
+        const style = args.style === "craft" ? "craft" : "papercraft";
+        const dims = args.aspect === "9:16" ? [720, 1280] : args.aspect === "1:1" ? [960, 960] : [1280, 720];
+        const blank = !!window.__zaBlankNextChat;
+        const n = window.__zaWorks.length + 1;
+        const dir = `/Users/demo/Documents/ForgeZeroAnim/${style}-${blank ? "blank-" : ""}new-${n}`;
+        const w = zaBaseWork(dir, String(args.request || "").slice(0, 12) || "新动画", style, style === "craft" ? (args.material || "clay") : "", args.aspect || "16:9", dims[0], dims[1], Number(args.duration) || 10, Number(args.fps) || 24);
+        w.status = "empty";
+        w.prompt = args.request || "";
+        window.__zaWorks.unshift(w);
+        window.__zaLastNewDir = dir;
+        return { ok: true, dir, work: w };
+      }
+      case "zero_anim_read": {
+        const dir = String(args.workDir || "");
+        window.__zaReadArgs = { workDir: dir };
+        let w = zaFindWork(dir);
+        if (!w) {
+          w = zaBaseWork(dir, "未知作品", "papercraft", "", "16:9", 1280, 720, 4, 12);
+          window.__zaWorks.push(w);
+        }
+        if (!w.dir.includes("new-") && w.status === "empty") w.status = "generated";
+        const scene = zaSceneForWork(w);
+        return {
+          ok: true, hasScene: true, html: zaAssemble(scene), issues: [],
+          work: w,
+          storyboard: "# 《" + w.name + "》\n\n## 分镜\n| 时间 | 画面 | 动作 | 字幕 |\n|---|---|---|---|\n| 0–2s | 纸雕小路 | 镜头跟随主角 | 零生图纸雕 |\n",
+          sceneBytes: scene.length,
+        };
+      }
+      case "zero_anim_chat": {
+        const dir = String(args.workDir || "");
+        const mode = String(args.mode || "new");
+        window.__zaChatArgs.push({ workDir: dir, request: args.request || "", mode });
+        const ch = args.channel;
+        const w = zaFindWork(dir);
+        const reply = mode === "repair"
+          ? "已按自检问题修复 scene.js：补充完整场景并让角色动起来。"
+          : (w && w.style === "craft" ? "已写出黏土定格动画：企鹅在厨房挥手、跳跃，和小鸡一起庆祝。" : "已写出纸雕动画：小狐狸沿着秋日小路回家，天色渐暗。");
+        if (ch && ch.onmessage) {
+          const lines = Array.from({ length: 40 }, (_, i) => `思考第 ${i + 1} 行：读 ENGINE_API.md → 设计分镜 → 写 scene.js（零生图）。`).join("\n");
+          ch.onmessage({ type: "thinking", text: lines });
+          ch.onmessage({ type: "tool", name: "Read" });
+          ch.onmessage({ type: "tool", name: "Write" });
+          ch.onmessage({ type: "tool", name: "Bash" });
+          ch.onmessage({ type: "text", text: reply });
+          ch.onmessage({ type: "result", text: reply, sessionId: "za-1", isError: false });
+        }
+        setTimeout(() => {
+          if (mode === "repair" && dir.includes("blank")) {
+            if (!window.__zaNeverFix) window.__zaBlankFixed[dir] = true;
+          }
+          if (mode === "new" && dir.includes("blank")) window.__zaBlankNextChat = false;
+        }, 20);
+        if (w) {
+          if (mode === "new") w.status = "generated";
+          w.lastReply = reply;
+        }
+        const delay = Number(window.__zaChatDelay) || 60;
+        return new Promise((resolve) => setTimeout(() => resolve({
+          ok: true, mode, dir, reply,
+          message: mode === "repair" ? "Claude 已按自检问题修复 scene.js，正在重新自检…" : "Claude 已写出动画代码（零生图），正在自检画面…",
+          work: w,
+        }), delay));
+      }
+      case "zero_anim_save_check": {
+        window.__zaChecks.push({ workDir: args.workDir, check: args.check });
+        const w = zaFindWork(String(args.workDir || ""));
+        if (w) w.check = args.check;
+        return { ok: true, work: w };
+      }
+      case "zero_anim_write_frames": {
+        const frames = Array.isArray(args.frames) ? args.frames : [];
+        window.__zaFramesWritten = (window.__zaFramesWritten || 0) + frames.length;
+        const start = Number(args.start) || 0;
+        // 检查逐帧顺序（start 连续递增）
+        if (window.__zaLastFrameEnd === undefined) window.__zaLastFrameEnd = 0;
+        if (start !== window.__zaLastFrameEnd) throw new Error(`帧批次顺序错误：期望从 ${window.__zaLastFrameEnd} 开始，实际 ${start}`);
+        window.__zaLastFrameEnd = start + frames.length;
+        return { ok: true, written: frames.length, next: start + frames.length };
+      }
+      case "zero_anim_encode_video": {
+        window.__zaEncodeArgs = { workDir: args.workDir, jobId: args.jobId, fps: args.fps, frameCount: args.frameCount, width: args.width, height: args.height, duration: args.duration };
+        const w = zaFindWork(String(args.workDir || ""));
+        const path = String(args.workDir || "") + "/exports/零生图动画-20261228-120000.mp4";
+        const rec = { path, file: "零生图动画-20261228-120000.mp4", sizeBytes: 1234567, durationSec: Number(args.duration) || 4, width: args.width, height: args.height, fps: args.fps, frames: args.frameCount, verified: true, issues: [], createdAt: "2026-12-28 12:00:00" };
+        if (w) { w.exports = (w.exports || []).concat([rec]); w.status = "exported"; w.lastExport = rec; }
+        return { ok: true, verified: true, issues: [], path, file: rec.file, sizeBytes: rec.sizeBytes, durationSec: rec.durationSec, width: rec.width, height: rec.height, frames: rec.frames, work: w };
+      }
       case "world_creator_chat": {
         window.__wcChatArgs = { request: (args && args.request) || "", projectDir: (args && args.projectDir) || "", mode: (args && args.mode) || "new" };
         const ch = args && args.channel;
@@ -5110,6 +5298,22 @@ export default router;`],
   };
 })();
 """
+
+
+_ZA_RES = ROOT / "src-tauri" / "resources" / "zero-anim"
+
+
+def _za_read(name):
+    return (_ZA_RES / name).read_text(encoding="utf-8")
+
+
+STUB = (
+    STUB
+    .replace("__ZA_RUNTIME_JSON__", json.dumps(_za_read("forge-anim-runtime.js")))
+    .replace("__ZA_PAPER_JSON__", json.dumps(_za_read("forge-papercraft.js")))
+    .replace("__ZA_CRAFT_JSON__", json.dumps(_za_read("forge-craft.js")))
+    .replace("__ZA_TPL_JSON__", json.dumps(_za_read("index.template.html")))
+)
 
 
 DEMO_PAGE = """<!doctype html><html><head><meta charset="utf-8"><style>
@@ -9048,7 +9252,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "10 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 10 个功能工具"
+        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 11 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10028,13 +10232,192 @@ def main():
         page.click("#faBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 工具箱 · 零生图动画（无生图 / 纯代码 Canvas：立体纸雕 + 手作定格 → 自检 → 导出 MP4） ----
+        za_card = page.evaluate("""() => {
+          const b = document.getElementById('toolboxZeroAnim');
+          return { has: !!b, name: b?.querySelector('.toolbox-name')?.textContent.trim() || '', desc: b?.querySelector('.toolbox-desc')?.textContent.trim() || '' };
+        }""")
+        assert za_card["has"] and za_card["name"] == "零生图动画", za_card
+        assert "不生图" in za_card["desc"] and "MP4" in za_card["desc"], za_card
+        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 11 个功能工具"
+        page.click("#toolboxZeroAnim")
+        page.wait_for_selector("#zaPage", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('#zaWorksList .za-work-row').length === 2", timeout=8000)
+        za_init = page.evaluate("""() => {
+          const pg = document.querySelector('#zaPage');
+          const work = document.querySelector('#zaWork');
+          return {
+            head: !!pg.querySelector('.vt-page-head'), body: !!pg.querySelector('.vt-page-body.vt-stack'), back: !!document.querySelector('#zaBack'),
+            tip: (pg.querySelector('.vt-tip-label')?.textContent || '').includes('使用方式'),
+            settingsHidden: document.querySelector('#zaSettingsBody')?.hidden === true,
+            splitCols: getComputedStyle(work).gridTemplateColumns.split(' ').filter(Boolean).length,
+            rows: document.querySelectorAll('#zaWorksList .za-work-row').length,
+            newActive: document.querySelector('#zaNewBtn')?.classList.contains('active'),
+            styleBtns: document.querySelectorAll('.za-style-btn').length,
+            envChip: document.querySelector('#zaEnvChip')?.textContent || '',
+          };
+        }""")
+        assert za_init["head"] and za_init["body"] and za_init["back"] and za_init["tip"], za_init
+        assert za_init["settingsHidden"], "零生图动画工具设置应默认收起"
+        assert za_init["splitCols"] == 2, f"作品记录 / 展示区应左右分栏: {za_init}"
+        assert za_init["rows"] == 2 and za_init["newActive"], za_init
+        assert za_init["styleBtns"] == 2 and "ffmpeg" in za_init["envChip"], za_init
+        # 选中已有作品 → 真实引擎 iframe 预览 → 自动自检通过（非空白 / 有运动 / 规格一致）
+        page.click('#zaWorksList .za-work-row[data-dir="/Users/demo/Documents/ForgeZeroAnim/papercraft-w1"]')
+        page.wait_for_function("() => !!document.querySelector('#zaStage iframe.za-frame')", timeout=10000)
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('自检通过')", timeout=25000)
+        za_prev = page.evaluate("""() => {
+          const f = document.querySelector('#zaStage iframe.za-frame');
+          return {
+            sandbox: f?.getAttribute('sandbox') || '',
+            srcHead: (f?.getAttribute('src') || '').slice(0, 46),
+            samples: document.querySelectorAll('#zaStatus .za-samples img').length,
+            status: document.querySelector('#zaStatus')?.textContent || '',
+            exportDisabled: document.querySelector('#zaExportBtn')?.disabled,
+            exploreDisabled: document.querySelector('#zaExploreBtn')?.disabled,
+            badge: document.querySelector('#zaEffectBadge')?.textContent || '',
+            editBadge: document.querySelector('#zaModeBadge')?.textContent || '',
+            checkCount: (window.__zaChecks || []).length,
+          };
+        }""")
+        assert za_prev["sandbox"] == "allow-scripts", f"预览 iframe 只能 sandbox allow-scripts: {za_prev}"
+        assert za_prev["srcHead"].startswith("data:text/html;charset=utf-8;base64,"), za_prev
+        assert za_prev["samples"] == 6 and "画面非空白" in za_prev["status"] and "有运动" in za_prev["status"], za_prev
+        assert za_prev["exportDisabled"] is False and za_prev["exploreDisabled"] is False, za_prev
+        assert "自检通过" in za_prev["badge"] and za_prev["editBadge"] == "修改", za_prev
+        assert za_prev["checkCount"] >= 1, "自检结果应保存到作品记录"
+        shot(page, "27l-工具库-零生图动画")
+        # 播放 / 暂停 / 拖动进度 / 互动探索
+        page.click("#zaPlayBtn")
+        page.wait_for_function("() => (document.querySelector('#zaPlayBtn')?.textContent || '').includes('播放')", timeout=3000)
+        page.click("#zaPlayBtn")
+        page.wait_for_function("() => (document.querySelector('#zaPlayBtn')?.textContent || '').includes('暂停')", timeout=3000)
+        page.evaluate("""() => { const r = document.getElementById('zaRange'); r.value = '2'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }""")
+        page.wait_for_function("() => (document.querySelector('#zaTime')?.textContent || '').includes('0:02')", timeout=3000)
+        page.click("#zaExploreBtn")
+        page.wait_for_function("() => (document.querySelector('#zaExploreBtn')?.textContent || '').includes('返回成片')", timeout=3000)
+        assert "移动角色" in page.inner_text("#zaStatus"), "互动探索应显示操作提示"
+        page.click("#zaExploreBtn")
+        page.wait_for_function("() => (document.querySelector('#zaExploreBtn')?.textContent || '').includes('互动探索')", timeout=3000)
+        # 分镜脚本 / 生成过程 / 思考过程弹窗
+        page.click('.za-tab[data-tab="story"]')
+        page.wait_for_function("() => (document.querySelector('#zaTabStory')?.textContent || '').includes('分镜')", timeout=2000)
+        page.click('.za-tab[data-tab="process"]')
+        page.wait_for_function("() => (document.querySelector('#zaChatOut')?.textContent || '').length > 0", timeout=2000)
+        page.click('[data-think-open="za"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=2000)
+        assert "零生图动画思考过程" in page.inner_text(".think-modal-overlay .think-modal"), "思考过程弹窗应显示零生图动画标题"
+        page.click("[data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
+        page.click('.za-tab[data-tab="preview"]')
+        # 导出 MP4：真实运行时逐帧导出（toDataURL + 分批写入 + ack）→ 桩编码 → 成功结果与打开入口
+        page.evaluate("() => { window.__zaFramesWritten = 0; window.__zaLastFrameEnd = 0; window.__zaEncodeArgs = null; window.__forge.openedPaths = []; }")
+        page.click("#zaExportBtn")
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('导出成功')", timeout=40000)
+        za_exp = page.evaluate("""() => ({
+          frames: window.__zaFramesWritten, enc: window.__zaEncodeArgs,
+          status: document.querySelector('#zaStatus')?.textContent || '',
+          openBtns: document.querySelectorAll('#zaStatus [data-za-act="openVideo"], #zaStatus [data-za-act="revealVideo"]').length,
+        })""")
+        assert za_exp["frames"] == 48 and za_exp["enc"] and za_exp["enc"]["frameCount"] == 48, f"应逐帧导出 4s×12fps=48 帧: {za_exp}"
+        assert za_exp["enc"]["width"] == 1280 and za_exp["enc"]["height"] == 720 and za_exp["enc"]["fps"] == 12, za_exp
+        assert "导出成功" in za_exp["status"] and "1280×720" in za_exp["status"] and za_exp["openBtns"] == 2, za_exp
+        page.click('#zaStatus [data-za-act="openVideo"]')
+        page.wait_for_function("() => (window.__forge.openedPaths || []).some(p => String(p).endsWith('.mp4'))", timeout=2000)
+        page.click('#zaStatus [data-za-act="revealVideo"]')
+        page.wait_for_function("() => (window.__forge.artifactRevealCalls || []).some(p => String(p).endsWith('.mp4'))", timeout=2000)
+        # 新建动画：手作定格 + 羊毛毡 + 竖屏 9:16 + 6 秒 / 24fps；示例填入；发送即清空；生成后自动自检通过
+        page.click("#zaNewBtn")
+        page.wait_for_function("() => document.querySelector('#zaModeBadge')?.textContent === '新建'", timeout=2000)
+        page.click('.za-style-btn[data-style="craft"]')
+        page.wait_for_function("() => !document.querySelector('#zaMaterialWrap')?.hidden", timeout=2000)
+        page.select_option("#zaMaterial", "felt")
+        page.select_option("#zaAspect", "9:16")
+        page.select_option("#zaDuration", "6")
+        page.select_option("#zaFps", "24")
+        page.click('.za-eg')
+        assert len(page.input_value("#zaChatInput")) > 8, "示例按钮应把示例描述填入输入框"
+        page.fill("#zaChatInput", "羊毛毡小兔子在森林里种花，花朵长出来，小熊跑来一起蹦跳")
+        page.evaluate("() => { window.__zaCreateArgs.length = 0; window.__zaChatArgs.length = 0; window.__zaChatDelay = 80; }")
+        page.click("#zaSendBtn")
+        assert page.input_value("#zaChatInput") == "", "零生图动画 Claude 输入发送后应立即清空"
+        page.wait_for_function("() => (window.__zaCreateArgs || []).length === 1", timeout=3000)
+        za_cr = page.evaluate("() => window.__zaCreateArgs[0]")
+        assert za_cr["style"] == "craft" and za_cr["material"] == "felt" and za_cr["aspect"] == "9:16" and int(za_cr["duration"]) == 6 and int(za_cr["fps"]) == 24, za_cr
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('自检通过') && document.querySelector('#zaModeBadge')?.textContent === '修改'", timeout=30000)
+        za_new = page.evaluate("""() => ({
+          rows: document.querySelectorAll('#zaWorksList .za-work-row').length,
+          iframe: !!document.querySelector('#zaStage iframe.za-frame'),
+          sampleCount: document.querySelectorAll('#zaStatus .za-samples img').length,
+          chats: (window.__zaChatArgs || []).map(c => c.mode),
+          spec: document.querySelector('#zaComposePane .ic-chat-context')?.textContent || '',
+        })""")
+        assert za_new["rows"] == 3 and za_new["iframe"] and za_new["sampleCount"] == 6, za_new
+        assert za_new["chats"] == ["new"], za_new
+        assert "手作定格" in za_new["spec"] and "羊毛毡" in za_new["spec"] and "9:16" in za_new["spec"], za_new
+        # 思考过程只在弹窗里看：Claude 流式 thinking 不在页面内联展示
+        assert "思考第 1 行" not in page.inner_text("#zaChatOut"), "页面内不应展示思考过程"
+        page.click('[data-think-open="za"]')
+        page.wait_for_selector(".think-modal-overlay #thinkModalBody", timeout=2000)
+        page.wait_for_function("() => (document.querySelector('#thinkModalBody')?.textContent || '').includes('思考第 1 行')", timeout=3000)
+        page.click("[data-think-close]")
+        page.wait_for_function("() => !document.querySelector('.think-modal-overlay')", timeout=2000)
+        # 后台浮窗：修改动画时离开工具页 → 右下角浮窗显示生成中 → 点回来继续看
+        page.evaluate("() => { window.__zaChatDelay = 800; window.__zaChatArgs.length = 0; }")
+        page.fill("#zaChatInput", "把结尾改成下雪，再加一行字幕")
+        page.click("#zaSendBtn")
+        page.click("#zaBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+        page.wait_for_function("() => (document.querySelector('#bgDockList')?.textContent || '').includes('零生图动画')", timeout=8000)
+        dock_txt = page.inner_text("#bgDockList")
+        assert "Claude 正在" in dock_txt, f"后台浮窗应显示零生图动画 Claude 生成中: {dock_txt}"
+        page.evaluate("""() => document.querySelector('#bgDockList [data-bg-key="tool:za:chat"]')?.click()""")
+        page.wait_for_selector("#zaPage", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('自检通过') && document.querySelector('#zaSendBtn') && !document.querySelector('#zaSendBtn')?.disabled", timeout=30000)
+        za_bg = page.evaluate("() => (window.__zaChatArgs || []).map(c => c.mode)")
+        assert za_bg == ["edit"], f"浮窗回来应看到修改结果: {za_bg}"
+        # 自检把关：空白 / 静止画面不能当成功；自动修复 1 轮后通过
+        page.click("#zaNewBtn")
+        page.wait_for_function("() => document.querySelector('#zaModeBadge')?.textContent === '新建'", timeout=2000)
+        page.click('.za-style-btn[data-style="papercraft"]')
+        page.select_option("#zaAspect", "16:9")
+        page.select_option("#zaDuration", "6")
+        page.select_option("#zaFps", "24")
+        page.evaluate("() => { window.__zaBlankNextChat = true; window.__zaNeverFix = false; window.__zaChatDelay = 60; window.__zaChatArgs.length = 0; window.__zaChecks.length = 0; }")
+        page.fill("#zaChatInput", "给孩子的绘本小动画：小狐狸在秋天森林里回家")
+        page.click("#zaSendBtn")
+        page.wait_for_function("() => (window.__zaChatArgs || []).some(c => c.mode === 'repair')", timeout=20000)
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('自检通过') && (window.__zaChatArgs || []).length >= 2 && !document.querySelector('#zaSendBtn')?.disabled", timeout=30000)
+        za_repair = page.evaluate("() => ({ modes: (window.__zaChatArgs || []).map(c => c.mode), checks: (window.__zaChecks || []).map(c => !!c.check.ok) })")
+        assert za_repair["modes"][:2] == ["new", "repair"], za_repair
+        assert False in za_repair["checks"] and True in za_repair["checks"], f"应先自检失败再自动修复并通过: {za_repair}"
+        # 自动修复最多 2 轮：仍空白就明确报错 + 禁止导出（绝不把空白当成功）
+        page.evaluate("() => { window.__zaBlankNextChat = true; window.__zaNeverFix = true; window.__zaChatArgs.length = 0; window.__zaChecks.length = 0; }")
+        page.click("#zaNewBtn")
+        page.wait_for_function("() => document.querySelector('#zaModeBadge')?.textContent === '新建'", timeout=2000)
+        page.fill("#zaChatInput", "修复上限测试：坏掉的空白场景")
+        page.click("#zaSendBtn")
+        page.wait_for_function("() => (window.__zaChatArgs || []).filter(c => c.mode === 'repair').length >= 2", timeout=30000)
+        page.wait_for_function("() => (document.querySelector('#zaStatus')?.textContent || '').includes('自检未通过') && document.querySelector('#zaSendBtn') && !document.querySelector('#zaSendBtn')?.disabled", timeout=30000)
+        za_cap = page.evaluate("""() => ({
+          repairs: (window.__zaChatArgs || []).filter(c => c.mode === 'repair').length,
+          status: document.querySelector('#zaStatus')?.textContent || '',
+          exportDisabled: document.querySelector('#zaExportBtn')?.disabled,
+          badge: document.querySelector('#zaEffectBadge')?.textContent || '',
+        })""")
+        assert za_cap["repairs"] == 2, f"自动修复最多 2 轮: {za_cap}"
+        assert "画面接近空白" in za_cap["status"] and "画面几乎静止" in za_cap["status"], za_cap
+        assert za_cap["exportDisabled"] is True and "自检未通过" in za_cap["badge"], za_cap
+        page.click("#zaBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "10 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 10 个功能工具"
+        assert "11 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 11 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10209,7 +10592,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "10 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十个功能入口"
+        assert "11 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十一个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)

@@ -14286,3 +14286,106 @@ mod onestop_tests {
         let _ = fs::remove_dir_all(root);
     }
 }
+
+// ---------- 工具库 · 零生图动画（无生图 / 纯代码 Canvas 渲染 → 逐帧导出 MP4） ----------
+
+/// 零生图动画：本机状态（工作目录 / Claude / ffmpeg / 作品列表）。
+#[tauri::command]
+pub async fn zero_anim_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::zero_anim::state(&app))
+        .await
+        .map_err(|e| format!("读取零生图动画状态异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：新建作品目录（写引擎 / 文档 / 示例 / index.html + work.json）。
+#[tauri::command]
+pub async fn zero_anim_create(
+    request: Option<String>,
+    style: Option<String>,
+    aspect: Option<String>,
+    duration: Option<f64>,
+    fps: Option<u32>,
+    material: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let request = request.unwrap_or_default();
+    let style = style.unwrap_or_else(|| "papercraft".to_string());
+    let aspect = aspect.unwrap_or_else(|| "16:9".to_string());
+    let duration = duration.unwrap_or(10.0);
+    let fps = fps.unwrap_or(24);
+    let material = material.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::zero_anim::default_work_root());
+        crate::zero_anim::create_work_in(&root, &request, &style, &aspect, duration, fps, Some(material.as_str()))
+    })
+    .await
+    .map_err(|e| format!("新建零生图动画作品异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：读取作品（组装预览 HTML：CSP + 内联引擎 + scene.js）。
+#[tauri::command]
+pub async fn zero_anim_read(work_dir: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::zero_anim::default_work_root());
+        crate::zero_anim::read_work_in(&root, &work_dir)
+    })
+    .await
+    .map_err(|e| format!("读取零生图动画作品异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：让 Claude 写 / 改 / 修 scene.js + storyboard.md（流式事件走 channel）。
+#[tauri::command]
+pub async fn zero_anim_chat(
+    app: tauri::AppHandle,
+    work_dir: Option<String>,
+    request: Option<String>,
+    mode: Option<String>,
+    channel: Channel<crate::claude_runner::StreamEvent>,
+) -> Result<serde_json::Value, String> {
+    let work_dir = work_dir.unwrap_or_default();
+    let request = request.unwrap_or_default();
+    let mode = mode.unwrap_or_else(|| "new".to_string());
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::zero_anim::chat(&app2, &work_dir, &request, &mode, &channel)
+    })
+    .await
+    .map_err(|e| format!("零生图动画 Claude 协作异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：保存自检结果到 work.json。
+#[tauri::command]
+pub async fn zero_anim_save_check(work_dir: String, check: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::zero_anim::default_work_root());
+        crate::zero_anim::save_check_in(&root, &work_dir, &check)
+    })
+    .await
+    .map_err(|e| format!("保存自检结果异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：写入一批逐帧 JPEG（base64）到临时目录。
+#[tauri::command]
+pub async fn zero_anim_write_frames(job_id: String, start: usize, frames: Vec<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::zero_anim::write_frames_in(&job_id, start, &frames))
+        .await
+        .map_err(|e| format!("写入动画帧异常：{}；请重试。", e))?
+}
+
+/// 零生图动画：ffmpeg 编码 MP4 + ffprobe 校验 + 记录导出。
+#[tauri::command]
+pub async fn zero_anim_encode_video(
+    work_dir: String,
+    job_id: String,
+    fps: u32,
+    frame_count: usize,
+    width: u32,
+    height: u32,
+    duration: f64,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::zero_anim::default_work_root());
+        crate::zero_anim::encode_video_in(&root, &work_dir, &job_id, fps, frame_count, width, height, duration)
+    })
+    .await
+    .map_err(|e| format!("导出 MP4 异常：{}；请重试。", e))?
+}

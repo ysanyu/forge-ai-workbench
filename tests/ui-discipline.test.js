@@ -45,7 +45,7 @@ assert.ok(smoke.includes("工具箱卡片应等高"), "冒烟应校验工具箱�
 const bgStart = main.indexOf("function bgToolTasks()");
 const bgEnd = main.indexOf("function bgProjectTasks()");
 const bg = main.slice(bgStart, bgEnd);
-for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
+for (const key of ["tool:video", "tool:blender", "tool:creator", "tool:sculta", "tool:radar", "tool:ic:", "tool:wc:", "tool:za:chat", "tool:za:probe", "tool:za:export", "tool:disk:scan", "tool:disk:clean", "tool:character-qa", "tool:animation", "tool:mocap-health", "tool:motion-gate", "tool:motion-import-gate"]) {
   assert.ok(bg.includes(key), `后台浮窗缺少 ${key} 任务来源`);
 }
 assert.ok(main.includes("DISK_STATE = state"), "磁盘工具状态需暴露给后台浮窗");
@@ -79,7 +79,7 @@ for (const [fn, marker] of [
 // 5) 思考过程：统一「查看思考过程」按钮 + 弹窗；页面内不再展示
 assert.ok(main.includes("function openThinkingModal(") && main.includes("function updateThinkModal("), "缺少统一思考过程弹窗");
 assert.ok(main.includes("id=\"thinkModalBody\"") && main.includes("THINK_MODAL"), "弹窗应实时刷新思考内容");
-for (const src of ["chat", "proto", "ui", "ic", "wc", "tapdfix", "codereview"]) {
+for (const src of ["chat", "proto", "ui", "ic", "wc", "za", "tapdfix", "codereview"]) {
   assert.ok(main.includes(`data-think-open="${src}"`), `缺少 ${src} 的「查看思考过程」入口`);
   assert.ok(main.includes(`case "${src}":`), `thinkModalSource 缺少 ${src}`);
 }
@@ -104,5 +104,28 @@ const effectAssetsCss = css.slice(css.indexOf(".ic-effect-assets {"), css.indexO
 assert.ok(effectAssetsCss.includes("height: 112px") && effectAssetsCss.includes("overflow: hidden"), "资产区应固定高度");
 assert.ok(css.includes(".ic-effect-assets-scroll {") && css.includes("overflow-y: auto"), "资产区超出应滚动");
 assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.includes("资产区应固定高度"), "冒烟应覆盖资产区");
+
+// 7) 零生图动画：工具页 / 零生图 / 自检 / 输入清空 / 导出不绕过自检
+{
+  const zeroRs = readFileSync(new URL("src-tauri/src/zero_anim.rs", root), "utf8");
+  const zaMod = readFileSync(new URL("src/zero-anim.js", root), "utf8");
+  assert.ok(main.includes('id="zaPage"') && main.includes('vt-tip-label">使用方式') && main.includes('id="zaBody"'), "零生图动画页应使用 vt-page-head + vt-tip + vt-page-body.vt-stack");
+  assert.ok(main.includes('id="toolboxZeroAnim"') && main.includes("零生图动画"), "工具箱缺少零生图动画卡片");
+  assert.ok(main.includes('S.toolPage === "zero-anim"') && main.includes("mountZeroAnimPage"), "缺少零生图动画路由 / 页面");
+  assert.ok(main.includes('data-think-open="za"'), "零生图动画缺少查看思考过程入口");
+  const startChat = main.slice(main.indexOf("async function zeroAnimStartChat"), main.indexOf("function zeroAnimSelectWork"));
+  assert.ok(startChat.includes('st.chatInput = "";'), "零生图动画 Claude 输入发送后应立即清空");
+  const sendFn = main.slice(main.indexOf("function zeroAnimSend"), main.indexOf("function zeroAnimStartExport"));
+  assert.ok(sendFn.includes("zeroAnimStartChat"), "发送应走 zeroAnimStartChat");
+  const exportFn = main.slice(main.indexOf("function zeroAnimStartExport"), main.indexOf("async function zeroAnimFinishExport"));
+  assert.ok(exportFn.includes("if (!st.probe || !st.probe.ok)"), "导出前必须要求自检通过（不能把空白当成功）");
+  const zaMount = main.slice(main.indexOf("function mountZeroAnimPage"), main.indexOf("function toolboxPageHtml"));
+  assert.ok(zaMount.includes('sandbox", "allow-scripts"') && !zaMount.includes("allow-same-origin"), "预览 iframe 只能 sandbox allow-scripts，不能加 allow-same-origin");
+  assert.ok(main.includes("data:text/html;charset=utf-8;base64,"), "预览 iframe 应用 data:text/html URL，不用 srcdoc");
+  assert.ok(zeroRs.includes("default-src 'none'") && zeroRs.includes("connect-src 'none'"), "预览 HTML 必须注入严格 CSP（禁网络）");
+  assert.ok(zeroRs.includes("Math.random(") && zaMod.includes("minDiff"), "静态检查应拦截 Math.random 等不确定源");
+  assert.ok(zeroRs.includes("零生图") && zeroRs.includes("不调用任何图像生成"), "Claude 提示词必须写清零生图约束");
+  assert.ok(smoke.includes("#toolboxZeroAnim") && smoke.includes("#zaPage"), "冒烟应覆盖零生图动画工具页");
+}
 
 console.log("ui-discipline tests passed");

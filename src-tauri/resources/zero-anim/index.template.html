@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Forge 零生图动画</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0e12; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas#stage { display: block; background: #000; max-width: 100%; max-height: 100%; user-select: none; -webkit-user-select: none; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="零生图动画画布"></canvas>
+<script src="engines/forge-anim-runtime.js"></script>
+<script src="engines/forge-papercraft.js"></script>
+<script src="engines/forge-craft.js"></script>
+<script src="scene.js"></script>
+</body>
+</html>

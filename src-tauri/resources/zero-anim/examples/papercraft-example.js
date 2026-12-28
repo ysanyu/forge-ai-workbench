@@ -1,0 +1,61 @@
+// 示例：立体纸雕《小狐狸的秋日归途》（ForgePaper）
+// 规格：1280×720 / 24fps / 10s；新建后请按作品实际规格（width / height / fps / duration）修改。
+ForgePaper.define({
+  title: "小狐狸的秋日归途",
+  width: 1280,
+  height: 720,
+  fps: 24,
+  duration: 10,
+  palette: "autumn",
+  seed: 20261228,
+  hero: { kind: "fox", start: 0.03, end: 0.93, scale: 1 },
+  timeline: [
+    { t: 0, time: "day" },
+    { t: 6.2, time: "dusk" },
+    { t: 8.3, time: "night" },
+  ],
+  weather: "auto",
+  river: { side: "left", offset: 210, width: 96 },
+  fields: [
+    { z: 0.38, side: "right", offset: 285, w: 240, h: 190, color: "#dfbe6d", crop: "#d9a94c" },
+    { z: 0.72, side: "left", offset: 330, w: 220, h: 170, color: "#d3b866", crop: "#bc9f4d" },
+  ],
+  props: [
+    // 开头：路牌、篱笆与第一间亮灯的小屋
+    { type: "sign", z: 0.09, side: "right", offset: 48, size: 1 },
+    { type: "lamp", z: 0.16, side: "right", offset: 44, size: 1 },
+    { type: "fence", z: 0.2, side: "right", offset: 58, size: 1 },
+    { type: "house", z: 0.26, side: "right", offset: 132, size: 1.12, roof: "red", walls: "cream" },
+    { type: "tree", z: 0.2, side: "left", offset: 86, size: 1.15 },
+    { type: "tree", z: 0.13, side: "left", offset: 140, size: 1.25 },
+    { type: "pine", z: 0.3, side: "left", offset: 150, size: 1.1 },
+    { type: "bush", z: 0.22, side: "right", offset: 82, size: 0.9 },
+    { type: "pumpkin", z: 0.3, side: "right", offset: 86, size: 1 },
+    { type: "pumpkin", z: 0.31, side: "right", offset: 104, size: 0.78 },
+    // 中段：木桥、河流、小船、风车
+    { type: "bridge", z: 0.47, side: "left", offset: 210, size: 1.05 },
+    { type: "boat", z: 0.42, side: "left", offset: 214, size: 0.95, float: true },
+    { type: "lamp", z: 0.5, side: "right", offset: 44 },
+    { type: "fence", z: 0.45, side: "right", offset: 60 },
+    { type: "tree", z: 0.4, side: "right", offset: 104, size: 1.2 },
+    { type: "tree", z: 0.54, side: "left", offset: 88, size: 1.05 },
+    { type: "windmill", z: 0.6, side: "right", offset: 190, size: 1.05 },
+    { type: "animal", kind: "deer", z: 0.56, side: "left", offset: 126, size: 1.05 },
+    { type: "animal", kind: "rabbit", z: 0.36, side: "right", offset: 80, size: 0.8 },
+    // 结尾：第二间小屋、晚霞转月夜、篝火与帐篷
+    { type: "house", z: 0.74, side: "left", offset: 138, size: 1.02, roof: "orange", walls: "wood" },
+    { type: "fence", z: 0.7, side: "left", offset: 58 },
+    { type: "lamp", z: 0.78, side: "left", offset: 44 },
+    { type: "tree", z: 0.7, side: "right", offset: 96, size: 1.1 },
+    { type: "tree", z: 0.8, side: "right", offset: 130, size: 1.25 },
+    { type: "tent", z: 0.87, side: "right", offset: 92, size: 1.0 },
+    { type: "campfire", z: 0.93, side: "right", offset: 64, size: 1.0 },
+    { type: "tower", z: 0.9, side: "left", offset: 150, size: 0.92 },
+    { type: "pine", z: 0.84, side: "left", offset: 104, size: 0.95 },
+    { type: "haystack", z: 0.82, side: "right", offset: 100, size: 0.9 },
+  ],
+  captions: [
+    { t: 0.7, until: 3.1, text: "秋天的森林里，小狐狸踏上了回家的路" },
+    { t: 5.6, until: 7.4, text: "天色慢慢暗下来，小屋的灯亮了" },
+  ],
+});

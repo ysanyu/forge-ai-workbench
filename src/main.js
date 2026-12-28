@@ -160,6 +160,24 @@ import {
   presetsForPicker,
   presetPickerCard,
 } from "./frame-atlas.js";
+import {
+  ZA_ASPECTS,
+  ZA_DURATIONS,
+  ZA_EXAMPLES,
+  ZA_FPS,
+  ZA_MATERIALS,
+  ZA_STYLES,
+  buildRepairRequest,
+  exportJobId,
+  exportSummaryText,
+  formatZaTime,
+  normalizeWork,
+  normalizeZeroAnimState,
+  probeVerdict,
+  workSpecLine,
+  workStatusKind,
+  workStatusLabel,
+} from "./zero-anim.js";
 
 const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.sh";
 
@@ -3575,7 +3593,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">10 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">11 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3718,6 +3736,8 @@ function renderApp() {
         mountWorldCreatorPage(host);
       } else if (S.toolPage === "frame-atlas") {
         mountFrameAtlasPage(host);
+      } else if (S.toolPage === "zero-anim") {
+        mountZeroAnimPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -9530,6 +9550,10 @@ function thinkModalSource(source) {
     case "wc": {
       const s = WC || {};
       return { title: "造世界思考过程", sub: "抖音造世界 · 最近一次 Claude 协作", text: s.chatThinking || "", pending: !!s.chatting };
+    }
+    case "za": {
+      const s = ZA || {};
+      return { title: "零生图动画思考过程", sub: "零生图动画 · 最近一次 Claude 生成 / 修改", text: s.chatThinking || "", pending: !!s.chatting };
     }
     case "tapdfix": {
       const c = T && T.console;
@@ -31172,6 +31196,1269 @@ async function openWorldCreatorHelp() {
   }
 }
 
+/* ================= 工具箱 · 零生图动画（无生图 / 纯代码 Canvas 渲染 → 导出 MP4） ================= */
+// 状态、后台任务（生成 / 自检 / 导出）由模块级函数驱动：离开工具页也会继续，右下角浮窗可点回来。
+let ZA_VIEW = null;
+let ZA_PROBE_SEQ = 0;
+const ZA_PROBE_WAITERS = new Map();
+
+function zeroAnimUiState() {
+  if (!ZA) {
+    ZA = {
+      data: null, loading: true, loadError: "",
+      settingsOpen: false,
+      mode: "new", // new | edit
+      selectedDir: "", selectedName: "",
+      styleId: "papercraft", materialId: "clay", aspectId: "16:9", duration: 10, fps: 24,
+      chatInput: "",
+      preview: null, // { dir, token, html, hasScene, work, storyboard, issues }
+      previewLoading: false, previewError: "",
+      previewTab: "preview", // preview | story | process
+      iframe: null,
+      ready: null,
+      play: { ready: false, playing: false, t: 0, duration: 0, mode: "film", exporting: false },
+      seeking: false,
+      probe: null, // { ok, issues, summary, metrics, samples, at }
+      probing: false,
+      repairRound: 0,
+      repairOnProbe: false,
+      exportState: { active: false, jobId: "", done: 0, total: 0, result: null, error: "" },
+      exportChain: Promise.resolve(),
+      chatting: false, chatAuto: false,
+      chatText: "", chatThinking: "", chatTools: [], chatNotices: [], chatError: "", chatResult: null,
+      runtimeError: "",
+      pendingOpenDir: "",
+    };
+  }
+  return ZA;
+}
+
+function zaUtf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(String(str || ""));
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function zaPost(msg) {
+  const st = ZA;
+  if (!st || !st.iframe || !st.iframe.contentWindow || !st.preview) return false;
+  try {
+    st.iframe.contentWindow.postMessage(Object.assign({ token: st.preview.token || "" }, msg), "*");
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function zaWorkByDir(dir) {
+  const st = ZA;
+  if (!st || !st.data || !dir) return null;
+  return (st.data.works || []).find((w) => w.dir === dir) || null;
+}
+
+function zaCurrentWork() {
+  const st = ZA;
+  if (!st) return null;
+  if (st.preview && st.preview.work) return st.preview.work;
+  return st.selectedDir ? zaWorkByDir(st.selectedDir) : null;
+}
+
+function zaExpectedSpec(work) {
+  const w = work || {};
+  return {
+    width: Number(w.width) || 1280,
+    height: Number(w.height) || 720,
+    duration: Number(w.duration) || 10,
+    fps: Number(w.fps) || 24,
+  };
+}
+
+function zaRememberWork(work) {
+  const st = ZA;
+  if (!st || !work || !work.dir) return;
+  const w = normalizeWork(Object.assign({ dir: work.dir }, work));
+  if (st.data) {
+    const list = st.data.works || [];
+    const i = list.findIndex((x) => x.dir === w.dir);
+    if (i >= 0) list[i] = w; else list.unshift(w);
+    st.data.works = list;
+  }
+  if (st.preview && st.preview.dir === w.dir) st.preview.work = w;
+  if (st.selectedDir === w.dir) st.selectedName = w.name;
+}
+
+function zaAlive() {
+  return !!(ZA_VIEW && ZA_VIEW.alive && ZA_VIEW.alive());
+}
+
+function zaRefresh(what = "all") {
+  if (ZA_VIEW && ZA_VIEW.alive && ZA_VIEW.alive()) ZA_VIEW.refresh(what);
+}
+
+function zaClearPreviewState() {
+  const st = zeroAnimUiState();
+  st.preview = null;
+  st.ready = null;
+  st.probe = null;
+  st.probing = false;
+  st.runtimeError = "";
+  st.play = { ready: false, playing: false, t: 0, duration: 0, mode: "film", exporting: false };
+}
+
+function zeroAnimConsumePending() {
+  const st = zeroAnimUiState();
+  const dir = st.pendingOpenDir;
+  if (!dir || st.chatting) return;
+  if (!zaAlive()) return;
+  st.pendingOpenDir = "";
+  if (st.data && st.data.works.some((w) => w.dir === dir)) {
+    st.mode = "edit";
+    st.selectedDir = dir;
+    void zeroAnimOpenWork(dir, { autoRepair: st.repairRound < 2 });
+  }
+}
+
+async function zeroAnimLoadState(showLoading = true) {
+  const st = zeroAnimUiState();
+  if (showLoading) st.loading = true;
+  st.loadError = "";
+  try {
+    const raw = await invoke("zero_anim_state");
+    st.data = normalizeZeroAnimState(raw);
+    st.loading = false;
+    if (st.selectedDir) {
+      const w = st.data.works.find((x) => x.dir === st.selectedDir);
+      if (w) st.selectedName = w.name;
+    }
+  } catch (e) {
+    st.loading = false;
+    st.loadError = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  zaRefresh("all");
+  if (zaAlive()) zeroAnimConsumePending();
+}
+
+async function zeroAnimOpenWork(dir, opts = {}) {
+  const st = zeroAnimUiState();
+  if (!dir) return;
+  st.previewLoading = true;
+  st.previewError = "";
+  st.runtimeError = "";
+  st.preview = null;
+  st.ready = null;
+  st.probe = null;
+  st.probing = false;
+  st.play = { ready: false, playing: false, t: 0, duration: 0, mode: "film", exporting: false };
+  zaRefresh("all");
+  try {
+    const res = await invoke("zero_anim_read", { workDir: dir });
+    const work = normalizeWork(Object.assign({ dir }, (res && res.work) || {}));
+    zaRememberWork(work);
+    const hasScene = !!(res && res.hasScene && res.html);
+    const token = hasScene ? `za${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` : "";
+    st.preview = {
+      dir,
+      token,
+      html: hasScene ? String(res.html) : "",
+      hasScene,
+      work,
+      storyboard: String((res && res.storyboard) || ""),
+      issues: Array.isArray(res && res.issues) ? res.issues.map(String) : [],
+    };
+    st.selectedDir = dir;
+    st.selectedName = work.name;
+    st.previewLoading = false;
+    st.repairOnProbe = !!opts.autoRepair && hasScene;
+    if (hasScene) st.previewTab = "preview";
+  } catch (e) {
+    st.previewLoading = false;
+    st.previewError = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  zaRefresh("all");
+}
+
+async function zeroAnimSaveCheck(dir, check) {
+  try {
+    const saved = await invoke("zero_anim_save_check", { workDir: dir, check });
+    if (saved && saved.work) zaRememberWork(Object.assign({ dir }, saved.work));
+  } catch (e) {
+    /* 自检结果保存失败不阻塞预览 */
+  }
+}
+
+function zaWaitProbe(id, timeoutMs) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ZA_PROBE_WAITERS.delete(id);
+      resolve({ ok: false, error: "自检超时（预览没有响应）：请点「重新自检」或让 Claude 修复。", timeout: true });
+    }, timeoutMs || 30000);
+    ZA_PROBE_WAITERS.set(id, { resolve, timer });
+  });
+}
+
+async function zeroAnimRunProbe(opts = {}) {
+  const st = zeroAnimUiState();
+  if (st.probing) return;
+  if (!st.preview || !st.preview.hasScene) {
+    toast("还没有可自检的动画：先让 Claude 生成 scene.js。", "info");
+    return;
+  }
+  if (!st.iframe || !st.iframe.isConnected || !st.ready || !st.ready.ok) {
+    toast("预览还没有加载完成：请稍等片刻再点「重新自检」。", "info");
+    return;
+  }
+  const autoRepair = !!opts.autoRepair;
+  st.probing = true;
+  st.probe = null;
+  st.runtimeError = "";
+  zaRefresh("status");
+  const id = `p${++ZA_PROBE_SEQ}`;
+  const token = st.preview.token;
+  const wait = zaWaitProbe(id, 30000);
+  try {
+    st.iframe.contentWindow.postMessage({ type: "forge:probe", id, token }, "*");
+  } catch (e) {
+    ZA_PROBE_WAITERS.get(id)?.resolve({ ok: false, error: "无法向预览发送自检指令：" + String(e) });
+  }
+  const result = await wait;
+  if (ZA !== st) return;
+  const verdict = probeVerdict(result, zaExpectedSpec(st.preview && st.preview.work));
+  await zeroAnimHandleProbeVerdict(verdict, result, autoRepair);
+}
+
+async function zeroAnimHandleProbeVerdict(verdict, result, autoRepair) {
+  const st = zeroAnimUiState();
+  st.probing = false;
+  const dir = (st.preview && st.preview.dir) || "";
+  const staticIssues = ((st.preview && st.preview.issues) || []).filter((s) => s && !/还没有生成/.test(s));
+  let v = verdict || { ok: false, issues: ["自检没有返回结果"], summary: "自检失败", metrics: null };
+  if (staticIssues.length) {
+    const base = (v.issues || []).slice();
+    const merged = base.concat(staticIssues.filter((s) => !base.includes(s)));
+    v = { ok: false, issues: merged, summary: `自检未通过（${merged.length} 项）`, metrics: v.metrics || null };
+  }
+  const samples = Array.isArray(result && result.samples) ? result.samples.map((s) => s && s.dataUrl).filter(Boolean) : [];
+  const at = new Date().toLocaleString("zh-CN", { hour12: false });
+  const check = { ok: !!v.ok, issues: (v.issues || []).slice(), summary: v.summary || "", metrics: v.metrics || null, at };
+  st.probe = Object.assign({ samples }, check);
+  const work = zaCurrentWork();
+  if (work) zaRememberWork(Object.assign({}, work, { check }));
+  zaRefresh("effect");
+  zaRefresh("works");
+  if (dir) await zeroAnimSaveCheck(dir, check);
+  if (v.ok) {
+    if (!autoRepair) toast("自检通过：画面非空白、有运动、规格一致", "success");
+    return;
+  }
+  if (autoRepair && st.repairRound < 2 && !st.chatting) {
+    st.repairRound += 1;
+    toast(`自检未通过，自动让 Claude 修复（第 ${st.repairRound}/2 轮）…`, "info");
+    await zeroAnimStartChat({ mode: "repair", request: buildRepairRequest(v, st.repairRound, 2), auto: true });
+    return;
+  }
+  st.repairOnProbe = false;
+  toast(`自检未通过：${(v.issues || [])[0] || "请查看自检结果"}`, "error");
+  zaRefresh("status");
+}
+
+async function zeroAnimStartChat(opts = {}) {
+  const st = zeroAnimUiState();
+  if (st.chatting) return;
+  if (st.exportState.active) {
+    toast("正在导出 MP4：请等导出完成后再让 Claude 修改。", "info");
+    return;
+  }
+  const mode = opts.mode === "edit" || opts.mode === "repair" ? opts.mode : "new";
+  const auto = !!opts.auto;
+  const request = String(opts.request || "").trim();
+  if (!request && mode !== "repair") {
+    toast(mode === "edit" ? "请先写下修改意见。" : "请先写下你想做什么动画（场景 / 角色 / 动作 / 结尾）。", "info");
+    return;
+  }
+  let workDir = st.selectedDir || (st.preview && st.preview.dir) || "";
+  if (mode === "new") workDir = "";
+  if (mode !== "new" && !workDir) {
+    toast("请先在左侧「作品记录」里选一个作品，或点「新建动画」。", "info");
+    return;
+  }
+  if (!auto) st.repairRound = 0;
+  st.chatting = true;
+  st.chatAuto = auto;
+  if (!auto) st.chatInput = "";
+  st.chatText = "";
+  st.chatThinking = "";
+  st.chatTools = [];
+  st.chatNotices = [];
+  st.chatError = "";
+  st.chatResult = null;
+  st.runtimeError = "";
+  st.previewTab = "process";
+  st.probe = null;
+  zaRefresh("all");
+  let timer = 0;
+  const schedule = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      zaRefresh("process");
+    }, 90);
+  };
+  const channel = new Channel();
+  channel.onmessage = (e) => {
+    if (!e || !e.type) return;
+    if (e.type === "text") st.chatText += String(e.text || "");
+    else if (e.type === "thinking") st.chatThinking += String(e.text || "");
+    else if (e.type === "tool") st.chatTools.push(String(e.name || "tool"));
+    else if (e.type === "notice") st.chatNotices.push(String(e.message || ""));
+    else if (e.type === "error") st.chatNotices.push(`⚠️ ${String(e.message || "")}`);
+    else if (e.type === "result" && !st.chatText && e.text) st.chatText = String(e.text);
+    else return;
+    schedule();
+  };
+  let finalDir = workDir;
+  try {
+    if (mode === "new") {
+      const created = await invoke("zero_anim_create", {
+        request,
+        style: st.styleId,
+        aspect: st.aspectId,
+        duration: Number(st.duration),
+        fps: Number(st.fps),
+        material: st.styleId === "craft" ? st.materialId : "",
+      });
+      if (!created || !created.dir) throw new Error("新建作品失败：没有返回作品目录");
+      workDir = String(created.dir);
+      finalDir = workDir;
+      st.selectedDir = workDir;
+      st.mode = "edit";
+      if (created.work) zaRememberWork(Object.assign({ dir: workDir }, created.work));
+      zaRefresh("works");
+    }
+    const res = await invoke("zero_anim_chat", { workDir, request, mode, channel });
+    finalDir = String((res && res.dir) || workDir);
+    st.chatResult = {
+      ok: !!(res && res.ok),
+      mode: String((res && res.mode) || mode),
+      dir: finalDir,
+      reply: String((res && res.reply) || ""),
+      message: String((res && res.message) || ""),
+    };
+    if (!st.chatText && st.chatResult.reply) st.chatText = st.chatResult.reply;
+    st.mode = "edit";
+    st.selectedDir = finalDir;
+    if (res && res.work) zaRememberWork(Object.assign({ dir: finalDir }, res.work));
+  } catch (e) {
+    st.chatError = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  if (timer) {
+    clearTimeout(timer);
+    timer = 0;
+  }
+  st.chatting = false;
+  st.chatAuto = false;
+  if (!st.chatError && st.chatResult && st.chatResult.ok) {
+    st.previewTab = "preview";
+    const allowRepair = st.repairRound < 2;
+    zaRefresh("process");
+    if (zaAlive()) {
+      await zeroAnimOpenWork(finalDir, { autoRepair: allowRepair });
+    } else {
+      st.pendingOpenDir = finalDir;
+      zaRefresh("works");
+      toast("Claude 已生成动画（后台完成），回到本页会自动预览并自检。", "success");
+    }
+  } else {
+    if (!st.chatError) st.chatError = "Claude 没有完成生成：请查看生成过程后重试。";
+    st.previewTab = "process";
+    toast(`生成失败：${st.chatError}`, "error");
+    zaRefresh("all");
+  }
+  void zeroAnimLoadState(false);
+}
+
+function zeroAnimSelectWork(dir) {
+  const st = zeroAnimUiState();
+  if (!dir) return;
+  if (st.chatting) {
+    toast("Claude 正在生成：等这一轮完成后再切换作品（可点右下角浮窗查看进度）。", "info");
+    return;
+  }
+  if (st.exportState.active) {
+    toast("正在导出 MP4：请等导出完成后再切换作品。", "info");
+    return;
+  }
+  const w = zaWorkByDir(dir);
+  if (!w) return;
+  st.mode = "edit";
+  st.selectedDir = dir;
+  st.selectedName = w.name;
+  st.styleId = w.style;
+  st.materialId = w.material || "clay";
+  st.aspectId = w.aspect;
+  st.duration = w.duration;
+  st.fps = w.fps;
+  st.chatInput = "";
+  st.chatText = "";
+  st.chatThinking = "";
+  st.chatTools = [];
+  st.chatNotices = [];
+  st.chatError = "";
+  st.chatResult = null;
+  st.repairRound = 0;
+  st.repairOnProbe = false;
+  st.exportState = { active: false, jobId: "", done: 0, total: 0, result: null, error: "" };
+  st.previewTab = "preview";
+  void zeroAnimOpenWork(dir, { autoRepair: false });
+}
+
+function zeroAnimNewWork() {
+  const st = zeroAnimUiState();
+  if (st.chatting) {
+    toast("Claude 正在生成：等这一轮完成后再新建。", "info");
+    return;
+  }
+  if (st.exportState.active) {
+    toast("正在导出 MP4：请等导出完成后再新建。", "info");
+    return;
+  }
+  st.mode = "new";
+  st.selectedDir = "";
+  st.selectedName = "";
+  zaClearPreviewState();
+  st.previewLoading = false;
+  st.previewError = "";
+  st.chatInput = "";
+  st.chatText = "";
+  st.chatThinking = "";
+  st.chatTools = [];
+  st.chatNotices = [];
+  st.chatError = "";
+  st.chatResult = null;
+  st.repairRound = 0;
+  st.repairOnProbe = false;
+  st.exportState = { active: false, jobId: "", done: 0, total: 0, result: null, error: "" };
+  st.previewTab = "preview";
+  zaRefresh("all");
+}
+
+function zeroAnimSend() {
+  const st = zeroAnimUiState();
+  if (st.chatting) return;
+  if (st.exportState.active) {
+    toast("正在导出 MP4：请等导出完成后再让 Claude 修改。", "info");
+    return;
+  }
+  const req = String(st.chatInput || "").trim();
+  if (!req) {
+    toast(st.mode === "edit" ? "请先写下修改意见（例如：把结尾改成下雪 / 加一行字幕 / 换个角色）。" : "请先写下你想做什么动画（场景 / 角色 / 动作 / 结尾）。", "info");
+    return;
+  }
+  if (st.mode === "edit" && !st.selectedDir) {
+    toast("请先在左侧「作品记录」里选一个作品，或点「新建动画」。", "info");
+    return;
+  }
+  void zeroAnimStartChat({ mode: st.mode === "edit" ? "edit" : "new", request: req, auto: false });
+}
+
+function zeroAnimStartExport() {
+  const st = zeroAnimUiState();
+  if (st.exportState.active) return;
+  if (st.chatting) {
+    toast("Claude 正在生成：等这一轮完成后再导出。", "info");
+    return;
+  }
+  if (st.probing) {
+    toast("正在自检画面：等自检完成后再导出。", "info");
+    return;
+  }
+  if (!st.preview || !st.preview.hasScene || !st.iframe || !st.iframe.isConnected || !st.ready || !st.ready.ok) {
+    toast("预览还没有加载完成：请稍等片刻再点「导出 MP4」。", "info");
+    return;
+  }
+  if (!st.probe || !st.probe.ok) {
+    toast("还没有通过自检（画面非空白 / 有运动 / 规格一致）：先点「重新自检」或让 Claude 修复后再导出。", "info");
+    return;
+  }
+  if (!st.data || !st.data.ffmpeg.available) {
+    toast("本机没有检测到 ffmpeg，无法把逐帧画面编码成 MP4：请先安装 ffmpeg（macOS：brew install ffmpeg；Windows：winget install ffmpeg），装好后再点「导出 MP4」。", "error");
+    return;
+  }
+  const work = st.preview.work;
+  if (!work) return;
+  const jobId = exportJobId();
+  const total = Math.max(1, Math.round((Number(work.duration) || 10) * (Number(work.fps) || 24)));
+  st.exportState = { active: true, jobId, done: 0, total, result: null, error: "" };
+  st.exportChain = Promise.resolve();
+  st.play.playing = false;
+  zaPost({ type: "forge:export", id: jobId });
+  zaRefresh("status");
+}
+
+async function zeroAnimFinishExport(data) {
+  const st = zeroAnimUiState();
+  const work = st.preview && st.preview.work;
+  if (!work || !st.preview) return;
+  const workDir = st.preview.dir;
+  try {
+    const res = await invoke("zero_anim_encode_video", {
+      workDir,
+      jobId: String(data.id || ""),
+      fps: Number(data.fps) || Number(work.fps) || 24,
+      frameCount: Number(data.frames) || 0,
+      width: Number(data.width) || Number(work.width) || 1280,
+      height: Number(data.height) || Number(work.height) || 720,
+      duration: Number(data.duration) || Number(work.duration) || 10,
+    });
+    st.exportState.active = false;
+    st.exportState.done = st.exportState.total;
+    st.exportState.result = res;
+    st.exportState.error = "";
+    if (res && res.work) zaRememberWork(Object.assign({ dir: workDir }, res.work));
+    if (res && res.ok) {
+      toast(`导出成功：${exportSummaryText(res)}`, "success");
+    } else {
+      toast(`MP4 已生成，但校验有提醒：${((res && res.issues) || [])[0] || "请查看导出结果"}`, "error");
+    }
+    zaRefresh("status");
+    zaRefresh("works");
+    void zeroAnimLoadState(false);
+  } catch (e) {
+    st.exportState.active = false;
+    st.exportState.error = String(e && e.message ? e.message : e).split("\n")[0];
+    toast(`导出失败：${st.exportState.error}`, "error");
+    zaRefresh("status");
+  }
+}
+
+function handleZeroAnimMessage(ev) {
+  const data = ev && ev.data;
+  if (!data || typeof data !== "object" || data.source !== "forge-anim") return;
+  const st = ZA;
+  if (!st || !st.preview) return;
+  const token = st.preview.token || "";
+  if (data.token && token && data.token !== token) return;
+  if (st.iframe && ev.source && ev.source !== st.iframe.contentWindow) return;
+  const type = String(data.type || "");
+  if (type === "forge:ready") {
+    if (data.ok === false) {
+      const errText = String(data.error || "场景脚本初始渲染失败");
+      st.ready = { ok: false, error: errText };
+      const auto = st.repairOnProbe;
+      st.repairOnProbe = false;
+      void zeroAnimHandleProbeVerdict({ ok: false, issues: [`场景脚本运行出错：${errText}`], summary: "自检失败：脚本报错", metrics: null }, null, auto);
+      return;
+    }
+    st.ready = {
+      ok: true,
+      width: Number(data.width) || 0,
+      height: Number(data.height) || 0,
+      duration: Number(data.duration) || 0,
+      fps: Number(data.fps) || 0,
+      title: String(data.title || ""),
+      style: String(data.style || ""),
+      interactive: !!data.interactive,
+      hint: String(data.hint || ""),
+    };
+    st.play = {
+      ready: true, playing: true, t: 0,
+      duration: st.ready.duration || Number((st.preview.work || {}).duration) || 0,
+      mode: "film", exporting: false,
+    };
+    st.runtimeError = "";
+    zaRefresh("status");
+    const auto = st.repairOnProbe;
+    st.repairOnProbe = false;
+    if (st.preview.hasScene) {
+      setTimeout(() => {
+        if (ZA !== st || !st.iframe || !st.iframe.isConnected) return;
+        if (st.probing || st.chatting) return;
+        void zeroAnimRunProbe({ autoRepair: auto });
+      }, 80);
+    }
+  } else if (type === "forge:state") {
+    st.play.playing = !!data.playing;
+    st.play.mode = data.mode === "explore" ? "explore" : "film";
+    st.play.exporting = !!data.exporting;
+    if (!st.seeking) st.play.t = Number(data.t) || 0;
+    if (Number(data.duration) > 0) st.play.duration = Number(data.duration);
+    zaRefresh("playback");
+  } else if (type === "forge:probe-result") {
+    const key = String(data.id || "");
+    const waiter = ZA_PROBE_WAITERS.get(key);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      ZA_PROBE_WAITERS.delete(key);
+      waiter.resolve(data);
+    }
+  } else if (type === "forge:anim-error") {
+    st.runtimeError = String(data.error || "运行时错误");
+    if (!st.probing) toast(`预览运行出错：${st.runtimeError}`, "error");
+    zaRefresh("status");
+  } else if (type === "forge:export-frames") {
+    const jobId = String(data.id || "");
+    const start = Number(data.start) || 0;
+    const batch = Number(data.batch) || 0;
+    const frames = Array.isArray(data.frames) ? data.frames : [];
+    if (st.exportState.active) st.exportState.total = Number(data.total) || st.exportState.total;
+    st.exportChain = (st.exportChain || Promise.resolve()).then(async () => {
+      let ok = true;
+      try {
+        await invoke("zero_anim_write_frames", { jobId, start, frames });
+      } catch (e) {
+        ok = false;
+        st.exportState.active = false;
+        st.exportState.error = String(e && e.message ? e.message : e).split("\n")[0];
+        toast(`导出失败：${st.exportState.error}`, "error");
+        zaRefresh("status");
+      }
+      try {
+        st.iframe?.contentWindow?.postMessage({ type: "forge:export-ack", token: st.preview?.token || "", id: jobId, batch, ok }, "*");
+      } catch (e2) {}
+    });
+  } else if (type === "forge:export-progress") {
+    if (st.exportState.active) {
+      st.exportState.done = Number(data.frame) || 0;
+      st.exportState.total = Number(data.total) || st.exportState.total;
+      zaRefresh("status");
+    }
+  } else if (type === "forge:export-ready") {
+    void zeroAnimFinishExport(data);
+  } else if (type === "forge:export-error") {
+    st.exportState.active = false;
+    st.exportState.error = String(data.error || "导出失败");
+    toast(`导出失败：${st.exportState.error}`, "error");
+    zaRefresh("status");
+  }
+}
+
+function mountZeroAnimPage(host) {
+  const st = zeroAnimUiState();
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "zero-anim";
+  const root = (sel) => (alive() ? host.querySelector(sel) : null);
+  let page = null;
+
+  host.innerHTML = `
+    <div class="vt-page" id="zaPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="zaBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("sparkles", 19)}<span>零生图动画</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li><b>新建动画</b>：左栏底部「新建动画」（默认）→ 选风格（立体纸雕 3D 纸雕小世界 / 手作定格 8 种手工材质）、画幅、时长、帧率 → 写一句描述 → 点「交给 Claude 生成」。</li>
+                  <li><b>零生图</b>：Claude 只读 <code>ENGINE_API.md</code> + 示例，写 <code>scene.js</code>（Canvas 2D 纯代码）和 <code>storyboard.md</code>；不调用任何生图 / 视频模型，不上传任何内容。</li>
+                  <li><b>自动自检</b>：生成后自动采样 6 帧检查「画面非空白 + 有运动 + 尺寸 / 时长 / 帧率一致」；不过关自动让 Claude 修复（最多 2 轮），仍失败会列出原因。</li>
+                  <li><b>预览与互动</b>：成片预览可播放 / 暂停 / 拖动进度；立体纸雕点「互动探索」后，点击画面并按 ← → / A D 让角色走路、空格切换白天 / 黄昏 / 月夜。</li>
+                  <li><b>导出 MP4</b>：自检通过后点「导出 MP4」→ 预览逐帧渲染 → 本机 ffmpeg 编码 → ffprobe 校验尺寸 / 时长；导出结果在作品目录 <code>exports/</code>。</li>
+                  <li><b>修改作品</b>：点左侧作品切到「修改」，在下方写修改意见（风格 / 画幅 / 时长固定），Claude 会改 <code>scene.js</code> 并重新自检。</li>
+                </ol>
+                <span class="vt-tip-note">思考过程点「Claude 输入」右上角「查看思考过程」弹窗查看（页面内不展示）；发送后输入框自动清空；生成 / 自检 / 导出时离开本页会收进右下角浮窗，点回来继续看。</span>
+              </span>
+            </span>
+          </div>
+        </div>
+        <div class="ic-head-actions">
+          <span class="ic-chip" id="zaEnvChip" title="本机生成 / 导出环境">检查中…</span>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack" id="zaBody">
+        <section class="ic-settings" id="zaSettings" data-open="0">
+          <button class="ic-settings-head" id="zaSettingsHead" type="button" data-za-act="toggleSettings" aria-expanded="false" title="生成环境 / 零生图说明">
+            <span class="ic-settings-title">${icon("settings", 15)}<span>工具设置</span><span class="ic-settings-sub">生成环境（Claude / ffmpeg）· 工作目录 · 零生图说明</span></span>
+            <span class="ic-settings-right">
+              <span class="ic-settings-summary" id="zaSettingsSummary"></span>
+              <span class="ic-settings-toggle" id="zaSettingsToggle">展开 ${icon("chevron-down", 13)}</span>
+            </span>
+          </button>
+          <div class="ic-settings-body" id="zaSettingsBody" hidden></div>
+        </section>
+        <div class="ic-work" id="zaWork">
+          <section class="ic-pane ic-history-pane" id="zaWorksPane">
+            <div class="ic-card-head">
+              <div class="ic-card-title">${icon("list-tree", 15)}<span>作品记录</span><span class="ic-badge" id="zaWorksCount">0</span></div>
+              <div class="ic-card-actions">
+                <button class="btn-sm" type="button" data-za-act="refresh" title="刷新作品列表与环境状态">${icon("refresh-cw", 12)} 刷新</button>
+              </div>
+            </div>
+            <div class="ic-history-scroll" id="zaWorksList"></div>
+            <div class="ic-pane-foot">
+              <button class="ic-new-card-btn" id="zaNewBtn" type="button" data-za-act="newWork" title="新建动画：在下方写描述，Claude 用代码生成（零生图）">
+                ${icon("plus", 14)}<span>新建动画</span><small>写描述 → 纯代码生成 → 导出 MP4</small>
+              </button>
+            </div>
+          </section>
+          <div class="ic-right">
+            <section class="ic-pane ic-effect-pane" id="zaEffectPane">
+              <div class="ic-card-head">
+                <div class="ic-card-title">${icon("play", 15)}<span>展示效果</span><span id="zaEffectBadge"></span></div>
+                <div class="ic-card-actions">
+                  <div class="za-tabs" role="tablist" aria-label="展示区页签">
+                    <button class="za-tab active" type="button" data-za-act="tab" data-tab="preview" role="tab">成片预览</button>
+                    <button class="za-tab" type="button" data-za-act="tab" data-tab="story" role="tab">分镜脚本</button>
+                    <button class="za-tab" type="button" data-za-act="tab" data-tab="process" role="tab">生成过程</button>
+                  </div>
+                </div>
+              </div>
+              <div class="za-tabpanel" id="zaTabPreview">
+                <div class="za-stage" id="zaStage"><div class="za-stage-empty" id="zaStageEmpty"></div></div>
+                <div class="za-controls" id="zaControls">
+                  <button class="btn-sm" id="zaPlayBtn" type="button" data-za-act="togglePlay" title="播放 / 暂停" disabled>${icon("play", 12)}<span>播放</span></button>
+                  <span class="za-time" id="zaTime">0:00.0 / 0:00.0</span>
+                  <input type="range" class="za-range" id="zaRange" min="0" max="10" step="0.01" value="0" aria-label="预览进度" disabled />
+                  <button class="btn-sm" id="zaExploreBtn" type="button" data-za-act="toggleExplore" title="互动探索" disabled>${icon("mouse-pointer-click", 12)}<span>互动探索</span></button>
+                  <button class="btn-sm primary" id="zaExportBtn" type="button" data-za-act="export" title="导出 MP4" disabled>${icon("download", 12)}<span>导出 MP4</span></button>
+                  <button class="btn-sm" id="zaOpenExportsBtn" type="button" data-za-act="openExports" title="在访达中打开作品目录（含 exports/ 导出文件）" disabled>${icon("folder-open", 12)}<span>作品目录</span></button>
+                </div>
+                <div class="za-status" id="zaStatus"></div>
+              </div>
+              <div class="za-tabpanel za-scroll" id="zaTabStory" hidden></div>
+              <div class="za-tabpanel za-scroll" id="zaTabProcess" hidden><div class="ic-chat-out" id="zaChatOut"></div></div>
+            </section>
+            <section class="ic-pane ic-compose-pane" id="zaComposePane"></section>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  page = host.querySelector("#zaPage");
+  if (page && page.querySelector("#zaBack")) page.querySelector("#zaBack").onclick = () => backToToolbox();
+
+  const renderSettings = () => {
+    const wrap = root("#zaSettings");
+    const body = root("#zaSettingsBody");
+    if (!wrap || !body) return;
+    wrap.dataset.open = st.settingsOpen ? "1" : "0";
+    const head = root("#zaSettingsHead");
+    if (head) head.setAttribute("aria-expanded", st.settingsOpen ? "true" : "false");
+    const toggle = root("#zaSettingsToggle");
+    if (toggle) toggle.innerHTML = `${st.settingsOpen ? "收起" : "展开"} ${icon("chevron-down", 13)}`;
+    body.hidden = !st.settingsOpen;
+    const d = st.data;
+    const claudeOk = !!(d && d.claude && d.claude.available);
+    const ffOk = !!(d && d.ffmpeg && d.ffmpeg.available);
+    const fpOk = !!(d && d.ffprobe && d.ffprobe.available);
+    const sum = root("#zaSettingsSummary");
+    if (sum) sum.textContent = d ? `${claudeOk ? "Claude 已就绪" : "未找到 Claude"} · ${ffOk ? "ffmpeg 已就绪" : "未找到 ffmpeg"} · ${(d.works || []).length} 个作品` : "检查中…";
+    const chip = root("#zaEnvChip");
+    if (chip) chip.textContent = d ? `${ffOk ? "ffmpeg 就绪" : "缺 ffmpeg"} · ${claudeOk ? "Claude 就绪" : "缺 Claude"}` : "检查中…";
+    const item = (ok, label, detail, next) => `<div class="ic-env-item ${ok ? "ok" : "fail"}">
+      <span class="ic-env-ico">${ok ? icon("circle-check", 14) : icon("triangle-alert", 14)}</span>
+      <span class="ic-env-main"><b>${esc(label)}</b><small>${esc(detail)}${!ok && next ? ` · ${esc(next)}` : ""}</small></span>
+    </div>`;
+    body.innerHTML = `
+      <section class="ic-card">
+        <div class="ic-card-head"><div class="ic-card-title">${icon("scan-line", 15)}<span>生成环境</span></div></div>
+        ${!d ? `<div class="ic-empty"><span class="spinner"></span> 正在检查环境…</div>` : `
+        <div class="ic-env-list">
+          ${item(claudeOk, "Claude CLI", claudeOk ? (d.claude.path || "已找到") : "没有找到 claude 命令", "请先安装 Claude Code，或在设置里填写 claude 路径")}
+          ${item(ffOk, "ffmpeg（导出 MP4 用）", ffOk ? (d.ffmpeg.path || "已找到") : "没有找到 ffmpeg", "macOS 安装 brew install ffmpeg；Windows 安装 winget install ffmpeg")}
+          ${item(fpOk, "ffprobe（导出后校验用）", fpOk ? "已找到" : "没有找到 ffprobe", "通常随 ffmpeg 一起安装")}
+        </div>
+        <div class="ic-kv">
+          <span>工作目录：<code>${esc(d.workRoot || "")}</code></span>
+          <span>引擎版本：<code>${esc(d.engineVersion || "")}</code></span>
+        </div>
+        <div class="ic-card-actions" style="margin-top:6px"><button class="btn-sm" type="button" data-za-act="openWorkRoot">${icon("folder-open", 12)} 打开工作目录</button></div>`}
+      </section>
+      <section class="ic-card">
+        <div class="ic-card-head"><div class="ic-card-title">${icon("info", 15)}<span>零生图说明（本工具不调用任何生图 / 视频模型）</span></div></div>
+        <div class="ic-hint">${icon("sparkles", 12)} 内置两套纯代码引擎（Canvas 2D）：<b>立体纸雕 ForgePaper</b>（透视纸雕小世界 · 纸片弹出 · 昼夜切换 · 可互动探索）与 <b>手作定格 ForgeCraft</b>（黏土 / 纸艺 / 铁皮玩具 / 羊毛毡 / 硬纸壳 / 木偶 / 钩织 / 拼布 8 种程序化材质）。Claude 只写 <code>scene.js</code> 和 <code>storyboard.md</code>，不调用任何生图 / 视频 API；预览与导出都在本机完成。</div>
+        <div class="ic-hint">${icon("shield-check", 12)} 预览运行在 <code>sandbox="allow-scripts"</code> 的 iframe 里并注入严格 CSP（禁止外链 / 联网）；自检采样 6 帧检查「非空白 + 有运动 + 规格一致」，不过关自动让 Claude 修复（最多 2 轮）；导出：预览逐帧渲染 JPEG → 本机 ffmpeg 编码 MP4 → ffprobe 校验尺寸 / 时长。</div>
+      </section>`;
+  };
+
+  const renderWorks = () => {
+    const listEl = root("#zaWorksList");
+    if (!listEl) return;
+    const works = (st.data && st.data.works) || [];
+    const countEl = root("#zaWorksCount");
+    if (countEl) countEl.textContent = String(works.length);
+    const newBtn = root("#zaNewBtn");
+    if (newBtn) newBtn.classList.toggle("active", st.mode === "new");
+    let html = "";
+    if (st.loadError) {
+      html = `<div class="vt-banner error">${icon("triangle-alert", 14)}<span>读取作品失败：${esc(st.loadError)}</span><button class="btn-sm" type="button" data-za-act="refresh">重试</button></div>`;
+    } else if (st.loading && !st.data) {
+      html = `<div class="ic-empty"><span class="spinner"></span> 正在读取作品记录…</div>`;
+    } else if (!works.length) {
+      html = `<div class="ic-empty">还没有动画作品：在下方写一句描述（场景 / 角色 / 动作 / 结尾），点「交给 Claude 生成」——Claude 只写代码、不生图，自动自检通过后可直接导出 MP4。</div>`;
+    } else {
+      html = `<ol class="ic-card-list" id="zaWorkList">${works.map((w, i) => {
+        const active = st.mode === "edit" && st.selectedDir === w.dir;
+        const kind = workStatusKind(w);
+        const ex = w.lastExport;
+        return `<li class="ic-card-row za-work-row ${active ? "active" : ""}" data-za-act="selectWork" data-dir="${esc(w.dir)}" role="button" tabindex="0" title="${esc(w.prompt || w.dir)}">
+          <span class="ic-card-idx">${i + 1}.</span>
+          <span class="ic-card-main">
+            <span class="za-work-top"><b class="ic-card-row-name">${esc(w.name)}</b><span class="ic-badge ${kind}">${esc(workStatusLabel(w))}</span></span>
+            <small class="za-work-meta">${esc(workSpecLine(w))}${ex && ex.verified ? ` · 已导出 ${esc(String(ex.width || ""))}×${esc(String(ex.height || ""))}` : ""}</small>
+            <small class="za-work-sub">${esc(String(w.updatedAt || "").slice(5, 16))}${w.prompt ? ` · ${esc(w.prompt)}` : ""}</small>
+          </span>
+          <span class="ic-card-row-actions">
+            <button class="btn-sm" type="button" data-za-act="openDir" data-dir="${esc(w.dir)}" title="在访达中打开作品目录">${icon("folder-open", 12)}</button>
+          </span>
+        </li>`;
+      }).join("")}</ol>`;
+    }
+    listEl.innerHTML = html;
+  };
+
+  const renderCompose = () => {
+    const box = root("#zaComposePane");
+    if (!box) return;
+    const mode = st.mode === "edit" ? "edit" : "new";
+    const work = mode === "edit" ? zaCurrentWork() : null;
+    const contextLine = mode === "new"
+      ? `${icon("sparkles", 12)} 新建动画：Claude 只写 <code>scene.js</code> + 分镜（<b>零生图</b> · 纯代码 Canvas 渲染 · 零视频模型）`
+      : (work
+        ? `${icon("folder-open", 12)} 修改作品：<b>${esc(work.name)}</b> · ${esc(workSpecLine(work))} · <code>${esc(work.dir)}</code>`
+        : `${icon("triangle-alert", 12)} 还没有选中作品：在左侧点一个作品，或点「新建动画」。`);
+    const optionsHtml = mode === "new" ? `
+      <div class="za-options">
+        <div class="za-style-row">
+          ${ZA_STYLES.map((s) => `<button class="za-style-btn ${st.styleId === s.id ? "active" : ""}" type="button" data-za-act="style" data-style="${esc(s.id)}" title="${esc(s.desc)}"><b>${icon(s.id === "papercraft" ? "image" : "box", 13)} ${esc(s.label)}</b><small>${esc(s.desc)}</small></button>`).join("")}
+        </div>
+        <div class="za-opt-row">
+          <label class="za-opt" id="zaMaterialWrap" ${st.styleId === "craft" ? "" : "hidden"}>材质
+            <select id="zaMaterial" class="ic-style-select">${ZA_MATERIALS.map((m) => `<option value="${esc(m.id)}" ${st.materialId === m.id ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select>
+          </label>
+          <label class="za-opt">画幅
+            <select id="zaAspect" class="ic-style-select">${ZA_ASPECTS.map((a) => `<option value="${esc(a.id)}" ${st.aspectId === a.id ? "selected" : ""}>${esc(a.label)}</option>`).join("")}</select>
+          </label>
+          <label class="za-opt">时长
+            <select id="zaDuration" class="ic-style-select">${ZA_DURATIONS.map((d) => `<option value="${d}" ${Number(st.duration) === d ? "selected" : ""}>${d} 秒</option>`).join("")}</select>
+          </label>
+          <label class="za-opt">帧率
+            <select id="zaFps" class="ic-style-select">${ZA_FPS.map((f) => `<option value="${f}" ${Number(st.fps) === f ? "selected" : ""}>${f} fps</option>`).join("")}</select>
+          </label>
+        </div>
+      </div>` : "";
+    const examples = mode === "new" ? (ZA_EXAMPLES[st.styleId] || []).slice(0, 2) : [];
+    const examplesHtml = examples.length ? `<div class="za-examples">${examples.map((t) => `<button class="za-eg" type="button" data-za-act="example" data-text="${esc(t)}" title="点一下填入输入框，可再修改">${icon("lightbulb", 11)} ${esc(t)}</button>`).join("")}</div>` : "";
+    const placeholder = mode === "new"
+      ? (st.styleId === "craft"
+        ? "例如：黏土小企鹅在厨房煎太阳蛋，它开心地挥手、跳起来，最后煎好了和小鸡一起庆祝（写清角色 / 场景 / 动作 / 结尾；画幅与时长用上方选项）"
+        : "例如：秋天的森林里，小狐狸沿着小路回家，路过木桥和亮灯的小屋，天色从白天变成夜晚")
+      : "例如：把结尾改成下雪天、小屋窗户亮着灯；再加一行字幕……（风格 / 画幅 / 时长保持不变）";
+    box.innerHTML = `
+      <div class="ic-card-head">
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}" id="zaModeBadge">${mode === "new" ? "新建" : "修改"}</span></div>
+        <div class="ic-card-actions"><span class="ic-muted">${mode === "new" ? "零生图 · 写代码生成" : "修改选中的作品"}</span><button class="btn-sm think-open-btn" type="button" data-think-open="za" title="查看 Claude 思考过程（弹窗展示，页面内不显示）">${icon("sparkles", 12)} 查看思考过程</button></div>
+      </div>
+      <div class="ic-chat-context" title="${esc(mode === "edit" && work ? work.dir : "")}">${contextLine}</div>
+      ${optionsHtml}
+      ${examplesHtml}
+      <textarea id="zaChatInput" class="ic-chat-input" rows="3" placeholder="${esc(placeholder)}">${esc(st.chatInput || "")}</textarea>
+      <div class="ic-chat-actions">
+        <span class="ic-hint">${icon("info", 12)} 全程本机纯代码渲染：Claude 读 <code>ENGINE_API.md</code> 写 <code>scene.js</code>，自动自检（非空白 / 有运动 / 规格一致）通过后才能导出 MP4。</span>
+        <button class="btn-sm primary" type="button" id="zaSendBtn" data-za-act="send" ${st.chatting ? "disabled" : ""}>${st.chatting ? '<span class="spinner"></span> Claude 生成中…' : `${icon("send", 12)} ${mode === "new" ? "交给 Claude 生成" : "让 Claude 修改"}`}</button>
+      </div>`;
+  };
+
+  const renderEffectBadge = () => {
+    const el = root("#zaEffectBadge");
+    if (!el) return;
+    let html = `<span class="ic-badge">等待生成</span>`;
+    if (st.chatting) html = `<span class="ic-badge warn"><span class="spinner"></span> ${st.chatAuto ? "自动修复中" : "生成中"}</span>`;
+    else if (st.probing) html = `<span class="ic-badge warn"><span class="spinner"></span> 自检中</span>`;
+    else if (st.exportState.active) html = `<span class="ic-badge warn"><span class="spinner"></span> 导出中 ${st.exportState.done}/${st.exportState.total}</span>`;
+    else if (st.previewError || st.chatError) html = `<span class="ic-badge error">有错误</span>`;
+    else if (st.preview && st.preview.hasScene) {
+      if (st.probe && st.probe.ok) html = `<span class="ic-badge ok">自检通过</span>`;
+      else if (st.probe && !st.probe.ok) html = `<span class="ic-badge warn">自检未通过</span>`;
+      else html = `<span class="ic-badge warn">待自检</span>`;
+    } else if (st.preview && !st.preview.hasScene) {
+      html = `<span class="ic-badge">未生成</span>`;
+    }
+    el.innerHTML = html;
+  };
+
+  const renderTabs = () => {
+    host.querySelectorAll(".za-tab").forEach((b) => {
+      const on = b.dataset.tab === st.previewTab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const pv = root("#zaTabPreview");
+    const sy = root("#zaTabStory");
+    const pr = root("#zaTabProcess");
+    if (pv) pv.hidden = st.previewTab !== "preview";
+    if (sy) sy.hidden = st.previewTab !== "story";
+    if (pr) pr.hidden = st.previewTab !== "process";
+  };
+
+  const renderStage = () => {
+    const stage = root("#zaStage");
+    const empty = root("#zaStageEmpty");
+    if (!stage || !empty) return;
+    const cur = st.iframe;
+    if (!st.preview || !st.preview.hasScene || !st.preview.html) {
+      stage.querySelectorAll("iframe").forEach((n) => n.remove());
+      st.iframe = null;
+      empty.hidden = false;
+      if (st.chatting && st.mode === "new") {
+        empty.innerHTML = `<span class="spinner"></span> Claude 正在写代码生成场景…（完成后自动预览并自检）`;
+      } else if (st.previewLoading) {
+        empty.innerHTML = `<span class="spinner"></span> 正在读取作品…`;
+      } else if (st.previewError) {
+        empty.innerHTML = `<span class="za-empty-err">${icon("triangle-alert", 14)} ${esc(st.previewError)}</span><button class="btn-sm" type="button" data-za-act="retryPreview">重试</button>`;
+      } else if (st.preview && !st.preview.hasScene) {
+        empty.innerHTML = `${icon("info", 14)} 这个作品还没有 <code>scene.js</code>：在下方写一句描述，让 Claude 用代码生成第一版动画。`;
+      } else if (st.chatting) {
+        empty.innerHTML = `<span class="spinner"></span> Claude 正在修改动画代码…（完成后自动预览并自检）`;
+      } else {
+        empty.innerHTML = `${icon("sparkles", 14)} 写一句描述（场景 / 角色 / 动作 / 结尾），Claude 会用它纯代码生成动画 —— <b>不生图、不用视频模型</b>，自检通过后可导出 MP4。`;
+      }
+      return;
+    }
+    const token = st.preview.token;
+    if (cur && cur.isConnected && cur.dataset.token === token) {
+      empty.hidden = true;
+      return;
+    }
+    stage.querySelectorAll("iframe").forEach((n) => n.remove());
+    const iframe = document.createElement("iframe");
+    iframe.className = "za-frame";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("title", "零生图动画预览");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.dataset.token = token;
+    iframe.src = `data:text/html;charset=utf-8;base64,${zaUtf8ToBase64(st.preview.html)}#forge=${encodeURIComponent(token)}`;
+    st.iframe = iframe;
+    st.ready = null;
+    st.probe = null;
+    st.probing = false;
+    st.play = { ready: false, playing: false, t: 0, duration: 0, mode: "film", exporting: false };
+    empty.hidden = false;
+    empty.innerHTML = `<span class="spinner"></span> 正在加载预览与引擎…`;
+    stage.appendChild(iframe);
+    iframe.addEventListener("load", () => {
+      if (!alive() || st.iframe !== iframe) return;
+      setTimeout(() => {
+        if (!alive() || st.iframe !== iframe || (st.ready && st.ready.ok)) return;
+        empty.hidden = false;
+        empty.innerHTML = `<span class="spinner"></span> 预览加载中…（若长时间无画面，请点下方「重新自检」或在「生成过程」查看报错）`;
+      }, 4500);
+    });
+  };
+
+  const renderStatus = () => {
+    const box = root("#zaStatus");
+    if (!box) return;
+    const parts = [];
+    const work = (st.preview && st.preview.work) || zaCurrentWork();
+    if (st.preview && st.preview.hasScene) {
+      if (st.probing) {
+        parts.push(`<div class="za-check"><span class="spinner"></span><span>正在自检画面（采样 6 帧检查 非空白 / 有运动 / 规格一致）…</span></div>`);
+      } else if (st.probe) {
+        const p = st.probe;
+        parts.push(`<div class="za-check ${p.ok ? "ok" : "fail"}">${icon(p.ok ? "circle-check" : "triangle-alert", 13)}<span>${p.ok ? "自检通过：" : "自检未通过："}${esc(p.summary || "")}</span><button class="btn-sm" type="button" data-za-act="recheck" ${st.probing || st.chatting || st.exportState.active ? "disabled" : ""}>${icon("rotate-ccw", 11)} 重新自检</button></div>`);
+        if (!p.ok && p.issues && p.issues.length) {
+          parts.push(`<ul class="za-issues">${p.issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`);
+        }
+        if (p.samples && p.samples.length) {
+          parts.push(`<div class="za-samples" title="自检采样帧（等距 6 帧）">${p.samples.map((u, i) => `<img src="${esc(u)}" alt="自检采样 ${i + 1}" />`).join("")}</div>`);
+        }
+      } else if (st.runtimeError) {
+        parts.push(`<div class="za-check fail">${icon("triangle-alert", 13)}<span>预览运行出错：${esc(st.runtimeError)}</span><button class="btn-sm" type="button" data-za-act="recheck" ${st.chatting ? "disabled" : ""}>重新自检</button></div>`);
+      } else {
+        parts.push(`<div class="za-check"><span class="spinner"></span><span>等待预览加载后自动自检（画面非空白 / 有运动 / 规格一致）…</span></div>`);
+      }
+      if (st.runtimeError && st.probe && st.probe.ok) {
+        parts.push(`<div class="za-check fail">${icon("triangle-alert", 13)}<span>运行提醒：${esc(st.runtimeError)}</span></div>`);
+      }
+      if (st.ready && st.ready.ok && st.ready.hint && st.play.mode === "explore") {
+        parts.push(`<div class="za-check hint">${icon("mouse-pointer-click", 13)}<span>${esc(st.ready.hint)}（先点一下画面让它获得焦点）</span></div>`);
+      }
+      const ex = st.exportState;
+      if (ex.active) {
+        const pct = ex.total ? Math.round((ex.done / ex.total) * 100) : 0;
+        parts.push(`<div class="za-export"><span class="spinner"></span><span>${ex.done >= ex.total && ex.total > 0 ? "正在编码 MP4 并校验…" : `正在导出 MP4：渲染第 ${ex.done}/${ex.total} 帧（${pct}%）`}</span></div>`);
+      } else if (ex.error) {
+        parts.push(`<div class="za-export error">${icon("triangle-alert", 13)}<span>导出失败：${esc(ex.error)}</span><button class="btn-sm" type="button" data-za-act="export" ${st.probe && st.probe.ok ? "" : "disabled"}>重试导出</button></div>`);
+      } else if (ex.result) {
+        const r = ex.result;
+        const warn = r.verified === false && r.issues && r.issues.length ? `<div class="za-export-warn">${icon("triangle-alert", 12)} 校验提醒：${esc(r.issues.join("；"))}</div>` : "";
+        parts.push(`<div class="za-export ok">${icon("circle-check", 13)}<span>导出成功：${esc(exportSummaryText(r))}</span><button class="btn-sm" type="button" data-za-act="openVideo">${icon("play", 11)} 打开视频</button><button class="btn-sm" type="button" data-za-act="revealVideo">${icon("folder-open", 11)} 在访达中显示</button></div>${warn}`);
+      } else if (work && work.exports && work.exports.length) {
+        const last = work.exports[work.exports.length - 1];
+        parts.push(`<div class="za-export muted">${icon("clock", 12)}<span>上次导出：${esc(exportSummaryText(last))}</span><button class="btn-sm" type="button" data-za-act="openVideo" data-path="${esc(last.path || "")}">${icon("play", 11)} 打开上次导出</button></div>`);
+      }
+    } else if (st.chatting) {
+      parts.push(`<div class="za-check"><span class="spinner"></span><span>Claude 正在写代码生成动画（零生图）…</span></div>`);
+    } else if (st.previewError) {
+      parts.push(`<div class="za-check fail">${icon("triangle-alert", 13)}<span>${esc(st.previewError)}</span><button class="btn-sm" type="button" data-za-act="retryPreview">重试</button></div>`);
+    } else {
+      parts.push(`<div class="za-check">${icon("info", 13)}<span>新建动画后，这里会显示预览、自检结果（含采样帧）与导出状态。</span></div>`);
+    }
+    box.innerHTML = parts.join("");
+  };
+
+  const updatePlaybackUI = () => {
+    const ready = !!(st.ready && st.ready.ok);
+    const playBtn = root("#zaPlayBtn");
+    if (playBtn) {
+      playBtn.disabled = !ready;
+      const playing = !!st.play.playing && st.play.mode !== "explore";
+      playBtn.innerHTML = `${icon(playing ? "square" : "play", 12)}<span>${playing ? "暂停" : "播放"}</span>`;
+      playBtn.title = playing ? "暂停预览" : "播放预览（循环播放）";
+    }
+    const range = root("#zaRange");
+    const time = root("#zaTime");
+    const dur = st.play.duration || (st.ready && st.ready.duration) || Number(st.preview && st.preview.work && st.preview.work.duration) || 0;
+    if (range) {
+      range.disabled = !ready;
+      range.max = String(Math.max(0.1, dur || 1));
+      if (!st.seeking) range.value = String(Math.min(dur || 0, Math.max(0, st.play.t || 0)));
+    }
+    if (time) time.textContent = `${formatZaTime(st.play.t || 0, true)} / ${formatZaTime(dur, true)}`;
+    const exBtn = root("#zaExploreBtn");
+    if (exBtn) {
+      const inter = !!(ready && st.ready.interactive);
+      exBtn.disabled = !inter;
+      const on = inter && st.play.mode === "explore";
+      exBtn.classList.toggle("active", on);
+      exBtn.innerHTML = `${icon("mouse-pointer-click", 12)}<span>${on ? "返回成片" : "互动探索"}</span>`;
+      exBtn.title = inter ? (on ? "回到成片播放（时间线自动演出）" : "互动探索：点击画面后用方向键 / A D 移动角色，空格 / T 或点击画面切换昼夜") : "手作定格为固定成片，不支持互动探索";
+    }
+    const exportBtn = root("#zaExportBtn");
+    if (exportBtn) {
+      const active = !!st.exportState.active;
+      const can = ready && !!(st.preview && st.preview.hasScene) && !!(st.probe && st.probe.ok) && !st.chatting && !st.probing && !!(st.data && st.data.ffmpeg.available);
+      exportBtn.disabled = active || !can;
+      exportBtn.innerHTML = active
+        ? `<span class="spinner"></span><span>导出中 ${st.exportState.done}/${st.exportState.total}</span>`
+        : `${icon("download", 12)}<span>导出 MP4</span>`;
+      exportBtn.title = !(st.data && st.data.ffmpeg.available)
+        ? "本机没有检测到 ffmpeg，无法导出 MP4"
+        : (st.probe && st.probe.ok ? "逐帧渲染并编码为 MP4（本机 ffmpeg，带 ffprobe 校验）" : "先通过自检后才能导出 MP4");
+    }
+    const dirBtn = root("#zaOpenExportsBtn");
+    if (dirBtn) dirBtn.disabled = !((st.preview && st.preview.dir) || st.selectedDir);
+  };
+
+  const renderChatOut = () => {
+    const out = root("#zaChatOut");
+    if (!out) return;
+    const parts = [];
+    if (st.chatResult && st.chatResult.ok) {
+      parts.push(`<div class="ic-ok-box">${icon("circle-check", 14)}<span>${esc(st.chatResult.message || "Claude 已完成")}${st.chatResult.dir ? ` <code>${esc(st.chatResult.dir)}</code>` : ""}</span></div>`);
+    }
+    if (st.chatError) parts.push(`<div class="vt-banner error">${icon("triangle-alert", 14)}<span>${esc(st.chatError)}</span></div>`);
+    const notices = st.chatNotices || [];
+    if (notices.length) parts.push(`<div class="ic-chat-notices">${notices.map((n) => `<div class="ic-chat-notice">${esc(n)}</div>`).join("")}</div>`);
+    const tools = st.chatTools || [];
+    if (tools.length) parts.push(`<div class="ic-chat-tools">${tools.map((t) => `<span class="ic-tool-chip">${icon("terminal", 11)} ${esc(t)}</span>`).join("")}</div>`);
+    if (st.chatAuto && st.chatting) {
+      parts.push(`<div class="ic-chat-notice">${icon("rotate-ccw", 12)} 自动修复（第 ${st.repairRound}/2 轮）：自检未通过，Claude 正在改写 scene.js…</div>`);
+    }
+    if (st.chatText) parts.push(`<div class="ic-chat-text vt-md">${renderClueMarkdown(String(st.chatText))}</div>`);
+    if (st.chatting && !st.chatText && !tools.length) parts.push(`<div class="ic-empty"><span class="spinner"></span> Claude 正在读引擎文档并写 scene.js…</div>`);
+    if (!parts.length) parts.push(`<div class="ic-hint">${icon("info", 12)} 还没有生成过程。在下方写清想做的动画后点「交给 Claude 生成」：Claude 会先读 <code>ENGINE_API.md</code> 和示例，再写 <code>scene.js</code> + <code>storyboard.md</code>，全程零生图、纯代码。</div>`);
+    out.innerHTML = parts.join("");
+    out.scrollTop = out.scrollHeight;
+  };
+
+  const renderStory = () => {
+    const box = root("#zaTabStory");
+    if (!box) return;
+    const md = st.preview && st.preview.storyboard ? String(st.preview.storyboard).trim() : "";
+    box.innerHTML = md
+      ? `<div class="vt-md za-story-md">${renderClueMarkdown(md)}</div>`
+      : `<div class="ic-hint">${icon("info", 12)} 还没有分镜脚本：生成动画后 Claude 会同时写 <code>storyboard.md</code>（故事 / 分镜 / 配色 / 道具）。</div>`;
+  };
+
+  const syncComposeBusy = () => {
+    const btn = root("#zaSendBtn");
+    if (!btn) return;
+    const mode = st.mode === "edit" ? "edit" : "new";
+    btn.disabled = !!st.chatting;
+    btn.innerHTML = st.chatting ? '<span class="spinner"></span> Claude 生成中…' : `${icon("send", 12)} ${mode === "new" ? "交给 Claude 生成" : "让 Claude 修改"}`;
+  };
+
+  const renderEffect = () => {
+    renderEffectBadge();
+    renderTabs();
+    renderStage();
+    renderStory();
+    renderChatOut();
+    renderStatus();
+    updatePlaybackUI();
+  };
+
+  const renderAll = () => {
+    if (!alive()) return;
+    renderSettings();
+    renderWorks();
+    renderCompose();
+    renderEffect();
+  };
+
+  const refresh = (what = "all") => {
+    if (!alive()) return;
+    if (what === "all") return renderAll();
+    if (what === "works") { renderWorks(); return; }
+    if (what === "compose") { renderCompose(); return; }
+    if (what === "process") { renderChatOut(); renderEffectBadge(); syncComposeBusy(); return; }
+    if (what === "status") { renderEffectBadge(); renderStage(); renderStatus(); updatePlaybackUI(); return; }
+    if (what === "playback") { updatePlaybackUI(); return; }
+    if (what === "effect") { renderEffectBadge(); renderTabs(); renderStory(); renderChatOut(); renderStatus(); updatePlaybackUI(); return; }
+    renderAll();
+  };
+
+  ZA_VIEW = { alive, refresh };
+
+  const openPathSafe = async (path, label, reveal) => {
+    const p = String(path || "").trim();
+    if (!p) return;
+    try {
+      if (reveal) await invoke("reveal_in_finder", { path: p });
+      else await invoke("open_path", { path: p });
+    } catch (e) {
+      toast(`${label}失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+    }
+  };
+
+
+  page.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-za-act]");
+    if (!btn) return;
+    const act = btn.dataset.zaAct || "";
+    if (act === "toggleSettings") { st.settingsOpen = !st.settingsOpen; renderSettings(); return; }
+    if (act === "refresh") { void zeroAnimLoadState(true); return; }
+    if (act === "newWork") { zeroAnimNewWork(); return; }
+    if (act === "selectWork") {
+      if (ev.target.closest("button")) return;
+      zeroAnimSelectWork(btn.dataset.dir || "");
+      return;
+    }
+    if (act === "openDir") {
+      ev.stopPropagation();
+      void openPathSafe(btn.dataset.dir || "", "打开作品目录", true);
+      return;
+    }
+    if (act === "openWorkRoot") { void openPathSafe((st.data && st.data.workRoot) || "", "打开工作目录", true); return; }
+    if (act === "tab") { st.previewTab = btn.dataset.tab || "preview"; renderTabs(); renderStory(); renderChatOut(); return; }
+    if (act === "style") {
+      const next = btn.dataset.style === "craft" ? "craft" : "papercraft";
+      if (st.styleId !== next) {
+        st.styleId = next;
+        renderCompose();
+      }
+      return;
+    }
+    if (act === "example") {
+      const text = btn.dataset.text || "";
+      st.chatInput = text;
+      const ta = root("#zaChatInput");
+      if (ta) { ta.value = text; ta.focus(); }
+      return;
+    }
+    if (act === "send") { zeroAnimSend(); return; }
+    if (act === "togglePlay") {
+      if (!st.ready || !st.ready.ok) return;
+      if (st.play.mode === "explore") {
+        zaPost({ type: "forge:setmode", mode: "film" });
+        return;
+      }
+      const next = !st.play.playing;
+      zaPost({ type: next ? "forge:play" : "forge:pause" });
+      st.play.playing = next;
+      updatePlaybackUI();
+      return;
+    }
+    if (act === "toggleExplore") {
+      if (!st.ready || !st.ready.ok || !st.ready.interactive) return;
+      const nextMode = st.play.mode === "explore" ? "film" : "explore";
+      zaPost({ type: "forge:setmode", mode: nextMode });
+      st.play.mode = nextMode;
+      if (nextMode === "explore") {
+        try { st.iframe?.focus(); } catch (e) {}
+      }
+      updatePlaybackUI();
+      renderStatus();
+      return;
+    }
+    if (act === "export") { zeroAnimStartExport(); return; }
+    if (act === "recheck") { void zeroAnimRunProbe({ autoRepair: false }); return; }
+    if (act === "retryPreview") {
+      const dir = (st.preview && st.preview.dir) || st.selectedDir;
+      if (dir) void zeroAnimOpenWork(dir, { autoRepair: false });
+      return;
+    }
+    if (act === "openExports") {
+      const dir = (st.preview && st.preview.dir) || st.selectedDir;
+      void openPathSafe(dir, "打开作品目录", true);
+      return;
+    }
+    if (act === "openVideo") {
+      const path = btn.dataset.path || (st.exportState.result && st.exportState.result.path) || "";
+      void openPathSafe(path, "打开导出视频");
+      return;
+    }
+    if (act === "revealVideo") {
+      const path = btn.dataset.path || (st.exportState.result && st.exportState.result.path) || "";
+      void openPathSafe(path, "在访达中显示导出视频", true);
+      return;
+    }
+  });
+
+  page.addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (!t || !t.id) return;
+    if (t.id === "zaMaterial") st.materialId = t.value || "clay";
+    else if (t.id === "zaAspect") st.aspectId = t.value || "16:9";
+    else if (t.id === "zaDuration") st.duration = Number(t.value) || 10;
+    else if (t.id === "zaFps") st.fps = Number(t.value) || 24;
+    else if (t.id === "zaRange") {
+      st.seeking = false;
+      zaPost({ type: "forge:seek", t: Number(t.value) || 0 });
+    }
+  });
+
+  page.addEventListener("input", (ev) => {
+    const t = ev.target;
+    if (!t) return;
+    if (t.id === "zaChatInput") {
+      st.chatInput = t.value || "";
+    } else if (t.id === "zaRange") {
+      st.seeking = true;
+      st.play.t = Number(t.value) || 0;
+      const time = root("#zaTime");
+      const dur = st.play.duration || (st.ready && st.ready.duration) || 0;
+      if (time) time.textContent = `${formatZaTime(st.play.t, true)} / ${formatZaTime(dur, true)}`;
+      zaPost({ type: "forge:seek", t: st.play.t });
+    }
+  });
+
+  page.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const row = ev.target.closest && ev.target.closest(".za-work-row");
+    if (row && ev.target === row) {
+      ev.preventDefault();
+      zeroAnimSelectWork(row.dataset.dir || "");
+    }
+  });
+
+  // 挂载收尾：离开本页期间被中断的导出 / 生成
+  if (st.exportState.active && (!st.iframe || !st.iframe.isConnected)) {
+    st.exportState.active = false;
+    st.exportState.error = "离开工具页导致导出中断：请回到预览后重新点「导出 MP4」。";
+  }
+  if (st.chatting) st.previewTab = "process";
+  renderAll();
+  zeroAnimConsumePending();
+  void zeroAnimLoadState(true);
+}
+
+
 function toolboxPageHtml(active) {
   const backLabel = active ? "返回项目" : "返回工作台";
   return `
@@ -31393,6 +32680,27 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">画风志 Frame Atlas</span>
           <span class="toolbox-desc">32 种小众高级画风 + 预制 Forge 风格参考样图：看图选画风，复制提示词做插画与动画</span>
         </button>
+        <button class="toolbox-card" id="toolboxZeroAnim" type="button" data-tool="zero-anim" title="打开零生图动画：一句话生成纸雕 / 手作定格小动画，全程纯代码渲染、不生图、不用视频模型，自检通过可导出 MP4">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxZeroAnimGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#f6b26b"/><stop offset=".5" stop-color="#e8798f"/><stop offset="1" stop-color="#7c6cf0"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxZeroAnimGrad)"/>
+              <path d="M14 58l20-16 15 10 13-15 20 16 12-9 12 12v12H14V58Z" fill="rgba(10,14,28,.30)"/>
+              <path d="M22 55l12-10 11 8 10-12 14 12 9-7 10 10" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".85"/>
+              <circle cx="83" cy="22" r="9" fill="#fff" fill-opacity=".92"/>
+              <path d="M79.6 18.2L88.6 22l-9 3.8v-7.6Z" fill="#e8698f"/>
+              <path d="M20 20h22a3 3 0 013 3v10a3 3 0 01-3 3H20a3 3 0 01-3-3V23a3 3 0 013-3Z" fill="rgba(255,255,255,.88)"/>
+              <path d="M22 25.5h11M22 31h7" stroke="#7c6cf0" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M100 47l1.8 3.8 3.8 1.8-3.8 1.8L100 58l-1.8-3.6-3.8-1.8 3.8-1.8L100 47Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">零生图动画</span>
+          <span class="toolbox-desc">一句话做纸雕 / 手作定格小动画，纯代码渲染不生图，导出 MP4</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -31448,6 +32756,10 @@ function bindToolboxPage() {
   });
   document.getElementById("toolboxFrameAtlas")?.addEventListener("click", () => {
     S.toolPage = "frame-atlas";
+    renderApp();
+  });
+  document.getElementById("toolboxZeroAnim")?.addEventListener("click", () => {
+    S.toolPage = "zero-anim";
     renderApp();
   });
 }
@@ -32121,6 +33433,7 @@ let SC = null;
 let RD = null;
 let IC = null;
 let WC = null;
+let ZA = null;
 
 function backToToolbox() {
   // 正在跑的工具不会被打断：切回工具库后自动收起到右下角后台浮窗，随时点开继续看。
@@ -42630,6 +43943,21 @@ function bgToolTasks() {
   if (MIG && (MIG.checking || MIG.previewing || MIG.gateRunning)) {
     tasks.push({ key: "tool:motion-import-gate", source: "tool", tool: "motion-import-gate", title: "导入前动作闸门", detail: MIG.gateRunning ? "正在运行质量闸门…" : MIG.previewing ? "正在预览…" : "正在检查导入动作…" });
   }
+  if (ZA) {
+    if (ZA.chatting) {
+      const who = ZA.mode === "edit" ? (ZA.selectedName || "修改动画") : "新建动画";
+      const notices = Array.isArray(ZA.chatNotices) ? ZA.chatNotices : [];
+      const last = notices.length ? String(notices[notices.length - 1]) : "";
+      tasks.push({ key: "tool:za:chat", source: "tool", tool: "zero-anim", title: "零生图动画", detail: `${last ? `${last} · ` : ""}Claude 正在${ZA.chatAuto ? "自动修复" : "写代码生成"}：${who}` });
+    }
+    if (ZA.probing) {
+      tasks.push({ key: "tool:za:probe", source: "tool", tool: "zero-anim", title: "零生图动画", detail: "正在自检画面（采样 6 帧：非空白 / 有运动 / 规格一致）…" });
+    }
+    if (ZA.exportState && ZA.exportState.active) {
+      const ex = ZA.exportState;
+      tasks.push({ key: "tool:za:export", source: "tool", tool: "zero-anim", title: "零生图动画", detail: ex.done >= ex.total && ex.total > 0 ? "正在编码 MP4 并校验…" : `正在渲染并导出 MP4：第 ${ex.done || 0}/${ex.total || 0} 帧` });
+    }
+  }
   for (const t of tasks) {
     if (!bgDock.firstSeen.has(t.key)) bgDock.firstSeen.set(t.key, now);
     t.startedAt = bgDock.firstSeen.get(t.key);
@@ -42967,6 +44295,11 @@ window.addEventListener("message", (ev) => {
     handleUiAuditMessage(ev.data);
   } catch (e) {
     /* 非审查消息忽略 */
+  }
+  try {
+    handleZeroAnimMessage(ev);
+  } catch (e) {
+    /* 非零生图动画消息忽略 */
   }
 });
 

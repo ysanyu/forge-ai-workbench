@@ -5,6 +5,22 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.182] - 2026-12-28
+
+### 新增
+- **工具库新增「零生图动画」工具（11 个功能入口）：一句话生成纯代码动画并导出 MP4，全程不生图、不用视频模型**：解析抖音「三万AIGC」《两个超绝 Skill，低成本做小动画》里两个 Skill 的思路（papercraft 纯代码 3D 立体纸雕「零生图直出、可交互纸片小世界」；lemo-anime「8 种手工材质定格动画」），做成 Forge 的两个**无生图**风格——两套引擎、运行时与 Claude 提示词都在本机，不调用任何生图 / 视频 API，不联网。
+  - **立体纸雕引擎 `ForgePaper`（`src-tauri/resources/zero-anim/forge-papercraft.js`）**：纯 Canvas 2D 伪 3D 纸雕小世界——透视地面 / 起伏小路 / 河与木桥 / 农田 / 远山纸层 / 白云飞鸟 / 纸纹颗粒与暗角；角色沿路行走（7 种主角：小孩 / 狐狸 / 兔子 / 小熊 / 小猫 / 小鹿 / 小鸟）；路边 20+ 种纸片道具（小屋 / 塔楼 / 风车 / 阔叶树 / 松树 / 栅栏 / 路灯 / 木桥 / 帆船 / 篝火 / 帐篷 / 水井 / 雪人 / 小动物……）在主角走近时「从纸面翻起」（弹出 + 回弹 + 平铺垫片过渡）；白天 → 黄昏 → 月夜平滑切换（窗灯 / 路灯 / 篝火发光、星星月亮、萤火虫、昼夜色板）；字幕纸签与标题；**互动探索**：方向键 / A D 让角色沿路走，空格 / T / 点击画面切换昼夜。
+  - **手作定格引擎 `ForgeCraft`（`src-tauri/resources/zero-anim/forge-craft.js`）**：纯 Canvas 2D 程序化 8 种手工材质（黏土 / 纸艺 / 铁皮玩具 / 羊毛毡 / 硬纸壳 / 木偶 / 钩织 / 拼布，各有专属纹理与描边：指纹压痕 / 纸纤维 / 铆钉高光 / 毛毡点阵 / 瓦楞条纹 / 木纹 / 针脚 / 拼布缝线）；11 种角色（企鹅 / 小熊 / 兔子 / 小猫 / 小鸡 / 小恐龙 / 青蛙 / 狐狸 / 小孩 / 章鱼 / 小鸟）+ 18 种道具 + 11 种布景（房间 / 厨房 / 天空 / 海边 / 森林 / 田野 / 雪地 / 夜空 / 太空 / 舞台 / 小街）；12 步/秒定格表演（`popIn` / `jump` / `hop` / `wave` / `nod` / `wobble` / `spin` / `shake` / `happy` / `sad` / `sleep` / `walkTo` / `look`）+ 手工抖动 boil + 定格步进相机推近。
+  - **运行时 `forge-anim-runtime.js`**：预览播放 / 暂停 / 拖动进度 / 互动模式切换；**确定性逐帧自检 probe**（等距 6 帧缩略采样：亮度标准差 / 颜色数判空白、帧差判运动、尺寸 / 时长 / 帧率核对）；**逐帧导出**（按 8 帧一批 `toDataURL` → postMessage 给父页 → Rust 落盘 → ack 流控）；错误上报；严格 CSP 注入（`default-src 'none'`、禁 `connect-src` / 外链脚本 / 图片字体仅 data:）。
+  - **后端 `src-tauri/src/zero_anim.rs` + 7 个 `async + spawn_blocking` 命令**（`zero_anim_state` / `_create` / `_read` / `_chat` / `_save_check` / `_write_frames` / `_encode_video`）：作品存 `~/Documents/ForgeZeroAnim/<id>/`（`work.json` 元数据、`scene.js` + `storyboard.md`、`engines/` + `examples/` + `ENGINE_API.md` + `index.html` 供 Claude 阅读、`exports/` 导出 MP4）；`zero_anim_read` 内联运行时 + 两套引擎 + `scene.js`（`</script` 转义）+ CSP 返回组装 HTML；静态检查（风格对应 define / 禁外链 / 禁 `Math.random`、`Date.now`、`new Date`、`performance.now` 等非确定源 / 禁 TODO 占位 / 大小上限）；Claude 提示词强制「零生图、只写 scene.js + storyboard.md、规格一致、`node --check scene.js`」并附 `ENGINE_API.md` + 示例（预授权 `Bash(node:*)`）；`zero_anim_write_frames` 校验 base64 / JPEG·PNG 魔数 / 大小并顺序落盘到临时帧目录；`zero_anim_encode_video` 调本机 `ffmpeg`（libx264 / yuv420p / faststart）→ `ffprobe` 校验尺寸 / 时长（`judge_video_meta`）→ 清理本工具自己的临时帧目录 → 写导出记录（保留最近 10 条）；作品目录越界拒绝（`resolve_work_dir`）；所有帧 / 临时文件只写本应用临时目录，不删任何用户文件。
+  - **工具页 `mountZeroAnimPage`（工具箱卡片「零生图动画」，工具库 10 → 11）**：紧凑标题栏 + 「使用方式」tip（`.vt-tip-pop` 可滚动）；「工具设置」默认收起（Claude / ffmpeg / ffprobe 环境检查 + 工作目录 + 零生图说明）；**2:3 左右分栏**——左「作品记录」（状态徽标 自检通过 / 自检未通过 / 待自检 / 未生成 + 上次导出 + 打开目录）+ 底部「新建动画」；右上「展示效果」（`成片预览` / `分镜脚本` / `生成过程` 页签；预览 iframe `sandbox="allow-scripts"` + `data:text/html` URL + 无 `allow-same-origin`；播放 / 暂停 / 进度条、互动探索 / 返回成片、导出 MP4、作品目录；自检结果 + 原因清单 + 6 帧采样缩略图 + 「重新自检」；导出进度 / 成功（打开视频 / 在访达中显示）/ 失败重试；旧导出快捷打开）；右下「Claude 输入」（新建可选 立体纸雕 / 手作定格 + 材质 + 画幅 16:9 / 9:16 / 1:1 + 时长 6/8/10/12/15s + 帧率 24/30fps，示例灵感一键填入；修改时锁定规格；发送即清空；「查看思考过程」`data-think-open="za"` 走统一弹窗，页面内不展示思考）。
+  - **自检把关 + 自动修复**：前端 `probeVerdict`（`src/zero-anim.js`）判 空白 / 静止 / 报错 / 尺寸·时长·帧率不一致；未通过时自动以 `mode=repair` 让 Claude 修 `scene.js`（最多 2 轮），仍失败明确列出原因并禁用导出（**绝不把空白 / 静止画面当成功**）；自检结果持久化到 `work.json`；导出前强制要求自检通过 + ffmpeg 就绪。
+  - **后台浮窗与重挂载**：`bgToolTasks` 新增 `tool:za:chat`（Claude 生成 / 自动修复）、`tool:za:probe`（自检）、`tool:za:export`（逐帧导出 / 编码）；生成 / 自检 / 导出中途离开工具页会收进右下角浮窗，点回来继续（后台完成时自动打开预览并自检；离页导致导出中断给出明确提示）。
+  - **测试**：Rust `zero_anim` 16 条单测（规格 / 命名 / 静态检查 / HTML 组装与转义 / 提示词 / 分镜标题 / 作品读写与路径越界 / 帧校验与写入 / ffprobe 判定 / 导出命名 / 真实 ffmpeg 编码校验 + 2 条 `#[ignore]` live Claude 生成验证）；新增 `tests/zero-anim.test.js`（枚举 / 归一 / 自检判定 / 修复请求 / 导出摘要 / 命令与样式守卫）；`tests/entry-import.test.js` 同步 `zero-anim` 模块顺序；`tests/ui-discipline.test.js` 增补零生图动画纪律断言；`tests/frame-atlas.test.js` / `tests/interest-card.test.js` / `tests/world-creator.test.js` 同步 11 个工具；`scripts/ui_smoke.py` 增补零生图动画全流程（真实引擎 iframe 预览 → 自检通过 → 播放 / 拖动 / 互动探索 → 分镜 / 生成过程 / 思考弹窗 → 真实逐帧导出 48 帧 + 编码桩 + 打开视频 → 新建手作定格竖屏 → 后台浮窗 → 空白画面自动修复 1 轮通过 → 修复上限 2 轮仍失败禁止导出）。
+
+### 修复
+- 
+
 ## [2.33.181] - 2026-12-27
 
 ### 新增

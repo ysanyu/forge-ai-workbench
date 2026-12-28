@@ -114,7 +114,7 @@ assert.ok(main.includes("抖音造世界"), "工具箱卡片名应为抖音造�
 assert.ok(main.includes('S.toolPage === "world-creator"'), "renderApp 缺少 world-creator 路由");
 assert.ok(main.includes("function mountWorldCreatorPage(host)"), "缺少 mountWorldCreatorPage");
 assert.ok(main.includes('from "./world-creator.js"'), "main.js 未导入 world-creator.js 纯模块");
-assert.ok(main.includes("10 个工具"), "工具库角标应显示 10 个工具");
+assert.ok(main.includes("11 个工具"), "工具库角标应显示 11 个工具");
 // 布局：工具设置默认收起 + 2:3 分栏 + 默认新建
 const wcStateFn = main.slice(main.indexOf("function worldCreatorUiState()"), main.indexOf("function mountWorldCreatorPage(host)"));
 assert.ok(wcStateFn.includes("settingsOpen: false"), "工具设置默认应收起");
@@ -128,5 +128,5 @@ for (const cmd of ["world_creator_state", "world_creator_skill_install", "world_
   assert.ok(smoke.includes(`case "${cmd}":`), `冒烟桩缺少 ${cmd}`);
 }
 assert.ok(smoke.includes("#toolboxWorldCreator"), "冒烟缺少抖音造世界工具卡断言");
-assert.ok(smoke.includes('"10 个工具"'), "冒烟断言需同步 10 个工具");
+assert.ok(smoke.includes('"11 个工具"'), "冒烟断言需同步 11 个工具");
 assert.ok(entryImport.includes('["world-creator", "src/world-creator.js"]'), "tests/entry-import.test.js 需同步 world-creator 模块");

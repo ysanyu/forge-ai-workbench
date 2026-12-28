@@ -217,7 +217,7 @@ assert.ok(main.includes("抖音兴趣卡"), "工具箱卡片名应为抖音兴�
 assert.ok(main.includes('S.toolPage === "interest-card"'), "renderApp 缺少 interest-card 路由");
 assert.ok(main.includes("function mountInterestCardPage(host)"), "缺少 mountInterestCardPage");
 assert.ok(main.includes('from "./interest-card.js"'), "main.js 未导入 interest-card.js 纯模块");
-assert.ok(main.includes("10 个工具"), "工具库角标应显示 10 个工具");
+assert.ok(main.includes("11 个工具"), "工具库角标应显示 11 个工具");
 // 工具页硬性规范：统一页头 + 可滚动主体 + 返回入口 + 原主视图
 assert.ok(main.includes("vt-page-body vt-stack") && main.includes('id="icPage"'), "兴趣卡页应使用 vt-page-head + vt-page-body.vt-stack");
 // 环境检查 / 第 1-3 步收进「工具设置」默认收起
@@ -262,7 +262,7 @@ assert.ok(smoke.includes('case "interest_card_skill":'), "冒烟桩缺少 intere
 assert.ok(smoke.includes('case "interest_card_list":'), "冒烟桩缺少 interest_card_list");
 assert.ok(smoke.includes('case "interest_card_pull":'), "冒烟桩缺少 interest_card_pull");
 assert.ok(smoke.includes('case "interest_card_chat":'), "冒烟桩缺少 interest_card_chat");
-assert.ok(smoke.includes('"10 个工具"'), "冒烟断言需同步 10 个工具");
+assert.ok(smoke.includes('"11 个工具"'), "冒烟断言需同步 11 个工具");
 assert.ok(smoke.includes("#toolboxInterestCard"), "冒烟缺少抖音兴趣卡工具卡断言");
 // 样式
 assert.ok(css.includes(".ic-"), "styles.css 缺少 .ic-* 样式");
