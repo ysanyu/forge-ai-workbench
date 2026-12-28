@@ -5,6 +5,18 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.183] - 2026-12-28
+
+### 新增
+- **新增「战斗打击感 6 层规范」（Forge 强制规范）**：解析抖音「还没醒er」《Godot 打击感怎么做？把这一刀拆成 6 层》视频（逐帧读幻灯片：00 基线只有 `hp -= dmg` 像砍空气 → 01 顿帧 Hit Stop → 02 震屏 Screen Shake `trauma²` → 03 受击闪白 Hit Flash → 04 击退 + 形变 Knockback & Squash → 05 粒子 + 跳字 Particles & Numbers → 06 分层音效 Layered SFX → 6 层效果 = 6 行调用），固化为**所有涉及战斗的项目与工具的统一规范**——战斗命中必须在同一个命中处理函数里按顺序触发 6 层：**01 顿帧**（0.05~0.2s，普攻 0.1s，`Engine.time_scale = 0` / Web timeScale 冻结 + 真实时间恢复，UI / 输入不卡）→ **02 震屏**（trauma 累加 clamp 1、`delta * 1.5` 衰减、`trauma²` 幅度、随机 ±30px 偏移叠加在相机基准位置）→ **03 受击闪白**（受击者变白 0.1~0.12s，`mix(c.rgb, vec3(1.0), flash)` 保留 alpha 轮廓，闪完恢复原色）→ **04 击退 + 形变**（沿命中方向 `velocity = dir * 700` / 冲量 + 阻尼、`scale = Vector2(1.4, 0.6)` 压扁后 BACK/ELASTIC tween 弹回）→ **05 粒子 + 跳字**（命中点一次性 one_shot 火花 + 冲击波环 + 伤害数字 `pos + (0, -80)` 上飘淡出，暴击 CRITICAL 更大更黄）→ **06 分层音效**（低频重击 Thump + 中频碎裂 Crack + 高频风声 Swish 三层同时播，`pitch_scale` 每次随机 0.9~1.1，连打不吞音）；含轻 / 普攻 / 重击 / 暴击·大招分级参数表、Godot 4 参考代码与 Phaser / Three / Pixi / Laya / Canvas / 造世界引擎落地速查、验收清单；**缺一层不算完成**，非战斗项目不强行套用。
+  - **规范文档**：新增 `docs/combat-feel-6-layers.md`（规范全文）。
+  - **Rust 模块 `src-tauri/src/combat_feel.rs`**：`include_str!` 内嵌规范全文（文档 / 提示词同源）；6 层定义 `COMBAT_LAYERS` + `COMBAT_FEEL_SHORT_RULE`；提示词 `prompt_block_for_engine` / `prompt_block_if_combat` / `combat_feel_prompt_block` / `design_card_block`（按引擎给 Godot / Phaser / Three / Pixi / Laya / Talos / Canvas 落地要点与 6 个核对项）；战斗识别 `is_combat_text`（中文子串 + 英文单词边界，避免 shop/ship 误判 hp）与 `is_combat_project`（项目描述 + 正式玩法设计卡剔除模板行与第 9/10/11 节自动注入文案 + 原型 + 前端源码；消消乐 / 跑酷等非战斗小游戏不被默认设计卡里的通用「攻击 / 敌人」字样误判）；代码核对 `code_checks` 6 项（`combatHitStop` 打击感 01 顿帧 / `combatShake` 02 震屏 / `combatFlash` 03 受击闪白 / `combatKnockback` 04 击退 + 形变 / `combatParticles` 05 粒子 + 跳字 / `combatSfx` 06 分层音效（三层中至少两层 + 音高随机）），逐层给出缺失原因与修复建议。
+  - **全项目 / 全工具注入与核对**：`generator::game_design_prompt_block` 追加 `combat_feel_prompt_block`（覆盖小游戏对话 / 原型 / UI / 代码 / 一条龙代码修复等提示词）；`game_skill::skill_markdown_block` 追加 `design_card_block`（新小游戏设计卡模板常驻「## 11. 战斗打击感 6 层规范」，玩法页可见）；`game_skill::RUNTIME_CODE_REQUIREMENTS` 命中反馈条升级为 6 层规范；`game_skill::code_action_report`（`game_action_code_check`）在战斗项目中自动追加 6 项打击感核对（缺项进入 `missing` 并随回填修复提示词打回 Claude），非战斗项目不追加；`commands.rs` 小游戏对话提示词按本次用户消息判断战斗并注入，文档提炼 `distill_game_prompt` 与一条龙设计卡提示词也注入；`interest_card::build_chat_prompt`（需求 + 兴趣卡设计卡 / DESIGN.md / 数值卡判定战斗）与 `world_creator::build_chat_prompt`（需求判定战斗）同样注入 6 层规范。
+  - **测试**：Rust `combat_feel` 8 条（规范文档与 6 层、战斗文本识别、Godot / Web 提示词、完整 6 层代码通过、视频基线 `hp -= dmg` 6 项全缺、漏形变 / 单层音效精确报缺、模板不误判 / 设计卡 / 原型 / 源码识别战斗、`code_action_report` 仅战斗项目追加 6 项且补齐后全过、小游戏 / 兴趣卡 / 造世界提示词注入与否）；新增 `tests/combat-feel.test.js`；`game_skill` 完整代码测试夹具补齐 6 层；`scripts/ui_smoke.py` 代码核对桩与断言同步追加 6 个打击感标签（共 20 项）。
+
+### 修复
+- 
+
 ## [2.33.182] - 2026-12-28
 
 ### 新增

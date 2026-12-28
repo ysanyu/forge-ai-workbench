@@ -508,6 +508,8 @@ fn distill_game_prompt(
         strategy,
         docs_text,
     );
+    let combat_text = format!("{} {}", meta.description, docs_text);
+    out.push_str(&crate::combat_feel::prompt_block_if_combat(&combat_text, &meta.frontend));
     if !feedback.is_empty() {
         out.push_str(&format!("\n\n【上一轮提炼未通过，请逐项修正】\n{}", feedback));
     }
@@ -3705,7 +3707,11 @@ fn chat_blocking(
         _ => String::new(),
     };
     let gate = crate::generator::kind_gate_rule_full(&meta.kind, &meta.frontend, &meta.orientation);
-    let game_design = crate::generator::game_design_prompt_block(&project_path);
+    let mut game_design = crate::generator::game_design_prompt_block(&project_path);
+    // 战斗打击感 6 层规范：本次对话提到战斗（攻击 / 怪物 / 受击…）也立即注入（不等设计卡更新）
+    if crate::generator::normalize_kind(&meta.kind) == crate::generator::KIND_MINIGAME {
+        game_design.push_str(&crate::combat_feel::prompt_block_if_combat(&prompt, &meta.frontend));
+    }
     let quality = crate::generator::quality_checklist(&meta.kind, &meta.frontend, &meta.backend);
     let product_spec = crate::generator::product_spec_prompt_block(&project_path);
     // 对话里问「BVH 怎么烘焙 / 怎么清理曲线 / 动捕重定向」时，自动注入 Forge 内置
@@ -13754,6 +13760,12 @@ fn onestop_design_balance_blocking(
             },
             need_first = need_first,
             round = round,
+        );
+        let combat_text = format!("{} {}", meta.description, brief);
+        let prompt = format!(
+            "{}{}",
+            prompt,
+            crate::combat_feel::prompt_block_if_combat(&combat_text, &meta.frontend)
         );
         let _ = claude_runner::run_chat_collect(
             &bin,

@@ -437,6 +437,7 @@ pub fn build_chat_prompt(
     mode_label: &str,
     work_dir: &Path,
 ) -> String {
+    let combat_section = crate::combat_feel::prompt_block_if_combat(request, "world");
     format!(
         "你是 Forge「抖音造世界」工具里的协作助手。任务：{mode_label}。\n\n\
 【必须遵守：先读造世界技能】\n\
@@ -449,7 +450,7 @@ pub fn build_chat_prompt(
 - 当前是 Forge 里的非交互执行，没有 question 工具：技能要求向用户确认的事项（例如：场景生成模式「高品质模式 / 标准模式」；调用 `generation start model` / `generation start map` 等会消耗星光的服务前的费用确认），请在回复里用文字把选项、费用说明列清楚并停下来，等用户下一条消息确认后再继续；不要替用户擅自选择或绕过确认。\n\
 - 用户已在本条需求里明确同意时，可按技能规则继续。\n\n\
 【工作目录】\n- {dir}\n\n\
-【用户需求】\n{request}\n\n\
+【用户需求】\n{request}\n{combat_section}\n\
 【硬性约束】\n\
 - 不要读取、拼接或要求用户提供密码、验证码、Cookie 或令牌；登录只在造世界编辑器里由用户用抖音扫码完成。\n\
 - 不要删除用户文件；不要改动当前项目与造世界工作区以外的路径。\n\
@@ -460,6 +461,7 @@ pub fn build_chat_prompt(
         dir = work_dir.display(),
         request = request,
         mode_label = mode_label,
+        combat_section = combat_section,
     )
 }
 

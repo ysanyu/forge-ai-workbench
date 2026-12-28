@@ -3,6 +3,7 @@ mod brief_docs;
 mod cloud_deploy;
 mod world_creator;
 mod zero_anim;
+mod combat_feel;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;

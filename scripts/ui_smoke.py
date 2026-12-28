@@ -967,6 +967,12 @@ export default function StatusBar() {
           ["spriteGrid", "精灵图按实测网格切帧", "未发现与资产库实测网格冲突的硬编码切帧", "按 demoRows × demoCols 切帧"],
           ["transparentAssets", "角色素材透明底抠图", "已确认的角色 / 动作素材都是透明底 PNG", "运行透明底抠图或重新生成"],
           ["actionPoses", "角色动作状态机与姿态", "源码里有角色动作状态（idle / walk / run / jump / attack / skill / hurt / death）与命中帧绑定", "按姿态规范实现动作状态机"],
+          ["combatHitStop", "打击感 01 顿帧（Hit Stop）", "源码里有顿帧 / 命中冻结逻辑（hitstop / time_scale = 0）", "命中瞬间冻结游戏时间 0.05~0.2s 并用真实时间恢复"],
+          ["combatShake", "打击感 02 震屏（Screen Shake）", "源码里有震屏逻辑（trauma / shake / camera offset）", "trauma 累加 + 衰减 + trauma² 偏移"],
+          ["combatFlash", "打击感 03 受击闪白（Hit Flash）", "源码里有受击闪白逻辑（flash / shader_parameter/flash）", "受击者变白 0.1~0.12s 并保留 alpha 轮廓"],
+          ["combatKnockback", "打击感 04 击退 + 形变（Knockback & Squash）", "源码里有击退 + 形变（沿命中方向速度 + 压扁回弹）", "velocity = dir * 700 + scale (1.4, 0.6) → 弹回"],
+          ["combatParticles", "打击感 05 粒子 + 跳字（Particles & Numbers）", "源码里有命中粒子 + 伤害跳字", "命中点一次性火花 + 冲击波 + 伤害数字"],
+          ["combatSfx", "打击感 06 分层音效（Layered SFX）", "源码里有分层音效（低频重击 + 中频碎裂 + 高频风声）", "音高随机 0.9~1.1"],
         ];
         const checks = base.map(([id, label, detail, hint]) => ({ id, label, ok: id === "heroAction" ? ok : true, detail, hint }));
         return {
@@ -8194,7 +8200,7 @@ def main():
         game_page.wait_for_selector("#gsCode .gs-code-item", timeout=4000)
         assert game_page.evaluate("(window.__gsCodeCheckCalls || []).length > 0"), "专项页应调用 game_action_code_check"
         gs_code_labels = game_page.eval_on_selector_all("#gsCode .gs-code-item .gs-code-head b", "els => els.map(e => e.textContent.trim())")
-        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈", "素材清晰度（原图加载）", "2D 画面不套 3D 后处理", "背景不变形不重复", "角色立绘不融边", "角色贴地与层次", "精灵图按实测网格切帧", "角色素材透明底抠图", "角色动作状态机与姿态"], f"代码动作核对项不对: {gs_code_labels}"
+        assert gs_code_labels == ["动画资产已接入源码", "英雄技能 / 攻击动作", "技能 / 命中特效层", "怪物受击动作与特效", "音效", "命中反馈", "素材清晰度（原图加载）", "2D 画面不套 3D 后处理", "背景不变形不重复", "角色立绘不融边", "角色贴地与层次", "精灵图按实测网格切帧", "角色素材透明底抠图", "角色动作状态机与姿态", "打击感 01 顿帧（Hit Stop）", "打击感 02 震屏（Screen Shake）", "打击感 03 受击闪白（Hit Flash）", "打击感 04 击退 + 形变（Knockback & Squash）", "打击感 05 粒子 + 跳字（Particles & Numbers）", "打击感 06 分层音效（Layered SFX）"], f"代码动作核对项不对: {gs_code_labels}"
         gs_code_text = game_page.inner_text("#gsCode")
         assert "缺 1 项" in gs_code_text and "英雄技能 / 攻击动作" in gs_code_text, gs_code_text
         game_page.click("#gsCodeBackfill")

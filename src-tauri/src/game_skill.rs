@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// 技能机制通用说明（供提示词与设计卡复用）。
-pub const SKILL_MECHANISM_PROMPT: &str = "技能不是一张铺满屏幕的贴图，而是「英雄动作关键帧 + 独立特效层 + 命中反馈」的组合：角色切到技能动作（精灵图逐帧或骨骼 clip，按时间轴分 前摇 → 命中 → 收招 三段，命中帧单独标出），命中瞬间在命中点生成独立特效（刀光弧线 / 冲击波 / 粒子 / 屏幕震动 / 命中停顿 hitstop / 伤害飘字），并锁定该帧触发伤害判定、特效与音效；技能期间锁定移动输入，收招后可衔接取消 / 连招。精灵图必须按固定网格（行列 × 帧）单帧裁切使用，严禁把整张精灵图放大当技能底图或全屏特效。";
+pub const SKILL_MECHANISM_PROMPT: &str = "技能不是一张铺满屏幕的贴图，而是「英雄动作关键帧 + 独立特效层 + 命中反馈」的组合：角色切到技能动作（精灵图逐帧或骨骼 clip，按时间轴分 前摇 → 命中 → 收招 三段，命中帧单独标出），命中瞬间在命中点生成独立特效并按 Forge【战斗打击感 6 层规范】在同一命中处理里依次触发：01 顿帧（hitstop）→ 02 震屏 → 03 受击闪白 → 04 击退 + 形变 → 05 粒子 + 跳字（伤害飘字）→ 06 分层音效，并锁定该帧触发伤害判定；技能期间锁定移动输入，收招后可衔接取消 / 连招。精灵图必须按固定网格（行列 × 帧）单帧裁切使用，严禁把整张精灵图放大当技能底图或全屏特效。";
 
 /// 专项检查定义（id, 名称, 期望, 验证建议）。
 pub const SKILL_CHECK_DEF: (&str, &str, &str, &str) = (
@@ -30,8 +30,9 @@ pub fn skill_markdown_block(engine: &str) -> String {
         _ => "2D 引擎（Phaser / PixiJS / 原生 Canvas）落地要点：角色用精灵图帧序列或骨骼（Spine / DragonBones / 代码骨骼）；技能分 前摇 → 命中 → 收招 三帧区间（`frames: attack 4-7` 等），命中帧回调里生成独立特效（Additive 精灵 / 粒子 / 刀光弧线 / 冲击波），加 `hitstop` 冻结 60~120ms、目标闪烁、相机震动、伤害飘字；角色精灵用 `setFrame` / 帧矩形从固定网格里取单帧，禁止用整张精灵图当背景或全屏特效。",
     };
     format!(
-        "## 9. 技能机制与英雄动作（自动注入）\n{}\n### 落地要点（按当前引擎）\n{}\n### 专项检查：{}\n- 期望：{}\n- 验证：{}\n\n## 10. 角色 / 怪物动作姿态规范（自动注入）\n{}\n",
-        SKILL_MECHANISM_PROMPT, engine_note, label, expected, hint, crate::game_pose::CHARACTER_ACTION_POSES_PROMPT
+        "## 9. 技能机制与英雄动作（自动注入）\n{}\n### 落地要点（按当前引擎）\n{}\n### 专项检查：{}\n- 期望：{}\n- 验证：{}\n\n## 10. 角色 / 怪物动作姿态规范（自动注入）\n{}\n\n{}",
+        SKILL_MECHANISM_PROMPT, engine_note, label, expected, hint, crate::game_pose::CHARACTER_ACTION_POSES_PROMPT,
+        crate::combat_feel::design_card_block(engine)
     )
 }
 
@@ -138,7 +139,7 @@ pub const RUNTIME_CODE_REQUIREMENTS: &str = r#"【最终代码必须体现动作
 2. 普攻 / 劈砍：英雄播放攻击动作帧（attack / slash 精灵图网格逐帧或骨骼 clip），命中帧在命中点生成刀光 / 斩击特效并播放命中音效，配 hitstop 与伤害飘字。
 3. 怪物受击：怪物播放受击动作（hurt / 受击帧或骨骼 clip），叠加受击闪白（tint / 透明度闪一下）、受击火花特效与受击音效；被击杀时播放死亡动作与消散特效。
 4. 音效：技能 / 攻击 / 命中 / 受击 / 死亡 / UI 点击都要有音效（优先用资产库已确认的音效文件，缺失时用 WebAudio 合成短音兜底，加载失败静音不报错）。
-5. 命中反馈：命中帧触发 hitstop（60~120ms 冻结或减速）、受击方击退 / 抖动、相机震动（大招才用大震动）、伤害飘字与分数 / 怒气变化。
+5. 命中反馈（战斗打击感 6 层规范 · 涉及战斗时全部落地，缺一层不算完成）：在同一个命中处理函数里按顺序触发——① 顿帧 hitstop（0.05~0.2s，普攻 0.1s，真实时间恢复、time_scale 复原，输入 / UI 不卡）；② 震屏（trauma 累加 clamp 1 + 按 dt 衰减 + trauma² 幅度，轻击微颤、重击猛震）；③ 受击闪白（受击者变白 0.1~0.12s，保留 alpha 轮廓，闪完恢复原色）；④ 击退 + 形变（沿命中方向 velocity = dir * 700 / 冲量 + 阻尼，scale 先压扁拉伸再弹性回弹）；⑤ 粒子 + 跳字（命中点一次性火花 + 冲击波 + 伤害数字，暴击更大更黄）与分数 / 怒气变化；⑥ 分层音效（低频重击 Thump + 中频碎裂 Crack + 高频风声 Swish 三层同时播，pitch 随机 0.9~1.1）。
 6. 资源落地：把资产库已确认的动画 / 特效 / 界面 / 音效图片复制到游戏运行目录（如 frontend/public/assets/），源码里真实加载（TextureLoader / Image / Audio / 帧矩形），加载失败回退代码绘制占位，不能只在注释或代码里写名字而没有实际播放。
 7. 画面清晰度：素材按原图 / 原分辨率加载（1024 源图显示 ≤ 420 CSS px），禁止先把立绘 / 帧缩到 ≤256px 离屏 canvas 再放大；Canvas / WebGL 按 devicePixelRatio 建画布（封顶 2），drawImage 用原图 + imageSmoothingQuality='high'，WebGL 贴图开 mipmap 与 anisotropy 4~8；CSS 不放大位图。
 8. 2D 画面不套 3D 电影后处理：2D 立绘 / 精灵 / HUD 用原色直出（MeshBasicMaterial / Sprite / Canvas2D / Phaser Sprite），不要 HDRI / PBR 法线材质 / ACESFilmic 色调映射 / 全屏 UnrealBloomPass / 景深 / 雾；用 Three.js 画 2D 时 renderer.toneMapping = NoToneMapping、不开 EffectComposer；辉光只做命中帧短时小范围粒子。
@@ -173,7 +174,7 @@ pub struct CodeActionReport {
     pub checked_at: String,
 }
 
-fn collect_code_text(project_dir: &Path) -> (String, usize) {
+pub(crate) fn collect_code_text(project_dir: &Path) -> (String, usize) {
     let mut out = String::new();
     let mut files = 0usize;
     let roots = ["frontend/src", "src", "frontend/public/assets", "frontend"];
@@ -484,14 +485,28 @@ pub fn code_action_report(project_dir: &Path) -> CodeActionReport {
         },
         hint: "按姿态规范实现状态机：待机呼吸 / 走路交替 / 奔跑前倾腾空 / 跳跃起落 / 攻击前摇→命中→收招 / 技能蓄力→释放→收招 / 受击后仰回弹 / 死亡倒下停留；攻击与技能锁定输入并绑定命中帧事件；角色按脚底锚点定位。".into(),
     });
+    // 15) 战斗打击感 6 层规范（涉及战斗的项目逐层核对；非战斗项目不追加）
+    let combat_mode = crate::combat_feel::is_combat_project(project_dir) || crate::combat_feel::is_combat_text(&code);
+    if combat_mode {
+        for cc in crate::combat_feel::code_checks(&code, engine) {
+            checks.push(CodeActionCheck {
+                id: cc.id,
+                label: cc.label,
+                ok: cc.ok,
+                detail: cc.detail,
+                hint: cc.hint,
+            });
+        }
+    }
     let missing: Vec<String> = checks.iter().filter(|c| !c.ok).map(|c| c.label.clone()).collect();
     let ok = missing.is_empty();
     let summary = if files == 0 {
         "还没有找到前端源码文件（frontend/src 或 src 下为空）：先完成一轮对话 / 复刻生成代码后再核对".to_string()
     } else if ok {
         format!(
-            "代码落地核对通过（扫描 {} 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击、音效与命中反馈都已体现，画面清晰度与角色贴地感也通过检查",
-            files
+            "代码落地核对通过（扫描 {} 个文件）：动画资产已接入，技能 / 攻击动作、独立特效、怪物受击、音效与命中反馈都已体现，画面清晰度与角色贴地感也通过检查{}",
+            files,
+            if combat_mode { "；战斗打击感 6 层规范（顿帧 / 震屏 / 受击闪白 / 击退 + 形变 / 粒子 + 跳字 / 分层音效）全部通过" } else { "" }
         )
     } else {
         format!("代码落地核对发现 {} 项缺失（{}）：请按建议补齐并重新核对", missing.len(), missing.join(" / "))
@@ -611,9 +626,12 @@ function playSkill() {
   playSkillFrame(SKILL_SHEET, 3);          // 英雄技能动作帧（网格单帧）
   spawnSkillFx(FX_SLASH, hero.x + facing * 60); // 独立技能特效层（按 facing 镜像）
   hitstop(90); cameraShake(8);
-  for (const e of enemiesInRange(hero.x + facing * 120)) { e.playFrame(ENEMY_HURT); e.flash(); e.knockback(facing * 240); e.hp -= 40; showFloatingText('-40'); }
+  spawnHitParticles(hero.x + facing * 60, 18); // 一次性火花粒子 + 冲击波
+  for (const e of enemiesInRange(hero.x + facing * 120)) { e.playFrame(ENEMY_HURT); e.flash(); e.knockback(facing * 240); e.scale.set(1.4, 0.6); e.hp -= 40; showFloatingText('-40'); }
   audio.play();                            // 技能音效
 }
+const hitLayers = { thump: 'low', crack: 'mid', swish: 'high' }; // 低频重击 + 中频碎裂 + 高频风声
+function playHitSfx() { for (const k of ['thump', 'crack', 'swish']) { const p = sfx[k]; p.playbackRate = 0.9 + Math.random() * 0.2; p.play(); } }
 function jump() { vy = -Math.sqrt(2 * gravity * 120); } // jump 抛物线
 function onEnemyHurt(e, dir) { e.hurt = true; e.flash(); e.velocity.x = dir * 220; playSfx('hurt'); } // knockback 方向
 function drawShadow(ctx, x, y) { ctx.ellipse(x, y + 96, 48, 9, 0, 0, Math.PI * 2); } // contact shadow

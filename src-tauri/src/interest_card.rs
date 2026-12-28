@@ -684,6 +684,14 @@ pub fn build_chat_prompt(
     style_block: &str,
 ) -> String {
     let style = style_block.trim();
+    let mut combat_text = request.to_string();
+    for rel in [".forge/interest-card-design.md", "DESIGN.md", ".forge/interest-card-balance.json"] {
+        if let Ok(t) = std::fs::read_to_string(work_dir.join(rel)) {
+            combat_text.push_str("\n");
+            combat_text.push_str(&t);
+        }
+    }
+    let combat_section = crate::combat_feel::prompt_block_if_combat(&combat_text, "canvas");
     let style_section = if style.is_empty() {
         String::new()
     } else {
@@ -702,7 +710,7 @@ pub fn build_chat_prompt(
    之后所有 CLI 与技能用法都以这份 douyin-interest-card-cli skill 为准；skill 里提到的工程内其它技能文件也按说明读取；也可以执行 `interest-card-cli --help` 查看命令。\n\
 2. 所有 interest-card-cli 命令都带 `--json`，按返回的 JSON 判断下一步。\n\
 3. 修改 / 新建 / 发布前先按技能里的准入校验与确认规则执行；用户需求方向明确且校验通过时直接推进，不要反复让用户确认「建好了」。\n\n\
-【当前工程】\n- 工作目录：{dir}\n{style_section}\n\
+【当前工程】\n- 工作目录：{dir}\n{style_section}{combat_section}\n\
 【默认开启音效（统一纪律）】\n\
 - 所有兴趣卡默认开启音效（除非用户本次需求明确写「不要音效 / 静音 / 关闭音效」）：普通兴趣卡在 feed/feed-card.json 配置合规 BgMusicUrl 且 BgmConfig.auto_play=true（宿主播放背景音乐，不在卡内自实现 BGM 播放器）；小游戏 / 有交互的卡片在卡面与落地页默认接入交互音效（切开 / 点击 / 得分 / 失败等关键反馈，可用 WebAudio 合成或平台合规音频，在首次用户手势里解锁），不要默认静音。\n\n\
 【用户需求】\n{request}\n\n\
@@ -715,6 +723,7 @@ pub fn build_chat_prompt(
         entry = entry_skill,
         dir = work_dir.display(),
         style_section = style_section,
+        combat_section = combat_section,
         request = request,
         mode_label = mode_label,
     )
