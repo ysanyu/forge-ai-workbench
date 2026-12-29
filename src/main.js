@@ -32662,17 +32662,8 @@ async function wdH5Stop() {
   void wdTunnelSync();
 }
 
-// ---------- 外网访问（内网穿透）：在 Forge 内一键开启 / 关闭穿透进程 ----------
-
-/** 各穿透服务的默认命令模板（{port} = 本机 H5 端口，{token} = 令牌）。 */
-function wdTunnelDefaults(provider) {
-  switch (String(provider || "")) {
-    case "cloudflared": return "cloudflared tunnel --url http://127.0.0.1:{port} --no-autoupdate";
-    case "natapp": return "natapp -authtoken={token}";
-    case "cpolar": return "cpolar http {port} -authtoken={token} -log=stdout";
-    default: return "";
-  }
-}
+// ---------- 外网访问（cpolar 内网穿透）：「手机访问」弹窗内填写令牌 → 获取 / 关闭外网地址 ----------
+// 令牌只保存在本机 forge-config.json（0600），不回显已保存的令牌、不上传、不进 git。
 
 /** 归一后端返回的外网访问状态（不含令牌原文）。 */
 function wdTunnelMerge(res) {
@@ -32694,19 +32685,10 @@ function wdTunnelMerge(res) {
   };
 }
 
-/** 表单草稿：首次从后端状态初始化，之后用户输入时保留（不因刷新丢字）。 */
+/** 弹窗里的令牌草稿：只保留本次输入（保存成功后清空；已保存令牌不回显）。 */
 function wdTunnelDraft() {
   const st = wardrobeUiState();
-  if (!st.tunnelDraft) {
-    const t = st.tunnel || {};
-    const provider = String(t.provider || "");
-    st.tunnelDraft = {
-      provider,
-      token: "",
-      command: String(t.command || (provider ? wdTunnelDefaults(provider) : "")),
-      publicUrl: String(t.publicBaseInput || ""),
-    };
-  }
+  if (!st.tunnelDraft) st.tunnelDraft = { token: "" };
   return st.tunnelDraft;
 }
 
@@ -32718,43 +32700,43 @@ async function wdTunnelSync() {
   } catch (e) {
     /* 外网访问状态查询失败不打扰页面 */
   }
-  wdRefresh("settings"); wdRefresh("head");
+  wdH5ModalTunnelPaint();
+  wdRefresh("head");
 }
 
-/** 在 Forge 内开启外网访问：先保存表单配置（令牌只存本机），再启动穿透进程并等公网地址。 */
+/** 在「手机访问」弹窗内点「获取外网地址」：固定用 cpolar，先保存填写的令牌（只存本机配置），再启动穿透并等公网地址。 */
 async function wdTunnelStart() {
   const st = wardrobeUiState();
   if (st.tunnelBusy) return;
   if (!(st.h5 && st.h5.running)) {
-    toast("请先开启手机访问（局域网 H5 服务），再开启外网访问。", "info");
+    toast("请先开启手机访问（局域网 H5 服务），再获取外网地址。", "info");
     return;
   }
   const d = wdTunnelDraft();
-  if (!String(d.provider || "").trim()) {
-    toast("先选择内网穿透服务（cloudflared / natapp / cpolar / 自定义命令）。", "info");
-    return;
-  }
-  if (d.provider === "custom" && !String(d.command || "").trim()) {
-    toast("自定义模式需要填写穿透命令（可用 {port} 代表本机端口）。", "info");
+  const token = String(d.token || "").trim();
+  if (!token && !(st.tunnel && st.tunnel.tokenConfigured)) {
+    toast("请先填写 cpolar 的 authtoken（在 cpolar 后台复制），再点「获取外网地址」。", "info");
     return;
   }
   st.tunnelBusy = true;
   st.tunnel = wdTunnelMerge(Object.assign({}, st.tunnel, { error: "" }));
-  wdRefresh("settings"); wdRefresh("head");
+  wdH5ModalTunnelPaint();
+  wdRefresh("head");
   try {
     const saved = await invoke("wardrobe_tunnel_set_config", {
-      provider: String(d.provider || ""),
-      token: d.token && String(d.token).trim() ? String(d.token).trim() : null,
-      command: String(d.command || ""),
-      publicUrl: String(d.publicUrl || ""),
+      provider: "cpolar",
+      token: token || null,
+      command: "",
+      publicUrl: "",
       clearToken: false,
     });
     if (saved && typeof saved === "object") st.tunnel = wdTunnelMerge(saved);
+    if (st.tunnel.tokenConfigured) st.tunnelDraft = null; // 令牌已存本机，草稿清空不再回显
     const res = await invoke("wardrobe_tunnel_start");
     st.tunnel = wdTunnelMerge(res);
     if (st.tunnel.running) {
       st.tunnelDraft = null;
-      toast("外网访问已开启：公网地址已保留在弹窗和页面上方，可随时复制", "success");
+      toast("外网访问已开启：公网地址已显示在弹窗和页面上方，可随时复制", "success");
     } else if (st.tunnel.error) {
       toast(`外网访问未开启：${st.tunnel.error}`, "error");
     }
@@ -32769,15 +32751,17 @@ async function wdTunnelStart() {
     toast(`外网访问开启失败：${msg}`, "error");
   }
   st.tunnelBusy = false;
-  wdRefresh("settings"); wdRefresh("head");
+  wdH5ModalTunnelPaint();
+  wdRefresh("head");
 }
 
-/** 在 Forge 内关闭外网访问（停掉穿透进程；配置保留，下次可再开）。 */
+/** 在弹窗内关闭外网访问（停掉 cpolar 穿透进程；令牌保留，下次可再点「获取外网地址」）。 */
 async function wdTunnelStop() {
   const st = wardrobeUiState();
   if (st.tunnelBusy) return;
   st.tunnelBusy = true;
-  wdRefresh("settings"); wdRefresh("head");
+  wdH5ModalTunnelPaint();
+  wdRefresh("head");
   try {
     await invoke("wardrobe_tunnel_stop");
     st.tunnel = wdTunnelMerge(Object.assign({}, st.tunnel, { running: false, publicUrl: "", publicBase: "", error: "", logTail: "" }));
@@ -32787,8 +32771,114 @@ async function wdTunnelStop() {
     toast(`关闭外网访问失败：${msg}`, "error");
   }
   st.tunnelBusy = false;
-  wdRefresh("settings"); wdRefresh("head");
+  wdH5ModalTunnelPaint();
+  wdRefresh("head");
   void wdTunnelSync();
+}
+
+/** 手机访问弹窗里的「外网访问 · cpolar 内网穿透」区块 HTML（状态变化时原地重绘）。 */
+function wdH5ModalTunnelHtml() {
+  const st = wardrobeUiState();
+  const tun = st.tunnel || {};
+  const running = !!tun.running;
+  const pub = running && tun.publicUrl ? String(tun.publicUrl) : "";
+  const draft = wdTunnelDraft();
+  const tokenReady = !!(String(draft.token || "").trim() || tun.tokenConfigured);
+  const busy = !!st.tunnelBusy;
+  const badge = `<span class="ic-badge ${running ? "ok" : tun.tokenConfigured ? "" : "warn"}">${running ? "外网已开启" : tun.tokenConfigured ? "令牌已保存" : "未配置"}</span>`;
+  const head = `<div class="wd-h5-modal-tunnel-head">${icon("globe", 13)}<b>外网访问 · cpolar 内网穿透</b>${badge}</div>`;
+  const errHtml = tun.error ? `<div class="wd-h5-modal-tunnel-err">${icon("triangle-alert", 12)}<span>${esc(tun.error)}</span></div>` : "";
+  const logHtml = tun.logTail ? `<details class="wd-tunnel-log"><summary>查看穿透日志（已脱敏）</summary><pre>${esc(tun.logTail)}</pre></details>` : "";
+  if (running) {
+    return `${head}
+      <div class="wd-h5-modal-tunnel-desc">不在同一 Wi-Fi 时，用手机（4G / 5G 或任意 Wi-Fi）打开这个外网地址（已带访问口令）：</div>
+      <div class="wd-h5-modal-url"><code id="wdH5ModalTunnelUrl" title="点一下全选">${esc(pub)}</code></div>
+      <div class="wd-h5-modal-actions wd-h5-modal-tunnel-actions">
+        <button class="btn btn-sm btn-primary" id="wdH5ModalTunnelCopy" type="button">${icon("copy", 13)} 复制外网地址</button>
+        <button class="btn btn-sm btn-ghost" id="wdH5ModalTunnelStop" type="button" ${busy ? "disabled" : ""} title="在 Forge 内关闭 cpolar 内网穿透（局域网手机访问仍保留）">${busy ? '<span class="spinner"></span> 关闭中…' : "关闭外网访问"}</button>
+        <span class="wd-h5-modal-msg" id="wdH5ModalTunnelMsg"></span>
+      </div>
+      ${errHtml}${logHtml}`;
+  }
+  return `${head}
+    <div class="wd-h5-modal-tunnel-desc">手机不在同一 Wi-Fi？在本机用 <b>cpolar</b> 把手机访问映射到公网：粘贴 cpolar 后台的 <b>authtoken</b>，点「获取外网地址」。<b>令牌只保存在本机配置，不上传、不进 git</b>。</div>
+    <div class="wd-h5-modal-tunnel-form">
+      <label class="wd-field"><span>cpolar authtoken</span>
+        <input id="wdH5ModalTunnelToken" type="password" autocomplete="off" spellcheck="false" value="${esc(draft.token || "")}" placeholder="${tun.tokenConfigured ? "已保存令牌（留空不修改，输入新令牌可覆盖）" : "粘贴 cpolar 后台的 authtoken"}" ${busy ? "disabled" : ""} />
+      </label>
+      <button class="btn btn-sm btn-primary" id="wdH5ModalTunnelStart" type="button" ${busy || !tokenReady ? "disabled" : ""} title="${tokenReady ? "保存令牌并启动 cpolar 内网穿透，自动识别公网地址" : "先填写 cpolar authtoken"}">${busy ? '<span class="spinner"></span> 正在获取…' : `${icon("globe", 13)} 获取外网地址`}</button>
+    </div>
+    ${busy ? `<div class="wd-h5-modal-tunnel-state"><span class="spinner"></span><span>正在启动 cpolar 并识别公网地址（首次连接约 10~60 秒），请稍候…</span></div>` : ""}
+    ${!busy && tun.tokenConfigured ? `<div class="wd-h5-modal-tunnel-state">${icon("check", 12)}<span>已保存 cpolar 令牌（只存本机配置；留空直接点「获取外网地址」即可）</span></div>` : ""}
+    ${errHtml}${logHtml}`;
+}
+
+/** 绑定弹窗内 cpolar 区块的点击 / 输入 / 回车事件（每次重绘后重新绑定，避免重复监听）。 */
+function wdH5ModalBindTunnel(overlay) {
+  const box = overlay.querySelector("#wdH5ModalTunnelBox");
+  if (!box) return;
+  box.onclick = (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest("#wdH5ModalTunnelStart")) { void wdTunnelStart(); return; }
+    if (t.closest("#wdH5ModalTunnelStop")) { void wdTunnelStop(); return; }
+    if (t.closest("#wdH5ModalTunnelCopy")) {
+      const url = (wardrobeUiState().tunnel || {}).publicUrl || "";
+      const msg = box.querySelector("#wdH5ModalTunnelMsg");
+      if (!url) return;
+      void copyTextSafe(url).then(() => {
+        if (msg) msg.textContent = "已复制外网地址，手机任意网络均可打开";
+        toast("已复制外网访问地址", "success");
+      }).catch(() => {
+        if (msg) msg.textContent = "复制失败：请长按 / 选中上面的地址手动复制";
+        toast(`复制失败：请手动选中地址复制 ${url}`, "error");
+      });
+      return;
+    }
+    const urlEl = t.closest("#wdH5ModalTunnelUrl");
+    if (urlEl) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(urlEl);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (e) { /* 选不中也能手动拖选 */ }
+    }
+  };
+  box.oninput = (ev) => {
+    const t = ev.target;
+    if (t && t.id === "wdH5ModalTunnelToken") {
+      wdTunnelDraft().token = t.value || "";
+      const btn = box.querySelector("#wdH5ModalTunnelStart");
+      if (btn) btn.disabled = !!wardrobeUiState().tunnelBusy || !(String(t.value || "").trim() || !!((wardrobeUiState().tunnel || {}).tokenConfigured));
+    }
+  };
+  box.onkeydown = (ev) => {
+    if (ev.key === "Enter" && ev.target && ev.target.id === "wdH5ModalTunnelToken") {
+      ev.preventDefault();
+      const btn = box.querySelector("#wdH5ModalTunnelStart");
+      if (btn && !btn.disabled) void wdTunnelStart();
+    }
+  };
+}
+
+/** 状态变化时原地重绘弹窗内的 cpolar 区块（弹窗没开 / 状态没变就跳过，避免打断输入；重绘前保留正在输入的令牌）。 */
+function wdH5ModalTunnelPaint(force = false) {
+  const overlay = document.getElementById("wdH5ModalOverlay");
+  if (!overlay) return;
+  const box = overlay.querySelector("#wdH5ModalTunnelBox");
+  if (!box) return;
+  const st = wardrobeUiState();
+  const t = st.tunnel || {};
+  const sig = [!!t.running, String(t.publicUrl || ""), !!t.tokenConfigured, !!st.tunnelBusy, String(t.error || ""), String(t.logTail || "")].join("|");
+  if (!force && box.dataset.tunnelSig === sig) return;
+  box.dataset.tunnelSig = sig;
+  const tokEl = box.querySelector("#wdH5ModalTunnelToken");
+  // 只有用户正在输入框里编辑时才把 DOM 值同步回草稿；已保存 / 清空草稿后不要把旧输入再带回来
+  if (tokEl && document.activeElement === tokEl) wdTunnelDraft().token = tokEl.value || "";
+  box.innerHTML = wdH5ModalTunnelHtml();
+  wdH5ModalBindTunnel(overlay);
 }
 
 /** 工具设置卡片里的开关（按钮文案已写明 开启 / 关闭 手机访问）。 */
@@ -32816,8 +32906,6 @@ function showWdH5Modal() {
   }
   document.getElementById("wdH5ModalOverlay")?.remove();
   const others = (st.h5.urls || []).filter((u) => u && u !== primary);
-  const tun = st.tunnel || {};
-  const tunUrl = tun.running && tun.publicUrl ? String(tun.publicUrl) : "";
   const overlay = document.createElement("div");
   overlay.className = "overlay";
   overlay.id = "wdH5ModalOverlay";
@@ -32831,16 +32919,12 @@ function showWdH5Modal() {
           <button class="btn btn-primary" id="wdH5ModalCopy" type="button">${icon("copy", 14)} 复制链接</button>
           <span class="wd-h5-modal-msg" id="wdH5ModalMsg"></span>
         </div>
-        ${tunUrl ? `<div class="wd-h5-modal-label" style="margin-top:14px">外网访问已开启：不在同一 Wi-Fi 时，用手机打开这个公网地址（已带访问口令）：</div>
-        <div class="wd-h5-modal-url"><code id="wdH5ModalTunnelUrl" title="点一下全选">${esc(tunUrl)}</code></div>
-        <div class="wd-h5-modal-actions">
-          <button class="btn" id="wdH5ModalTunnelCopy" type="button">${icon("copy", 14)} 复制外网地址</button>
-          <span class="wd-h5-modal-msg" id="wdH5ModalTunnelMsg"></span>
-        </div>` : `<div class="wd-h5-modal-others">不在同一 Wi-Fi？到「工具设置 → 外网访问 · 内网穿透」里在 Forge 内开启内网穿透，公网地址会自动显示在这里和页面上方。</div>`}
+        <div class="wd-h5-modal-tunnel" id="wdH5ModalTunnelBox">${wdH5ModalTunnelHtml()}</div>
         ${others.length ? `<div class="wd-h5-modal-others">本机自测地址：${others.map((u) => `<code>${esc(u)}</code>`).join(" ")}</div>` : ""}
         <div class="wd-h5-modal-hint">
           <div>· 电脑上的 Forge 要保持开着；使用期间手机只做界面，照片拆解 / AI 试穿 / 生图模特都在这台电脑上完成，Key 不出本机。</div>
           <div>· 首次开启若系统弹出「允许传入连接 / 防火墙」提示请点允许。</div>
+          <div>· 不在同一 Wi-Fi 时，在上面填 cpolar authtoken 点「获取外网地址」（用 4G / 5G 或别的 Wi-Fi 打开公网地址）；不用时点「关闭外网访问」。</div>
           <div>· 关掉这个窗口<b>不会</b>停止手机访问；页面上方会一直保留地址条，随时可以再复制或点「手机访问 · 已开」重新打开本窗口。</div>
         </div>
       </div>
@@ -32886,31 +32970,8 @@ function showWdH5Modal() {
     };
   }
   overlay.querySelector("#wdH5ModalCopy").focus();
-  const tunCopy = overlay.querySelector("#wdH5ModalTunnelCopy");
-  if (tunCopy && tunUrl) {
-    const tunMsg = overlay.querySelector("#wdH5ModalTunnelMsg");
-    tunCopy.onclick = () => {
-      void copyTextSafe(tunUrl).then(() => {
-        if (tunMsg) tunMsg.textContent = "已复制外网地址，手机任意网络均可打开";
-        toast("已复制外网访问地址", "success");
-      }).catch(() => {
-        if (tunMsg) tunMsg.textContent = "复制失败：请长按 / 选中上面的地址手动复制";
-        toast(`复制失败：请手动选中地址复制 ${tunUrl}`, "error");
-      });
-    };
-    const tUrlEl = overlay.querySelector("#wdH5ModalTunnelUrl");
-    if (tUrlEl) {
-      tUrlEl.onclick = () => {
-        try {
-          const range = document.createRange();
-          range.selectNodeContents(tUrlEl);
-          const sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-        } catch (e) { /* 选不中也能手动拖选 */ }
-      };
-    }
-  }
+  wdH5ModalBindTunnel(overlay);
+  void wdTunnelSync();
 }
 
 function wdSelectedItems() {
@@ -33606,18 +33667,6 @@ function mountWardrobePage(host) {
     const prof = st.profileDraft || wdProfileDraftFrom((d && d.profile) || {});
     const ig = wdImageGen();
     const model = (d && d.model) || {};
-    const tun = st.tunnel || {};
-    const td = wdTunnelDraft();
-    const tunNeedsToken = td.provider === "natapp" || td.provider === "cpolar" || td.provider === "custom" || String(td.command || "").includes("{token}");
-    const tunGuide = td.provider === "cloudflared"
-      ? "cloudflared：本机需已安装（在终端能运行 cloudflared version，macOS 可 brew install cloudflared 或从 Cloudflare 官网下载）；免账号，开启后自动分配 trycloudflare.com 临时公网地址。"
-      : td.provider === "natapp"
-        ? "NATAPP：在 natapp.cn 注册 → 购买免费隧道（0 元）→ 复制 authtoken；下载客户端后把 natapp 放到 /usr/local/bin 或 ~/.local/bin（在终端能运行 natapp）。"
-        : td.provider === "cpolar"
-          ? "cpolar：在 cpolar.com 注册 → 验证页复制 authtoken；安装客户端后在终端能运行 cpolar。"
-          : td.provider === "custom"
-            ? "自定义命令：填任意本机已安装的内网穿透工具（如 frpc -c /path/frpc.toml、ssh -R …）；{port} 会替换为本机 H5 端口，{token} 替换为上面的令牌。"
-            : "想在外面（4G / 5G / 别的 Wi-Fi）用手机访问：选择本机已安装的内网穿透服务，填好令牌 / 命令后点「开启外网访问」，公网地址会自动带访问口令显示出来。";
     const sum = root("#wdSettingsSummary");
     if (sum) sum.textContent = `${model.exists ? `模特 ${model.variant === "male" ? "男" : "女"}·第 ${model.revision || 1} 版` : "模特未生成"} · ${ig.available ? `${ig.providerLabel || "生图就绪"}` : "生图未配置"} · ${(d && d.items && d.items.length) || 0} 件`;
     const modelStatus = st.modeling
@@ -33652,36 +33701,7 @@ function mountWardrobePage(host) {
         </div>
         ${st.h5.running ? `<div class="wd-h5-url"><span>手机浏览器打开：</span><code id="wdH5Url">${esc(st.h5.primary)}</code><button class="btn-sm" type="button" data-wd-act="h5Copy" title="复制手机访问地址">${icon("copy", 12)} 复制链接</button></div>${st.h5.urls.length > 1 ? `<div class="ic-hint">本机自测地址：${st.h5.urls.slice(1).map((u) => `<code>${esc(u)}</code>`).join(" ")}</div>` : ""}` : ""}
         ${st.h5.error ? `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(st.h5.error)}</div>` : ""}
-        <div class="ic-hint">${icon("info", 12)} 手机只做界面：照片拆解、AI 生图模特、AI 试穿都在这台电脑上完成（本机网关混元 / 豆包），Key 不出本机；手机和电脑连<b>同一个 Wi-Fi</b>，用手机浏览器打开上面的地址（可「添加到主屏幕」当 App 用），衣柜数据与电脑共用 <code>~/Documents/ForgeWardrobe</code>。使用期间电脑上的 Forge 要保持开着；首次开启若系统弹出「允许传入连接」请点允许。不在同一 Wi-Fi 时，在下面「外网访问 · 内网穿透」里开启即可。</div>
-      </section>
-      <section class="ic-card" id="wdTunnelCard">
-        <div class="ic-card-head">
-          <div class="ic-card-title">${icon("globe", 15)}<span>外网访问 · 内网穿透</span><span class="ic-badge ${tun.running ? "ok" : tun.configured ? "" : "warn"}">${tun.running ? "外网已开启" : tun.configured ? "已配置 · 未开启" : "未配置"}</span></div>
-          <div class="ic-card-actions">
-            ${tun.running
-              ? `<button class="btn-sm" type="button" data-wd-act="tunnelStop" ${st.tunnelBusy ? "disabled" : ""} title="在 Forge 内停止内网穿透进程">${st.tunnelBusy ? '<span class="spinner"></span> 关闭中…' : "关闭外网访问"}</button>`
-              : `<button class="btn-sm primary" type="button" data-wd-act="tunnelStart" ${st.tunnelBusy || !(st.h5 && st.h5.running) ? "disabled" : ""} title="${st.h5 && st.h5.running ? "在 Forge 内启动内网穿透进程并把公网地址显示出来" : "先开启手机访问（局域网 H5 服务）再开启外网访问"}">${st.tunnelBusy ? '<span class="spinner"></span> 开启中…' : `${icon("globe", 12)} 开启外网访问`}</button>`}
-          </div>
-        </div>
-        <div class="wd-tunnel-form">
-          <label class="wd-field"><span>穿透服务</span>
-            <select id="wdTunnelProvider" class="wd-cat-select" title="选择本机已安装的内网穿透工具">
-              <option value="" ${!td.provider ? "selected" : ""}>不使用</option>
-              <option value="cloudflared" ${td.provider === "cloudflared" ? "selected" : ""}>Cloudflare Tunnel（cloudflared，免账号）</option>
-              <option value="natapp" ${td.provider === "natapp" ? "selected" : ""}>NATAPP（需 authtoken）</option>
-              <option value="cpolar" ${td.provider === "cpolar" ? "selected" : ""}>cpolar（需 authtoken）</option>
-              <option value="custom" ${td.provider === "custom" ? "selected" : ""}>自定义命令（frp / 花生壳 / 反向 SSH 等）</option>
-            </select>
-          </label>
-          ${tunNeedsToken ? `<label class="wd-field"><span>令牌（authtoken）</span><input id="wdTunnelToken" type="password" autocomplete="off" spellcheck="false" placeholder="${tun.tokenConfigured ? "已保存令牌（留空不修改）" : "粘贴 natapp / cpolar 后台的 authtoken"}" /></label>` : `<span class="wd-tunnel-token-state">${tun.tokenConfigured ? "令牌已保存（只存本机配置）" : ""}</span>`}
-          <label class="wd-field wd-field-wide"><span>穿透命令（{port} = 本机端口 ${Number(tun.h5Port) || 18765}，{token} = 上面的令牌）</span><input id="wdTunnelCommand" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(wdTunnelDefaults(td.provider) || "例如 frpc -c /path/frpc.toml")}" value="${esc(td.command || "")}" /></label>
-          <label class="wd-field wd-field-wide"><span>公网地址（可留空自动从输出识别；识别不到时手动填）</span><input id="wdTunnelPublicUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://…（留空自动识别）" value="${esc(td.publicUrl || "")}" /></label>
-        </div>
-        ${tun.running && tun.publicUrl ? `<div class="wd-h5-url"><span>外网手机地址（4G / 5G / 任意 Wi-Fi 可开）：</span><code id="wdTunnelUrl" data-wd-act="tunnelCopy" title="点击复制外网地址">${esc(tun.publicUrl)}</code><button class="btn-sm" type="button" data-wd-act="tunnelCopy" title="复制外网访问地址">${icon("copy", 12)} 复制外网地址</button></div>` : ""}
-        ${tun.error ? `<div class="wd-tryon-note error">${icon("triangle-alert", 12)} ${esc(tun.error)}</div>` : ""}
-        ${tun.logTail ? `<details class="wd-tunnel-log"><summary>查看穿透日志（已脱敏）</summary><pre>${esc(tun.logTail)}</pre></details>` : ""}
-        <div class="ic-hint">${icon("info", 12)} ${esc(tunGuide)}</div>
-        <div class="ic-hint">${icon("info", 12)} 在 Forge 里开启 / 关闭内网穿透：Forge 负责启动、停止本机穿透进程，并把公网地址拼上手机访问口令（<code>/t/…/</code>）后显示在地址条和「手机访问」弹窗里；手机在外用 4G / 5G 或别的 Wi-Fi 打开外网地址即可，AI 拆解 / 生图 / 试穿仍在这台电脑上跑，Key 不出本机。需要本机已安装所选穿透工具（在终端能运行对应的 <code>cloudflared</code> / <code>natapp</code> / <code>cpolar</code> / <code>frpc</code>）；自定义命令可用 <code>{port}</code> 代替本机端口、<code>{token}</code> 代替上面的令牌。${st.h5 && st.h5.running ? "" : "开启外网访问前请先开启手机访问（局域网 H5 服务）。"}</div>
+        <div class="ic-hint">${icon("info", 12)} 手机只做界面：照片拆解、AI 生图模特、AI 试穿都在这台电脑上完成（本机网关混元 / 豆包），Key 不出本机；手机和电脑连<b>同一个 Wi-Fi</b>，用手机浏览器打开上面的地址（可「添加到主屏幕」当 App 用），衣柜数据与电脑共用 <code>~/Documents/ForgeWardrobe</code>。使用期间电脑上的 Forge 要保持开着；首次开启若系统弹出「允许传入连接」请点允许。不在同一 Wi-Fi 时，点「手机访问」在地址弹窗里填 cpolar authtoken 并点「获取外网地址」即可。</div>
       </section>
       <section class="ic-card">
         <div class="ic-card-head"><div class="ic-card-title">${icon("user", 15)}<span>它认识你了 · 偏好设置</span></div><div class="ic-card-actions"><span class="ic-muted">自动搭配会参考这些</span></div></div>
@@ -33974,8 +33994,6 @@ function mountWardrobePage(host) {
       }
       return;
     }
-    if (act === "tunnelStart") { void wdTunnelStart(); return; }
-    if (act === "tunnelStop") { void wdTunnelStop(); return; }
     if (act === "tunnelCopy") {
       const url = (st.tunnel && st.tunnel.publicUrl) || "";
       if (url) {
@@ -34017,15 +34035,6 @@ function mountWardrobePage(host) {
 
   page.addEventListener("change", (ev) => {
     const t = ev.target;
-    if (t && t.id === "wdTunnelProvider") {
-      const d = wdTunnelDraft();
-      const tokEl = root("#wdTunnelToken");
-      if (tokEl) d.token = tokEl.value || d.token || "";
-      d.provider = t.value || "";
-      d.command = wdTunnelDefaults(d.provider);
-      renderSettings();
-      return;
-    }
     if (t && t.matches && t.matches(".wd-cat-select[data-wd-cat]")) {
       const id = t.dataset.wdCat || "";
       void wardrobeUpdateItem(id, { category: t.value || "other" });
@@ -34040,9 +34049,6 @@ function mountWardrobePage(host) {
       renderLeft();
       return;
     }
-    if (t.id === "wdTunnelToken") { wdTunnelDraft().token = t.value || ""; return; }
-    if (t.id === "wdTunnelCommand") { wdTunnelDraft().command = t.value || ""; return; }
-    if (t.id === "wdTunnelPublicUrl") { wdTunnelDraft().publicUrl = t.value || ""; return; }
     if (!st.profileDraft) st.profileDraft = wdProfileDraftFrom((st.data && st.data.profile) || {});
     if (t.id === "wdCity") st.profileDraft.city = t.value || "";
     else if (t.id === "wdBodyShape") st.profileDraft.body = t.value || "";

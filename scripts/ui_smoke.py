@@ -174,7 +174,8 @@ export default function StatusBar() {
     let pubBase = "";
     let pubUrl = "";
     if (wdTunnel.running) {
-      pubBase = wdTunnel.publicUrl || (provider === "cloudflared" ? "https://demo-wardrobe.trycloudflare.com" : "https://demo.natappfree.cc");
+      pubBase = wdTunnel.publicUrl || (provider === "cloudflared" ? "https://demo-wardrobe.trycloudflare.com"
+        : provider === "cpolar" ? "https://demo.cpolar.top" : "https://demo.natappfree.cc");
       pubUrl = pubBase.replace(/\/+$/, "") + "/t/" + h5Token + "/";
     }
     return {
@@ -2111,7 +2112,7 @@ export default function StatusBar() {
         if (!window.__wdH5Running) throw new Error("请先开启手机访问（局域网 H5 服务），再开启外网访问。");
         if (!wdTunnel.provider) throw new Error("还没有选择内网穿透服务");
         if ((wdTunnel.provider === "natapp" || wdTunnel.provider === "cpolar") && !wdTunnel.token) throw new Error("这个穿透服务需要令牌（authtoken）：请先填写并保存令牌，再开启外网访问。");
-        if (window.__wdTunnelFail) throw new Error("没有从穿透输出里识别到公网地址（已停止）。请确认穿透工具已安装并能在终端正常启动；或在「公网地址」里手动填上公网地址后重试。");
+        if (window.__wdTunnelFail) throw new Error("没有从穿透输出里识别到公网地址（已停止）。请确认本机已安装 cpolar（在终端能运行 cpolar version）且 authtoken 正确，然后重新点「获取外网地址」重试。");
         wdTunnel.running = true;
         return wdTunnelStatus();
       }
@@ -11097,52 +11098,76 @@ def main():
         page.click("#wdH5ModalDone")
         page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
         assert page.evaluate("() => !document.querySelector('#wdH5Strip')?.hidden"), "关掉地址弹窗后常驻地址条应保留"
-        # 外网访问（内网穿透）：在 Forge 工具内选择 natapp → 填令牌 → 开启 → 公网地址显示在卡片 / 地址条 / 弹窗 → 复制 → 关闭
-        page.wait_for_selector("#wdTunnelCard", timeout=2000)
-        page.select_option("#wdTunnelProvider", "natapp")
-        page.wait_for_selector("#wdTunnelToken", timeout=2000)
-        page.fill("#wdTunnelToken", "test-authtoken-123")
-        page.click('#wdTunnelCard [data-wd-act="tunnelStart"]')
+        # 手机访问弹窗内 cpolar 内网穿透：工具设置里不再有内网穿透卡片
+        assert page.query_selector("#wdTunnelCard") is None, "工具设置里不应再有内网穿透卡片（已挪到手机访问弹窗）"
+        assert page.query_selector("#wdTunnelProvider") is None and page.query_selector("#wdTunnelToken") is None, "工具设置里不应再有穿透服务选择 / 令牌输入"
+        # 打开手机访问弹窗：cpolar authtoken 输入 + 未填令牌时「获取外网地址」不可点
+        page.click("#wdH5Btn")
+        page.wait_for_selector("#wdH5ModalTunnelBox", timeout=2000)
+        wd_tun_empty = page.evaluate("""() => ({
+          hint: document.querySelector('#wdH5ModalTunnelBox')?.textContent || '',
+          tokenType: document.querySelector('#wdH5ModalTunnelToken')?.type || '',
+          tokenVal: document.querySelector('#wdH5ModalTunnelToken')?.value ?? '(none)',
+          startDisabled: !!document.querySelector('#wdH5ModalTunnelStart')?.disabled,
+          stopExists: !!document.querySelector('#wdH5ModalTunnelStop'),
+        })""")
+        assert "cpolar" in wd_tun_empty["hint"] and "authtoken" in wd_tun_empty["hint"] and "不进 git" in wd_tun_empty["hint"], wd_tun_empty["hint"][:300]
+        assert wd_tun_empty["tokenType"] == "password" and wd_tun_empty["tokenVal"] == "", f"令牌输入必须是密码框且不回显: {wd_tun_empty}"
+        assert wd_tun_empty["startDisabled"] and not wd_tun_empty["stopExists"], f"未填令牌时不能点获取外网地址: {wd_tun_empty}"
+        # 填写 cpolar authtoken →「获取外网地址」可点 → 启动 cpolar 穿透 → 弹窗内显示公网地址 + 关闭按钮
+        page.fill("#wdH5ModalTunnelToken", "cp_demo_token_123")
+        page.wait_for_function("() => !document.querySelector('#wdH5ModalTunnelStart')?.disabled", timeout=2000)
+        page.click("#wdH5ModalTunnelStart")
         page.wait_for_function("() => (window.__wdTunnelArgs || []).includes('start')", timeout=3000)
-        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('外网已开启') && (document.querySelector('#wdTunnelCard')?.textContent || '').includes('https://demo.natappfree.cc/t/abc123def/')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdH5ModalTunnelBox')?.textContent || '').includes('外网已开启') && (document.querySelector('#wdH5ModalTunnelBox')?.textContent || '').includes('https://demo.cpolar.top/t/abc123def/')", timeout=3000)
         wd_tun = page.evaluate("""() => ({
           cfg: window.__wdTunnelConfigArgs || [],
           args: window.__wdTunnelArgs || [],
-          card: document.querySelector('#wdTunnelCard')?.textContent || '',
-          url: document.querySelector('#wdTunnelUrl')?.textContent || '',
-          tokenInputVal: document.querySelector('#wdTunnelToken')?.value ?? '(hidden)',
+          box: document.querySelector('#wdH5ModalTunnelBox')?.textContent || '',
+          url: document.querySelector('#wdH5ModalTunnelUrl')?.textContent || '',
+          tokenInput: !!document.querySelector('#wdH5ModalTunnelToken'),
           strip: document.querySelector('#wdH5Strip')?.textContent || '',
           stripUrl: document.querySelector('#wdTunnelStripUrl')?.textContent || '',
         })""")
-        assert wd_tun["cfg"] and wd_tun["cfg"][-1]["provider"] == "natapp" and wd_tun["cfg"][-1]["token"] == "test-authtoken-123", wd_tun["cfg"]
-        assert wd_tun["cfg"][-1]["command"].startswith("natapp -authtoken={token}"), wd_tun["cfg"][-1]
-        assert wd_tun["url"] == "https://demo.natappfree.cc/t/abc123def/" and wd_tun["stripUrl"] == wd_tun["url"] and "外网已开启" in wd_tun["strip"], wd_tun
-        assert wd_tun["tokenInputVal"] in ("", "(hidden)"), f"保存 / 开启后不应回显令牌原文: {wd_tun['tokenInputVal']}"
-        # 手机访问弹窗里也显示外网地址，可复制
+        assert wd_tun["cfg"] and wd_tun["cfg"][-1]["provider"] == "cpolar" and wd_tun["cfg"][-1]["token"] == "cp_demo_token_123", wd_tun["cfg"]
+        assert wd_tun["cfg"][-1]["command"] == "" and wd_tun["cfg"][-1]["clearToken"] is False, wd_tun["cfg"][-1]
+        assert wd_tun["url"] == "https://demo.cpolar.top/t/abc123def/" and wd_tun["stripUrl"] == wd_tun["url"] and "外网已开启" in wd_tun["strip"], wd_tun
+        assert not wd_tun["tokenInput"], "已开启后弹窗不应再显示令牌输入（不回显令牌）"
+        # 复制外网地址
         page.evaluate("() => { window.__copiedText = ''; }")
-        page.click("#wdH5Btn")
-        page.wait_for_selector("#wdH5Modal", timeout=2000)
-        assert page.evaluate("() => document.querySelector('#wdH5ModalTunnelUrl')?.textContent || ''") == wd_tun["url"], "手机访问弹窗应显示外网地址"
         page.click("#wdH5ModalTunnelCopy")
-        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.natappfree.cc/t/abc123def/')", timeout=2000)
+        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.cpolar.top/t/abc123def/') && (document.querySelector('#wdH5ModalTunnelMsg')?.textContent || '').includes('已复制')", timeout=2000)
+        # 关掉弹窗后常驻地址条仍显示外网地址，点地址可复制
         page.click("#wdH5ModalDone")
         page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
-        # 地址条点外网地址也能复制
         page.evaluate("() => { window.__copiedText = ''; }")
         page.click('#wdTunnelStripUrl')
-        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.natappfree.cc')", timeout=2000)
-        # 在 Forge 里关闭外网访问：穿透停止、地址条不再显示外网，H5 仍开着
-        page.click('#wdTunnelCard [data-wd-act="tunnelStop"]')
+        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.cpolar.top')", timeout=2000)
+        # 再开弹窗：运行中可点「关闭外网访问」，关闭后外网地址消失、局域网 H5 仍开着
+        page.click("#wdH5Btn")
+        page.wait_for_selector("#wdH5ModalTunnelStop", timeout=2000)
+        page.click("#wdH5ModalTunnelStop")
         page.wait_for_function("() => (window.__wdTunnelArgs || []).includes('stop')", timeout=3000)
-        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('已配置 · 未开启') && !document.querySelector('#wdTunnelStripUrl')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdH5ModalTunnelBox')?.textContent || '').includes('令牌已保存') && !!document.querySelector('#wdH5ModalTunnelToken') && !document.querySelector('#wdH5ModalTunnelUrl')", timeout=3000)
+        assert not page.evaluate("() => document.querySelector('#wdTunnelStripUrl')"), "关闭外网访问后地址条不应再显示外网地址"
         assert page.evaluate("() => !document.querySelector('#wdH5Strip')?.hidden"), "关闭外网访问后局域网手机访问应仍开着"
-        # 开启失败（识别不到地址）→ 在卡片里明确显示原因，不假装成功
+        # 已保存令牌：输入框留空（不回显），「获取外网地址」可直接点
+        wd_tun_saved = page.evaluate("""() => ({
+          val: document.querySelector('#wdH5ModalTunnelToken')?.value ?? '',
+          ph: document.querySelector('#wdH5ModalTunnelToken')?.getAttribute('placeholder') || '',
+          disabled: !!document.querySelector('#wdH5ModalTunnelStart')?.disabled,
+        })""")
+        assert wd_tun_saved["val"] == "" and "已保存" in wd_tun_saved["ph"], f"已保存令牌不应回显原文: {wd_tun_saved}"
+        assert not wd_tun_saved["disabled"], "已保存令牌时可直接点获取外网地址"
+        # 开启失败（识别不到地址）→ 弹窗里明确显示原因，不假装成功
         page.evaluate("() => { window.__wdTunnelFail = true; }")
-        page.click('#wdTunnelCard [data-wd-act="tunnelStart"]')
-        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('没有从穿透输出里识别到公网地址')", timeout=3000)
-        wd_tun_fail = page.evaluate("() => ({ badge: document.querySelector('#wdTunnelCard .ic-badge')?.textContent || '', text: document.querySelector('#wdTunnelCard')?.textContent || '' })")
-        assert "外网已开启" not in wd_tun_fail["badge"] and "未开启" in wd_tun_fail["badge"], wd_tun_fail["badge"]
+        page.click("#wdH5ModalTunnelStart")
+        page.wait_for_function("() => (document.querySelector('#wdH5ModalTunnelBox')?.textContent || '').includes('没有从穿透输出里识别到公网地址')", timeout=3000)
+        wd_tun_fail = page.evaluate("() => ({ badge: document.querySelector('#wdH5ModalTunnelBox .ic-badge')?.textContent || '', text: document.querySelector('#wdH5ModalTunnelBox')?.textContent || '' })")
+        assert "外网已开启" not in wd_tun_fail["badge"], wd_tun_fail["badge"]
         page.evaluate("() => { window.__wdTunnelFail = false; }")
+        page.click("#wdH5ModalDone")
+        page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
         # 明确点设置卡片里的「关闭手机访问」才停止服务：地址条隐藏、按钮回到未开启
         page.click('#wdH5Card [data-wd-act="h5Toggle"]')
         page.wait_for_function("() => (window.__wdH5Args || []).includes('stop')", timeout=3000)

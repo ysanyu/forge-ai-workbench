@@ -9850,6 +9850,24 @@ select[data-preset-picker] { cursor: pointer; }
 }
 .wd-h5-modal-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .wd-h5-modal-msg { font-size: 12px; color: var(--success-text, var(--accent-text)); }
+/* 手机访问弹窗 · 外网访问（cpolar 内网穿透）：令牌本机自填 → 获取 / 关闭外网地址 */
+.wd-h5-modal-tunnel {
+  margin-top: 14px; padding: 11px 12px; border-radius: 10px;
+  border: 1px solid var(--border-subtle); background: var(--panel-2);
+  display: flex; flex-direction: column; gap: 8px; box-sizing: border-box;
+}
+.wd-h5-modal-tunnel-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--text); }
+.wd-h5-modal-tunnel-desc { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.wd-h5-modal-tunnel-desc b { color: var(--text); }
+.wd-h5-modal-tunnel-form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.wd-h5-modal-tunnel-form .wd-field { flex: 1 1 230px; min-width: 0; }
+.wd-h5-modal-tunnel-form .btn,
+.wd-h5-modal-tunnel-actions .btn {
+  height: 30px; display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 12px; font-size: 12px; flex: none;
+}
+.wd-h5-modal-tunnel-state { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.wd-h5-modal-tunnel-err { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; line-height: 1.55; color: var(--danger-text); overflow-wrap: anywhere; }
 .wd-h5-modal-others { margin-top: 8px; font-size: 12px; color: var(--muted); word-break: break-all; }
 .wd-h5-modal-others code {
   padding: 2px 6px; border-radius: 6px; background: var(--sunken); user-select: all; word-break: break-all;
@@ -9860,19 +9878,14 @@ select[data-preset-picker] { cursor: pointer; }
 }
 .wd-h5-modal-hint b { color: var(--text); }
 .wd-h5-strip-sep { width: 1px; align-self: stretch; background: var(--border-subtle); margin: 0 2px; }
-/* 外网访问（内网穿透）：Forge 内开关 + 配置 */
-.wd-tunnel-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin: 8px 0 4px; align-items: end; }
-.wd-tunnel-form .wd-field-wide { grid-column: 1 / -1; }
-.wd-tunnel-form .wd-field input, .wd-tunnel-form .wd-field select { height: 30px; }
-.wd-tunnel-token-state { font-size: 11.5px; color: var(--muted); padding-bottom: 8px; }
-.wd-tunnel-log { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+/* 外网访问（cpolar 内网穿透）：弹窗内日志（已脱敏） */
+.wd-tunnel-log { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
 .wd-tunnel-log summary { cursor: pointer; user-select: none; }
 .wd-tunnel-log pre {
   margin: 6px 0 0; padding: 8px 10px; max-height: 120px; overflow: auto;
   border-radius: 8px; background: var(--sunken); border: 1px solid var(--border-subtle);
   white-space: pre-wrap; word-break: break-all; font-size: 11px; line-height: 1.5; color: var(--muted);
 }
-@media (max-width: 980px) { .wd-tunnel-form { grid-template-columns: 1fr; } }
 #wdComposePane .ic-chat-actions { gap: 8px; }
 @media (max-width: 980px) {
   .wd-profile-form { grid-template-columns: 1fr; }

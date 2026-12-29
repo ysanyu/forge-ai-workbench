@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.192] - 2026-12-29
+
+### 新增
+- **懒人电子衣柜 · 手机访问弹窗内置 cpolar 内网穿透**：手机访问地址弹窗（`showWdH5Modal`）里直接填 cpolar authtoken →「获取外网地址」/「关闭外网访问」，在外用 4G / 5G 或任意 Wi-Fi 也能打开衣柜。
+  - **弹窗内操作**：新增「外网访问 · cpolar 内网穿透」区块（`#wdH5ModalTunnelBox`）——`cpolar authtoken` 密文输入框（`#wdH5ModalTunnelToken`，不填 / 已保存令牌前「获取外网地址」按钮禁用）；填写令牌后点「获取外网地址」（`#wdH5ModalTunnelStart`）→ 固定以 `provider=cpolar` 调 `wardrobe_tunnel_set_config`（`command/publicUrl` 清空用默认 `cpolar http {port} -authtoken={token} -log=stdout`）→ `wardrobe_tunnel_start`；运行中显示公网地址（已拼 `/t/<口令>/`）+ 复制外网地址 + 「关闭外网访问」（`#wdH5ModalTunnelStop`）；状态变化原地重绘（`wdH5ModalTunnelPaint`，编辑时不打断输入）；失败在弹窗内显示原因（不假装成功）；`#wdH5Strip` 常驻地址条继续显示外网地址可复制。
+  - **令牌不泄露 git**：令牌只保存在本机 `~/Library/Application Support/com.forge.workbench/forge-config.json`（0600）的 `wardrobeTunnelToken` 字段；不在源码 / 测试 / 日志里硬编码或回显（已保存后输入框留空只显示「已保存令牌」占位，日志脱敏 `***`）。
+  - **工具设置去掉内网穿透**：删除工具设置里的 `#wdTunnelCard` 卡片与穿透服务选择 / 命令 / 公网地址输入（`#wdTunnelProvider` 等），只保留「手机 H5 访问」卡片；手机 H5 卡片说明改为提示到手机访问弹窗里填 cpolar 令牌。
+  - **Rust `wardrobe_tunnel.rs`**：cpolar 等待时间 75 秒（首次启动先等守护 / 子进程就绪，实测约 20~40 秒才输出地址）；新增 cpolar 本机查看接口 `GET http://127.0.0.1:4040/api/tunnels` 兜底解析公网地址（`public_url_from_tunnels_json`，仅 cpolar 且 `.no_proxy()`）；等待期间手机访问被关闭则中止并收掉子进程；报错文案改为指向手机访问弹窗的 cpolar 流程。
+  - **测试**：Rust `wardrobe_tunnel` 新增 1 条单测（`public_url_from_tunnels_json`），全量 `cargo test --lib` **1035 passed / 13 ignored**；`tests/wardrobe.test.js` / `tests/ui-discipline.test.js` 守卫改为弹窗内 cpolar 与工具设置无内网穿透卡片；`scripts/ui_smoke.py` 电子衣柜段改为：设置里无穿透卡片 → 弹窗令牌为空时按钮禁用 → 填令牌获取外网地址（`provider=cpolar`、地址进弹窗与地址条、复制）→ 关闭弹窗后地址条可复制 → 再开弹窗点「关闭外网访问」（H5 仍开着、不回显令牌、留空可再获取）→ 识别不到地址弹窗内报错。
+
+### 修复
+- 
+
 ## [2.33.191] - 2026-12-29
 
 ### 新增

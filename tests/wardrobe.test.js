@@ -446,10 +446,12 @@ assert.ok(trs.includes("cloudflared") && trs.includes("natapp") && trs.includes(
 assert.ok(cfgRs.includes("wardrobe_tunnel_provider") && cfgRs.includes("wardrobe_tunnel_token") && cfgRs.includes("wardrobe_tunnel_command") && cfgRs.includes("wardrobe_tunnel_public_url"), "穿透配置应存在本机 forge-config.json（令牌不回显）");
 assert.ok(lib.includes("commands::wardrobe_tunnel_start,") && lib.includes("commands::wardrobe_tunnel_stop,"), "lib.rs 应注册外网穿透命令");
 assert.ok(h5rs.includes("crate::wardrobe_tunnel::stop_now") || h5rs.includes("wardrobe_tunnel::stop_now"), "关闭手机访问应联动停止外网穿透");
-assert.ok(main.includes("wdTunnelStart") && main.includes("wdTunnelStop") && main.includes("wdTunnelSync") && main.includes('id="wdTunnelCard"'), "工具内应有外网访问（内网穿透）设置与开启 / 关闭");
-assert.ok(main.includes('id="wdTunnelProvider"') && main.includes('id="wdTunnelToken"') && main.includes('data-wd-act="tunnelStart"') && main.includes('data-wd-act="tunnelStop"'), "外网访问卡片应含服务选择 / 令牌 / 开启 / 关闭");
+assert.ok(!main.includes('id="wdTunnelCard"') && !main.includes('id="wdTunnelProvider"') && !main.includes('data-wd-act="tunnelStart"'), "工具设置里不再放内网穿透卡片（挪进手机访问弹窗）");
+assert.ok(main.includes("function showWdH5Modal") && main.includes('id="wdH5ModalTunnelBox"') && main.includes('id="wdH5ModalTunnelToken"') && main.includes('id="wdH5ModalTunnelStart"') && main.includes('id="wdH5ModalTunnelStop"'), "手机访问弹窗内应有 cpolar 内网穿透：authtoken 输入 / 获取外网地址 / 关闭外网访问");
+assert.ok(main.includes('provider: "cpolar"') && main.includes("cpolar 内网穿透") && main.includes("不进 git"), "弹窗内固定走 cpolar，令牌只存本机配置且不进 git");
+assert.ok(main.includes('id="wdH5ModalTunnelToken" type="password"') && !main.includes('id="wdH5ModalTunnelToken" type="text"'), "令牌输入必须是密码框（不回显）");
 assert.ok(main.includes('id="wdTunnelStripUrl"') && main.includes('id="wdH5ModalTunnelUrl"'), "外网地址应显示在页面地址条与手机访问弹窗里");
-assert.ok(css.includes(".wd-tunnel-form") && css.includes(".wd-tunnel-log") && css.includes(".wd-h5-strip-sep"), "缺少外网访问样式");
+assert.ok(css.includes(".wd-h5-modal-tunnel") && css.includes(".wd-tunnel-log") && css.includes(".wd-h5-strip-sep"), "缺少外网访问弹窗样式");
 
 // 冒烟：桩 + 全流程断言
 for (const c of [

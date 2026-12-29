@@ -2,12 +2,12 @@
 //! 在 Forge 内一键开启 / 关闭本机内网穿透进程，把手机 H5 服务（`wardrobe_h5`，127.0.0.1:<port>）
 //! 映射到公网地址，供手机在 4G / 5G / 其它 Wi-Fi 下访问（AI 仍在本机跑，Key 不出本机）。
 //!
-//! 支持常见的穿透工具（命令模板可用 `{port}` / `{token}` 占位，都可在界面里改）：
+//! 支持常见的穿透工具（命令模板可用 `{port}` / `{token}` 占位；手机访问弹窗固定用 cpolar，其余为旧配置 / 测试兼容）：
 //! - cloudflared：Cloudflare Quick Tunnel（免账号）`cloudflared tunnel --url http://127.0.0.1:{port} --no-autoupdate`
 //! - natapp：NATAPP 内网穿透 `natapp -authtoken={token}`
 //! - cpolar：cpolar `cpolar http {port} -authtoken={token} -log=stdout`
 //! - custom：自定义命令（frp / 花生壳 / ssh 反向隧道等任意已安装工具）
-//! Forge 负责：启动 / 停止子进程、从输出里识别公网地址（识别不到可用手动填写的公网地址）、
+//! Forge 负责：启动 / 停止子进程、从输出里识别公网地址（也兼容配置里的手动公网地址兜底）、
 //! 拼上 H5 的随机口令路径 `/t/<token>/`、把公网地址显示在手机访问弹窗 / 页面地址条上。
 //! 令牌只存本机 forge-config.json（0600），状态 / 日志尾部都做脱敏，不回传令牌原文。
 
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// 启动后最多等多少秒从穿透工具输出里识别公网地址。
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(18);
+/// cpolar 首次启动会先等守护进程 / 子进程就绪（非终端下约 20~40 秒），给更长的等待时间。
+pub const CPOLAR_WAIT: Duration = Duration::from_secs(75);
 
 pub const PROVIDER_LABELS: &[(&str, &str)] = &[
     ("cloudflared", "Cloudflare Tunnel（免账号）"),
@@ -185,11 +187,44 @@ pub fn extract_public_url(line: &str) -> Option<String> {
         .map(|(_, u)| u.clone())
 }
 
+/// 从 cpolar 本机查看接口 `GET http://127.0.0.1:4040/api/tunnels` 的 JSON 里取公网地址（跳过本机 / 官网噪声）。
+pub fn public_url_from_tunnels_json(v: &Value) -> Option<String> {
+    let arr = v.get("tunnels")?.as_array()?;
+    for t in arr {
+        for key in ["public_url", "publicUrl"] {
+            if let Some(raw) = t.get(key).and_then(Value::as_str) {
+                let raw = raw.trim().trim_end_matches('/');
+                if let Some(host) = url_host(raw) {
+                    if !is_private_host(host) && !is_noise_host(host) {
+                        return Some(raw.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// cpolar 客户端会在本机 127.0.0.1:4040 暴露查看接口；stdout 日志里暂时拿不到地址时用它兜底。
+fn probe_cpolar_local_api() -> Option<String> {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(600))
+        .build()
+        .ok()?;
+    let resp = client.get("http://127.0.0.1:4040/api/tunnels").send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().ok()?;
+    public_url_from_tunnels_json(&v)
+}
+
 /// 拼出最终对外的手机访问地址：公网地址 + H5 的随机口令路径 `/t/<token>/`（已经带过就不重复拼）。
 pub fn build_public_url(base: &str, h5_token: &str) -> Result<String, String> {
     let b = base.trim().trim_end_matches('/');
     if b.is_empty() {
-        return Err("公网地址为空：请确认穿透工具已输出公网地址，或在「公网地址」里手动填写。".to_string());
+        return Err("公网地址为空：请确认穿透工具已输出公网地址（可在手机访问弹窗里重新点「获取外网地址」重试）。".to_string());
     }
     if !(b.starts_with("http://") || b.starts_with("https://")) {
         return Err(format!("公网地址「{}」格式不对：需要以 http:// 或 https:// 开头（例如 https://demo.natappfree.cc）。", base.trim()));
@@ -400,11 +435,11 @@ fn status_for(settings: &TunnelSettings, h5_running: bool, h5_port: u16, _h5_tok
 fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Duration) -> Result<Value, String> {
     let provider = normalize_provider(&settings.provider);
     if provider.is_empty() {
-        return Err("还没有选择内网穿透服务：请在「外网访问 · 内网穿透」里选择 cloudflared / natapp / cpolar / 自定义命令。".to_string());
+        return Err("还没有配置内网穿透服务：请在「手机访问」弹窗里填写 cpolar authtoken，再点「获取外网地址」。".to_string());
     }
     let template = effective_command(settings);
     if template.trim().is_empty() {
-        return Err("还没有填写穿透命令：自定义模式请在「穿透命令」里填上你的穿透工具命令（可用 {port} 代表本机端口）。".to_string());
+        return Err("还没有填写穿透命令：请选择内网穿透服务（cpolar / natapp / cloudflared）或填写自定义穿透命令（可用 {port} 代表本机端口）。".to_string());
     }
     if h5_port == 0 || h5_token.trim().is_empty() {
         return Err("请先开启手机访问（局域网 H5 服务），再开启外网访问。".to_string());
@@ -431,7 +466,7 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
     }
     let mut child = cmd.spawn().map_err(|e| {
         format!(
-            "启动内网穿透失败：{}；请确认已安装所选穿透工具（在终端能运行对应的 cloudflared / natapp / cpolar / frpc 命令），或检查「穿透命令」是否填对。",
+            "启动内网穿透失败：{}；请确认已安装穿透工具（手机访问弹窗默认用 cpolar，在终端能运行 cpolar version）且令牌 / 命令正确后重试。",
             e
         )
     })?;
@@ -447,8 +482,11 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
     drop(tx);
 
     let configured_base = settings.public_url.trim().to_string();
+    let is_cpolar = provider == "cpolar";
+    let wait = if is_cpolar { wait.max(CPOLAR_WAIT) } else { wait };
     let started = Instant::now();
     let mut found: Option<String> = None;
+    let mut last_probe: Option<Instant> = None;
     loop {
         if let Ok(Some(st)) = child.try_wait() {
             let tail = tail_of(&log);
@@ -465,6 +503,20 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
             }
             Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
         }
+        // cpolar 本机查看接口兜底（stdout 日志格式 / 缓冲不稳定时也能拿到公网地址）
+        if is_cpolar && found.is_none() && last_probe.map_or(true, |t| t.elapsed() >= Duration::from_millis(700)) {
+            last_probe = Some(Instant::now());
+            if let Some(u) = probe_cpolar_local_api() {
+                found = Some(u);
+                break;
+            }
+            // 等待期间手机访问被关闭：别再把穿透留在后台
+            let (h5_still, _, _) = h5_ctx();
+            if !h5_still {
+                stop_child(&mut child, pid);
+                return Err("手机访问已关闭，已停止获取外网地址。".to_string());
+            }
+        }
         if !configured_base.is_empty() && started.elapsed() >= Duration::from_millis(1200) {
             found = Some(configured_base.clone());
             break;
@@ -479,9 +531,9 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
         return Err(format!(
             "没有从穿透输出里识别到公网地址（已停止）。{}",
             if tail.is_empty() {
-                "请确认穿透工具已安装并能在终端正常启动；或在「公网地址」里手动填上公网地址后重试。".to_string()
+                "请确认本机已安装 cpolar（在终端能运行 cpolar version）且 authtoken 正确，然后重新点「获取外网地址」重试。".to_string()
             } else {
-                format!("可在「公网地址」里手动填写后重试。日志：{}", tail)
+                format!("请检查 cpolar 安装与令牌后重试。日志：{}", tail)
             }
         ));
     };
@@ -620,6 +672,20 @@ mod tests {
         // 一般公网地址兜底
         let u = extract_public_url("public url: https://wd.example.com/path.").unwrap();
         assert_eq!(u, "https://wd.example.com/path");
+    }
+
+    #[test]
+    fn public_url_from_cpolar_local_api_json() {
+        let j = json!({
+            "tunnels": [
+                {"public_url": "http://127.0.0.1:18765", "proto": "http"},
+                {"public_url": "https://www.cpolar.com/download", "proto": "https"},
+                {"public_url": "https://12ab34cd.r3.cpolar.top/", "proto": "https"}
+            ]
+        });
+        assert_eq!(public_url_from_tunnels_json(&j).as_deref(), Some("https://12ab34cd.r3.cpolar.top"));
+        assert_eq!(public_url_from_tunnels_json(&json!({"tunnels": []})), None);
+        assert_eq!(public_url_from_tunnels_json(&json!({})), None);
     }
 
     #[test]
