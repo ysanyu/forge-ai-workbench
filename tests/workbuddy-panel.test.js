@@ -10,6 +10,7 @@ import {
   WB_AUTO_ITEMS,
   formatWbBytes,
   formatWbClock,
+  formatWbCount,
   formatWbDateTime,
   formatWbDuration,
   formatWbHours,
@@ -19,6 +20,7 @@ import {
   wbAccountCreditsText,
   wbAccountRealmLabel,
   wbAccountStatus,
+  wbCreditsView,
   wbDailyRunItems,
   wbDeleteSteps,
   wbEnableAllPatch,
@@ -109,6 +111,45 @@ assert.equal(wbStatusHeadline({ found: true, running: true, overview: { total: 3
 assert.deepEqual(wbDailyRunItems({ checkin: "2026-12-29" }).find((x) => x.key === "checkin").date, "2026-12-29");
 assert.equal(wbDailyRunItems(null).length, 4);
 
+// 积分总览：总积分 / 今日领取积分 / 今日消耗积分
+assert.equal(formatWbCount(1523), "1,523");
+assert.equal(formatWbCount(0), "0");
+assert.equal(formatWbCount("abc"), "—");
+const cv = wbCreditsView({
+  day: "2026-12-29",
+  total: 1523,
+  totalEver: 13492,
+  todayGained: 335,
+  todayConsumed: 405,
+  accounts: 4,
+  source: "balance_history",
+  error: "",
+});
+assert.equal(cv.day, "2026-12-29");
+assert.equal(cv.total, "1,523");
+assert.equal(cv.gained, "+335");
+assert.equal(cv.consumed, "405");
+assert.ok(cv.gainedActive && cv.consumedActive);
+assert.ok(cv.totalSub.includes("4 个账号当前剩余") && cv.totalSub.includes("累计获得 13,492"));
+assert.ok(cv.gainedSub.includes("余额每日采样"));
+assert.equal(cv.hint, "");
+// 今日 0 领取 / 0 消耗：显示 0（不是「—」），且不高亮
+const cvZero = wbCreditsView({ day: "2026-12-29", total: 0, totalEver: 0, todayGained: 0, todayConsumed: 0, accounts: 1, source: "credit_history" });
+assert.equal(cvZero.gained, "0");
+assert.equal(cvZero.consumed, "0");
+assert.equal(cvZero.gainedActive, false);
+assert.equal(cvZero.consumedActive, false);
+assert.ok(cvZero.gainedSub.includes("积分变动明细"));
+// 网关未运行 / 没有数值：显示「—」+ 提示
+const cvOff = wbCreditsView({ day: "2026-12-29", total: null, todayGained: null, todayConsumed: null, accounts: 0, source: "", error: "" }, false);
+assert.equal(cvOff.total, "—");
+assert.equal(cvOff.gained, "—");
+assert.equal(cvOff.consumed, "—");
+assert.ok(cvOff.hint.includes("网关未运行"));
+const cvErr = wbCreditsView({ day: "2026-12-29", total: 10, todayGained: null, todayConsumed: null, source: "", error: "读不到今日积分记录" });
+assert.equal(cvErr.total, "10");
+assert.equal(cvErr.hint, "读不到今日积分记录");
+
 // ---------- 2. 前端静态守卫 ----------
 const root = new URL("../", import.meta.url);
 const main = readFileSync(new URL("src/main.js", root), "utf8");
@@ -153,6 +194,17 @@ assert.ok(/\.wb-hours-input,\s*\.wb-sel\s*\{[^}]*height:\s*30px/.test(css), "时
 for (const want of ["进程可视化", "本机 wb2api 进程", "本机网关端口", "127.0.0.1:", "launchd", "面板目录", "配置文件", "近期请求", "wbStatusHeadline"]) {
   assert.ok(main.includes(want), `缺少进程可视化内容：${want}`);
 }
+
+// 积分总览：总积分 / 今日领取积分 / 今日消耗积分（汇总卡片 + 纯逻辑 wbCreditsView）
+for (const want of ["积分总览", "总积分", "今日领取积分", "今日消耗积分", "wbCreditsCard", "wbCreditsView", "wbCreditTotal", "wbCreditGained", "wbCreditConsumed"]) {
+  assert.ok(main.includes(want), `缺少积分总览内容：${want}`);
+}
+assert.ok(wbRs.includes("balance_history?days=1") && wbRs.includes("credit_history?limit=1000"), "今日领取 / 消耗应读余额每日采样并回退积分变动明细");
+assert.ok(wbRs.includes("pub fn sum_account_credits") && wbRs.includes("pub fn summarize_balance_history") && wbRs.includes("pub fn summarize_credit_history"), "Rust 缺少积分汇总函数");
+assert.ok(wbRs.includes('"credits": credits') && wbRs.includes('"credits": empty_credits(&today)'), "状态 JSON 应始终带 credits 汇总");
+// 积分总览只给汇总数字，不带账号 UID / 昵称
+const creditsFns = wbRs.slice(wbRs.indexOf("pub fn empty_credits"), wbRs.indexOf("fn summarize_job"));
+assert.ok(!creditsFns.includes("nickname") && !creditsFns.includes("uid"), "积分汇总不得输出账号昵称 / UID");
 
 // API 命令接入
 for (const cmd of [
@@ -228,5 +280,6 @@ assert.ok(smoke.includes('case "workbuddy_panel_status"') && smoke.includes('cas
 assert.ok(smoke.includes("WorkBuddy 管理面板入口应在侧栏底部任务中心上方"), "冒烟应校验入口在任务中心上方");
 assert.ok(smoke.includes("删除确认框默认焦点必须在「取消」"), "冒烟应校验删除确认默认焦点");
 assert.ok(smoke.includes("已添加 新加的演示号") && smoke.includes("ck_demo_secret_token"), "冒烟应覆盖 OAuth 添加 + API Key 添加不回显");
+assert.ok(smoke.includes("credits:") && smoke.includes("wbCreditTotal") && smoke.includes("今日领取积分") && smoke.includes("今日消耗积分"), "冒烟桩 / 断言应覆盖积分总览");
 
 console.log("workbuddy-panel tests passed");

@@ -216,6 +216,7 @@ import {
   wbAccountCreditsText,
   wbAccountRealmLabel,
   wbAccountStatus,
+  wbCreditsView,
   wbDailyRunItems,
   wbDeleteSteps,
   wbEnableAllPatch,
@@ -34261,6 +34262,36 @@ function wbJobRowHtml(job) {
   </div>`;
 }
 
+function wbCreditsCardHtml(credits, running) {
+  const cv = wbCreditsView(credits, running);
+  return `<section class="wb-card" id="wbCreditsCard">
+    <div class="wb-card-head">
+      <div class="wb-card-title">${icon("coins", 15)}<span>积分总览</span>
+        <span class="wb-chip">${esc(cv.day ? `今日 ${cv.day}` : "今日")}</span>
+      </div>
+      <span class="wb-card-meta">按本机时区当日统计 · 来自本机 wb2api${cv.sourceLabel ? `（${esc(cv.sourceLabel)}）` : ""}</span>
+    </div>
+    <div class="wb-credits">
+      <div class="wb-credit" data-wb-credit="total">
+        <div class="wb-credit-k">总积分</div>
+        <div class="wb-credit-v"><span id="wbCreditTotal">${esc(cv.total)}</span><span class="wb-credit-unit">积分</span></div>
+        <div class="wb-credit-s">${esc(cv.totalSub)}</div>
+      </div>
+      <div class="wb-credit gain${cv.gainedActive ? "" : " zero"}" data-wb-credit="gained">
+        <div class="wb-credit-k">今日领取积分</div>
+        <div class="wb-credit-v" id="wbCreditGained">${esc(cv.gained)}</div>
+        <div class="wb-credit-s">${esc(cv.gainedSub)}</div>
+      </div>
+      <div class="wb-credit spend${cv.consumedActive ? "" : " zero"}" data-wb-credit="consumed">
+        <div class="wb-credit-k">今日消耗积分</div>
+        <div class="wb-credit-v" id="wbCreditConsumed">${esc(cv.consumed)}</div>
+        <div class="wb-credit-s">${esc(cv.consumedSub)}</div>
+      </div>
+    </div>
+    ${cv.hint ? `<div class="wb-credit-hint">${icon("info", 12)}<span>${esc(cv.hint)}</span></div>` : ""}
+  </section>`;
+}
+
 function wbMainHtml() {
   const st = WB_STATE;
   if (!st.data && !st.loadedOnce) {
@@ -34347,6 +34378,8 @@ function wbMainHtml() {
     ${errors.length ? `<div class="wb-err-list">${errors.map((e) => `<div class="wb-err-line">${icon("triangle-alert", 12)} ${esc(e)}</div>`).join("")}</div>` : ""}
   </section>`;
 
+  const creditsCard = wbCreditsCardHtml(d.credits, running);
+
   const accCard = `<section class="wb-card" id="wbAccountsCard">
     <div class="wb-card-head">
       <div class="wb-card-title">${icon("user", 15)}<span>账号池</span><span class="wb-chip">${esc(String(accounts.length))} 个账号</span>
@@ -34417,7 +34450,7 @@ function wbMainHtml() {
     </div>
   </section>`;
 
-  return `<div class="wb-wrap">${procCard}${accCard}${schCard}${tasksCard}</div>`;
+  return `<div class="wb-wrap">${creditsCard}${procCard}${accCard}${schCard}${tasksCard}</div>`;
 }
 
 function wbStopAddPoll() {

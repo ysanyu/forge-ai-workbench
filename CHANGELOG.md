@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.191] - 2026-12-29
+
+### 新增
+- **WorkBuddy 管理面板新增「积分总览」**：面板首屏展示**总积分 / 今日领取积分 / 今日消耗积分**，随面板状态每 5 秒自动刷新。
+  - **Rust `src-tauri/src/workbuddy_panel.rs`**：`workbuddy_panel_status` 新增 `credits` 汇总（只含汇总数字，不带账号 UID / 昵称）——**总积分** = 各账号当前 `credits` 合计（附累计 `credits_total` 合计）；**今日领取 / 今日消耗** = `GET /panel/api/balance_history?days=1` 各账号今日 `daily.gained` / `daily.consumed` 合计，失败自动回退 `GET /panel/api/credit_history?limit=1000` 按 `delta` 正负汇总；新增 `empty_credits` / `sum_account_credits` / `summarize_balance_history` / `summarize_credit_history`。
+  - **前端**：`src/workbuddy-panel.js` 新增 `formatWbCount` / `wbCreditsView`；`src/main.js` 面板首屏渲染 `#wbCreditsCard`「积分总览」三块（总积分、今日领取积分 +N 绿色、今日消耗积分橙色，含今日日期、账号数 / 累计获得与数据来源说明；网关未运行或读取失败显示「—」与原因）；`src/icons.js` 新增 `coins` 线条图标；`src/styles.css` 新增 `.wb-credit*` 样式。
+  - **测试**：Rust `workbuddy_panel` 新增 2 条单测（今日只统计当日、`balance_history` 失败回退 `credit_history`）；全量 `cargo test --lib` **1034 passed / 13 ignored**；`tests/workbuddy-panel.test.js`、`tests/ui-discipline.test.js` 第 9 节、`scripts/ui_smoke.py` 补积分总览断言（桩初始 1,404 / +335 / 405，删除账号后总积分刷新为 1,634）。
+
+### 修复
+- 
+
 ## [2.33.190] - 2026-12-29
 
 ### 新增

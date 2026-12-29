@@ -9933,6 +9933,17 @@ select[data-preset-picker] { cursor: pointer; }
 .wb-tile-k { color: var(--muted-2); font-size: 11px; }
 .wb-tile-v { color: var(--text); font-size: 16px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .wb-tile-s { color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+/* 积分总览（总积分 / 今日领取积分 / 今日消耗积分） */
+.wb-credits { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.wb-credit { padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--panel-2); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-credit-k { color: var(--muted-2); font-size: 11.5px; }
+.wb-credit-v { font-family: "SF Mono", Menlo, monospace; font-size: 22px; font-weight: 750; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text); overflow-wrap: anywhere; }
+.wb-credit-unit { margin-left: 4px; font-family: inherit; font-size: 11.5px; font-weight: 500; color: var(--muted-2); }
+.wb-credit.gain .wb-credit-v { color: var(--green); }
+.wb-credit.spend .wb-credit-v { color: var(--warn-text); }
+.wb-credit.zero .wb-credit-v { color: var(--muted); }
+.wb-credit-s { color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.wb-credit-hint { display: flex; gap: 6px; align-items: flex-start; color: var(--muted); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .wb-meter { height: 5px; border-radius: 999px; background: var(--border-subtle); overflow: hidden; }
 .wb-meter > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .wb-meter-lg { height: 8px; }

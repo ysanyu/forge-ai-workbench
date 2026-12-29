@@ -172,6 +172,8 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(main.includes('data-wb-act="schedule-all-on"') && main.includes('data-wb-sch="${esc(item.key)}"') && main.includes('data-wb-run="growth_run"'), "缺少自动成长计划开关 / 一键开启 / 立即执行");
   assert.ok(main.includes('data-wb-act="login-start"') && main.includes("data-wb-tab=\"apikey\"") && main.includes("wbPollLoginOnce"), "缺少添加账号（OAuth 授权轮询 / API Key）");
   assert.ok(main.includes('tool:wb:run') && main.includes('tool:wb:login'), "后台浮窗缺少 WorkBuddy 面板任务来源");
+  assert.ok(main.includes('id="wbCreditsCard"') && ["积分总览", "总积分", "今日领取积分", "今日消耗积分"].every((x) => main.includes(x)), "WorkBuddy 面板必须展示总积分 / 今日领取积分 / 今日消耗积分");
+  assert.ok(wbRs.includes("sum_account_credits") && wbRs.includes("summarize_balance_history") && wbRs.includes("balance_history?days=1") && wbRs.includes("credit_history?limit=1000"), "积分今日汇总走余额每日采样并回退积分变动明细");
   assert.ok(wbRs.includes(".no_proxy()") && wbRs.includes("http://127.0.0.1:{}") && wbRs.includes("impl std::fmt::Debug for PanelConfig"), "Rust 侧只访问 127.0.0.1、不走代理、Debug 脱敏 api_key");
   const sanitizeFn = wbRs.slice(wbRs.indexOf("pub fn sanitize_account"), wbRs.indexOf("pub fn sanitize_overview"));
   assert.ok(!sanitizeFn.includes("token_usage") && !sanitizeFn.includes("access_token"), "状态白名单不得带 token_usage / 凭证");

@@ -204,6 +204,53 @@ export function wbStatusHeadline(data) {
   return { tone: "ok", text: `运行中 · ${healthy}/${total} 健康` };
 }
 
+/** 千分位数字（积分 / 数量）。 */
+export function formatWbCount(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "—";
+  return Math.round(v).toLocaleString("en-US");
+}
+
+/**
+ * 积分总览（总积分 / 今日领取积分 / 今日消耗积分）→ 展示文案。
+ * credits 来自 Rust `workbuddy_panel_status` 的 `credits`（只有汇总数字，不含账号信息）：
+ * { day, total, totalEver, todayGained, todayConsumed, accounts, source, error }
+ */
+export function wbCreditsView(credits, running = true) {
+  const c = credits && typeof credits === "object" ? credits : {};
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const total = num(c.total);
+  const ever = num(c.totalEver);
+  const gained = num(c.todayGained);
+  const consumed = num(c.todayConsumed);
+  const accounts = Number(c.accounts) || 0;
+  const sourceLabel =
+    c.source === "balance_history" ? "余额每日采样" : c.source === "credit_history" ? "积分变动明细" : "";
+  let hint = String(c.error || "");
+  if (!running && !hint) hint = "wb2api 网关未运行，启动后这里会显示总积分与今日领取 / 消耗。";
+  return {
+    day: String(c.day || ""),
+    total: total == null ? "—" : formatWbCount(total),
+    gained: gained == null ? "—" : gained > 0 ? `+${formatWbCount(gained)}` : "0",
+    consumed: consumed == null ? "—" : formatWbCount(consumed),
+    gainedActive: gained != null && gained > 0,
+    consumedActive: consumed != null && consumed > 0,
+    totalSub:
+      total == null
+        ? running
+          ? "暂时读不到账号余额"
+          : "网关未运行"
+        : `${accounts} 个账号当前剩余${ever != null && ever > 0 ? ` · 累计获得 ${formatWbCount(ever)}` : ""}`,
+    gainedSub:
+      gained == null
+        ? "今日暂无数据"
+        : `今日签到 / 旅行 / 成长奖励等到账${sourceLabel ? ` · ${sourceLabel}` : ""}`,
+    consumedSub: consumed == null ? "今日暂无数据" : "今日模型调用等扣除",
+    sourceLabel,
+    hint,
+  };
+}
+
 /** 今日排程执行记录（data/task-runs.json）→ 文本列表。 */
 export function wbDailyRunItems(dailyRuns) {
   const map = [

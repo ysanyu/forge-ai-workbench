@@ -94,7 +94,8 @@ export const ICONS = {
   "lightbulb": "<path d=\"M9 18h6m-5 3h4m-2-19a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z\"/>",
   "webhook": "<path d=\"M18 16.98h.01M18 7a4 4 0 0 1 2.83 6.83L17 17.66a4 4 0 0 1-5.66 0L9.83 16.15\"/><path d=\"M6 17a4 4 0 0 1-2.83-6.83L7 6.34a4 4 0 0 1 5.66 0L14.17 7.85\"/><path d=\"m14.5 6.5 3-3\"/><path d=\"m6.5 17.5-3 3\"/>",
   "gauge": "<path d=\"m12 14l4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/><path d=\"M15 19h.01\"/>",
-  "activity": "<path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/>"
+  "activity": "<path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/>",
+  "coins": "<circle cx=\"8\" cy=\"8\" r=\"6\"/><path d=\"M18.09 10.37A6 6 0 1 1 10.34 18\"/><path d=\"M7 6h1v4\"/><path d=\"m16.71 13.88.7-1.41 1.41-.71\"/>"
 };
 
 export function icon(name, size = 16, cls = "") {

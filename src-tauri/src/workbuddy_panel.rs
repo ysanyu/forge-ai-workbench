@@ -593,6 +593,89 @@ pub fn sanitize_overview(o: &Value) -> Value {
     })
 }
 
+/// 积分总览的初始空结构（只放汇总数字，不带任何账号 UID / 昵称）。
+pub fn empty_credits(day: &str) -> Value {
+    json!({
+        "day": day,
+        "total": Value::Null,
+        "totalEver": Value::Null,
+        "todayGained": Value::Null,
+        "todayConsumed": Value::Null,
+        "accounts": 0,
+        "source": "",
+        "error": "",
+    })
+}
+
+/// 总积分 = 各账号当前可用积分（`credits`）合计；累计总积分 = 各账号 `credits_total` 合计（-1 表示不限，不计）。
+/// 返回 `(当前合计, 累计合计, 有余额数字的账号数)`。
+pub fn sum_account_credits(accounts: &[Value]) -> (i64, i64, u64) {
+    let mut total = 0i64;
+    let mut ever = 0i64;
+    let mut n = 0u64;
+    for a in accounts {
+        if let Some(c) = a.get("credits").and_then(Value::as_i64) {
+            total += c;
+            n += 1;
+        }
+        if let Some(t) = a.get("credits_total").and_then(Value::as_i64) {
+            if t > 0 {
+                ever += t;
+            }
+        }
+    }
+    (total, ever, n)
+}
+
+/// 从 `GET /panel/api/balance_history?days=1` 汇总今日领取 / 今日消耗。
+/// 结构：`{ now, series: [{ daily: [{ day, gained, consumed }] }] }`；只认 `day == 今日` 的行。
+/// 没有 `series` 数组或 `ok: false` 时返回 `None`（交给 credit_history 兜底）。
+pub fn summarize_balance_history(v: &Value, fallback_day: &str) -> Option<(String, i64, i64)> {
+    if v.get("ok").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let series = v.get("series")?.as_array()?;
+    let now = str_or(&v["now"], "");
+    let day = match now.get(..10) {
+        Some(d) if d.len() == 10 && d.as_bytes()[4] == b'-' => d.to_string(),
+        _ => fallback_day.to_string(),
+    };
+    let mut gained = 0i64;
+    let mut consumed = 0i64;
+    for s in series {
+        if let Some(daily) = s.get("daily").and_then(Value::as_array) {
+            for d in daily {
+                if str_or(&d["day"], "") == day {
+                    gained += d.get("gained").and_then(Value::as_i64).unwrap_or(0).max(0);
+                    consumed += d.get("consumed").and_then(Value::as_i64).unwrap_or(0).max(0);
+                }
+            }
+        }
+    }
+    Some((day, gained, consumed))
+}
+
+/// 兜底：从 `GET /panel/api/credit_history?limit=1000` 按 `time` 日期汇总今日积分变动。
+/// `delta > 0` 记领取，`delta < 0` 记消耗；没有 `entries` 数组返回 `None`。
+pub fn summarize_credit_history(v: &Value, day: &str) -> Option<(i64, i64)> {
+    let entries = v.get("entries")?.as_array()?;
+    let mut gained = 0i64;
+    let mut consumed = 0i64;
+    for e in entries {
+        let time = str_or(&e["time"], "");
+        if time.get(..10) != Some(day) {
+            continue;
+        }
+        let delta = e.get("delta").and_then(Value::as_i64).unwrap_or(0);
+        if delta > 0 {
+            gained += delta;
+        } else if delta < 0 {
+            consumed += -delta;
+        }
+    }
+    Some((gained, consumed))
+}
+
 fn summarize_job(job: &Value) -> Value {
     let results = job.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut done = 0u64;
@@ -720,6 +803,7 @@ fn pick_fields(data: &Value, keys: &[&str]) -> Value {
 
 /// 组装某面板目录的完整状态快照。找不到目录 / 配置错误时也返回结构化错误（不 panic）。
 pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let Some(dir) = dir else {
         return json!({
             "ok": false,
@@ -739,6 +823,7 @@ pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value
             "logs": [],
             "warnLogs": [],
             "errors": [],
+            "credits": empty_credits(&today),
         });
     };
     let dir_s = dir.to_string_lossy().to_string();
@@ -763,6 +848,7 @@ pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value
                 "logs": [],
                 "warnLogs": [],
                 "errors": [],
+                "credits": empty_credits(&today),
             });
         }
     };
@@ -781,6 +867,7 @@ pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value
     let mut metrics = Value::Null;
     let mut version = String::new();
     let mut uptime_sec: i64 = 0;
+    let mut credits = empty_credits(&today);
 
     if running {
         match api_call(&cfg, reqwest::Method::GET, "overview", None, Duration::from_secs(4)) {
@@ -789,10 +876,44 @@ pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value
                 uptime_sec = ov.get("uptime_sec").and_then(Value::as_i64).unwrap_or(0);
                 overview = sanitize_overview(&ov);
                 if let Some(arr) = ov.get("accounts").and_then(Value::as_array) {
+                    let (total, total_ever, _) = sum_account_credits(arr);
+                    credits["total"] = json!(total);
+                    credits["totalEver"] = json!(total_ever);
+                    credits["accounts"] = json!(arr.len());
                     accounts = arr.iter().map(sanitize_account).collect();
                 }
             }
             Err(e) => errors.push(e.user_message(&cfg)),
+        }
+        // 今日领取 / 今日消耗：优先余额每日采样（balance_history?days=1，按今日 daily 的 gained/consumed 汇总），
+        // 失败再回退积分变动明细（credit_history?limit=1000，delta 正负汇总）。只取汇总数字，不带账号信息。
+        match api_call(&cfg, reqwest::Method::GET, "balance_history?days=1", None, Duration::from_secs(4)) {
+            Ok(bh) => {
+                if let Some((day, gained, consumed)) = summarize_balance_history(&bh, &today) {
+                    credits["day"] = json!(day);
+                    credits["todayGained"] = json!(gained);
+                    credits["todayConsumed"] = json!(consumed);
+                    credits["source"] = json!("balance_history");
+                }
+            }
+            Err(_) => {}
+        }
+        if credits["source"].as_str().unwrap_or("").is_empty() {
+            match api_call(&cfg, reqwest::Method::GET, "credit_history?limit=1000", None, Duration::from_secs(4)) {
+                Ok(ch) => {
+                    let day = credits["day"].as_str().unwrap_or(&today).to_string();
+                    if let Some((gained, consumed)) = summarize_credit_history(&ch, &day) {
+                        credits["todayGained"] = json!(gained);
+                        credits["todayConsumed"] = json!(consumed);
+                        credits["source"] = json!("credit_history");
+                    } else {
+                        credits["error"] = json!("读不到今日积分记录：面板返回的积分历史格式不符合预期。");
+                    }
+                }
+                Err(e) => {
+                    credits["error"] = json!(format!("读不到今日积分记录：{}", clip(&e.user_message(&cfg), 160)));
+                }
+            }
         }
         match api_call(&cfg, reqwest::Method::GET, "config", None, Duration::from_secs(4)) {
             Ok(d) => {
@@ -853,6 +974,7 @@ pub fn status_for_dir(dir: Option<&Path>, explicit_error: Option<&str>) -> Value
         "files": files,
         "overview": overview,
         "accounts": accounts,
+        "credits": credits,
         "schedule": schedule,
         "dailyRuns": files.get("taskRuns").cloned().unwrap_or(Value::Null),
         "jobs": jobs,
@@ -1414,6 +1536,11 @@ mod tests {
     }
 
     fn spawn_mock(require_key: &'static str) -> Mock {
+        spawn_mock_opts(require_key, false)
+    }
+
+    /// `fail_balance_history=true` 时 `balance_history` 返回 500，用于验证 credit_history 兜底。
+    fn spawn_mock_opts(require_key: &'static str, fail_balance_history: bool) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let hits = Arc::new(Mutex::new(Vec::new()));
@@ -1513,6 +1640,47 @@ mod tests {
                                 "in_flight_full": 1, "sticky_sessions": 2, "auth_required": true,
                                 "version": "2026.11.21.939", "uptime_sec": 3600,
                                 "update": {"current_version": "2026.11.21.939", "latest_version": "2026.12.28.2309", "update_available": true}
+                            })
+                            .to_string(),
+                        ),
+                        ("GET", "/panel/api/balance_history?days=1") if fail_balance_history => (
+                            "500 Internal Server Error",
+                            r#"{"error":"balance history unavailable"}"#.to_string(),
+                        ),
+                        ("GET", "/panel/api/balance_history?days=1") => (
+                            "200 OK",
+                            json!({
+                                "ok": true, "days": 1, "now": "2026-12-29T21:09:50+08:00",
+                                "series": [
+                                    {
+                                        "uid": "11111111-2222-3333-4444-555555555555",
+                                        "name": "测试账号甲",
+                                        "daily": [
+                                            {"day": "2026-12-28", "gained": 100, "consumed": 900},
+                                            {"day": "2026-12-29", "gained": 9, "consumed": 4}
+                                        ]
+                                    },
+                                    {
+                                        "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                                        "name": "测试账号乙",
+                                        "daily": [
+                                            {"day": "2026-12-29", "gained": 11, "consumed": 1}
+                                        ]
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        ),
+                        ("GET", "/panel/api/credit_history?limit=1000") => (
+                            "200 OK",
+                            json!({
+                                "limit": 1000,
+                                "entries": [
+                                    {"time": "2026-12-29T21:02:07+08:00", "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 9, "before": 111, "after": 120},
+                                    {"time": "2026-12-28T10:00:00+08:00", "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 999, "before": 0, "after": 999},
+                                    {"time": "2026-12-29T18:30:55+08:00", "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": -13, "before": 143, "after": 130},
+                                    {"time": "2026-12-29T19:00:00+08:00", "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": 11, "before": 130, "after": 141}
+                                ]
                             })
                             .to_string(),
                         ),
@@ -1747,6 +1915,15 @@ mod tests {
         assert_eq!(status["files"]["authCount"], 1, "只数 .json，不算 .bak");
         assert_eq!(status["dailyRuns"]["growth"], "2026-12-29");
         assert_eq!(status["metrics"]["completed"], 12);
+        assert_eq!(status["credits"]["total"], 150, "总积分 = 各账号当前积分合计");
+        assert_eq!(status["credits"]["totalEver"], 700, "累计总积分 = credits_total 合计");
+        assert_eq!(status["credits"]["accounts"], 2);
+        assert_eq!(status["credits"]["day"], "2026-12-29");
+        assert_eq!(status["credits"]["todayGained"], 20, "今日领取 = 今日 daily.gained 合计");
+        assert_eq!(status["credits"]["todayConsumed"], 5, "今日消耗 = 今日 daily.consumed 合计");
+        assert_eq!(status["credits"]["source"], "balance_history");
+        assert_eq!(status["credits"]["error"], "");
+        assert!(!status["credits"].to_string().contains("测试账号"), "积分总览只给汇总数字，不带账号昵称");
         let text = status.to_string();
         assert!(!text.contains("test-secret-key"), "状态里不能有 api_key");
         assert!(!text.contains("leak-me-not"), "状态里不能有 token_usage / 凭证");
@@ -1853,6 +2030,56 @@ mod tests {
     }
 
     #[test]
+    fn credits_summary_only_counts_today_and_whitelists_numbers() {
+        let bh = json!({
+            "ok": true, "now": "2026-12-29T21:09:50+08:00",
+            "series": [
+                {"uid": "u1", "name": "甲", "daily": [
+                    {"day": "2026-12-28", "gained": 100, "consumed": 900},
+                    {"day": "2026-12-29", "gained": 9, "consumed": 4}
+                ]},
+                {"uid": "u2", "name": "乙", "daily": [{"day": "2026-12-29", "gained": 11, "consumed": 1}]}
+            ]
+        });
+        assert_eq!(summarize_balance_history(&bh, "2026-01-01"), Some(("2026-12-29".to_string(), 20, 5)));
+        let bh_no_now = json!({"ok": true, "series": [{"daily": [{"day": "2026-12-29", "gained": 3, "consumed": 2}]}]});
+        assert_eq!(summarize_balance_history(&bh_no_now, "2026-12-29"), Some(("2026-12-29".to_string(), 3, 2)));
+        assert_eq!(summarize_balance_history(&json!({"ok": false, "series": []}), "2026-12-29"), None);
+        assert_eq!(summarize_balance_history(&json!({"now": "2026-12-29T00:00:00+08:00"}), "2026-12-29"), None);
+
+        let ch = json!({"entries": [
+            {"time": "2026-12-29T21:02:07+08:00", "delta": 9},
+            {"time": "2026-12-29T18:30:55+08:00", "delta": -13},
+            {"time": "2026-12-28T18:30:55+08:00", "delta": -500},
+            {"time": "bad", "delta": 777},
+            {"time": "2026-12-29T19:00:00+08:00", "delta": 11}
+        ]});
+        assert_eq!(summarize_credit_history(&ch, "2026-12-29"), Some((20, 13)));
+        assert_eq!(summarize_credit_history(&json!({}), "2026-12-29"), None);
+
+        let accounts = vec![
+            json!({"credits": 120, "credits_total": 500}),
+            json!({"credits": 30, "credits_total": 200}),
+            json!({"credits": null, "credits_total": -1}),
+        ];
+        assert_eq!(sum_account_credits(&accounts), (150, 700, 2));
+    }
+
+    #[test]
+    fn credits_fall_back_to_credit_history_when_balance_history_fails() {
+        let mock = spawn_mock_opts("k-bh", true);
+        let dir = temp_panel(mock.port, "k-bh");
+        let s = status_for_dir(Some(&dir), None);
+        assert_eq!(s["credits"]["total"], 150);
+        assert_eq!(s["credits"]["source"], "credit_history");
+        assert_eq!(s["credits"]["day"], "2026-12-29");
+        assert_eq!(s["credits"]["todayGained"], 20);
+        assert_eq!(s["credits"]["todayConsumed"], 13);
+        assert_eq!(s["credits"]["error"], "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     #[ignore]
     fn live_status_reads_real_panel() {
         let Some(dir) = find_panel_dir(None) else {
@@ -1864,7 +2091,7 @@ mod tests {
         let n = s["accounts"].as_array().map(|a| a.len()).unwrap_or(0);
         assert!(n > 0, "应读到账号");
         eprintln!(
-            "live panel: accounts={} port={} version={} schedule.growth={} logs={} pid={} cpu={} memMb={} elapsed={} launchd={}",
+            "live panel: accounts={} port={} version={} schedule.growth={} logs={} pid={} cpu={} memMb={} elapsed={} launchd={} credits={}",
             n,
             s["port"],
             s["version"],
@@ -1874,7 +2101,8 @@ mod tests {
             s["process"]["cpuPercent"],
             s["process"]["memMb"],
             s["process"]["elapsed"],
-            s["process"]["launchd"]["state"]
+            s["process"]["launchd"]["state"],
+            s["credits"]
         );
         let text = s.to_string();
         assert!(!text.contains("\"api_key\""), "状态输出不能含 api_key 字段");

@@ -200,6 +200,16 @@ export default function StatusBar() {
   function wbStatusPayload() {
     const accounts = wbPanel.accounts;
     const healthy = accounts.filter(a => !a.disabled && !a.paused && !a.cooling).length;
+    const credits = wbPanel.running ? {
+      day: "2026-12-29",
+      total: accounts.reduce((sum, a) => sum + (typeof a.credits === "number" ? a.credits : 0), 0),
+      totalEver: accounts.reduce((sum, a) => sum + (typeof a.creditsTotal === "number" && a.creditsTotal > 0 ? a.creditsTotal : 0), 0),
+      todayGained: 335,
+      todayConsumed: 405,
+      accounts: accounts.length,
+      source: "balance_history",
+      error: "",
+    } : { day: "2026-12-29", total: null, totalEver: null, todayGained: null, todayConsumed: null, accounts: 0, source: "", error: "" };
     return {
       ok: true, found: true, panelDir: "/Users/demo/WorkBuddy/demo-run/workbuddy2api-panel", configPath: "/Users/demo/WorkBuddy/demo-run/workbuddy2api-panel/config.json",
       port: 7863, baseUrl: "http://127.0.0.1:7863", panelUrl: "http://127.0.0.1:7863/panel/",
@@ -209,6 +219,7 @@ export default function StatusBar() {
       files: { config: { exists: true, size: 13341, modified: "2026-12-29 18:30:00" }, state: { exists: true, size: 6281, modified: "2026-12-29 18:40:00" }, authCount: accounts.length, taskRuns: { checkin: "2026-12-29", activity: "2026-12-29", growth: "2026-12-29" }, outLog: { exists: true, size: 1280000, modified: "2026-12-29 18:40:00" }, errLog: { exists: true, size: 120000, modified: "2026-12-29 18:40:00" }, gatewayLog: { exists: true, size: 2100, modified: "2026-11-23 14:26:00" }, hasBinary: true },
       overview: { total: accounts.length, healthy, cooling: 0, disabled: 0, paused: accounts.filter(a => a.paused).length, inFlight: 0, stickySessions: 2, authRequired: true, version: "2026.11.21.939", uptimeSec: 3600, update: { currentVersion: "2026.11.21.939", latestVersion: "2026.12.28.2309", updateAvailable: true } },
       accounts,
+      credits,
       schedule: wbPanel.schedule,
       dailyRuns: { checkin: "2026-12-29", activity: "2026-12-29", growth: "2026-12-29" },
       jobs: [{ id: "job1", uid: accounts[0].uid, nickname: accounts[0].nickname, realm: "cn", trigger: "daily", status: "finished", startedAt: "2026-12-29T10:30:00Z", finishedAt: "2026-12-29T10:31:00Z", completed: 2, total: 2, currentTask: "", message: "", summary: { done: 1, error: 1, skipped: 0, other: 0 }, problems: [{ taskCode: "skill_1", status: "error", message: "示例失败原因" }] }],
@@ -5770,6 +5781,14 @@ def run_workbuddy_panel_smoke(browser, url, shot):
             continue
         assert want in page_text, f"面板应显示 {want}"
     assert "自动成长计划" in page_text and "成长计划旅行" in page_text and "活跃地图兑换奖励" in page_text and "自动完成成长计划任务" in page_text, "缺少自动成长计划四项开关"
+    # 积分总览：总积分 / 今日领取积分 / 今日消耗积分（首屏、进程可视化之前）
+    assert "积分总览" in page_text and "总积分" in page_text and "今日领取积分" in page_text and "今日消耗积分" in page_text, "缺少积分总览（总积分 / 今日领取积分 / 今日消耗积分）"
+    wp.wait_for_function("() => (document.getElementById('wbCreditTotal')?.textContent || '').trim() === '1,404'", timeout=4000)
+    assert (wp.inner_text("#wbCreditGained") or "").strip() == "+335", f"今日领取积分应为 +335: {wp.inner_text('#wbCreditGained')}"
+    assert (wp.inner_text("#wbCreditConsumed") or "").strip() == "405", f"今日消耗积分应为 405: {wp.inner_text('#wbCreditConsumed')}"
+    cred_text = wp.inner_text("#wbCreditsCard")
+    assert "3 个账号当前剩余" in cred_text and "累计获得 12,473" in cred_text, f"总积分说明不对: {cred_text}"
+    assert wp.evaluate("() => { const c = document.getElementById('wbCreditsCard'); const p = document.getElementById('wbProcessCard'); return !!(c && p && (c.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING)); }"), "积分总览应在面板首屏（进程可视化之前）"
     assert "api_key" not in page_text and "sk-test" not in page_text, "界面不得显示面板 api_key"
     assert wp.evaluate("() => !document.querySelector('#wbScheduleCard .wb-switch input[data-wb-sch=growthEnabled]').checked"), "桩初始 growth 开关应关闭"
     assert wp.inner_text("#wbSchSummary").strip() == "已开启 1 / 4 项", f"初始摘要应为 1/4: {wp.inner_text('#wbSchSummary')}"
@@ -5847,6 +5866,8 @@ def run_workbuddy_panel_smoke(browser, url, shot):
     wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove' && c.confirmed === true && c.uid === 'fake0000-0000-4000-8000-000000000002')", timeout=3000)
     wp.wait_for_function("() => !(document.querySelector('#wbAccountsCard')?.textContent || '').includes('演示账号乙')", timeout=4000)
     assert not wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove' && c.confirmed === false)"), "确认弹窗流程不得发送 confirmed=false 的移除请求"
+    # 删除账号后总积分随之刷新：839 + 295 + 新加账号 500 = 1,634
+    wp.wait_for_function("() => (document.getElementById('wbCreditTotal')?.textContent || '').trim() === '1,634'", timeout=4000)
     wp.wait_for_function("() => document.getElementById('wbModalMask')?.hidden === true", timeout=2000)
     shot(wp, "27p-侧栏-WorkBuddy管理面板-删除二次确认后")
 
