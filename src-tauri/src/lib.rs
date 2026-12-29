@@ -593,6 +593,7 @@ pub fn run() {
             commands::wardrobe_model_generate,
             commands::wardrobe_model_upload,
             commands::wardrobe_model_select,
+            commands::wardrobe_model_remove,
             commands::wardrobe_model_png,
             commands::wardrobe_tryon,
             commands::wardrobe_favorite_add,

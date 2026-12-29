@@ -8,7 +8,7 @@ import { join as joinPath } from "node:path";
 import assert from "node:assert/strict";
 import {
   WD_CATEGORIES, WD_SLOTS, EMPTY_SELECTION,
-  categoryLabel, slotLabel, colorHex, colorFamily,
+  categoryLabel, slotLabel, colorHex, colorFamily, currentSeasonBucket, seasonFit,
   modelLabel, modelSubtitle, normalizeItem, normalizeProfile, normalizeWardrobeState,
   filterItems, slotForItem, toggleSelection, resolveSelected,
   outfitTitleFromSelection, outfitRecordFromSelection,
@@ -345,6 +345,35 @@ assert.ok(wide.w > wide.h && Math.abs(wide.h - PHOTO_INNER.h) < 0.001, "横图�
 const artSrc = read("src/wardrobe-art.js");
 assert.ok(!artSrc.includes("drawMannequin") && !artSrc.includes("jointPin") && !artSrc.includes("SLOT_BOXES"), "画布不应再手绘骨架 / 拼贴落位盒");
 
+// 自动搭配参考当前季节（春夏 / 秋冬 + 四季百搭；某类全反季时退回不硬拦）
+assert.deepEqual(currentSeasonBucket(new Date(2026, 6, 15)), { month: 7, season: "夏", bucket: "warm", label: "春夏" });
+assert.equal(currentSeasonBucket(new Date(2026, 11, 29)).label, "秋冬");
+assert.equal(currentSeasonBucket(new Date(2026, 2, 1)).season, "春");
+assert.equal(seasonFit("春夏", "warm"), 3);
+assert.equal(seasonFit("秋冬", "warm"), 0);
+assert.equal(seasonFit("春秋", "cool"), 1);
+assert.equal(seasonFit("四季", "cool"), 2);
+assert.equal(seasonFit("", "warm"), 2);
+const seasonPool = [
+  normalizeItem({ id: "t-s", name: "短袖T恤", category: "top", color: "白色", season: "春夏" }),
+  normalizeItem({ id: "t-w", name: "针织毛衣", category: "top", color: "白色", season: "秋冬" }),
+  normalizeItem({ id: "p-s", name: "休闲短裤", category: "pants", color: "蓝色", season: "春夏" }),
+  normalizeItem({ id: "p-w", name: "黑色西裤", category: "pants", color: "黑色", season: "秋冬" }),
+  normalizeItem({ id: "s-4", name: "小白鞋", category: "shoes", color: "白色", season: "四季" }),
+];
+const summerPick = autoMatchOutfit(seasonPool, {}, [], { seed: 3, date: new Date(2026, 6, 15) });
+assert.equal(summerPick.selected.upper, "t-s", "夏季应优先春夏上衣");
+assert.equal(summerPick.selected.lower, "p-s", "夏季应优先春夏下装");
+assert.ok(summerPick.reason.includes("当前季节") && summerPick.reason.includes("春夏"), summerPick.reason);
+assert.equal(summerPick.seasonLabel, "春夏");
+const winterPick = autoMatchOutfit(seasonPool, {}, [], { seed: 3, date: new Date(2026, 11, 29) });
+assert.equal(winterPick.selected.upper, "t-w", "冬季应优先秋冬上衣");
+assert.equal(winterPick.selected.lower, "p-w", "冬季应优先秋冬下装");
+assert.ok(winterPick.reason.includes("当前季节") && winterPick.reason.includes("秋冬"), winterPick.reason);
+const onlySummer = seasonPool.filter((x) => x.category === "top" || x.category === "pants");
+const winterFallback = autoMatchOutfit(onlySummer, {}, [], { seed: 3, date: new Date(2026, 11, 29) });
+assert.ok(winterFallback.selected.upper && winterFallback.selected.lower, "全是反季单品时应退回可用单品，不硬拦");
+
 // ---------- 8) 源码守卫：工具页 / 路由 / 命令 / 后台浮窗 / 冒烟 / AI 生图模特 + AI 试穿 ----------
 const main = read("src/main.js");
 const css = read("src/styles.css");
@@ -364,7 +393,7 @@ assert.ok(!wdMount.includes("超现实") && !wdMount.includes("不生图"), "不
 for (const cmd of [
   "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item",
   "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit",
-  "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_png",
+  "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_remove", "wardrobe_model_png",
   "wardrobe_tryon", "wardrobe_item_thumb", "wardrobe_set_item_color",
   "wardrobe_favorite_add", "wardrobe_favorite_pin", "wardrobe_favorite_remove",
   "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop",
@@ -373,7 +402,7 @@ for (const cmd of [
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
 }
-for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
+for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_remove", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
   assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
 }
 // 试衣路径：必须走 AI 试穿（后端图生图），而不是本地拼贴 / 骨架
@@ -499,8 +528,17 @@ assert.ok(h5js.includes("openLightbox") && h5js.includes("lightbox-img") && h5ht
 assert.ok(h5js.includes('S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady'), "手机 H5 试穿 loading 必须持续到 tryonImgReady");
 assert.ok(h5js.includes("S.currentLiked = false"), "新生成 / 重新试穿后爱心应恢复默认空心");
 assert.ok(h5rs.includes("api/thumb/") && h5rs.includes("api/item-image/") && h5rs.includes("api/item/color"), "H5 接口应有单品缩略图 / 大图 / 调主色");
-assert.ok(h5rs.includes("api/model/select") && h5rs.includes("api/model/upload") && h5rs.includes("api/favorite/add") && h5rs.includes("api/favorite/pin") && h5rs.includes("api/favorite/remove"), "H5 接口应有模特切换 / 上传 / 我的喜欢");
-for (const c of ["wardrobe_model_upload", "wardrobe_model_select", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_favorite_add", "wardrobe_favorite_pin", "wardrobe_favorite_remove"]) {
+assert.ok(h5rs.includes("api/model/select") && h5rs.includes("api/model/upload") && h5rs.includes("api/model/remove") && h5rs.includes("api/favorite/add") && h5rs.includes("api/favorite/pin") && h5rs.includes("api/favorite/remove"), "H5 接口应有模特切换 / 上传 / 删除 / 我的喜欢");
+// 选色立即改色图片 + 试穿用新颜色 + 模特删除 + 手机点喜欢用后端 key + 自动搭配参考季节
+assert.ok(rs.includes("pub fn recolor_garment") && rs.includes("pub fn set_item_color_in") && rs.includes("RECOLORED_REL") && rs.includes("recolored_image_bytes"), "Rust 应实现衣服选色立即改色图片（recolored/ 覆盖图）");
+assert.ok(rs.includes("fn garment_mask") && rs.includes("fn flood_foreground_mask") && rs.includes("is_light_neutral_pixel"), "改色应只染衣物前景、保留背景与浅色细节");
+assert.ok(rs.includes("pub fn model_remove_in") && main.includes('invoke("wardrobe_model_remove"') && main.includes('data-wd-act="deleteModel"'), "桌面应支持删除模特");
+assert.ok(h5js.includes("removeModel") && h5js.includes("model/remove") && h5js.includes('data-act="removeModel"'), "手机 H5 应支持删除模特");
+assert.ok(h5js.includes("tryonServerKey") && h5js.includes("res.key") && h5js.includes("tryonServerKeys"), "手机 H5 点喜欢应使用后端 tryon key（res.key）而不是本地缓存键");
+assert.ok(h5js.includes("setItemColor") && h5js.includes("res.recolored") && main.includes("res.recolored"), "两端改色后应提示已改色并刷新图片 / 试穿");
+assert.ok(rs.includes("童颜巨乳") && rs.includes("丸子头") && rs.includes("白幼瘦"), "女模特默认形象描述应为 童颜巨乳 / 丸子头 / 白幼瘦");
+assert.ok(read("src/wardrobe.js").includes("export function currentSeasonBucket") && read("src/wardrobe.js").includes("seasonFit"), "自动搭配应参考当前季节（currentSeasonBucket / seasonFit）");
+for (const c of ["wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_remove", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_favorite_add", "wardrobe_favorite_pin", "wardrobe_favorite_remove"]) {
   assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
 }
 assert.ok(css.includes(".wd-season-block") && css.includes(".wd-color-pick") && css.includes(".wd-lightbox") && css.includes(".wd-model-list"), "桌面样式缺少季节分组 / 调主色 / 放大 / 模特库");

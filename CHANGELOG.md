@@ -5,6 +5,24 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.195] - 2026-12-29
+
+### 新增
+- **电子衣柜：选主色立即给衣服改色 + AI 试穿按新颜色生成（桌面 + 手机 H5）**
+  - `set_item_color_in` / `wardrobe_set_item_color` / `POST api/item/color` 不再只改主色名：从原图（系统默认衣物内置字节 / 用户衣物 `items/<id>.png`）解码 → 识别衣物前景（透明 PNG 用 alpha；白底实拍图从边框按背景色洪水填充去背景）→ 用目标主色做 HSL 改色并保留原图明暗纹理（中位亮度落在目标色上；深色 / 彩色衣物改色时保留浅色中性细节：白底投影、吊牌、白印花不染色）→ 存 `recolored/<id>.png` + `recolored/thumbs/<id>.png` 覆盖图；缩略图 / 大图 / 试穿参考图全部改用改色后的图。
+  - **试穿按新颜色**：改色后清理含该单品的 AI 试穿缓存（后端删除缓存文件，前端清空本地 `tryonCache` 并按当前选择自动重新试穿）；`item_brief` 把新主色名写进试穿提示词；桌面 / H5 卡片缩略图立即刷新（H5 `api/thumb/<id>?v=<colorHex>` 防缓存）。
+  - **自动搭配参考当前季节**：`currentSeasonBucket()` 按月份判春夏（3–8 月）/ 秋冬（9–2 月）；`seasonFit()`：应季 3 / 四季·未标注 2 / 春秋过渡 1 / 反季 0；各品类优先应季 + 四季 + 春秋，某类全是反季单品时自动退回不硬拦；搭配理由加「按当前季节（冬/秋季 · 秋冬）优先挑应季单品」。
+- **电子衣柜：模特允许删除（桌面 + 手机 H5）**：`model_remove_in` / `wardrobe_model_remove` / `POST api/model/remove`——从模特库移除一个模特，模特图移到 `trash/model/` 保留（不直接删；上传的原始照片本来就在衣柜外，不受影响）；删除当前模特自动切到剩余最新的模特（没有则清空）；清理该模特 revision 的 AI 试穿缓存；桌面「我的模特」列表与 H5 偏好页每行都有「删除」按钮（二次确认，默认取消）。
+- **女模特默认形象描述更新**：`model_prompt_with` 女性默认形象改为「童颜巨乳，丸子头，白幼瘦」（未填写形象特征时生效；男性默认不变）。
+
+### 修复
+- **手机 H5 点成片爱心报错「喜欢失败：试穿成片标识不对：请重新试穿后再点喜欢。」**：H5 本地缓存键是 `r{rev}:{ids 逗号}`，点喜欢把这个本地键传给后端 `favorite_add`，而后端 tryon key 是 `r{rev}-{ids 连字符}` → 被 key 白名单拒绝。现在 H5 记录后端返回的 `res.key`（`S.tryonServerKey` / `tryonServerKeys`），点爱心 / 取消喜欢改用后端 key；本地缓存命中时也从映射取后端 key。
+- **H5 衣柜卡片缩略图缓存参数修正**：`colorHex` 变量声明顺序提前（改色防缓存参数 `?v=` 用到），避免新改色流程里出现引用错误。
+
+### 测试
+- Rust：`wardrobe` 新增 `recolor_garment_changes_main_color_and_keeps_background` / `recolor_item_updates_png_thumb_and_evicts_tryons` 2 条单测，扩展默认衣物调主色（生成 `recolored/` PNG 覆盖图 + 缩略图）、模特上传 / 切换 / 删除（删除当前模特自动切换、移 `trash/model/`、用户原图不动）、女模特默认描述断言；`wardrobe_h5` 补改色后 `/api/thumb` 为 PNG、模特上传 + 删除接口；`workbuddy_panel` 积分 mock 日期改为动态（跨天不失败）；全量 `cargo test --lib` **1042 passed / 13 ignored**。
+- JS / 冒烟：`tests/wardrobe.test.js` 新增 `currentSeasonBucket` / `seasonFit` / 夏季与冬季自动搭配优先应季 / 全反季兜底断言 + 改色 / 删除模特 / 喜欢 key 守卫；`tests/ui-discipline.test.js` 同步；`scripts/ui_smoke.py` 桩补 `wardrobe_model_remove`、改色返回 `recolored`、自动搭配跨 tab 计数、删除模特二次确认流程，`/tmp/wd_smoke.py` 节选通过；真实 H5 服务 + 手机视口实测：缓存试穿成片 → 点爱心成功收藏（不再报标识不对）→ 我的喜欢 1 张 → 置顶 → 取消收藏清空，页面 0 报错。
+
 ## [2.33.194] - 2026-12-29
 
 ### 新增

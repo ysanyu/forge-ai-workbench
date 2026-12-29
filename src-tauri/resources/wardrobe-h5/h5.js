@@ -18,6 +18,7 @@ const S = {
   modelUrl: "", modelRev: 0, modelLoading: false, modelError: "", modelDesc: "", modelBusy: "",
   tryonStatus: "idle", tryonKey: "", tryonFor: "", tryonUrl: "", tryonError: "",
   tryonCached: false, tryonTookMs: 0, tryonImgReady: false, tryonCache: new Map(), tryonTimer: 0, tryonBusyKey: "",
+  tryonServerKey: "", tryonServerKeys: new Map(),
   currentLiked: false, favBusy: false, closetTab: "default",
   importing: false, importTotal: 0, importDone: 0, importAdded: 0, importCurrent: "", importLog: [], importErrors: [],
   busyItem: "", savingProfile: false, settingsMsg: "",
@@ -138,6 +139,7 @@ function resetTryonLocal() {
   S.tryonCache.clear();
   S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = "";
   S.tryonImgReady = false; S.tryonCached = false; S.tryonTookMs = 0; S.currentLiked = false; S.tryonBusyKey = "";
+  S.tryonServerKey = "";
 }
 
 function applyModelResult(res) {
@@ -227,13 +229,45 @@ async function uploadModel(file) {
   if (modelOk() && selectionIds().length) scheduleTryon(120);
 }
 
+async function removeModel(id) {
+  if (S.modelLoading) return;
+  const want = String(id || "").trim();
+  if (!want) return;
+  const m = ((S.data && S.data.models) || []).find((x) => x.id === want);
+  const label = m ? `${modelLabel(m)}${m.kind !== "uploaded" && m.description ? "（" + m.description + "）" : ""}` : want;
+  if (!window.confirm(`把「${label}」从模特库删除？\n\n只会把衣柜 model/ 里的模特图移到 trash/model/ 保留；你上传的原始照片不受影响；这个模特的 AI 试穿缓存会失效。${m && m.active ? "\n\n这是当前模特，删除后会自动切到剩余最新的模特。" : ""}`)) return;
+  S.modelLoading = true;
+  S.modelBusy = "正在删除模特…";
+  renderAll();
+  try {
+    const res = await api("model/remove", { method: "POST", body: JSON.stringify({ id: want }) });
+    const norm = normalizeWardrobeState({ model: (res && res.model) || {}, models: Array.isArray(res && res.models) ? res.models : [] });
+    if (S.data) {
+      S.data.model = norm.model;
+      S.data.models = norm.models;
+    }
+    resetTryonLocal();
+    S.modelRev = Number(norm.model.revision) || 0;
+    S.modelUrl = norm.model.exists ? `api/model?rev=${S.modelRev}&v=${Date.now()}` : "";
+    S.modelError = "";
+    toast("已删除模特（照片移到衣柜 trash/model/ 保留）");
+  } catch (e) {
+    S.modelError = e.message || String(e);
+    toast("删除模特失败：" + S.modelError);
+  }
+  S.modelLoading = false;
+  S.modelBusy = "";
+  renderAll();
+  if (modelOk() && selectionIds().length) scheduleTryon(120);
+}
+
 // ---------- AI 试穿 ----------
 
 function scheduleTryon(delay = 650) {
   if (S.tryonTimer) { clearTimeout(S.tryonTimer); S.tryonTimer = 0; }
   const ids = selectionIds();
   if (!ids.length) {
-    S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false; S.currentLiked = false;
+    S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false; S.currentLiked = false; S.tryonServerKey = "";
     renderAll();
     return;
   }
@@ -243,7 +277,7 @@ function scheduleTryon(delay = 650) {
   S.tryonFor = label;
   S.tryonError = "";
   if (S.tryonCache.has(key)) {
-    applyTryon(key, S.tryonCache.get(key), { cached: true });
+    applyTryon(key, S.tryonCache.get(key), { cached: true, serverKey: S.tryonServerKeys.get(key) || "" });
     renderAll();
     return;
   }
@@ -268,6 +302,7 @@ function applyTryon(key, url, info = {}) {
   S.tryonTookMs = Number(info.tookMs) || 0;
   S.tryonImgReady = false;
   S.currentLiked = false; // 每次新生成 / 重新试穿：爱心恢复默认空心
+  S.tryonServerKey = String(info.serverKey || S.tryonServerKeys.get(key) || "");
   const img = new Image();
   img.onload = () => {
     if (S.tryonUrl === url) { S.tryonImgReady = true; renderAll(); }
@@ -321,9 +356,11 @@ async function runTryon(opts = {}) {
     const res = await api("tryon", { method: "POST", body: JSON.stringify({ itemIds: ids, force }) });
     if (S.tryonBusyKey === key) S.tryonBusyKey = "";
     const url = String(res.imageUrl || "") + `?v=${Date.now()}`;
+    const serverKey = String(res.key || ""); // 后端 tryon key（我的喜欢接口要求的格式：r<rev>-<id>-<id>）
+    if (serverKey) S.tryonServerKeys.set(key, serverKey);
     S.tryonCache.set(key, url);
     const nowKey = tryonLocalKey(modelRevision(), selectionIds());
-    if (nowKey === key) applyTryon(key, url, { cached: !!res.cached, tookMs: res.tookMs });
+    if (nowKey === key) applyTryon(key, url, { cached: !!res.cached, tookMs: res.tookMs, serverKey });
     renderAll();
   } catch (e) {
     if (S.tryonBusyKey === key) S.tryonBusyKey = "";
@@ -551,13 +588,18 @@ async function toggleLike() {
     toast("等 AI 试穿成片加载好后再点喜欢");
     return;
   }
-  const key = S.tryonKey;
+  const localKey = S.tryonKey;
+  const likeKey = S.tryonServerKey || S.tryonServerKeys.get(localKey) || "";
+  if (!likeKey) {
+    toast("试穿成片标识缺失：请点「重新试穿」后再点喜欢");
+    return;
+  }
   const was = S.currentLiked;
   S.favBusy = true;
   try {
-    const res = await api(was ? "favorite/remove" : "favorite/add", { method: "POST", body: JSON.stringify({ key }) });
+    const res = await api(was ? "favorite/remove" : "favorite/add", { method: "POST", body: JSON.stringify({ key: likeKey }) });
     if (S.data) S.data.favorites = normalizeFavs(res.favorites);
-    if (S.tryonKey === key) S.currentLiked = !was;
+    if (S.tryonKey === localKey) S.currentLiked = !was;
     toast(was ? "已取消喜欢" : (res && res.already ? "已经在「我的喜欢」里了" : "已喜欢：到「我的喜欢」里查看"));
   } catch (e) {
     toast((was ? "取消喜欢失败：" : "喜欢失败：") + (e.message || e));
@@ -581,7 +623,7 @@ async function removeFavorite(key) {
   try {
     const res = await api("favorite/remove", { method: "POST", body: JSON.stringify({ key }) });
     if (S.data) S.data.favorites = normalizeFavs(res.favorites);
-    if (S.tryonKey === key) S.currentLiked = false;
+    if (S.tryonServerKey === key || S.tryonKey === key) S.currentLiked = false;
     toast("已取消收藏");
   } catch (e) {
     toast("取消收藏失败：" + (e.message || e));
@@ -590,18 +632,22 @@ async function removeFavorite(key) {
 }
 
 async function setItemColor(id, hex) {
+  const involves = selectionIds().includes(id);
   try {
     const res = await api("item/color", { method: "POST", body: JSON.stringify({ id, colorHex: hex }) });
     const it = items().find((x) => x.id === id);
     if (it && res && res.item) {
       it.color = res.item.color || it.color;
       it.colorHex = res.item.colorHex || hex;
+      if (res.item.preview != null) it.preview = res.item.preview;
     }
-    toast("已更新主色（只改主色，不改图片）");
-    renderAll();
+    if (involves) resetTryonLocal();
+    toast(res && res.recolored ? "已改色：衣服图片已换成新主色，试穿也会按新颜色生成" : "已更新主色");
   } catch (e) {
     toast("调整主色失败：" + (e.message || e));
   }
+  renderAll();
+  if (involves && modelOk()) scheduleTryon(220);
 }
 
 // ---------- 渲染 ----------
@@ -773,8 +819,8 @@ function closetItemCard(it) {
   const slotKey = Object.keys(S.selected).find((k) => S.selected[k] === it.id) || "";
   const isDef = itemOrigin(it) === "default";
   const busy = S.busyItem === it.id;
-  const imgSrc = it.preview ? it.preview : `api/thumb/${encodeURIComponent(it.id)}`;
   const hex = itemColorHex(it);
+  const imgSrc = it.preview ? it.preview : `api/thumb/${encodeURIComponent(it.id)}?v=${encodeURIComponent(hex)}`;
   const pickVal = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#b9a89a";
   return `<article class="card ${slotKey ? "selected" : ""}" data-id="${esc(it.id)}">
     <button type="button" class="card-img card-img-btn" data-act="zoomItem" data-id="${esc(it.id)}" data-name="${esc(it.name)}" title="点开放大查看" aria-label="放大查看 ${esc(it.name)}">
@@ -898,7 +944,10 @@ function renderMePane() {
             <img class="model-thumb" src="${esc(src)}" alt="${esc(modelLabel(m))}" loading="lazy" decoding="async">
           </button>
           <div class="model-info"><b>${esc(modelLabel(m))} · 第 ${Number(m.revision) || 1} 版 ${m.active ? '<span class="badge ok">当前使用</span>' : ""}</b><span>${esc(modelSubtitle(m))}</span></div>
-          ${m.active ? "" : `<button type="button" class="btn small" data-act="switchModel" data-id="${esc(m.id)}">用这个</button>`}
+          <div class="model-acts">
+            ${m.active ? "" : `<button type="button" class="btn small" data-act="switchModel" data-id="${esc(m.id)}">用这个</button>`}
+            <button type="button" class="btn small" data-act="removeModel" data-id="${esc(m.id)}" title="删除这个模特（移到衣柜 trash/model/ 保留）">删除</button>
+          </div>
         </div>`;
       }).join("")
     : `<div class="hint">模特库还是空的：生成一个或上传一张正面全身照。</div>`;
@@ -953,7 +1002,7 @@ function bindEvents() {
     if (act === "toggleItem") { toggleItem(btn.dataset.id || ""); return; }
     if (act === "closetTab") { S.closetTab = btn.dataset.tab === "user" ? "user" : "default"; S.cat = "all"; renderClosetTabs(); renderClosetGrid(); return; }
     if (act === "cat") { S.cat = btn.dataset.cat || "all"; renderClosetTabs(); renderClosetGrid(); return; }
-    if (act === "zoomItem") { openLightbox(`api/item-image/${encodeURIComponent(btn.dataset.id || "")}`, btn.dataset.name || "单品大图"); return; }
+    if (act === "zoomItem") { const zid = btn.dataset.id || ""; const zit = items().find((x) => x.id === zid); openLightbox(`api/item-image/${encodeURIComponent(zid)}?v=${encodeURIComponent((zit && zit.colorHex) || "")}${Date.now()}`, btn.dataset.name || "单品大图"); return; }
     if (act === "zoomStage") { openLightbox(btn.dataset.src || "", btn.dataset.name || "试穿成片"); return; }
     if (act === "zoomFav" || act === "zoomImg") { openLightbox(btn.dataset.src || "", btn.dataset.name || ""); return; }
     if (act === "toggleLike") { void toggleLike(); return; }
@@ -996,6 +1045,7 @@ function bindEvents() {
       return;
     }
     if (act === "switchModel") { void switchModel(btn.dataset.id || ""); return; }
+    if (act === "removeModel") { void removeModel(btn.dataset.id || ""); return; }
     if (act === "saveProfile") { void saveProfile(); return; }
   });
 

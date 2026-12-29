@@ -14553,6 +14553,17 @@ pub async fn wardrobe_model_select(id: String) -> Result<serde_json::Value, Stri
     .map_err(|e| format!("切换模特异常：{}；请重试。", e))?
 }
 
+/// 电子衣柜：从模特库删除一个模特（模特图移到衣柜 trash/model/ 保留，关联试穿缓存失效）。
+#[tauri::command]
+pub async fn wardrobe_model_remove(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::model_remove_in(&root, &id)
+    })
+    .await
+    .map_err(|e| format!("删除模特异常：{}；请重试。", e))?
+}
+
 /// 电子衣柜：读取指定（默认当前）模特的全身照（data URL，画布 / 模特库缩略图显示用）。
 #[tauri::command]
 pub async fn wardrobe_model_png(model_id: Option<String>) -> Result<serde_json::Value, String> {

@@ -476,6 +476,11 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
             let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             json_result(crate::wardrobe::model_select_in(root, &id))
         }
+        ("POST", "api/model/remove") => {
+            let body = parse_json(&req.body);
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::model_remove_in(root, &id))
+        }
         ("POST", "api/model/upload") => {
             let name = query_param(&req.query, "name").unwrap_or_else(|| "model.jpg".to_string());
             let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -805,6 +810,13 @@ mod tests {
             .unwrap();
         assert_eq!(cset["ok"], true, "{:?}", cset);
         assert_eq!(cset["item"]["colorHex"], "#123456");
+        assert_eq!(cset["recolored"], true, "选颜色后应立即改色图片");
+        let def_thumb2 = client.get(format!("{}api/thumb/{}", base, def_id)).send().unwrap();
+        assert_eq!(def_thumb2.status().as_u16(), 200);
+        let def_thumb2_bytes = def_thumb2.bytes().unwrap();
+        assert!(def_thumb2_bytes.starts_with(&[0x89, b'P', b'N', b'G']), "改色后缩略图应换成重绘的 PNG");
+        let def_img2 = client.get(format!("{}api/item-image/{}", base, def_id)).send().unwrap();
+        assert!(def_img2.bytes().unwrap().starts_with(&[0x89, b'P', b'N', b'G']), "改色后大图应换成重绘的 PNG");
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
         assert!(st["items"].as_array().unwrap().iter().any(|x| x["id"] == def_id.as_str() && x["colorHex"] == "#123456"));
         let bad_def: Value = client
@@ -949,6 +961,28 @@ mod tests {
         assert_eq!(fav_rm["favorites"].as_array().unwrap().len(), 0);
         assert!(!root.join("favorites/r1-t1.png").exists());
         assert!(root.join("trash/favorites/r1-t1.png").is_file(), "取消收藏应把应用生成的收藏图移到 trash/ 保留");
+
+        // ---- 上传自己的照片当模特 → 删除模特（照片移 trash/model/ 保留） ----
+        let up_model: Value = client
+            .post(format!("{}api/model/upload?name=me.png", base))
+            .body(tiny_png(320, 420))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(up_model["ok"], true, "{:?}", up_model);
+        assert_eq!(up_model["model"]["kind"], "uploaded");
+        assert!(up_model.get("dataUrl").is_none(), "上传回执不带 dataUrl");
+        let up_model_id = up_model["model"]["id"].as_str().unwrap().to_string();
+        let rm_model: Value = client
+            .post(format!("{}api/model/remove", base))
+            .json(&json!({"id": up_model_id}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(rm_model["ok"], true, "{:?}", rm_model);
+        assert_eq!(rm_model["model"]["exists"], false, "删掉最后一个模特后当前模特为空");
 
         rt.stop();
         // 停掉后端口不再接受连接

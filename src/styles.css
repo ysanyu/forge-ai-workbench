@@ -9751,6 +9751,7 @@ select[data-preset-picker] { cursor: pointer; }
 .wd-model-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 .wd-model-info b { font-size: 12.5px; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wd-model-row .wd-field-wide { flex: 1 1 260px; }
+.wd-model-acts { display: flex; align-items: center; gap: 5px; flex: none; }
 /* 点击放大模特图 / 单品图 */
 .wd-lightbox { position: fixed; inset: 0; z-index: 1200; background: rgba(10, 12, 18, .84); display: flex; align-items: center; justify-content: center; padding: 24px; }
 .wd-lightbox-box { position: relative; max-width: min(92vw, 900px); max-height: 92vh; display: flex; flex-direction: column; align-items: center; gap: 8px; }

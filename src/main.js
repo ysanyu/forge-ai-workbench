@@ -33202,6 +33202,34 @@ async function wdSwitchModel(id) {
   if (wdModelOk() && wdSelectionIds().length) wdScheduleTryon(150);
 }
 
+/** 从模特库删除一个模特（照片移到 trash/model/ 保留；删当前模特会自动切到剩余最新模特）。 */
+async function wdRemoveModel(id) {
+  const st = wardrobeUiState();
+  const want = String(id || "").trim();
+  if (!want) return;
+  const m = ((st.data && st.data.models) || []).find((x) => x.id === want);
+  const label = m ? `${modelLabel(m)}${m.kind !== "uploaded" && m.description ? "（" + m.description + "）" : ""}` : want;
+  const ok = await confirmDialog({
+    title: "删除模特",
+    message: `把「${label}」从模特库删除？\n\n只会把衣柜 model/ 里的模特图移到 trash/model/ 保留；你上传的原始照片不受影响；这个模特的 AI 试穿缓存会失效。${m && m.active ? "\n\n这是当前模特，删除后会自动切到剩余最新的模特。" : ""}`,
+    okText: "删除模特",
+    cancelText: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await invoke("wardrobe_model_remove", { id: want });
+    st.modelThumbs.delete(want);
+    wdApplyModelResult(res);
+    if (res && res.model && res.model.exists) void wdLoadModelImage();
+    else { st.modelImg = null; st.modelDataUrl = ""; st.modelRev = 0; }
+    toast("已删除模特（照片移到衣柜 trash/model/ 保留）", "success");
+  } catch (e) {
+    toast(`删除模特失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
+  }
+  wdRefresh("all");
+}
+
 /** 模特库缩略图：按需逐个拉 data URL 并缓存（避免每次重绘重复拉取）。 */
 function wdLoadModelThumbs() {
   const st = wardrobeUiState();
@@ -33404,22 +33432,31 @@ async function wdRunTryon(opts = {}) {
   }
 }
 
-/** 调整单品主色（只改主色色值，不改图片；系统默认衣物写本机覆盖）。 */
+/** 调整单品主色：后端立即给衣服图片改色（recolored/ 覆盖图）+ 让含这件单品的 AI 试穿缓存失效。 */
 async function wdSetItemColor(id, hex) {
   const st = wardrobeUiState();
+  const involves = wdSelectionIds().includes(id);
   try {
     const res = await invoke("wardrobe_set_item_color", { id, colorHex: hex });
     const it = wdItems().find((x) => x.id === id);
     if (it && res && res.item) {
       it.color = res.item.color || it.color;
       it.colorHex = res.item.colorHex || hex;
+      if (res.item.preview != null) it.preview = res.item.preview;
       if (Array.isArray(res.item.style)) it.style = res.item.style;
     }
-    toast("已更新主色（只改主色，不改图片）", "success");
+    st.itemThumbs.delete(id); // 默认衣物缩略图重拉（后端已重绘）
+    if (involves) {
+      st.tryonCache.clear();
+      st.tryonStatus = "idle"; st.tryonKey = ""; st.tryonFor = ""; st.tryonDataUrl = ""; st.tryonError = "";
+      st.tryonImg = null; st.tryonCached = false; st.tryonTookMs = 0;
+    }
+    toast(res && res.recolored ? "已改色：衣服图片已换成新主色，试穿也会按新颜色生成" : "已更新主色", "success");
   } catch (e) {
     toast(`调整主色失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error");
   }
   wdRefresh("all");
+  if (involves && wdModelOk()) wdScheduleTryon(220);
 }
 
 async function wardrobePickAndImport() {
@@ -33858,7 +33895,10 @@ function mountWardrobePage(host) {
             <span title="${esc(modelSubtitle(m))}">${esc(modelSubtitle(m))}</span>
             <span>${esc(m.createdAt || "")}</span>
           </div>
-          ${m.active ? "" : `<button class="btn-sm" type="button" data-wd-act="switchModel" data-id="${esc(m.id)}" title="切换用这个模特试穿">${icon("check", 12)} 用这个</button>`}
+          <div class="wd-model-acts">
+            ${m.active ? "" : `<button class="btn-sm" type="button" data-wd-act="switchModel" data-id="${esc(m.id)}" title="切换用这个模特试穿">${icon("check", 12)} 用这个</button>`}
+            <button class="btn-sm" type="button" data-wd-act="deleteModel" data-id="${esc(m.id)}" title="删除这个模特（移到衣柜 trash/model/ 保留；关联 AI 试穿缓存失效）">${icon("trash-2", 12)} 删除</button>
+          </div>
         </div>`).join("")
       : `<div class="wd-empty-sm">模特库还是空的：上面生成一个或上传一张正面全身照。</div>`;
     body.innerHTML = `
@@ -34285,6 +34325,7 @@ function mountWardrobePage(host) {
     }
     if (act === "uploadModel") { void wdUploadModel(); return; }
     if (act === "switchModel") { void wdSwitchModel(btn.dataset.id || ""); return; }
+    if (act === "deleteModel") { void wdRemoveModel(btn.dataset.id || ""); return; }
     if (act === "openDir") {
       const dir = (st.data && st.data.workRoot) || "";
       if (dir) invoke("reveal_in_finder", { path: dir }).catch((e) => toast(`打开衣柜目录失败：${String(e).split("\n")[0]}`, "error"));

@@ -430,21 +430,45 @@ function pickBest(list, ctx) {
  * 本地即时自动搭配：上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰。
  * 综合颜色协调、偏好档案（不穿颜色 / 风格 / 身材）、喜欢 / 不喜欢 / 最近穿过反馈；缺某类时不阻塞并返回 missing。
  */
+/** 当前季节（按月份）：春 3-5 / 夏 6-8 → 春夏；秋 9-11 / 冬 12-2 → 秋冬。 */
+export function currentSeasonBucket(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const m = d.getMonth() + 1;
+  if (m >= 3 && m <= 5) return { month: m, season: "春", bucket: "warm", label: "春夏" };
+  if (m >= 6 && m <= 8) return { month: m, season: "夏", bucket: "warm", label: "春夏" };
+  if (m >= 9 && m <= 11) return { month: m, season: "秋", bucket: "cool", label: "秋冬" };
+  return { month: m, season: "冬", bucket: "cool", label: "秋冬" };
+}
+
+/** 单品的季节适配度：3 = 应季，2 = 四季 / 未标注（百搭），1 = 春秋过渡，0 = 反季。 */
+export function seasonFit(season, bucket) {
+  const s = String(season || "").trim();
+  if (!s || s === "四季" || s === "全部") return 2;
+  if (bucket === "warm") return s === "春夏" ? 3 : s === "春秋" ? 1 : s === "秋冬" ? 0 : 2;
+  return s === "秋冬" ? 3 : s === "春秋" ? 1 : s === "春夏" ? 0 : 2;
+}
+
 export function autoMatchOutfit(items, profile, outfits, opts = {}) {
   const list = (items || []).filter((it) => slotForItem(it));
   const prof = normalizeProfile(profile);
   const seed = Number(opts.seed) || 1;
+  const seasonInfo = currentSeasonBucket(opts.date || new Date());
   const ctx = { profile: prof, sig: historySignals(items, outfits), rnd: rng32(seed * 2654435761) };
   const byCat = (c) => list.filter((it) => it.category === c);
-  const tops = byCat("top");
-  const outers = byCat("outerwear");
-  const dresses = byCat("dress");
-  const pants = byCat("pants");
-  const skirts = byCat("skirt");
-  const maxis = byCat("maxi");
-  const shoes = byCat("shoes");
-  const bags = byCat("bag");
-  const accs = byCat("accessory");
+  // 当前季节参考：应季 / 四季 / 春秋过渡优先；某类全反季时退回全部（不硬拦）
+  const seasonal = (arr) => {
+    const ok = arr.filter((it) => seasonFit(it.season, seasonInfo.bucket) >= 1);
+    return ok.length ? ok : arr;
+  };
+  const tops = seasonal(byCat("top"));
+  const outers = seasonal(byCat("outerwear"));
+  const dresses = seasonal(byCat("dress"));
+  const pants = seasonal(byCat("pants"));
+  const skirts = seasonal(byCat("skirt"));
+  const maxis = seasonal(byCat("maxi"));
+  const shoes = seasonal(byCat("shoes"));
+  const bags = seasonal(byCat("bag"));
+  const accs = seasonal(byCat("accessory"));
   const lowers = pants.concat(skirts, maxis);
 
   const selected = Object.assign({}, EMPTY_SELECTION);
@@ -560,6 +584,8 @@ export function autoMatchOutfit(items, profile, outfits, opts = {}) {
   if (styleHits.length) reasons.push(`贴合你喜欢的「${styleHits.join(" / ")}」`);
   if (prof.avoidColors.length && picked.every((it) => !avoidHit(it, prof.avoidColors))) reasons.push(`已避开不穿的颜色（${prof.avoidColors.join(" / ")}）`);
   if (prof.body) reasons.push(`按你的身材特点「${prof.body}」做了版型优先`);
+  const seasonalPicked = picked.filter((it) => seasonFit(it.season, seasonInfo.bucket) === 3);
+  if (seasonalPicked.length) reasons.push(`按当前季节（${seasonInfo.season}季 · ${seasonInfo.label}）优先挑应季单品`);
   if (missing.length) reasons.push(`还缺 ${missing.join("、")} 单品：添加后自动搭配会更完整`);
 
   return {
@@ -570,6 +596,8 @@ export function autoMatchOutfit(items, profile, outfits, opts = {}) {
     itemIds: picked.map((it) => it.id),
     seed,
     score: picked.length,
+    season: seasonInfo.season,
+    seasonLabel: seasonInfo.label,
   };
 }
 

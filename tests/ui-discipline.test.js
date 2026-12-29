@@ -154,6 +154,10 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(h5ui.includes("modelDesc") && h5ui.includes("uploadModel") && h5ui.includes("switchModel") && h5ui.includes("paneLikes") && h5ui.includes("toggleLike"), "手机 H5：支持形象特征生成 / 上传照片当模特 / 切换模特 / 我的喜欢");
   assert.ok(h5ui.includes("closetTab") && h5ui.includes("SEASON_ORDER") && h5ui.includes("color-pick") && h5ui.includes("openLightbox"), "手机 H5：系统默认 / 用户生成 + 季节分组 + 调主色 + 点击放大");
   assert.ok(h5ui.includes('S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady'), "手机 H5：AI 试穿 loading 必须持续到换装（新图加载）完成");
+  assert.ok(wdRs.includes("recolor_garment") && main.includes("recolored"), "电子衣柜：选色应立即给衣服图片改色，试穿用新颜色");
+  assert.ok(main.includes("deleteModel") && h5ui.includes("removeModel") && wdRs.includes("model_remove_in"), "电子衣柜：模特允许删除（桌面 + 手机 H5）");
+  assert.ok(h5ui.includes("tryonServerKey") && h5ui.includes("res.key"), "手机 H5 点喜欢必须用后端 tryon key");
+  assert.ok(readFileSync(new URL("src/wardrobe.js", root), "utf8").includes("currentSeasonBucket"), "自动搭配参考当前季节");
   assert.ok(main.includes("wdH5ModalTunnelToken") && main.includes("wdH5ModalTunnelStart") && main.includes("wdH5ModalTunnelStop") && main.includes("wdH5ModalTunnelUrl"), "cpolar 内网穿透必须在手机访问弹窗内可填令牌 / 获取外网地址 / 关闭并显示公网地址");
   assert.ok(!main.includes('id="wdTunnelCard"') && !main.includes('id="wdTunnelProvider"'), "工具设置里不再放内网穿透卡片（已挪进手机访问弹窗）");
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");

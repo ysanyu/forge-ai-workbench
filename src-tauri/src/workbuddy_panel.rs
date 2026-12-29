@@ -1541,6 +1541,12 @@ mod tests {
 
     /// `fail_balance_history=true` 时 `balance_history` 返回 500，用于验证 credit_history 兜底。
     fn spawn_mock_opts(require_key: &'static str, fail_balance_history: bool) -> Mock {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let yesterday = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+        let today_ts = format!("{}T21:02:07+08:00", today);
+        let today_spend_ts = format!("{}T18:30:55+08:00", today);
+        let today_late_ts = format!("{}T19:00:00+08:00", today);
+        let yesterday_ts = format!("{}T10:00:00+08:00", yesterday);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let hits = Arc::new(Mutex::new(Vec::new()));
@@ -1676,10 +1682,10 @@ mod tests {
                             json!({
                                 "limit": 1000,
                                 "entries": [
-                                    {"time": "2026-12-29T21:02:07+08:00", "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 9, "before": 111, "after": 120},
-                                    {"time": "2026-12-28T10:00:00+08:00", "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 999, "before": 0, "after": 999},
-                                    {"time": "2026-12-29T18:30:55+08:00", "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": -13, "before": 143, "after": 130},
-                                    {"time": "2026-12-29T19:00:00+08:00", "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": 11, "before": 130, "after": 141}
+                                    {"time": today_ts, "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 9, "before": 111, "after": 120},
+                                    {"time": yesterday_ts, "uid": "11111111-2222-3333-4444-555555555555", "account": "测试账号甲", "delta": 999, "before": 0, "after": 999},
+                                    {"time": today_spend_ts, "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": -13, "before": 143, "after": 130},
+                                    {"time": today_late_ts, "uid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "account": "测试账号乙", "delta": 11, "before": 130, "after": 141}
                                 ]
                             })
                             .to_string(),
@@ -2072,7 +2078,7 @@ mod tests {
         let s = status_for_dir(Some(&dir), None);
         assert_eq!(s["credits"]["total"], 150);
         assert_eq!(s["credits"]["source"], "credit_history");
-        assert_eq!(s["credits"]["day"], "2026-12-29");
+        assert_eq!(s["credits"]["day"], chrono::Local::now().format("%Y-%m-%d").to_string());
         assert_eq!(s["credits"]["todayGained"], 20);
         assert_eq!(s["credits"]["todayConsumed"], 13);
         assert_eq!(s["credits"]["error"], "");

@@ -42,6 +42,7 @@ const TRASH_REL: &str = "trash";
 const MODEL_REL: &str = "model";
 const TRYON_REL: &str = "tryon";
 const FAVORITES_REL: &str = "favorites";
+const RECOLORED_REL: &str = "recolored";
 /// 试穿结果缓存最多保留多少套（应用生成的缓存，超出的旧缓存文件会被清理）。
 const MAX_TRYONS: usize = 24;
 /// 生图通道每次返回的图片长边至少这么大，否则视为异常返回。
@@ -324,7 +325,7 @@ impl Default for WardrobeMeta {
 }
 
 fn ensure_root(root: &Path) -> Result<(), String> {
-    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL, MODEL_REL, TRYON_REL, FAVORITES_REL] {
+    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL, MODEL_REL, TRYON_REL, FAVORITES_REL, RECOLORED_REL] {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
         fs::create_dir_all(&dir).map_err(|e| format!("创建衣柜目录失败（{}）：{}；请检查目录权限。", dir.display(), e))?;
     }
@@ -1614,8 +1615,8 @@ fn item_summary(item: &WardrobeItem, root: &Path) -> Value {
     let preview = if is_default_item(item) {
         String::new()
     } else {
-        fs::read(root.join(&item.thumb))
-            .ok()
+        recolored_thumb_bytes(root, &item.id)
+            .or_else(|| fs::read(root.join(&item.thumb)).ok())
             .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
             .unwrap_or_default()
     };
@@ -1858,7 +1859,9 @@ pub fn remove_item_in(root: &Path, id: &str) -> Result<Value, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let trash_dir = root.join(TRASH_REL).join(format!("{}-{}", id, stamp));
     let _ = fs::create_dir_all(&trash_dir);
-    for rel in [&item.file, &item.thumb] {
+    let recolor_full = recolor_file_rel(&item.id);
+    let recolor_thumb = recolor_thumb_rel(&item.id);
+    for rel in [&item.file, &item.thumb, &recolor_full, &recolor_thumb] {
         if rel.trim().is_empty() {
             continue;
         }
@@ -1905,7 +1908,9 @@ fn find_any_item(root: &Path, id: &str) -> Result<(WardrobeMeta, WardrobeItem), 
 
 pub fn item_png_in(root: &Path, id: &str) -> Result<Value, String> {
     let (_meta, item) = find_any_item(root, id)?;
-    let bytes: Vec<u8> = if is_default_item(&item) {
+    let bytes: Vec<u8> = if let Some(b) = recolored_image_bytes(root, &item.id) {
+        b
+    } else if is_default_item(&item) {
         asset_bytes(&item.file).ok_or_else(|| format!("系统默认衣物「{}」的资源缺失：请重新安装 / 更新 Forge。", item.name))?.to_vec()
     } else {
         fs::read(root.join(&item.file))
@@ -1923,6 +1928,9 @@ pub fn item_png_in(root: &Path, id: &str) -> Result<Value, String> {
 /// 单品缩略图字节（系统默认读内置缩略图；用户生成为 thumbs/<id>.png）→ (bytes, mime)。
 pub fn item_thumb_bytes(root: &Path, id: &str) -> Result<(Vec<u8>, &'static str), String> {
     let (_meta, item) = find_any_item(root, id)?;
+    if let Some(b) = recolored_thumb_bytes(root, &item.id) {
+        return Ok((b, "image/png"));
+    }
     if is_default_item(&item) {
         let b = asset_bytes(&item.thumb).ok_or_else(|| format!("系统默认衣物「{}」的缩略图缺失。", item.name))?;
         return Ok((b.to_vec(), mime_for_bytes(b)));
@@ -1947,6 +1955,9 @@ pub fn item_thumb_json(root: &Path, id: &str) -> Result<Value, String> {
 /// 单品大图字节（点击放大 / 详情预览用，jpg / png / webp）→ (bytes, mime)。
 pub fn item_image_bytes(root: &Path, id: &str) -> Result<(Vec<u8>, &'static str), String> {
     let (_meta, item) = find_any_item(root, id)?;
+    if let Some(b) = recolored_image_bytes(root, &item.id) {
+        return Ok((b, "image/png"));
+    }
     if is_default_item(&item) {
         let b = asset_bytes(&item.file).ok_or_else(|| format!("系统默认衣物「{}」的图片缺失。", item.name))?;
         return Ok((b.to_vec(), mime_for_bytes(b)));
@@ -1957,7 +1968,261 @@ pub fn item_image_bytes(root: &Path, id: &str) -> Result<(Vec<u8>, &'static str)
     Ok((b, m))
 }
 
-/// 调整单品主色（只改主色，不改图）：系统默认衣物写 default_colors 覆盖；用户导入衣物写 item.color / color_hex。
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
+    let mut h = if max == rf {
+        60.0 * (((gf - bf) / d) % 6.0)
+    } else if max == gf {
+        60.0 * ((bf - rf) / d + 2.0)
+    } else {
+        60.0 * ((rf - gf) / d + 4.0)
+    };
+    if h < 0.0 {
+        h += 360.0;
+    }
+    (h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let hh = (((h % 360.0) + 360.0) % 360.0) / 60.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((hh % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = match hh as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let to = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    (to(r1), to(g1), to(b1))
+}
+
+fn border_median_rgb(img: &crate::game_anim_demo::ImageRgba) -> (i32, i32, i32) {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    let mut rs: Vec<u8> = Vec::new();
+    let mut gs: Vec<u8> = Vec::new();
+    let mut bs: Vec<u8> = Vec::new();
+    let step_x = (w / 96).max(1);
+    let step_y = (h / 96).max(1);
+    let mut push = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        rs.push(img.px[i]);
+        gs.push(img.px[i + 1]);
+        bs.push(img.px[i + 2]);
+    };
+    for x in (0..w).step_by(step_x) {
+        push(x, 0);
+        push(x, h - 1);
+    }
+    for y in (0..h).step_by(step_y) {
+        push(0, y);
+        push(w - 1, y);
+    }
+    let med = |v: &mut Vec<u8>| -> i32 {
+        v.sort_unstable();
+        if v.is_empty() { 255 } else { v[v.len() / 2] as i32 }
+    };
+    (med(&mut rs), med(&mut gs), med(&mut bs))
+}
+
+/// 从图像边框按「接近背景色」洪水填充，返回 `!背景`（前景衣物）蒙版。
+fn flood_foreground_mask(img: &crate::game_anim_demo::ImageRgba, bg: (i32, i32, i32), tol: i32) -> Vec<bool> {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    let total = w * h;
+    let mut visited = vec![false; total];
+    let bgish = |idx: usize| -> bool {
+        let i = idx * 4;
+        (img.px[i] as i32 - bg.0).abs().max((img.px[i + 1] as i32 - bg.1).abs()).max((img.px[i + 2] as i32 - bg.2).abs()) <= tol
+    };
+    let mut stack: Vec<usize> = Vec::new();
+    for x in 0..w {
+        stack.push(x);
+        stack.push((h - 1) * w + x);
+    }
+    for y in 1..h.saturating_sub(1) {
+        stack.push(y * w);
+        stack.push(y * w + w - 1);
+    }
+    while let Some(idx) = stack.pop() {
+        if visited[idx] || !bgish(idx) {
+            continue;
+        }
+        visited[idx] = true;
+        let x = idx % w;
+        let y = idx / w;
+        if x > 0 { stack.push(idx - 1); }
+        if x + 1 < w { stack.push(idx + 1); }
+        if y > 0 { stack.push(idx - w); }
+        if y + 1 < h { stack.push(idx + w); }
+    }
+    (0..total).map(|i| !visited[i]).collect()
+}
+
+/// 前景（衣物）蒙版：已有透明的图（用户导入抠图 / AI 提取白底图）用 alpha；不透明商品图从边框洪水填充去掉纯色背景。
+fn garment_mask(img: &crate::game_anim_demo::ImageRgba) -> Vec<bool> {
+    let total = (img.w * img.h) as usize;
+    let mut has_alpha = false;
+    for i in 0..total {
+        if img.px[i * 4 + 3] < 250 {
+            has_alpha = true;
+            break;
+        }
+    }
+    if has_alpha {
+        return (0..total).map(|i| img.px[i * 4 + 3] > 24).collect();
+    }
+    let bg = border_median_rgb(img);
+    let mut best: Vec<bool> = Vec::new();
+    let mut best_score = f32::MAX;
+    for tol in [14i32, 20, 10, 28] {
+        let m = flood_foreground_mask(img, bg, tol);
+        let frac = m.iter().filter(|b| **b).count() as f32 / total.max(1) as f32;
+        if (0.02..=0.92).contains(&frac) {
+            return m;
+        }
+        // 不在合理区间时记下离合理区间最近的，最后兜底用
+        let score = if frac < 0.02 { 0.02 - frac } else { frac - 0.92 };
+        if score < best_score {
+            best_score = score;
+            best = m;
+        }
+    }
+    best
+}
+
+/// 很亮且几乎无彩度（背景白 / 浅灰投影 / 吊牌 / 白印花）：颜色偏深或偏彩的衣物改色时跳过，避免把背景阴影染色。
+fn is_light_neutral_pixel(rgb: &[u8]) -> bool {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let l = (mx + mn) / 2.0;
+    l > 0.72 && (mx - mn) < 0.14
+}
+
+/// 立即给衣服改色：保留原图明暗细节，把前景衣物像素改到目标主色（HSL 目标色相 / 饱和度 + 原图亮度细节），背景不动。
+/// 原图主色偏深 / 偏彩时，前景里的高亮中性色（白底投影、吊牌、白色印花等）保留原色不染，只改主色。
+pub fn recolor_garment(
+    img: &crate::game_anim_demo::ImageRgba,
+    color_hex: &str,
+) -> Result<crate::game_anim_demo::ImageRgba, String> {
+    let (tr, tg, tb) = hex_to_rgb(color_hex).ok_or_else(|| "颜色格式不对：请用取色器重新选一个颜色。".to_string())?;
+    let (th, ts, tl) = rgb_to_hsl(tr, tg, tb);
+    let total = (img.w * img.h) as usize;
+    if img.px.len() < total * 4 || total == 0 {
+        return Err("这件单品的图片无法改色（图片数据异常）：请重新导入这张图片。".to_string());
+    }
+    let mask = garment_mask(img);
+    let px = |i: usize, c: usize| img.px[i * 4 + c] as f32 / 255.0;
+    let luma = |i: usize| -> f32 { 0.2126 * px(i, 0) + 0.7152 * px(i, 1) + 0.0722 * px(i, 2) };
+    let mut mask_lumas: Vec<f32> = Vec::new();
+    for (i, keep) in mask.iter().enumerate() {
+        if *keep && img.px[i * 4 + 3] > 0 {
+            mask_lumas.push(luma(i));
+        }
+    }
+    if mask_lumas.len() < 16 {
+        return Err("没有识别到可改色的衣物区域：请换一张背景干净的单品图再试。".to_string());
+    }
+    mask_lumas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = mask_lumas[mask_lumas.len() / 2];
+    // 原图是深色 / 彩色主色时，浅色中性像素（背景投影 / 吊牌 / 白印花）不染
+    let skip_light_neutral = median < 0.7;
+    let mut ys: Vec<f32> = Vec::with_capacity(mask_lumas.len());
+    for (i, keep) in mask.iter().enumerate() {
+        if !*keep || img.px[i * 4 + 3] == 0 {
+            continue;
+        }
+        if skip_light_neutral && is_light_neutral_pixel(&img.px[i * 4..i * 4 + 3]) {
+            continue;
+        }
+        ys.push(luma(i));
+    }
+    if ys.len() < 16 {
+        return Err("没有识别到可改色的衣物区域：请换一张背景干净的单品图再试。".to_string());
+    }
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p_lo = ys[ys.len() * 10 / 100];
+    let p_hi = ys[ys.len() * 90 / 100];
+    let p_mid = (p_lo + p_hi) / 2.0;
+    // 明暗跨度设下限：低对比原图（白 T 恤等）不把 JPEG 噪点放大成满身纹理；均匀色块 t=0.5 落在目标色上
+    let range = (p_hi - p_lo).max(0.24);
+    // 白 / 黑 / 灰目标对比稍强；彩色目标取适中明暗跨度，中位亮度落在目标色上
+    let span = if tl < 0.3 || tl > 0.78 { 0.5 } else { 0.42 };
+    let mut out = clone_img(img);
+    for (i, keep) in mask.iter().enumerate() {
+        if !*keep || img.px[i * 4 + 3] == 0 {
+            continue;
+        }
+        if skip_light_neutral && is_light_neutral_pixel(&img.px[i * 4..i * 4 + 3]) {
+            continue;
+        }
+        let y = luma(i);
+        let t = (0.5 + (y - p_mid) / range).clamp(0.0, 1.0);
+        let l = (tl + (t - 0.5) * span).clamp(0.03, 0.97);
+        let (r, g, b) = hsl_to_rgb(th, ts, l);
+        let o = i * 4;
+        out.px[o] = r;
+        out.px[o + 1] = g;
+        out.px[o + 2] = b;
+    }
+    Ok(out)
+}
+
+fn recolor_file_rel(id: &str) -> String {
+    format!("{}/{}.png", RECOLORED_REL, id)
+}
+
+fn recolor_thumb_rel(id: &str) -> String {
+    format!("{}/thumbs/{}.png", RECOLORED_REL, id)
+}
+
+fn recolored_image_bytes(root: &Path, id: &str) -> Option<Vec<u8>> {
+    let p = root.join(recolor_file_rel(id));
+    if p.is_file() { fs::read(&p).ok() } else { None }
+}
+
+fn recolored_thumb_bytes(root: &Path, id: &str) -> Option<Vec<u8>> {
+    let p = root.join(recolor_thumb_rel(id));
+    if p.is_file() { fs::read(&p).ok() } else { None }
+}
+
+fn write_recolor_files(root: &Path, id: &str, img: &crate::game_anim_demo::ImageRgba) -> Result<(), String> {
+    let full_rel = recolor_file_rel(id);
+    let thumb_rel = recolor_thumb_rel(id);
+    let thumb_path = root.join(&thumb_rel);
+    if let Some(dir) = thumb_path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("创建改色缓存目录失败（{}）：{}；请检查磁盘空间。", dir.display(), e))?;
+    }
+    let png = encode_png_rgba(img)?;
+    fs::write(root.join(&full_rel), &png).map_err(|e| format!("保存改色图片失败（{}）：{}；请检查磁盘空间。", full_rel, e))?;
+    let thumb = fit_within(img, 420);
+    let tpng = encode_png_rgba(&thumb)?;
+    fs::write(&thumb_path, &tpng).map_err(|e| format!("保存改色缩略图失败（{}）：{}；请检查磁盘空间。", thumb_rel, e))?;
+    Ok(())
+}
+
+/// 调整单品主色并**立即改色图片**（只改主色，不改背景）：
+/// 系统默认衣物写 default_colors 覆盖；用户导入衣物写 item.color / color_hex；改色图存 recolored/<id>.png（+ 缩略图），
+/// 并清理含这件单品的 AI 试穿缓存（下次试穿按新颜色重新生成）。
 pub fn set_item_color_in(root: &Path, id: &str, color_hex: &str) -> Result<Value, String> {
     ensure_root(root)?;
     let some_hex = normalize_hex_color(color_hex).ok_or_else(|| "颜色格式不对：请用 #RRGGBB（例如 #c23b2c）或取色器选一个颜色。".to_string())?;
@@ -1965,20 +2230,63 @@ pub fn set_item_color_in(root: &Path, id: &str, color_hex: &str) -> Result<Value
     let color_name = color_name_from_rgb(r, g, b).to_string();
     let id = id.trim();
     let mut meta = load_meta(root)?;
-    if let Some(item) = meta.items.iter_mut().find(|i| i.id == id) {
-        item.color = color_name;
-        item.color_hex = some_hex.clone();
-        let out = item.clone();
-        save_meta(root, &mut meta)?;
-        return Ok(json!({ "ok": true, "origin": "user", "item": item_summary(&out, root) }));
-    }
-    if default_items().iter().any(|i| i.id == id) {
+    let target: Option<WardrobeItem> = meta
+        .items
+        .iter()
+        .find(|i| i.id == id)
+        .cloned()
+        .or_else(|| defaults_with_overrides(&meta).into_iter().find(|i| i.id == id));
+    let Some(item) = target else {
+        return Err("找不到这件单品：请刷新衣柜后重试。".to_string());
+    };
+    let is_def = is_default_item(&item);
+    // 从原图（默认内置字节 / 用户 items/<file>）解码再改色：重复调色不会越改越糊
+    let orig_bytes: Vec<u8> = if is_def {
+        asset_bytes(&item.file)
+            .ok_or_else(|| format!("系统默认衣物「{}」的图片缺失：请重新安装 / 更新 Forge。", item.name))?
+            .to_vec()
+    } else {
+        fs::read(root.join(&item.file))
+            .map_err(|e| format!("读取单品图片失败（{}）：{}；请重新导入这张图片。", item.file, e))?
+    };
+    let orig_img = decode_user_image(&orig_bytes)?;
+    let recolored = recolor_garment(&orig_img, &some_hex)?;
+    write_recolor_files(root, id, &recolored)?;
+    if is_def {
         meta.default_colors.insert(id.to_string(), some_hex.clone());
-        let out = defaults_with_overrides(&meta).into_iter().find(|i| i.id == id);
-        save_meta(root, &mut meta)?;
-        return Ok(json!({ "ok": true, "origin": "default", "item": out.map(|i| item_summary(&i, root)) }));
+    } else if let Some(it) = meta.items.iter_mut().find(|i| i.id == id) {
+        it.color = color_name;
+        it.color_hex = some_hex.clone();
     }
-    Err("找不到这件单品：请刷新衣柜后重试。".to_string())
+    // 改色后旧的 AI 试穿成片不再对：含这件单品的缓存全部失效清理
+    let mut evicted: Vec<String> = Vec::new();
+    meta.tryons.retain(|t| {
+        let hit = t.item_ids.iter().any(|x| x == id);
+        if hit {
+            evicted.push(t.file.clone());
+        }
+        !hit
+    });
+    for rel in evicted {
+        if !rel.trim().is_empty() {
+            let p = root.join(&rel);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    save_meta(root, &mut meta)?;
+    let out = if is_def {
+        defaults_with_overrides(&meta).into_iter().find(|i| i.id == id)
+    } else {
+        meta.items.iter().find(|i| i.id == id).cloned()
+    };
+    Ok(json!({
+        "ok": true,
+        "origin": if is_def { "default" } else { "user" },
+        "recolored": true,
+        "item": out.map(|i| item_summary(&i, root)),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -2384,7 +2692,12 @@ pub fn model_prompt_with(variant: &str, description: &str) -> String {
     let ta = if male { "他" } else { "她" };
     let desc = clip_chars(description.trim(), 200);
     let look = if desc.is_empty() {
-        format!("{hair}，身材匀称修长")
+        if male {
+            format!("{hair}，身材匀称修长")
+        } else {
+            // 女模特默认形象（第 2 版）：童颜巨乳、丸子头、白幼瘦
+            "童颜巨乳，丸子头，白幼瘦".to_string()
+        }
     } else {
         format!("形象特征：{desc}（发型、年龄、肤色、体型、配饰等以形象特征为准，没提到的保持自然）")
     };
@@ -3042,6 +3355,66 @@ pub fn favorite_file_path(root: &Path, key: &str) -> Option<PathBuf> {
     if p.is_file() { Some(p) } else { None }
 }
 
+/// 从模特库删除一个模特：模特图移到 `trash/model/` 保留（不直接删；用户上传的原始照片本来就不在衣柜里动）；
+/// 删的是当前模特则自动切到剩余最新的模特（没有则清空，让用户重新生成 / 上传）；同时清理该模特 revision 的 AI 试穿缓存。
+pub fn model_remove_in(root: &Path, id: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let mut meta = load_meta(root)?;
+    let want = id.trim();
+    if want.is_empty() {
+        return Err("请选择要删除的模特。".to_string());
+    }
+    let Some(pos) = meta.models.iter().position(|m| m.id == want) else {
+        return Err(format!("找不到这个模特（{}）：可能已删除，请刷新衣柜后重试。", want));
+    };
+    let removed = meta.models.remove(pos);
+    if !removed.file.trim().is_empty() {
+        let src = root.join(&removed.file);
+        if src.is_file() {
+            let dir = root.join(TRASH_REL).join("model");
+            let _ = fs::create_dir_all(&dir);
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            if let Some(name) = src.file_name() {
+                let _ = fs::rename(&src, dir.join(format!("{}-{}", stamp, name.to_string_lossy())));
+            }
+        }
+    }
+    let was_active = meta.model.id == removed.id || meta.model.file.trim() == removed.file.trim();
+    if was_active {
+        meta.model = meta
+            .models
+            .iter()
+            .filter(|m| !m.file.trim().is_empty() && root.join(&m.file).is_file())
+            .max_by_key(|m| m.revision)
+            .cloned()
+            .unwrap_or_default();
+    }
+    let prefix = format!("r{}-", removed.revision);
+    let mut evicted: Vec<String> = Vec::new();
+    meta.tryons.retain(|t| {
+        let hit = t.key.starts_with(&prefix);
+        if hit {
+            evicted.push(t.file.clone());
+        }
+        !hit
+    });
+    for rel in evicted {
+        if !rel.trim().is_empty() {
+            let p = root.join(&rel);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "removed": removed.id,
+        "model": model_summary(root, &meta.model),
+        "models": models_summary(root, &meta),
+    }))
+}
+
 /// 读取指定（`id` 为空时取当前）模特的照片（data URL，画布 / 缩略图显示用）。
 pub fn model_png_in(root: &Path, id: Option<&str>) -> Result<Value, String> {
     let meta = load_meta(root)?;
@@ -3175,6 +3548,10 @@ pub fn tryon_in(
     let mut images: Vec<String> = Vec::with_capacity(1 + picked.len());
     images.push(data_url_file(&root.join(&meta.model.file))?);
     for it in &picked {
+        if let Some(b) = recolored_image_bytes(root, &it.id) {
+            images.push(format!("data:image/png;base64,{}", B64.encode(b)));
+            continue;
+        }
         if is_default_item(it) {
             let bytes = asset_bytes(&it.file)
                 .ok_or_else(|| format!("系统默认衣物「{}」的资源缺失：请重新安装 / 更新 Forge 后重试。", it.name))?;
@@ -3644,7 +4021,8 @@ mod tests {
     fn model_prompt_and_tryon_prompt_cover_fit_and_orientation() {
         let p = model_prompt("female");
         assert!(p.contains("全身") && p.contains("浅灰") && p.contains("正面站立"), "模特提示词要写清全身 / 正面 / 影棚背景");
-        assert!(model_prompt("male").contains("男性"));
+        assert!(p.contains("童颜巨乳") && p.contains("丸子头") && p.contains("白幼瘦"), "女模特默认形象应为 童颜巨乳 / 丸子头 / 白幼瘦: {}", p);
+        assert!(model_prompt("male").contains("男性") && !model_prompt("male").contains("丸子头"));
         let top = WardrobeItem {
             id: "t1".into(),
             name: "碎花抹胸上衣".into(),
@@ -3813,7 +4191,12 @@ mod tests {
         let r = set_item_color_in(&root, &def_id, "#123456").unwrap();
         assert_eq!(r["ok"], true);
         assert_eq!(r["origin"], "default");
+        assert_eq!(r["recolored"], true);
         assert_eq!(r["item"]["colorHex"], "#123456");
+        assert!(root.join(recolor_file_rel(&def_id)).is_file(), "改色后应生成 recolored/<id>.png");
+        let (tbytes, tmime) = item_thumb_bytes(&root, &def_id).unwrap();
+        assert_eq!(tmime, "image/png");
+        assert!(tbytes.starts_with(&[0x89, b'P', b'N', b'G']), "改色后缩略图应换成重绘 PNG");
         let st = state_in(&root).unwrap();
         // 状态里前 117 件为默认衣物（没有用户衣物时）
         let it = st["items"].as_array().unwrap().iter().find(|x| x["id"] == def_id.as_str()).unwrap().clone();
@@ -3838,6 +4221,113 @@ mod tests {
         assert_eq!(r2["item"]["colorHex"], "#cc3366");
         assert!(r2["item"]["color"].as_str().unwrap().contains("红") || r2["item"]["color"].as_str().unwrap().contains("粉"));
         let _ = def_name;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recolor_garment_changes_main_color_and_keeps_background() {
+        // 透明底 PNG：只改 alpha>0 的衣物像素
+        let (w, h) = (60u32, 80u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 10..70 {
+            for x in 10..50 {
+                let i = ((y * w + x) * 4) as usize;
+                let shade = 60 + ((x + y) % 20) as u8 * 3;
+                px[i] = shade;
+                px[i + 1] = shade + 10;
+                px[i + 2] = 200;
+                px[i + 3] = 255;
+            }
+        }
+        let img = crate::game_anim_demo::ImageRgba { w, h, px };
+        let out = recolor_garment(&img, "#e6c229").unwrap();
+        assert_eq!(out.px[3], 0, "透明背景保持透明");
+        let ci = ((40 * w + 30) * 4) as usize;
+        assert!(out.px[ci] > 120 && out.px[ci + 1] > 90 && out.px[ci + 2] < 120, "衣物应变为黄色系: {:?}", &out.px[ci..ci + 3]);
+        assert_eq!(out.px[ci + 3], 255, "alpha 保留");
+
+        // 不透明白底图：背景保持白色，衣物区域改色
+        let (w, h) = (120u32, 140u32);
+        let mut px = vec![255u8; (w * h * 4) as usize];
+        for a in px.chunks_exact_mut(4) {
+            a[3] = 255;
+        }
+        for y in 30..110 {
+            for x in 30..90 {
+                let i = ((y * w + x) * 4) as usize;
+                px[i] = 225;
+                px[i + 1] = 225;
+                px[i + 2] = 225;
+            }
+        }
+        let img = crate::game_anim_demo::ImageRgba { w, h, px };
+        let out = recolor_garment(&img, "#c23b2c").unwrap();
+        let bg = ((2 * w + 2) * 4) as usize;
+        assert_eq!(&out.px[bg..bg + 3], &[255, 255, 255], "背景应保持白色");
+        let fg = ((70 * w + 60) * 4) as usize;
+        assert!(out.px[fg] > 120 && out.px[fg] > out.px[fg + 1] + 60 && out.px[fg] > out.px[fg + 2] + 60, "衣物应染成红色: {:?}", &out.px[fg..fg + 3]);
+        // 空图 / 非法颜色报错
+        let empty = crate::game_anim_demo::ImageRgba { w: 4, h: 4, px: vec![0u8; 64] };
+        assert!(recolor_garment(&empty, "#c23b2c").is_err());
+        assert!(recolor_garment(&img, "red").is_err());
+    }
+
+    #[test]
+    fn recolor_item_updates_png_thumb_and_evicts_tryons() {
+        let root = temp_root("recolor-item");
+        ensure_root(&root).unwrap();
+        fs::create_dir_all(root.join(ITEMS_REL)).unwrap();
+        fs::create_dir_all(root.join(THUMBS_REL)).unwrap();
+        fs::create_dir_all(root.join(TRYON_REL)).unwrap();
+        // 透明底红色矩形单品原图 + 缩略图
+        let (w, h) = (80u32, 100u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 10..90 {
+            for x in 10..70 {
+                let i = ((y * w + x) * 4) as usize;
+                px[i] = 210;
+                px[i + 1] = 50;
+                px[i + 2] = 60;
+                px[i + 3] = 255;
+            }
+        }
+        let orig_png = encode_png_rgba(&crate::game_anim_demo::ImageRgba { w, h, px }).unwrap();
+        fs::write(root.join("items/w-r1.png"), &orig_png).unwrap();
+        fs::write(root.join("thumbs/w-r1.png"), &orig_png).unwrap();
+        fs::write(root.join("tryon/r1-w-r1.png"), &orig_png).unwrap();
+        let meta_json = json!({
+            "version": 1, "marker": WORK_MARKER,
+            "items": [{"id": "w-r1", "name": "红色T恤", "category": "top", "color": "红色", "file": "items/w-r1.png", "thumb": "thumbs/w-r1.png", "origin": "user"}],
+            "tryons": [{"key": "r1-w-r1", "itemIds": ["w-r1"], "file": "tryon/r1-w-r1.png", "title": "红色T恤", "createdAt": "2026-12-29 23:00:00"}]
+        });
+        fs::write(root.join(META_REL), meta_json.to_string()).unwrap();
+        let r = set_item_color_in(&root, "w-r1", "#1e88e5").unwrap();
+        assert_eq!(r["recolored"], true);
+        assert_eq!(r["item"]["colorHex"], "#1e88e5");
+        assert!(root.join("recolored/w-r1.png").is_file() && root.join("recolored/thumbs/w-r1.png").is_file());
+        let (bytes, mime) = item_image_bytes(&root, "w-r1").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_ne!(bytes, orig_png, "改色后大图应是重绘后的 PNG");
+        let out_img = decode_png_rgba(&bytes).unwrap();
+        let ci = ((50 * w + 40) * 4) as usize;
+        assert!(out_img.px[ci + 2] > out_img.px[ci], "衣物应变蓝调: {:?}", &out_img.px[ci..ci + 3]);
+        let (tbytes, _) = item_thumb_bytes(&root, "w-r1").unwrap();
+        assert_ne!(tbytes, orig_png, "缩略图也应换新");
+        // 含该单品的试穿缓存失效并删除文件
+        let meta = load_meta(&root).unwrap();
+        assert!(meta.tryons.is_empty(), "改色后含该单品的试穿缓存应清空");
+        assert!(!root.join("tryon/r1-w-r1.png").exists());
+        // 状态里该单品缩略图预览为改色后的（data URL）
+        let st = state_in(&root).unwrap();
+        let it = st["items"].as_array().unwrap().iter().find(|x| x["id"] == "w-r1").unwrap();
+        assert_eq!(it["colorHex"], "#1e88e5");
+        assert!(it["preview"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        // 再次改色仍从原图重绘（结果变化），原图文件不动
+        let r2 = set_item_color_in(&root, "w-r1", "#2e7d32").unwrap();
+        assert_eq!(r2["item"]["colorHex"], "#2e7d32");
+        let (bytes2, _) = item_image_bytes(&root, "w-r1").unwrap();
+        assert_ne!(bytes2, bytes);
+        assert_eq!(fs::read(root.join("items/w-r1.png")).unwrap(), orig_png, "用户单品原图文件保持原样");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3898,6 +4388,18 @@ mod tests {
         let st = state_in(&root).unwrap();
         assert_eq!(st["models"].as_array().unwrap().len(), 2);
         assert_eq!(st["model"]["id"], id2.as_str());
+        // 删除当前模特 → 自动切到剩余最新的模特；模特图移到 trash/model/ 保留
+        let rm = model_remove_in(&root, &id2).unwrap();
+        assert_eq!(rm["removed"], id2.as_str());
+        assert_eq!(rm["model"]["id"], id1.as_str(), "删除当前模特应自动切到剩余模特");
+        assert_eq!(rm["models"].as_array().unwrap().len(), 1);
+        assert!(!root.join(format!("{}/upload-r{}.png", MODEL_REL, rev2)).exists());
+        assert!(root.join("trash/model").read_dir().map(|mut d| d.next().is_some()).unwrap_or(false), "删除的模特图应移到 trash/model 保留");
+        assert!(img_b.is_file(), "删除模特不能动用户原始照片");
+        let rm2 = model_remove_in(&root, &id1).unwrap();
+        assert_eq!(rm2["model"]["exists"], false, "删除最后一个模特后当前模特应为空");
+        assert_eq!(rm2["models"].as_array().unwrap().len(), 0);
+        assert!(model_remove_in(&root, "nope").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

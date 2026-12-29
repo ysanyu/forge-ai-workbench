@@ -2018,6 +2018,19 @@ export default function StatusBar() {
         wdTryons = [];
         return { ok: true, model: JSON.parse(JSON.stringify(wdModel)), models: JSON.parse(JSON.stringify(wdModels)), dataUrl: wdModelSvg("model") };
       }
+      case "wardrobe_model_remove": {
+        (window.__wdModelRemoveArgs ||= []).push({ id: args.id || "" });
+        const hit = wdModels.find((m) => m.id === args.id);
+        if (!hit) throw new Error("找不到这个模特：可能已删除，请刷新衣柜后重试。");
+        wdModels = wdModels.filter((m) => m.id !== args.id);
+        if (!wdModel.id || wdModel.id === hit.id) {
+          const rest = wdModels.slice().sort((a, b) => (b.revision || 0) - (a.revision || 0));
+          wdModels = wdModels.map((m) => Object.assign({}, m, { active: rest.length > 0 && m.id === rest[0].id }));
+          wdModel = rest.length ? Object.assign({}, rest[0]) : { exists: false, revision: 0, variant: "female", createdAt: "", width: 0, height: 0 };
+          delete wdModel.active;
+        }
+        return { ok: true, removed: hit.id, model: JSON.parse(JSON.stringify(wdModel)), models: JSON.parse(JSON.stringify(wdModels)) };
+      }
       case "wardrobe_model_select": {
         (window.__wdModelSelectArgs ||= []).push({ id: args.id || "" });
         const hit = wdModels.find((m) => m.id === args.id);
@@ -2055,7 +2068,7 @@ export default function StatusBar() {
         target.colorHex = hex;
         target.color = "自定义色";
         target.palette = [hex];
-        return { ok: true, origin: def ? "default" : "user", item: JSON.parse(JSON.stringify(target)) };
+        return { ok: true, origin: def ? "default" : "user", recolored: true, item: JSON.parse(JSON.stringify(target)) };
       }
       case "wardrobe_favorite_add": {
         const key = String(args.key || "");
@@ -11147,12 +11160,23 @@ def main():
           selected: document.querySelectorAll('#wdGrid .wd-card.selected').length,
           slots: [...document.querySelectorAll('#wdComposePane .wd-slot-chip')].map(e => e.className + '|' + e.textContent.trim()),
         })""")
-        assert wd_auto["selected"] >= 3, wd_auto
+        page.click('#wdClosetTabs .wd-ctab[data-tab="default"]')
+        page.wait_for_timeout(150)
+        wd_auto_default_sel = page.evaluate("() => document.querySelectorAll('#wdGrid .wd-card.selected').length")
+        page.click('#wdClosetTabs .wd-ctab[data-tab="user"]')
+        page.wait_for_timeout(150)
+        assert wd_auto["selected"] + wd_auto_default_sel >= 3, wd_auto
         assert any("上衣" in x and "on" in x for x in wd_auto["slots"]) and any("下装" in x and "on" in x for x in wd_auto["slots"]) and any("鞋子" in x and "on" in x for x in wd_auto["slots"]), wd_auto["slots"]
         assert len(wd_auto["reason"]) > 10 and "配色" in wd_auto["reason"] or "撞色" in wd_auto["reason"] or "打底" in wd_auto["reason"] or "叠" in wd_auto["reason"] or "同色" in wd_auto["reason"], wd_auto
         page.click('[data-wd-act="respin"]')
         page.wait_for_timeout(120)
-        assert page.evaluate("() => document.querySelectorAll('#wdGrid .wd-card.selected').length") >= 3, "换一套后仍应有完整搭配"
+        wd_respin_user_sel = page.evaluate("() => document.querySelectorAll('#wdGrid .wd-card.selected').length")
+        page.click('#wdClosetTabs .wd-ctab[data-tab="default"]')
+        page.wait_for_timeout(120)
+        wd_respin_def_sel = page.evaluate("() => document.querySelectorAll('#wdGrid .wd-card.selected').length")
+        page.click('#wdClosetTabs .wd-ctab[data-tab="user"]')
+        page.wait_for_timeout(120)
+        assert wd_respin_user_sel + wd_respin_def_sel >= 3, "换一套后仍应有完整搭配"
         # 自动搭配后也会自动 AI 试穿
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('AI 试穿成片')", timeout=4000)
         # 喜欢 / 今天穿了 → 记录反馈（自动搭配参考）
@@ -11323,6 +11347,16 @@ def main():
         page.wait_for_function(f"() => (window.__wdModelSelectArgs || []).some(a => a.id === '{wd_sw_id}')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdModelList .wd-model-item.active')?.textContent || '').includes('男模特')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('专属模特已就绪')", timeout=4000)
+        # 删除模特（允许删除；二次确认默认焦点在取消 → 确认后从模特库移除）
+        wd_del_id = page.evaluate("() => { const el = [...document.querySelectorAll('#wdModelList .wd-model-item')].find((x) => (x.textContent || '').includes('我的照片')); return el?.dataset.wdModel || ''; }")
+        assert wd_del_id, "模特库应有上传的「我的照片」模特"
+        page.click(f'#wdModelList .wd-model-item[data-wd-model="{wd_del_id}"] [data-wd-act="deleteModel"]')
+        page.wait_for_selector("#cfOk", timeout=2000)
+        assert "删除模特" in page.inner_text(".modal") and "trash/model/" in page.inner_text(".modal"), "删除模特应二次确认并说明保留在 trash/model/"
+        page.click("#cfOk")
+        page.wait_for_function(f"() => (window.__wdModelRemoveArgs || []).some(a => a.id === '{wd_del_id}')", timeout=3000)
+        page.wait_for_function("() => !(document.querySelector('#wdModelList')?.textContent || '').includes('我的照片')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdModelList .wd-model-item.active')?.textContent || '').includes('男模特')", timeout=3000)
         page.fill("#wdCity", "广州")
         page.fill("#wdBodyShape", "小个子")
         page.fill("#wdAvoid", "橙色、荧光绿")
