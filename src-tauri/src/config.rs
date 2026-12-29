@@ -157,6 +157,9 @@ pub struct Config {
     /// 内网穿透公网地址（可留空自动从输出识别；识别不到时手动填）
     #[serde(default)]
     pub wardrobe_tunnel_public_url: Option<String>,
+    /// WorkBuddy 管理面板：本机 workbuddy2api-panel 目录（可选，配置键 `workbuddyPanelDir`；留空自动查找 ~/WorkBuddy/*/workbuddy2api-panel）
+    #[serde(default)]
+    pub workbuddy_panel_dir: Option<String>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {

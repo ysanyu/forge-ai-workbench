@@ -31,6 +31,7 @@ const helperFiles = [
   ["zero-anim", "src/zero-anim.js"],
   ["wardrobe", "src/wardrobe.js"],
   ["wardrobe-art", "src/wardrobe-art.js"],
+  ["workbuddy-panel", "src/workbuddy-panel.js"],
 ];
 
 // 1) 纯逻辑模块不能互相 import（无循环依赖），且按 main.js 的声明顺序加载成功。

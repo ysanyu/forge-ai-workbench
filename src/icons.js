@@ -92,7 +92,9 @@ export const ICONS = {
   "crosshair": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M22 12h-4M6 12H2m10-6V2m0 20v-4\"/>",
   "list-checks": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"m3 17l2 2l4-4M3 7l2 2l4-4M13 6h8M13 12h8M13 18h8\"/>",
   "lightbulb": "<path d=\"M9 18h6m-5 3h4m-2-19a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z\"/>",
-  "webhook": "<path d=\"M18 16.98h.01M18 7a4 4 0 0 1 2.83 6.83L17 17.66a4 4 0 0 1-5.66 0L9.83 16.15\"/><path d=\"M6 17a4 4 0 0 1-2.83-6.83L7 6.34a4 4 0 0 1 5.66 0L14.17 7.85\"/><path d=\"m14.5 6.5 3-3\"/><path d=\"m6.5 17.5-3 3\"/>"
+  "webhook": "<path d=\"M18 16.98h.01M18 7a4 4 0 0 1 2.83 6.83L17 17.66a4 4 0 0 1-5.66 0L9.83 16.15\"/><path d=\"M6 17a4 4 0 0 1-2.83-6.83L7 6.34a4 4 0 0 1 5.66 0L14.17 7.85\"/><path d=\"m14.5 6.5 3-3\"/><path d=\"m6.5 17.5-3 3\"/>",
+  "gauge": "<path d=\"m12 14l4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/><path d=\"M15 19h.01\"/>",
+  "activity": "<path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/>"
 };
 
 export function icon(name, size = 16, cls = "") {

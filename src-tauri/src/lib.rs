@@ -7,6 +7,7 @@ mod combat_feel;
 mod wardrobe;
 mod wardrobe_h5;
 mod wardrobe_tunnel;
+mod workbuddy_panel;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -597,6 +598,15 @@ pub fn run() {
             commands::wardrobe_tunnel_set_config,
             commands::wardrobe_tunnel_start,
             commands::wardrobe_tunnel_stop,
+            commands::workbuddy_panel_status,
+            commands::workbuddy_panel_badge,
+            commands::workbuddy_panel_login_start,
+            commands::workbuddy_panel_login_poll,
+            commands::workbuddy_panel_add_apikey,
+            commands::workbuddy_panel_account_action,
+            commands::workbuddy_panel_account_remove,
+            commands::workbuddy_panel_set_schedule,
+            commands::workbuddy_panel_run_task,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,

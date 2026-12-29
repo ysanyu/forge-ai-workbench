@@ -203,6 +203,29 @@ import {
   tryonSelectionIds,
 } from "./wardrobe.js";
 import { WARDROBE_ART, drawWardrobeArt } from "./wardrobe-art.js";
+import {
+  WB_AUTO_ITEMS,
+  formatWbBytes,
+  formatWbClock,
+  formatWbDateTime,
+  formatWbDuration,
+  formatWbHours,
+  parseWbHours,
+  shortWbUid,
+  wbAccountCreditPct,
+  wbAccountCreditsText,
+  wbAccountRealmLabel,
+  wbAccountStatus,
+  wbDailyRunItems,
+  wbDeleteSteps,
+  wbEnableAllPatch,
+  wbJobStatusLabel,
+  wbJobTriggerLabel,
+  wbLoginPollText,
+  wbScheduleSummary,
+  wbStatusHeadline,
+  wbTaskStatusLabel,
+} from "./workbuddy-panel.js";
 
 const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world-creator/agent-install/install.sh";
 
@@ -3614,10 +3637,13 @@ function renderApp() {
         <div class="project-list" id="projectList"></div>
         <div class="sidebar-foot">
           <div class="tool-lib">
+            <button class="tool-lib-head ${S.toolsOpen && S.toolPage === "workbuddy" ? "active" : ""}" id="workbuddyPanelBtn" type="button" aria-pressed="${S.toolsOpen && S.toolPage === "workbuddy" ? "true" : "false"}" title="WorkBuddy 管理面板：本机 wb2api 网关（127.0.0.1:7863）进程可视化、账号增删（二次确认）与自动成长计划（旅行 / 活跃兑换奖励 / 成长任务）">
+              ${icon("gauge", 16)}<span>WorkBuddy 面板</span><span class="tool-lib-tag" id="workbuddyPanelTag">—</span>
+            </button>
             <button class="tool-lib-head ${S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与迭代日志">
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
-            <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
+            <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
               ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">12 个工具</span>
             </button>
           </div>
@@ -3669,11 +3695,22 @@ function renderApp() {
   renderProjectList();
   document.getElementById("newProjectBtn").onclick = openGenerator;
   document.getElementById("importProjectBtn").onclick = openImport;
+  document.getElementById("workbuddyPanelBtn")?.addEventListener("click", () => {
+    if (S.toolsOpen && S.toolPage === "workbuddy") {
+      S.toolsOpen = false;
+      S.toolPage = "";
+    } else {
+      S.toolsOpen = true;
+      S.toolPage = "workbuddy";
+    }
+    renderApp();
+  });
   document.getElementById("taskCenterBtn")?.addEventListener("click", () => {
     if (S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs")) openTaskCenter(false);
     else openTaskCenter(true);
   });
   updateTaskCenterUi();
+  refreshWorkbuddyBadge();
   document.getElementById("recordBtn").onclick = toggleRecording;
   syncRecordBtn();
   document.getElementById("settingsBtn").onclick = openSettings;
@@ -3709,6 +3746,8 @@ function renderApp() {
     if (host) {
       if (S.toolPage === "tool-jobs") {
         mountToolJobCenter(host);
+      } else if (S.toolPage === "workbuddy") {
+        mountWorkbuddyPanelPage(host);
       } else if (S.toolPage === "tasks") {
         mountTaskCenterPage(host);
       } else if (S.toolPage === "acceptance-evidence") {
@@ -34026,6 +34065,973 @@ function mountWardrobePage(host) {
   void wdTunnelSync();
 }
 
+// ================= 侧栏 · WorkBuddy 管理面板（本机 wb2api 网关：进程可视化 / 账号 / 自动成长计划） =================
+// 只读本机面板目录 + 只访问 127.0.0.1:<port>；api_key 只在 Rust 侧从本机 config.json 读取，
+// 前端拿不到也不显示；所有账号信息只在本机界面展示，不上传。
+const WB_STATE = {
+  session: 0,
+  data: null,
+  loading: false,
+  needReload: false,
+  loadedOnce: false,
+  error: "",
+  pollTimer: null,
+  modal: null, // null | "add" | "delete"
+  addTab: "oauth", // oauth | apikey
+  addSite: "cn",
+  addState: "",
+  addUrl: "",
+  addPolling: false,
+  addPollTimer: null,
+  addPollFails: 0,
+  addStartedAt: 0,
+  addBusy: false,
+  addMsg: "",
+  addErr: "",
+  addDone: false,
+  addResultText: "",
+  delAccount: null,
+  delStep: 1,
+  delBusy: false,
+  delErr: "",
+  busyKey: "",
+  busyDetail: "",
+};
+
+let workbuddyBadgeAt = 0;
+let workbuddyBadgeInFlight = false;
+
+/** 侧栏「WorkBuddy 面板」徽标：只调用轻量 workbuddy_panel_badge（只看 /healthz）。 */
+function refreshWorkbuddyBadge(force = false) {
+  if (!force && Date.now() - workbuddyBadgeAt < 10000) return;
+  if (workbuddyBadgeInFlight) return;
+  workbuddyBadgeInFlight = true;
+  workbuddyBadgeAt = Date.now();
+  invoke("workbuddy_panel_badge")
+    .then((b) => {
+      const tag = document.getElementById("workbuddyPanelTag");
+      if (!tag) return;
+      const running = !!b?.running;
+      tag.textContent = running ? "运行中" : (b?.found === false ? "未找到" : "未运行");
+      tag.classList.toggle("bad", !running);
+      tag.title = running
+        ? `wb2api 网关运行中（127.0.0.1:${b.port ?? "—"}${b.total != null ? ` · 账号 ${b.healthy ?? 0}/${b.total}` : ""}）`
+        : "wb2api 网关未运行（点击打开 WorkBuddy 管理面板）";
+    })
+    .catch(() => {
+      const tag = document.getElementById("workbuddyPanelTag");
+      if (tag) tag.textContent = "—";
+    })
+    .finally(() => {
+      workbuddyBadgeInFlight = false;
+    });
+}
+
+function wbAutoItemTitle(key) {
+  const it = WB_AUTO_ITEMS.find((x) => x.key === key);
+  return it ? it.title : key;
+}
+
+async function wbLoadStatus(force = false) {
+  if (WB_STATE.loading) {
+    WB_STATE.needReload = true;
+    return;
+  }
+  if (!force && !document.getElementById("wbMain")) return;
+  WB_STATE.loading = true;
+  try {
+    const data = await invoke("workbuddy_panel_status");
+    WB_STATE.data = data || null;
+    WB_STATE.error = "";
+  } catch (e) {
+    WB_STATE.error = String(e || "读取 WorkBuddy 面板状态失败");
+  } finally {
+    WB_STATE.loading = false;
+    WB_STATE.loadedOnce = true;
+  }
+  wbPaint();
+  if (WB_STATE.needReload) {
+    WB_STATE.needReload = false;
+    void wbLoadStatus(true);
+  }
+}
+
+/** 仅在面板页仍在页面里时重绘主区域 + 弹窗（其它页面不碰）。 */
+function wbPaint() {
+  const main = document.getElementById("wbMain");
+  if (!main) return;
+  const ae = document.activeElement;
+  const editing = ae && main.contains(ae) && ae.tagName === "INPUT" && ae.type !== "checkbox";
+  if (!editing) {
+    const prevLog = document.getElementById("wbLogList");
+    const keepScroll = prevLog ? prevLog.scrollTop : 0;
+    main.innerHTML = wbMainHtml();
+    const nextLog = document.getElementById("wbLogList");
+    if (nextLog && keepScroll) nextLog.scrollTop = keepScroll;
+  }
+}
+
+function wbAccountRowHtml(a) {
+  const st = wbAccountStatus(a);
+  const pct = wbAccountCreditPct(a);
+  const busy = !!WB_STATE.busyKey;
+  const running = !!WB_STATE.data?.running;
+  const dis = !running || busy ? "disabled" : "";
+  const name = String(a.nickname || "").trim() || "未命名账号";
+  const initial = Array.from(name)[0] || "?";
+  const uid = esc(a.uid || "");
+  const expiry = a.earliestRemaining > 0 && a.earliestExpiry
+    ? ` · 最早到期 ${esc(formatWbDateTime(a.earliestExpiry))}（余 ${esc(String(a.earliestRemaining))}）`
+    : "";
+  return `<div class="wb-acc" data-wb-uid="${uid}">
+    <div class="wb-acc-avatar" aria-hidden="true">${esc(initial)}</div>
+    <div class="wb-acc-main">
+      <div class="wb-acc-name">
+        <b title="${esc(a.uid || "")}">${esc(name)}</b>
+        <span class="wb-tag">${esc(wbAccountRealmLabel(a.realm))}</span>
+        ${a.apiKey ? '<span class="wb-tag">API Key</span>' : ""}
+        ${a.enterprise ? '<span class="wb-tag">企业版</span>' : ""}
+        <span class="wb-pill ${st.tone}">${esc(st.label)}</span>
+        <span class="wb-pill ${a.checkinDone ? "ok" : "mute"}">${a.checkinDone ? "今日已签到" : "今日未签到"}</span>
+      </div>
+      <div class="wb-acc-sub">UID ${esc(shortWbUid(a.uid))} · 成功 ${esc(String(a.successCount ?? 0))} 次 · 最近成功 ${esc(formatWbClock(a.lastSuccess))}${expiry}</div>
+    </div>
+    <div class="wb-acc-cred" title="${esc(wbAccountCreditsText(a))} 积分">
+      <div class="wb-acc-cred-n">${esc(wbAccountCreditsText(a))}<span>积分</span></div>
+      <div class="wb-meter"><i style="width:${pct == null ? 0 : pct}%"></i></div>
+    </div>
+    <div class="wb-acc-acts">
+      <button class="btn-sm" type="button" data-wb-act="account-checkin" data-wb-uid="${uid}" ${dis} title="${a.checkinDone ? "今日已签到：点击可重查签到状态" : "立即签到"}">${icon("check", 13)} ${a.checkinDone ? "已签" : "签到"}</button>
+      <button class="btn-sm" type="button" data-wb-act="${a.paused ? "account-resume" : "account-pause"}" data-wb-uid="${uid}" ${dis} title="${a.paused ? "恢复参与选号" : "暂停选号（照常签到 / 活跃 / 旅行）"}">${a.paused ? "恢复选号" : "暂停选号"}</button>
+      <button class="btn-sm wb-danger" type="button" data-wb-act="account-delete" data-wb-uid="${uid}" ${dis} title="移除账号（需要两次确认）">${icon("trash-2", 13)} 删除</button>
+    </div>
+  </div>`;
+}
+
+function wbScheduleRowHtml(item, s, running) {
+  const on = !!s[item.key];
+  const dis = running ? "" : "disabled";
+  const hours = formatWbHours(s[item.hoursKey]);
+  let runBtns = "";
+  if (item.key === "growthEnabled") {
+    const opts = [1, 2, 3]
+      .map((n) => `<option value="${n}" ${Number(s.growthConcurrency || 1) === n ? "selected" : ""}>${n}</option>`)
+      .join("");
+    runBtns = `<label class="wb-hours-label">并发 <select class="wb-sel" id="wbGrowthConc" title="成长任务账号间并发数（1~3，账号内串行）" ${dis}>${opts}</select></label>
+      <button class="btn-sm" type="button" data-wb-act="run" data-wb-run="growth_scan" ${dis} title="扫描全部账号的成长待办（只读，不执行）">${icon("search", 13)} 扫描待办</button>
+      <button class="btn-sm wb-primary" type="button" data-wb-act="run" data-wb-run="growth_run" ${dis} title="扫描并排队执行全部可自动完成的成长任务，达标自动领奖">${icon("play", 13)} 执行全部待办</button>`;
+  } else {
+    const kind = item.key === "travelEnabled" ? "travel" : item.key === "activityEnabled" ? "activity" : "checkin";
+    const label = kind === "travel" ? "立即旅行" : kind === "activity" ? "立即活跃" : "立即签到";
+    runBtns = `<button class="btn-sm" type="button" data-wb-act="run" data-wb-run="${kind}" ${dis} title="立即执行一次（结果见下方任务进度与运行日志）">${icon("play", 13)} ${label}</button>`;
+  }
+  return `<div class="wb-sch-row" data-wb-sch-row="${esc(item.key)}">
+    <label class="wb-switch" title="${on ? "点击关闭自动排程" : "点击开启自动排程"}">
+      <input type="checkbox" data-wb-sch="${esc(item.key)}" ${on ? "checked" : ""} ${dis} aria-label="${esc(item.title)}" />
+      <span class="wb-switch-ui"></span>
+    </label>
+    <div class="wb-sch-text">
+      <div class="wb-sch-title"><b>${esc(item.title)}</b><span class="wb-pill ${on ? "ok" : "mute"}">${on ? "已开启" : "未开启"}</span></div>
+      <div class="wb-sch-desc">${esc(item.desc)}</div>
+    </div>
+    <div class="wb-sch-ctl">
+      <label class="wb-hours-label">每日时段 <input class="wb-hours-input" type="text" inputmode="numeric" data-wb-hours="${esc(item.hoursField)}" value="${esc(hours)}" title="0~23 的整点，用逗号分隔（例如 9, 21）" aria-label="${esc(item.title)} 每日执行时段" ${dis} /></label>
+      ${runBtns}
+    </div>
+  </div>`;
+}
+
+function wbJobRowHtml(job) {
+  const tone = job.status === "finished" ? "ok" : job.status === "error" || job.status === "interrupted" ? "bad" : "warn";
+  const sum = job.summary || {};
+  const prog = `${job.completed || 0}/${job.total || 0} 项`;
+  const problems = (job.problems || [])
+    .map((p) => `<div class="wb-job-problem">${icon("triangle-alert", 12)}<span>${esc(p.taskCode || "任务")}：${esc(p.message || wbTaskStatusLabel(p.status))}</span></div>`)
+    .join("");
+  return `<div class="wb-job">
+    <div class="wb-job-head">
+      <b>${esc(job.nickname || shortWbUid(job.uid) || "账号")}</b>
+      <span class="wb-tag">${esc(wbJobTriggerLabel(job.trigger))}</span>
+      <span class="wb-pill ${tone}">${esc(wbJobStatusLabel(job.status))}</span>
+      <span class="wb-job-prog">${esc(prog)}</span>
+      <span class="wb-job-time">${esc(formatWbClock(job.startedAt))}</span>
+    </div>
+    <div class="wb-job-sum">完成 ${esc(String(sum.done ?? 0))} · 失败 ${esc(String(sum.error ?? 0))} · 跳过 ${esc(String(sum.skipped ?? 0))}${sum.other ? ` · 其他 ${esc(String(sum.other))}` : ""}${job.currentTask ? ` · 正在处理 ${esc(job.currentTask)}` : ""}${job.message ? ` · ${esc(job.message)}` : ""}</div>
+    ${problems}
+  </div>`;
+}
+
+function wbMainHtml() {
+  const st = WB_STATE;
+  if (!st.data && !st.loadedOnce) {
+    return `<div class="wb-loading">${icon("refresh-cw", 15)} 正在读取本机 WorkBuddy 面板状态…</div>`;
+  }
+  if (st.error && !st.data) {
+    return `<div class="wb-card wb-error-card">${icon("triangle-alert", 16)}<div><b>读取 WorkBuddy 面板状态失败</b><p>${esc(st.error)}</p><p>请确认 wb2api 与面板目录存在，然后点右上角「刷新」重试。</p></div></div>`;
+  }
+  const d = st.data || {};
+  const files = d.files || {};
+  const running = !!d.running;
+  const health = d.health || {};
+  const ov = d.overview || {};
+  const p = d.process || {};
+  const ld = p.launchd || {};
+  const m = d.metrics || {};
+  const ovTotal = ov.total ?? (Array.isArray(d.accounts) ? d.accounts.length : 0);
+  const accounts = Array.isArray(d.accounts) ? d.accounts : [];
+  const sched = d.schedule || {};
+  const jobs = Array.isArray(d.jobs) ? d.jobs : [];
+  const queue = d.queue || { items: [] };
+  const logs = Array.isArray(d.logs) ? d.logs : [];
+  const warnLogs = Array.isArray(d.warnLogs) ? d.warnLogs : [];
+  const errors = Array.isArray(d.errors) ? d.errors : [];
+  const dailyRuns = wbDailyRunItems(d.dailyRuns);
+  const dailyText = dailyRuns.map((x) => `${x.label} ${x.date ? esc(x.date) : "—"}`).join(" · ");
+
+  if (!d.found) {
+    return `<div class="wb-card wb-error-card">${icon("triangle-alert", 16)}<div><b>没有找到 WorkBuddy2API 面板目录</b><p>${esc(d.error || "")}</p><p>默认自动查找 <code>~/WorkBuddy/*/workbuddy2api-panel</code>；也可以在本机 <code>forge-config.json</code> 里设置 <code>workbuddyPanelDir</code> 指向面板目录，再点右上角「刷新」。</p></div></div>`;
+  }
+
+  const cpu = Number(p.cpuPercent) || 0;
+  const memPct = Number(p.memPercent) || 0;
+  const successPct = Number.isFinite(Number(m.successRate)) ? Math.round(Number(m.successRate) * 100) : null;
+  const launchdText = ld.loaded ? `已加载 · ${ld.state || "—"}${ld.pid ? ` · PID ${ld.pid}` : ""}` : (ld.plist ? "已安装 plist · 未加载" : "未安装 launchd plist");
+  const stateModified = files.state?.modified || "—";
+  const configModified = files.config?.modified || "—";
+
+  const procCard = `<section class="wb-card" id="wbProcessCard">
+    <div class="wb-card-head">
+      <div class="wb-card-title">${icon("activity", 15)}<span>进程可视化</span>
+        <span class="wb-pill ${running ? "ok" : "bad"}"><i class="wb-dot"></i>${running ? "运行中" : "未运行"}</span>
+        <span class="wb-chip">${esc(wbStatusHeadline(d).text)}</span>
+      </div>
+      <span class="wb-card-meta">每 5 秒自动刷新 · 更新于 ${esc(d.checkedAt || "—")}</span>
+    </div>
+    <div class="wb-flow" role="group" aria-label="本机 WorkBuddy 网关进程拓扑">
+      <div class="wb-node ${running ? "on" : "off"}">
+        <div class="wb-node-k">${icon("terminal", 12)} 本机 wb2api 进程</div>
+        <div class="wb-node-v">${p.pid ? `PID ${esc(String(p.pid))}` : "未发现进程"}</div>
+        <div class="wb-node-s">${p.elapsed ? `已运行 ${esc(String(p.elapsed))}` : (d.version ? `v${esc(d.version)}` : "—")}${d.version && p.elapsed ? ` · v${esc(d.version)}` : ""}</div>
+      </div>
+      <div class="wb-flow-arrow ${running ? "on" : ""}" aria-hidden="true">${icon("chevron-right", 18)}</div>
+      <div class="wb-node ${running ? "on" : "off"}">
+        <div class="wb-node-k">${icon("globe", 12)} 本机网关端口</div>
+        <div class="wb-node-v">127.0.0.1:${esc(String(d.port ?? ""))}</div>
+        <div class="wb-node-s">${running ? `健康 ${esc(String(health.healthy ?? "—"))} / ${esc(String(health.total ?? "—"))}` : "未监听 / 无响应"}</div>
+      </div>
+      <div class="wb-flow-arrow ${running ? "on" : ""}" aria-hidden="true">${icon("chevron-right", 18)}</div>
+      <div class="wb-node ${running && ovTotal > 0 ? "on" : "off"}">
+        <div class="wb-node-k">${icon("user", 12)} 账号池</div>
+        <div class="wb-node-v">${esc(String(ovTotal))} 个账号</div>
+        <div class="wb-node-s">健康 ${esc(String(ov.healthy ?? 0))} · 冷却 ${esc(String(ov.cooling ?? 0))} · 暂停 ${esc(String(ov.paused ?? 0))} · 禁用 ${esc(String(ov.disabled ?? 0))}</div>
+      </div>
+    </div>
+    <div class="wb-tiles">
+      <div class="wb-tile"><div class="wb-tile-k">进程 PID</div><div class="wb-tile-v">${p.pid ? esc(String(p.pid)) : "—"}</div><div class="wb-tile-s">父进程 ${esc(p.parent || "—")}${p.ppid ? `（${esc(String(p.ppid))}）` : ""}</div></div>
+      <div class="wb-tile"><div class="wb-tile-k">运行时长</div><div class="wb-tile-v">${esc(formatWbDuration(d.uptimeSec))}</div><div class="wb-tile-s">启动 ${esc(p.startedAt || "—")}</div></div>
+      <div class="wb-tile"><div class="wb-tile-k">CPU</div><div class="wb-tile-v">${p.pid ? `${esc(cpu.toFixed ? cpu.toFixed(1) : String(cpu))}%` : "—"}</div><div class="wb-meter"><i style="width:${Math.min(100, Math.max(0, cpu))}%"></i></div></div>
+      <div class="wb-tile"><div class="wb-tile-k">内存</div><div class="wb-tile-v">${p.pid ? `${esc(String(p.memMb ?? "—"))} MB` : "—"}</div><div class="wb-meter"><i style="width:${Math.min(100, Math.max(0, memPct))}%"></i></div><div class="wb-tile-s">占系统 ${esc(String(p.memPercent ?? "—"))}%</div></div>
+      <div class="wb-tile"><div class="wb-tile-k">近期请求</div><div class="wb-tile-v">${esc(String(m.completed ?? 0))}</div><div class="wb-tile-s">成功 ${esc(String(m.succeeded ?? 0))} · 失败 ${esc(String(m.failed ?? 0))}${successPct != null ? ` · 成功率 ${successPct}%` : ""}</div></div>
+      <div class="wb-tile"><div class="wb-tile-k">处理中 / 粘性会话</div><div class="wb-tile-v">${esc(String(ov.inFlight ?? m.inFlight ?? 0))}</div><div class="wb-tile-s">粘性会话 ${esc(String(ov.stickySessions ?? 0))} · 账号健康 ${esc(String(ov.healthy ?? 0))}/${esc(String(ovTotal))}</div></div>
+    </div>
+    <div class="wb-kv-grid">
+      <div class="wb-kv"><span>进程命令</span><code title="${esc(p.command || "")}">${esc(p.command || "—")}</code></div>
+      <div class="wb-kv"><span>监听 / 面板</span><code>127.0.0.1:${esc(String(d.port ?? ""))}</code> · <code>${esc(d.panelUrl || "")}</code></div>
+      <div class="wb-kv"><span>launchd</span><span>${esc(launchdText)}</span></div>
+      <div class="wb-kv"><span>面板目录</span><code title="${esc(d.panelDir || "")}">${esc(d.panelDir || "—")}</code></div>
+      <div class="wb-kv"><span>配置文件</span><code title="${esc(d.configPath || "")}">${esc(d.configPath || "—")}</code>（更新于 ${esc(configModified)}）</div>
+      <div class="wb-kv"><span>本地文件</span><span>凭证文件 <b>${esc(String(files.authCount ?? 0))}</b> 个 · 状态文件 ${esc(stateModified)} · out 日志 ${esc(formatWbBytes(files.outLog?.size))} · err 日志 ${esc(formatWbBytes(files.errLog?.size))}</span></div>
+      <div class="wb-kv"><span>今日排程执行</span><span>${dailyText}${files.taskRuns ? "" : "（尚无运行记录）"}</span></div>
+    </div>
+    ${running ? "" : `<div class="wb-hint-box">${icon("triangle-alert", 14)}<div><b>wb2api 网关未运行</b><p>${esc(health.error || "127.0.0.1 端口连接不上。")}</p><p>可双击面板目录里的「启动常驻服务.command」，或在终端执行 <code>launchctl kickstart -k gui/$(id -u)/com.workbuddy.wb2api</code>，然后点右上角「刷新」。</p></div></div>`}
+    ${errors.length ? `<div class="wb-err-list">${errors.map((e) => `<div class="wb-err-line">${icon("triangle-alert", 12)} ${esc(e)}</div>`).join("")}</div>` : ""}
+  </section>`;
+
+  const accCard = `<section class="wb-card" id="wbAccountsCard">
+    <div class="wb-card-head">
+      <div class="wb-card-title">${icon("user", 15)}<span>账号池</span><span class="wb-chip">${esc(String(accounts.length))} 个账号</span>
+        <span class="wb-card-meta">健康 ${esc(String(ov.healthy ?? 0))} · 冷却 ${esc(String(ov.cooling ?? 0))} · 暂停 ${esc(String(ov.paused ?? 0))} · 禁用 ${esc(String(ov.disabled ?? 0))} · 处理中 ${esc(String(ov.inFlight ?? 0))}</span>
+      </div>
+      <div class="wb-card-actions">
+        <button class="btn-sm wb-primary" id="wbAddAccount" type="button" data-wb-act="add-open" ${running ? "" : "disabled"} title="添加 WorkBuddy 账号：OAuth 设备授权或 API Key">${icon("plus", 13)} 添加账号</button>
+      </div>
+    </div>
+    <div class="wb-acc-list">
+      ${accounts.length ? accounts.map(wbAccountRowHtml).join("") : `<div class="wb-empty-sm">${running ? "账号池是空的：点右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号。" : "网关未运行，暂时读不到账号池。"}</div>`}
+    </div>
+  </section>`;
+
+  const sum = wbScheduleSummary(sched);
+  const schCard = `<section class="wb-card" id="wbScheduleCard">
+    <div class="wb-card-head">
+      <div class="wb-card-title">${icon("sparkles", 15)}<span>自动成长计划</span><span class="wb-chip" id="wbSchSummary">${esc(sum.label)}</span></div>
+      <div class="wb-card-actions">
+        <button class="btn-sm wb-primary" type="button" data-wb-act="schedule-all-on" ${!running || sum.allOn ? "disabled" : ""} title="把成长计划旅行、每日活跃、自动签到 · 活跃地图兑换奖励、自动完成成长计划任务四个排程开关一次全开">${icon("zap", 13)} 一键开启自动成长计划</button>
+        <button class="btn-sm" type="button" data-wb-act="run-all" ${running ? "" : "disabled"} title="立即执行：签到 + 活跃上报 + 猫猫旅行 + 成长任务队列">${icon("play", 13)} 立即全部执行</button>
+      </div>
+    </div>
+    <div class="wb-sch-list">
+      ${WB_AUTO_ITEMS.map((it) => wbScheduleRowHtml(it, sched, running)).join("")}
+    </div>
+    <div class="wb-sch-extra">
+      <label class="wb-check"><input type="checkbox" data-wb-sch="keepaliveEnabled" ${sched.keepaliveEnabled ? "checked" : ""} ${running ? "" : "disabled"} /><span>自动保活（Token 保活）</span></label>
+      <label class="wb-hours-label">每日时段 <input class="wb-hours-input" type="text" inputmode="numeric" data-wb-hours="keepaliveHours" value="${esc(formatWbHours(sched.keepaliveHours))}" ${running ? "" : "disabled"} aria-label="自动保活每日时段" /></label>
+      <label class="wb-check"><input type="checkbox" data-wb-sch="webActivityEnabled" ${sched.webActivityEnabled ? "checked" : ""} ${running ? "" : "disabled"} /><span>国际版网页活跃（国内版零调用）</span></label>
+      <label class="wb-check"><input type="checkbox" data-wb-sch="includeDisabledInTasks" ${sched.includeDisabledInTasks ? "checked" : ""} ${running ? "" : "disabled"} /><span>已禁用账号也跑任务</span></label>
+    </div>
+    <div class="wb-sch-note">${icon("info", 12)} <span>开关写入本机 wb2api 排程（每日按「每日时段」自动执行，排程时间为本机时区）：<b>成长计划旅行</b>=猫猫旅行派出 / 领奖；<b>活跃地图兑换奖励</b>=每日签到 + 连登 7/14/28 天档位自动兑换奖励并抽完抽奖次数；<b>自动完成成长计划任务</b>=扫待办 → 接受 → 执行 → 领奖。今日执行记录：${dailyText}</span></div>
+  </section>`;
+
+  const qItems = Array.isArray(queue.items) ? queue.items : [];
+  const qTotal = Number(queue.total) || qItems.length;
+  const qDone = Number(queue.done) || 0;
+  const qPct = qTotal > 0 ? Math.min(100, Math.round((qDone / qTotal) * 100)) : 0;
+  const queueHtml = queue.started
+    ? `<div class="wb-queue">
+        <div class="wb-queue-head"><b>成长任务队列</b><span class="wb-pill ${queue.running ? "warn" : "ok"}">${queue.running ? "执行中" : "已结束"}</span><span class="wb-queue-prog">${esc(String(qDone))} / ${esc(String(qTotal))} 项</span></div>
+        <div class="wb-meter wb-meter-lg"><i style="width:${qPct}%"></i></div>
+        <div class="wb-queue-items">${qItems.slice(0, 10).map((it) => `<div class="wb-qrow"><span class="wb-qcode">${esc(it.code || "")}</span><span class="wb-qname">${esc(it.nickname || shortWbUid(it.uid))}</span><span class="wb-pill ${it.status === "done" ? "ok" : it.status === "error" || it.status === "claim_pending" ? "bad" : "warn"}">${esc(wbTaskStatusLabel(it.status))}</span><span class="wb-qmsg">${esc(it.message || it.title || "")}</span></div>`).join("")}</div>
+      </div>`
+    : "";
+  const jobsHtml = jobs.length
+    ? jobs.slice().reverse().map(wbJobRowHtml).join("")
+    : `<div class="wb-empty-sm">还没有后台成长任务记录：开启「自动完成成长计划任务」后会按排程自动执行，也可以点上面的「立即执行」。</div>`;
+  const logsHtml = logs.length
+    ? logs.map((l) => `<div class="wb-log-line"><span class="wb-log-t">${esc(formatWbClock(l.ts))}</span><span class="wb-log-text">${esc(l.text || "")}</span></div>`).join("")
+    : `<div class="wb-empty-sm">暂无任务日志。</div>`;
+  const warnHtml = warnLogs.length
+    ? `<details class="wb-warn-logs"><summary>系统警告（最近 ${warnLogs.length} 条）</summary>${warnLogs.map((l) => `<div class="wb-log-line warn"><span class="wb-log-t">${esc(formatWbClock(l.ts))}</span><span class="wb-log-text">${esc(l.text || "")}</span></div>`).join("")}</details>`
+    : "";
+
+  const tasksCard = `<section class="wb-card" id="wbTasksCard">
+    <div class="wb-card-head">
+      <div class="wb-card-title">${icon("list-tree", 15)}<span>任务进度与运行日志</span><span class="wb-chip">${queue.running ? `队列执行中 ${esc(String(qDone))}/${esc(String(qTotal))}` : "队列空闲"}</span></div>
+      <span class="wb-card-meta">来自 wb2api 任务中心 · 日志只显示任务频道（最近 40 条）</span>
+    </div>
+    ${queueHtml}
+    <div class="wb-jobs">${jobsHtml}</div>
+    <div class="wb-log-wrap">
+      <div class="wb-log-head"><b>任务日志</b><span>${esc(String(logs.length))} 条</span></div>
+      <div class="wb-log-list" id="wbLogList">${logsHtml}</div>
+      ${warnHtml}
+    </div>
+  </section>`;
+
+  return `<div class="wb-wrap">${procCard}${accCard}${schCard}${tasksCard}</div>`;
+}
+
+function wbStopAddPoll() {
+  if (WB_STATE.addPollTimer) {
+    clearInterval(WB_STATE.addPollTimer);
+    WB_STATE.addPollTimer = null;
+  }
+}
+
+function wbStartAddPoll() {
+  wbStopAddPoll();
+  WB_STATE.addPollTimer = setInterval(() => {
+    void wbPollLoginOnce();
+  }, 3000);
+}
+
+async function wbPollLoginOnce() {
+  if (!WB_STATE.addPolling || !WB_STATE.addState) return;
+  if (!document.getElementById("wbPage")) {
+    // 离开面板页：停止轮询（回到页面时若仍在等待会重新开始）
+    wbStopAddPoll();
+    return;
+  }
+  if (WB_STATE.addBusy) return;
+  try {
+    const r = await invoke("workbuddy_panel_login_poll", { state: WB_STATE.addState });
+    WB_STATE.addPollFails = 0;
+    const txt = wbLoginPollText(r);
+    if (r?.fatal) {
+      wbStopAddPoll();
+      WB_STATE.addPolling = false;
+      WB_STATE.addMsg = "";
+      WB_STATE.addErr = txt;
+      WB_STATE.addBusy = false;
+      wbRenderModal();
+      return;
+    }
+    if (r?.done) {
+      wbStopAddPoll();
+      WB_STATE.addPolling = false;
+      WB_STATE.addBusy = false;
+      WB_STATE.addDone = true;
+      WB_STATE.addResultText = txt;
+      WB_STATE.addMsg = txt;
+      WB_STATE.addErr = "";
+      toast(txt, "success");
+      wbRenderModal();
+      void wbLoadStatus(true);
+      refreshWorkbuddyBadge(true);
+      return;
+    }
+    WB_STATE.addMsg = txt;
+    if (WB_STATE.addStartedAt && Date.now() - WB_STATE.addStartedAt > 90000 && !WB_STATE.addErr) {
+      WB_STATE.addErr = "仍在等待浏览器完成登录。若浏览器已显示「登录失败」，请关闭本窗口重新获取授权链接（链接 15 分钟内有效）。";
+    }
+    wbRenderModal();
+  } catch (e) {
+    const msg = String(e || "");
+    if (/过期|不存在/.test(msg)) {
+      wbStopAddPoll();
+      WB_STATE.addPolling = false;
+      WB_STATE.addBusy = false;
+      WB_STATE.addErr = msg;
+      wbRenderModal();
+      return;
+    }
+    WB_STATE.addPollFails += 1;
+    if (WB_STATE.addPollFails >= 20) {
+      wbStopAddPoll();
+      WB_STATE.addPolling = false;
+      WB_STATE.addBusy = false;
+      WB_STATE.addErr = `连续 20 次查询失败，已停止轮询：${msg}。授权可能已完成，可关闭弹窗后刷新账号列表查看。`;
+    } else {
+      WB_STATE.addErr = `查询中断，自动重试中（${WB_STATE.addPollFails}/20）：${msg}`;
+    }
+    wbRenderModal();
+  }
+}
+
+function wbEnsureLoginPolling() {
+  if (WB_STATE.addPolling && WB_STATE.addState && !WB_STATE.addPollTimer) wbStartAddPoll();
+}
+
+function wbAddModalHtml() {
+  const st = WB_STATE;
+  const oauth = st.addTab !== "apikey";
+  const siteDis = st.addState ? "disabled" : "";
+  const oauthBody = st.addDone
+    ? `<div class="wb-modal-ok">${icon("circle-check", 15)} <span>${esc(st.addResultText || st.addMsg || "已添加账号")}</span></div>
+       <p class="wb-modal-note">账号凭证已由本机 wb2api 写入 auths/ 并热加载进池；Forge 不回显、不上传任何账号信息。</p>`
+    : st.addState
+      ? `<div class="wb-auth-wait">
+           <div class="wb-modal-ok-copy">${icon("circle-check", 14)} <span>已生成授权链接：请在浏览器打开并完成登录（链接 15 分钟内有效）。</span></div>
+           <div class="wb-auth-url" id="wbAuthUrl" title="点击全选">${esc(st.addUrl)}</div>
+           <div class="wb-modal-actions">
+             <button class="btn-sm wb-primary" type="button" data-wb-act="login-copy">${icon("copy", 13)} 复制链接</button>
+             <button class="btn-sm" type="button" data-wb-act="login-open">${icon("external-link", 13)} 在浏览器打开</button>
+             <button class="btn-sm" type="button" data-wb-act="login-again" ${st.addBusy ? "disabled" : ""}>重新获取链接</button>
+           </div>
+           <div class="wb-modal-state">${st.addPolling ? `${icon("refresh-cw", 13)} ${esc(st.addMsg || "等待浏览器完成授权…")}` : esc(st.addMsg || "")}</div>
+         </div>`
+      : `<div class="wb-site-pick" role="radiogroup" aria-label="登录站点">
+           <label class="wb-site-opt"><input type="radio" name="wbSite" value="cn" ${st.addSite === "cn" ? "checked" : ""} ${siteDis} /> 国内版（CN）</label>
+           <label class="wb-site-opt"><input type="radio" name="wbSite" value="workbuddy" ${st.addSite === "workbuddy" ? "checked" : ""} ${siteDis} /> 国际版（Global）</label>
+         </div>
+         <div class="wb-modal-actions">
+           <button class="btn-sm wb-primary" type="button" data-wb-act="login-start" data-wb-primary="1" ${st.addBusy ? "disabled" : ""}>${st.addBusy ? "正在获取授权链接…" : `${icon("external-link", 13)} 获取授权链接`}</button>
+         </div>
+         <p class="wb-modal-note">点「获取授权链接」后，在浏览器打开链接并完成 WorkBuddy 官方登录；本页每 3 秒自动查询一次结果，完成后账号会自动加入账号池。凭证只由本机 wb2api 保存到其 auths/ 目录。</p>`;
+  const apikeyBody = st.addDone
+    ? `<div class="wb-modal-ok">${icon("circle-check", 15)} <span>${esc(st.addResultText || "已添加 API Key 账号")}</span></div>
+       <p class="wb-modal-note">API Key 只提交给本机 127.0.0.1 的 wb2api 面板，Forge 不回显、不记录、不上传。</p>`
+    : `<label class="wb-fld">API Key<input id="wbApiToken" type="password" placeholder="ck_ 开头的 API Key" autocomplete="off" spellcheck="false" /></label>
+       <div class="wb-fld-row">
+         <label class="wb-fld">昵称（可选）<input id="wbApiNick" type="text" placeholder="例如：备用号" autocomplete="off" /></label>
+         <label class="wb-fld">uid（可选）<input id="wbApiUid" type="text" placeholder="缺省由 key 派生" autocomplete="off" /></label>
+       </div>
+       <div class="wb-modal-actions">
+         <button class="btn-sm wb-primary" type="button" data-wb-act="apikey-add" data-wb-primary="1" ${st.addBusy ? "disabled" : ""}>${st.addBusy ? "正在添加…" : `${icon("plus", 13)} 添加 API Key 账号`}</button>
+       </div>
+       <p class="wb-modal-note">适合已有静态 API Key 的账号（企业版 / API Key 账号不支持签到与成长任务，只能走额度代理）。</p>`;
+  return `<div class="wb-modal-head">
+      <h3 id="wbModalTitle">${icon("user", 16)} 添加 WorkBuddy 账号</h3>
+      <button class="wb-icon-btn" type="button" data-wb-act="modal-close" title="关闭" aria-label="关闭">${icon("x", 15)}</button>
+    </div>
+    <div class="wb-modal-tabs" role="tablist">
+      <button class="wb-modal-tab ${oauth ? "active" : ""}" type="button" role="tab" aria-selected="${oauth}" data-wb-tab="oauth" ${st.addBusy ? "disabled" : ""}>${icon("external-link", 13)} OAuth 授权登录</button>
+      <button class="wb-modal-tab ${!oauth ? "active" : ""}" type="button" role="tab" aria-selected="${!oauth}" data-wb-tab="apikey" ${st.addBusy ? "disabled" : ""}>${icon("key-round", 13)} API Key 账号</button>
+    </div>
+    <div class="wb-modal-body">
+      ${oauth ? oauthBody : apikeyBody}
+      ${st.addErr ? `<div class="wb-modal-err">${icon("triangle-alert", 13)} ${esc(st.addErr)}</div>` : ""}
+      <p class="wb-modal-privacy">${icon("lock", 12)} 只在本机操作：Forge 只访问 127.0.0.1 的 wb2api 面板，不读取 / 不回显 api_key，不上传任何账号信息。</p>
+    </div>
+    <div class="wb-modal-foot">
+      <button class="btn-sm" type="button" data-wb-act="modal-close">${st.addDone ? "完成" : "关闭"}</button>
+    </div>`;
+}
+
+function wbDeleteModalHtml() {
+  const acc = WB_STATE.delAccount || {};
+  const steps = wbDeleteSteps(acc);
+  const info = WB_STATE.delStep === 2 ? steps.step2 : steps.step1;
+  return `<div class="wb-modal-head">
+      <h3 id="wbModalTitle">${icon("trash-2", 16)} ${esc(info.title)}</h3>
+      <button class="wb-icon-btn" type="button" data-wb-act="modal-close" title="关闭" aria-label="关闭">${icon("x", 15)}</button>
+    </div>
+    <div class="wb-modal-body">
+      <p class="wb-del-desc">${esc(info.desc)}</p>
+      <div class="wb-modal-warn">${icon("triangle-alert", 14)} 第 ${WB_STATE.delStep} / 2 步确认 · 移除账号会删除池状态与 auths/ 下的凭证文件，且不可恢复</div>
+      ${WB_STATE.delErr ? `<div class="wb-modal-err">${icon("triangle-alert", 13)} ${esc(WB_STATE.delErr)}</div>` : ""}
+    </div>
+    <div class="wb-modal-foot">
+      <button class="btn-sm" type="button" data-wb-act="modal-close" id="wbModalCancel">${WB_STATE.delStep === 1 ? "取消" : "返回"}</button>
+      <button class="btn-sm wb-danger-solid" type="button" data-wb-act="delete-next" id="wbModalOk" ${WB_STATE.delBusy ? "disabled" : ""}>${WB_STATE.delBusy ? "正在移除…" : esc(info.confirmLabel)}</button>
+    </div>`;
+}
+
+function wbRenderModal() {
+  const mask = document.getElementById("wbModalMask");
+  const box = document.getElementById("wbModal");
+  if (!mask || !box) return;
+  if (!WB_STATE.modal) {
+    mask.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = WB_STATE.modal === "delete" ? wbDeleteModalHtml() : wbAddModalHtml();
+  mask.hidden = false;
+  // 删除确认默认焦点放在「取消 / 返回」（避免误触确认移除）；添加弹窗焦点放主按钮 / 输入框
+  if (WB_STATE.modal === "delete") {
+    box.querySelector("#wbModalCancel")?.focus?.();
+  } else if (!WB_STATE.addState && !WB_STATE.addDone && WB_STATE.addTab === "apikey") {
+    box.querySelector("#wbApiToken")?.focus?.();
+  } else {
+    box.querySelector("[data-wb-primary]")?.focus?.();
+  }
+}
+
+function wbCloseModal() {
+  wbStopAddPoll();
+  Object.assign(WB_STATE, {
+    modal: null,
+    addPolling: false,
+    addState: "",
+    addUrl: "",
+    addPollFails: 0,
+    addStartedAt: 0,
+    addBusy: false,
+    addMsg: "",
+    addErr: "",
+    addDone: false,
+    addResultText: "",
+    addSite: "cn",
+    addTab: "oauth",
+    delAccount: null,
+    delStep: 1,
+    delBusy: false,
+    delErr: "",
+  });
+  if (WB_STATE.data?.running) WB_STATE.addSite = WB_STATE.addSite || "cn";
+  wbRenderModal();
+  updateBackgroundDock();
+}
+
+function wbAccountByUid(uid) {
+  return (WB_STATE.data?.accounts || []).find((a) => a.uid === uid) || null;
+}
+
+async function wbSaveSchedule(patch, okText, el) {
+  if (!WB_STATE.data?.running) return;
+  if (el) el.disabled = true;
+  WB_STATE.busyKey = "schedule";
+  WB_STATE.busyDetail = `正在保存自动成长计划排程…`;
+  updateBackgroundDock();
+  try {
+    const r = await invoke("workbuddy_panel_set_schedule", { patch });
+    if (WB_STATE.data && r?.schedule) WB_STATE.data.schedule = r.schedule;
+    toast(okText || "已保存自动成长计划排程", "success");
+    if (Array.isArray(r?.restartRequired) && r.restartRequired.length) {
+      toast(`部分设置需重启 wb2api 生效：${r.restartRequired.join("、")}`, "info");
+    }
+  } catch (e) {
+    toast(`保存自动成长计划失败：${e}`, "error");
+  } finally {
+    WB_STATE.busyKey = "";
+    WB_STATE.busyDetail = "";
+    updateBackgroundDock();
+    await wbLoadStatus(true);
+  }
+}
+
+async function wbRunPanelTask(kind, concurrency) {
+  if (!WB_STATE.data?.running) return { ok: false };
+  const label = { checkin: "全量签到", activity: "全量活跃上报", travel: "全量旅行巡检", keepalive: "全量保活", growth_scan: "扫描成长待办", growth_run: "执行成长任务队列" }[kind] || kind;
+  WB_STATE.busyKey = `run:${kind}`;
+  WB_STATE.busyDetail = `正在${label}…`;
+  updateBackgroundDock();
+  try {
+    const args = { kind };
+    if (kind === "growth_run") args.concurrency = Number(concurrency) || 1;
+    const r = await invoke("workbuddy_panel_run_task", args);
+    toast(r?.message || `${label}已触发`, "success");
+    return r || { ok: true };
+  } catch (e) {
+    toast(`${label}失败：${e}`, "error");
+    return { ok: false };
+  } finally {
+    WB_STATE.busyKey = "";
+    WB_STATE.busyDetail = "";
+    updateBackgroundDock();
+    setTimeout(() => { if (document.getElementById("wbPage")) void wbLoadStatus(true); }, 800);
+  }
+}
+
+async function wbRunAllTasks(el) {
+  if (!WB_STATE.data?.running) return;
+  if (el) el.disabled = true;
+  const concEl = document.getElementById("wbGrowthConc");
+  const conc = Number(concEl?.value) || 1;
+  WB_STATE.busyKey = "run:all";
+  WB_STATE.busyDetail = "正在立即执行：签到 + 活跃上报 + 猫猫旅行 + 成长任务队列…";
+  updateBackgroundDock();
+  const results = [];
+  try {
+    for (const [kind, conc] of [["checkin"], ["activity"], ["travel"], ["growth_run", conc]]) {
+      try {
+        const args = { kind };
+        if (kind === "growth_run") args.concurrency = conc;
+        const r = await invoke("workbuddy_panel_run_task", args);
+        results.push(r?.message || `${kind} 已触发`);
+      } catch (e) {
+        results.push(`${kind} 失败：${e}`);
+      }
+    }
+    toast(`已立即执行：${results.join("；")}`, "success");
+  } finally {
+    WB_STATE.busyKey = "";
+    WB_STATE.busyDetail = "";
+    updateBackgroundDock();
+    void wbLoadStatus(true);
+  }
+}
+
+async function wbAccountAction(action, uid, el) {
+  const acc = wbAccountByUid(uid);
+  const name = acc?.nickname || shortWbUid(uid);
+  if (!WB_STATE.data?.running) return;
+  if (el) el.disabled = true;
+  WB_STATE.busyKey = `${action}:${uid}`;
+  WB_STATE.busyDetail = `正在处理账号「${name}」：${action === "checkin" ? "签到" : action === "pause" ? "暂停选号" : "恢复选号"}…`;
+  updateBackgroundDock();
+  try {
+    const r = await invoke("workbuddy_panel_account_action", { uid, action });
+    if (action === "checkin") {
+      const stt = r?.checkinState || (r?.checkinDone ? "checked" : "failed");
+      const msg = r?.checkinMessage || r?.message || (stt === "checked" ? "签到成功" : stt === "already" ? "今日已签到" : "已更新签到状态");
+      toast(`${name}：${msg}${typeof r?.credits === "number" ? `（积分 ${r.credits}${r.creditsTotal > 0 ? "/" + r.creditsTotal : ""}）` : ""}`, stt === "failed" ? "error" : "success");
+    } else if (action === "pause") {
+      toast(`${name}：已暂停选号（照常签到 / 活跃 / 旅行）`, "success");
+    } else if (action === "resume") {
+      toast(`${name}：已恢复选号`, "success");
+    } else {
+      toast(`${name}：完成`, "success");
+    }
+  } catch (e) {
+    toast(`操作失败：${e}`, "error");
+  } finally {
+    WB_STATE.busyKey = "";
+    WB_STATE.busyDetail = "";
+    updateBackgroundDock();
+    await wbLoadStatus(true);
+  }
+}
+
+async function wbDeleteConfirm() {
+  const acc = WB_STATE.delAccount;
+  if (!acc) return;
+  if (WB_STATE.delStep === 1) {
+    WB_STATE.delStep = 2;
+    WB_STATE.delErr = "";
+    wbRenderModal();
+    return;
+  }
+  WB_STATE.delBusy = true;
+  WB_STATE.delErr = "";
+  wbRenderModal();
+  const name = acc.nickname || shortWbUid(acc.uid);
+  try {
+    const r = await invoke("workbuddy_panel_account_remove", { uid: acc.uid, confirmed: true });
+    toast(r?.fileError ? `已移除 ${name}（凭证文件删除失败：${r.fileError}）` : `已移除账号「${name}」`, r?.fileError ? "info" : "success");
+    WB_STATE.delBusy = false;
+    WB_STATE.modal = null;
+    WB_STATE.delAccount = null;
+    wbRenderModal();
+    updateBackgroundDock();
+    await wbLoadStatus(true);
+    refreshWorkbuddyBadge(true);
+  } catch (e) {
+    WB_STATE.delBusy = false;
+    WB_STATE.delErr = String(e || "移除失败");
+    wbRenderModal();
+  }
+}
+
+async function wbStartLogin(el) {
+  const st = WB_STATE;
+  if (st.addBusy) return;
+  if (el) el.disabled = true;
+  st.addBusy = true;
+  st.addErr = "";
+  st.addDone = false;
+  st.addResultText = "";
+  st.addMsg = "";
+  wbRenderModal();
+  try {
+    const r = await invoke("workbuddy_panel_login_start", { site: st.addSite || "cn" });
+    st.addState = String(r?.state || "");
+    st.addUrl = String(r?.url || "");
+    st.addStartedAt = Date.now();
+    st.addPollFails = 0;
+    st.addBusy = false;
+    st.addPolling = true;
+    st.addMsg = "等待浏览器完成授权…（约 3 秒自动查询一次）";
+    wbRenderModal();
+    wbStartAddPoll();
+    updateBackgroundDock();
+  } catch (e) {
+    st.addBusy = false;
+    st.addErr = String(e || "获取授权链接失败");
+    wbRenderModal();
+  }
+}
+
+async function wbAddApiKey(el) {
+  const st = WB_STATE;
+  if (st.addBusy) return;
+  const tokenEl = document.getElementById("wbApiToken");
+  const nickEl = document.getElementById("wbApiNick");
+  const uidEl = document.getElementById("wbApiUid");
+  const token = String(tokenEl?.value || "").trim();
+  if (!token) {
+    st.addErr = "请填写 API Key（通常以 ck_ 开头）";
+    wbRenderModal();
+    return;
+  }
+  if (el) el.disabled = true;
+  st.addBusy = true;
+  st.addErr = "";
+  st.addDone = false;
+  try {
+    const r = await invoke("workbuddy_panel_add_apikey", {
+      accessToken: token,
+      nickname: String(nickEl?.value || "").trim(),
+      uid: String(uidEl?.value || "").trim(),
+    });
+    st.addBusy = false;
+    st.addDone = true;
+    st.addResultText = `已添加 ${r?.nickname || r?.uid || "API Key 账号"}，账号已载入池中`;
+    toast(st.addResultText, "success");
+    wbRenderModal();
+    void wbLoadStatus(true);
+    refreshWorkbuddyBadge(true);
+  } catch (e) {
+    st.addBusy = false;
+    st.addErr = String(e || "添加 API Key 账号失败");
+    wbRenderModal();
+  }
+}
+
+function mountWorkbuddyPanelPage(host) {
+  const session = ++WB_STATE.session;
+  const backLabel = S.active ? "返回项目" : "返回工作台";
+  host.innerHTML = `<div class="vt-page wb-page" id="wbPage">
+    <div class="vt-page-head wb-head">
+      <button class="toolbox-back" id="wbBack" type="button" title="关闭 WorkBuddy 管理面板，${backLabel}">${icon("arrow-left", 14)}<span>${backLabel}</span></button>
+      <div class="vt-page-titles">
+        <div class="vt-page-title">${icon("gauge", 19)}<span>WorkBuddy 管理面板</span>
+          <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+            ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+            <span class="vt-tip-pop">
+              <b>使用方式</b>
+              <ol>
+                <li><b>进程可视化</b>：查看本机 wb2api 网关（默认 127.0.0.1:7863；自动查找 ~/WorkBuddy/*/workbuddy2api-panel 目录）的进程 PID / 运行时长 / CPU / 内存 / 监听端口 / launchd 状态、账号池健康度与近期请求指标，每 5 秒自动刷新。</li>
+                <li><b>账号池</b>：点「添加账号」用 OAuth 设备授权（国内版 / 国际版）或 API Key 加号；「删除」需要两次确认，会删除 wb2api 的 auths/ 凭证文件且不可恢复。单账号可签到 / 暂停选号 / 恢复选号。</li>
+                <li><b>自动成长计划</b>：打开「成长计划旅行」「每日活跃上报」「自动签到 · 活跃地图兑换奖励」「自动完成成长计划任务」开关即写入 wb2api 排程（每日按设定时段自动跑）；也可点「立即执行」手动跑一次，结果看下方任务进度与运行日志。</li>
+                <li>所有数据只来自本机目录与 127.0.0.1：面板密钥由 Forge 在 Rust 侧本机读取，界面不回显，不上传任何账号信息。</li>
+              </ol>
+            </span>
+          </span>
+        </div>
+      </div>
+      <div class="wb-head-actions">
+        <button class="btn-sm" id="wbRefresh" type="button" data-wb-act="refresh" title="立即刷新本机 WorkBuddy 面板状态">${icon("refresh-cw", 13)} 刷新</button>
+        <button class="btn-sm" id="wbOpenPanel" type="button" data-wb-act="open-panel" title="在浏览器打开本机 wb2api 网页面板（127.0.0.1）">${icon("external-link", 13)} 网页面板</button>
+        <button class="btn-sm" id="wbOpenDir" type="button" data-wb-act="open-dir" title="在 Finder 中显示本机 workbuddy2api-panel 目录">${icon("folder-open", 13)} 面板目录</button>
+      </div>
+    </div>
+    <div class="vt-page-body vt-stack wb-body">
+      <div class="wb-scroll" id="wbScroll">
+        <div id="wbMain"></div>
+      </div>
+    </div>
+    <div class="wb-modal-mask" id="wbModalMask" hidden>
+      <div class="wb-modal" id="wbModal" role="dialog" aria-modal="true" aria-labelledby="wbModalTitle"></div>
+    </div>
+  </div>`;
+
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "workbuddy" && WB_STATE.session === session;
+
+  host.addEventListener("click", async (ev) => {
+    const tabBtn = ev.target.closest("[data-wb-tab]");
+    if (tabBtn && alive()) {
+      const next = tabBtn.dataset.wbTab === "apikey" ? "apikey" : "oauth";
+      if (WB_STATE.addTab === next || WB_STATE.addBusy) return;
+      WB_STATE.addTab = next;
+      WB_STATE.addErr = "";
+      WB_STATE.addDone = false;
+      wbRenderModal();
+      return;
+    }
+    const el = ev.target.closest("[data-wb-act]");
+    if (!el || !alive()) return;
+    const act = el.dataset.wbAct;
+    const d = WB_STATE.data || {};
+    if (act === "back") {
+      S.toolsOpen = false;
+      S.toolPage = "";
+      renderApp();
+    } else if (act === "refresh") {
+      await wbLoadStatus(true);
+      refreshWorkbuddyBadge(true);
+    } else if (act === "open-panel") {
+      if (!d.panelUrl) return toast("面板地址还没读到：请先刷新状态", "error");
+      invoke("open_external", { url: d.panelUrl }).catch((e) => toast(`打开网页面板失败：${e}`, "error"));
+    } else if (act === "open-dir") {
+      if (!d.panelDir) return toast("没有找到面板目录", "error");
+      invoke("reveal_in_finder", { path: d.panelDir }).catch((e) => toast(`打开面板目录失败：${e}`, "error"));
+    } else if (act === "add-open") {
+      wbStopAddPoll();
+      Object.assign(WB_STATE, {
+        modal: "add",
+        addTab: "oauth",
+        addSite: "cn",
+        addState: "",
+        addUrl: "",
+        addPolling: false,
+        addPollFails: 0,
+        addStartedAt: 0,
+        addBusy: false,
+        addMsg: "",
+        addErr: "",
+        addDone: false,
+        addResultText: "",
+        delAccount: null,
+      });
+      wbRenderModal();
+    } else if (act === "modal-close") {
+      if (WB_STATE.delBusy || WB_STATE.addBusy) return;
+      wbCloseModal();
+    } else if (act === "login-start") {
+      await wbStartLogin(el);
+    } else if (act === "login-again") {
+      wbStopAddPoll();
+      Object.assign(WB_STATE, { addState: "", addUrl: "", addPolling: false, addMsg: "", addErr: "", addDone: false, addBusy: false, addPollFails: 0, addStartedAt: 0 });
+      wbRenderModal();
+      updateBackgroundDock();
+    } else if (act === "login-copy") {
+      if (!WB_STATE.addUrl) return;
+      await copyTextSafe(WB_STATE.addUrl);
+      toast("授权链接已复制", "success");
+    } else if (act === "login-open") {
+      if (!WB_STATE.addUrl) return;
+      invoke("open_external", { url: WB_STATE.addUrl }).catch((e) => toast(`打开授权链接失败：${e}`, "error"));
+    } else if (act === "apikey-add") {
+      await wbAddApiKey(el);
+    } else if (act === "account-checkin") {
+      await wbAccountAction("checkin", el.dataset.wbUid, el);
+    } else if (act === "account-pause") {
+      await wbAccountAction("pause", el.dataset.wbUid, el);
+    } else if (act === "account-resume") {
+      await wbAccountAction("resume", el.dataset.wbUid, el);
+    } else if (act === "account-delete") {
+      const acc = wbAccountByUid(el.dataset.wbUid);
+      if (!acc) return toast("账号已不在列表里：请刷新后重试", "error");
+      WB_STATE.modal = "delete";
+      WB_STATE.delAccount = { uid: acc.uid, nickname: acc.nickname, realm: acc.realm };
+      WB_STATE.delStep = 1;
+      WB_STATE.delBusy = false;
+      WB_STATE.delErr = "";
+      wbRenderModal();
+    } else if (act === "delete-next") {
+      if (!WB_STATE.delBusy) await wbDeleteConfirm();
+    } else if (act === "schedule-all-on") {
+      await wbSaveSchedule(wbEnableAllPatch(), "已开启自动成长计划：交通行、每日活跃、签到兑换奖励与自动完成成长计划任务", el);
+    } else if (act === "run") {
+      const kind = el.dataset.wbRun || "";
+      const concEl = document.getElementById("wbGrowthConc");
+      await wbRunPanelTask(kind, concEl?.value);
+    } else if (act === "run-all") {
+      await wbRunAllTasks(el);
+    }
+  });
+
+  host.addEventListener("change", async (ev) => {
+    if (!alive()) return;
+    const t = ev.target;
+    if (!t || !t.matches) return;
+    if (t.matches('input[name="wbSite"]')) {
+      WB_STATE.addSite = t.value === "workbuddy" ? "workbuddy" : "cn";
+      return;
+    }
+    if (t.matches('input[type="checkbox"][data-wb-sch]')) {
+      const key = t.dataset.wbSch;
+      if (!key) return;
+      const on = !!t.checked;
+      await wbSaveSchedule({ [key]: on }, `${on ? "已开启" : "已关闭"}「${wbAutoItemTitle(key)}」自动排程`);
+      return;
+    }
+    if (t.matches("[data-wb-hours]")) {
+      const field = t.dataset.wbHours;
+      const hours = parseWbHours(t.value);
+      if (!hours) {
+        toast("执行时段格式不正确：请填写 0~23 的整点，用逗号分隔（例如 9, 21）", "error");
+        wbPaint();
+        return;
+      }
+      const cur = (WB_STATE.data?.schedule || {})[field];
+      if (Array.isArray(cur) && formatWbHours(cur) === formatWbHours(hours)) return;
+      await wbSaveSchedule({ [field]: hours }, `已保存每日时段：${formatWbHours(hours)} 点`);
+      return;
+    }
+    if (t.matches("#wbGrowthConc")) {
+      const n = Number(t.value) || 1;
+      await wbSaveSchedule({ growthConcurrency: n }, `已设置成长任务并发数：${n}`);
+    }
+  });
+
+  host.addEventListener("keydown", (ev) => {
+    if (!alive()) return;
+    if (ev.key === "Escape" && WB_STATE.modal && !WB_STATE.delBusy && !WB_STATE.addBusy) {
+      ev.preventDefault();
+      wbCloseModal();
+      return;
+    }
+    if (ev.key === "Enter" && ev.target?.matches?.("[data-wb-hours]")) {
+      ev.preventDefault();
+      ev.target.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+
+  host.addEventListener("click", (ev) => {
+    if (ev.target?.id === "wbModalMask" && WB_STATE.modal && !WB_STATE.delBusy && !WB_STATE.addBusy) wbCloseModal();
+  });
+
+  wbPaint();
+  wbRenderModal();
+  void wbLoadStatus(true);
+  wbEnsureLoginPolling();
+  if (WB_STATE.pollTimer) clearInterval(WB_STATE.pollTimer);
+  WB_STATE.pollTimer = setInterval(() => {
+    if (!alive()) {
+      clearInterval(WB_STATE.pollTimer);
+      WB_STATE.pollTimer = null;
+      wbStopAddPoll();
+      return;
+    }
+    if (document.hidden) return;
+    if (!WB_STATE.loading) void wbLoadStatus(false);
+  }, 5000);
+  refreshWorkbuddyBadge(true);
+}
+
+
 function toolboxPageHtml(active) {
   const backLabel = active ? "返回项目" : "返回工作台";
   return `
@@ -45554,6 +46560,12 @@ function bgToolTasks() {
   if (WD && WD.tryonStatus === "loading") {
     const who = WD.tryonFor ? `：${WD.tryonFor}` : "";
     tasks.push({ key: "tool:wd:tryon", source: "tool", tool: "wardrobe", title: "懒人电子衣柜", detail: `AI 试穿中${who}（约 15~25 秒，完成后可点回查看）…` });
+  }
+  if (WB_STATE.busyKey) {
+    tasks.push({ key: "tool:wb:run", source: "tool", tool: "workbuddy", title: "WorkBuddy 管理面板", detail: WB_STATE.busyDetail || "正在处理 WorkBuddy 面板任务…" });
+  }
+  if (WB_STATE.addPolling) {
+    tasks.push({ key: "tool:wb:login", source: "tool", tool: "workbuddy", title: "WorkBuddy 管理面板", detail: "等待浏览器完成 WorkBuddy 账号授权登录…" });
   }
   if (ZA) {
     if (ZA.chatting) {

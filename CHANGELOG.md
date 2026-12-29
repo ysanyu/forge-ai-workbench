@@ -5,6 +5,21 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.190] - 2026-12-29
+
+### 新增
+- **侧栏「WorkBuddy 管理面板」（任务中心上方）**：在 Forge 内查看本机 WorkBuddy2API（wb2api）网关目录与 `127.0.0.1:7863` 服务，提供进程可视化、账号增删（删除二次确认）与自动成长计划（旅行 / 活跃地图兑换奖励 / 自动完成成长计划任务）。
+  - **新增模块 `src-tauri/src/workbuddy_panel.rs` + 9 个 async 命令**（`workbuddy_panel_status` / `workbuddy_panel_badge` / `workbuddy_panel_login_start` / `workbuddy_panel_login_poll` / `workbuddy_panel_add_apikey` / `workbuddy_panel_account_action` / `workbuddy_panel_account_remove` / `workbuddy_panel_set_schedule` / `workbuddy_panel_run_task`，共 543 个命令）：自动发现本机面板目录（`~/WorkBuddy/*/workbuddy2api-panel`，可用本机 `forge-config.json` 的 `workbuddyPanelDir` 覆盖）并读取其 `config.json` 的监听端口；只访问 `127.0.0.1:<port>`（`.no_proxy()` + 不跟随重定向），**不上传任何账号信息**。
+  - **进程可视化**：展示 wb2api 进程 PID / 父进程 / 运行时长 / CPU / 内存 / 启动时间 / 进程命令 / launchd 状态、监听端口与 `/healthz` 健康度、账号池（健康 / 冷却 / 暂停 / 禁用 / 处理中 / 粘性会话）、近期请求指标、面板目录 / 配置文件 / auths 凭证数 / 日志文件大小 / 今日排程执行记录；每 5 秒自动刷新。
+  - **账号池管理**：添加账号支持 OAuth 设备授权（国内版 CN / 国际版 Global：授权链接复制 / 在浏览器打开 / 3 秒轮询结果）与 API Key 账号；删除账号必须两次确认（第 1 步「继续」→ 第 2 步「再次确认：永久移除」，默认焦点在取消 / 返回，Rust 侧同样要求 `confirmed=true`）；单账号可签到 / 暂停选号 / 恢复选号。
+  - **自动成长计划**：四项排程开关——成长计划旅行（猫猫旅行）/ 每日活跃上报 / 自动签到 · 活跃地图兑换奖励（连登 7/14/28 天档位自动兑换 + 抽奖次数自动抽完）/ 自动完成成长计划任务（扫待办 → 接受 → 执行 → 自动领奖）；支持每日时段、成长并发数（1–3）、「一键开启自动成长计划」、立即执行（单项 / 全部）、今日排程执行记录、成长任务队列进度、后台任务摘要与任务频道运行日志。保存时按面板同一字段清单重建配置请求体（不含 api_key），只改排程字段。
+  - **隐私边界**：面板 `api_key` 只在 Rust 侧从本机 `config.json` 读取并用于本机 Panel API；不写日志、不下发前端、不进状态输出 / 错误信息；状态 JSON 只白名单挑选字段（不含 `token_usage` / `model_costs` / 凭证）；前端不直接读取面板配置；测试与冒烟只用假账号数据。
+  - **前端**：`src/main.js` 侧栏底部「任务中心」上方新增 `#workbuddyPanelBtn`（`gauge` 线条图标 + 运行状态徽标）、`mountWorkbuddyPanelPage` 页面（紧凑页头 + 「使用方式」提示 + 独立滚动区 `#wbScroll`、添加账号 / 删除二次确认弹窗）；新增纯逻辑模块 `src/workbuddy-panel.js`；`src/icons.js` 新增 `gauge` / `activity` 线条图标；`src/styles.css` 新增 `.wb-*` 样式（按钮 / 输入框 / 下拉框统一 30px 高度）；`tool:wb:run` / `tool:wb:login` 登记进右下角后台浮窗。
+  - **测试**：Rust `workbuddy_panel` 9 条单测（mock 面板：状态脱敏 / 登录添加 / 删除必须 confirmed / 排程 patch 校验与配置重建 / 任务触发；+1 条 `#[ignore]` live 本机验证）；全量 `cargo test --lib` **1032 passed / 13 ignored**；新增 `tests/workbuddy-panel.test.js`、`tests/ui-discipline.test.js` 第 9 节、`tests/entry-import.test.js` 模块顺序；`scripts/ui_smoke.py` 新增 WorkBuddy 面板桩与全流程断言（入口在任务中心上方 / 进程可视化 / 自动成长计划开关·时段·并发·立即执行 / OAuth 添加账号轮询 / API Key 不回显 / 删除账号两步确认与默认焦点在取消），专项 Playwright 冒烟通过。
+
+### 修复
+- 
+
 ## [2.33.189] - 2026-12-29
 
 ### 新增

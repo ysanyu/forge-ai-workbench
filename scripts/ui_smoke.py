@@ -185,6 +185,40 @@ export default function StatusBar() {
       logTail: wdTunnel.running ? ("Forwarding " + pubBase + " -> http://127.0.0.1:18765") : "",
     };
   }
+  // 侧栏 · WorkBuddy 管理面板（本机 wb2api 网关：进程可视化 / 账号 / 自动成长计划）桩状态
+  let wbPanel = {
+    running: true,
+    loginSeq: 0,
+    accounts: [
+      { uid: "fake0000-0000-4000-8000-000000000001", nickname: "演示账号甲", realm: "cn", credits: 839, creditsTotal: 3644, creditsRaw: 839, cooling: false, until: "", disabled: false, paused: false, checkinDone: true, successCount: 4879, lastSuccess: "2026-12-29T15:42:35+08:00", lastErr: "", inFlight: 0, consecutiveFails: 0, sessionDeadFails: 0, earliestExpiry: "2027-01-21T10:00:00+08:00", earliestRemaining: 39, enterprise: false, apiKey: false, reserveBlocked: false },
+      { uid: "fake0000-0000-4000-8000-000000000002", nickname: "演示账号乙", realm: "cn", credits: 270, creditsTotal: 1743, creditsRaw: 270, cooling: false, until: "", disabled: false, paused: true, checkinDone: true, successCount: 7442, lastSuccess: "2026-12-29T14:45:59+08:00", lastErr: "", inFlight: 0, consecutiveFails: 0, sessionDeadFails: 0, earliestExpiry: "2027-01-27T10:00:00+08:00", earliestRemaining: 70, enterprise: false, apiKey: false, reserveBlocked: false },
+      { uid: "fake0000-0000-4000-8000-000000000003", nickname: "演示账号丙", realm: "cn", credits: 295, creditsTotal: 7086, creditsRaw: 295, cooling: false, until: "", disabled: false, paused: false, checkinDone: true, successCount: 8235, lastSuccess: "2026-12-29T17:56:58+08:00", lastErr: "", inFlight: 0, consecutiveFails: 0, sessionDeadFails: 0, earliestExpiry: "2027-01-27T10:00:01+08:00", earliestRemaining: 95, enterprise: false, apiKey: false, reserveBlocked: false },
+    ],
+    schedule: { checkinEnabled: true, checkinHours: [9, 21], travelEnabled: false, travelHours: [9, 21], activityEnabled: false, activityHours: [10], webActivityEnabled: false, growthEnabled: false, growthHours: [11], growthConcurrency: 1, keepaliveEnabled: false, keepaliveHours: [22], includeDisabledInTasks: false, taskSweepEnabled: true, balanceRefreshEnabled: true },
+    login: { state: "", url: "", polls: 0, done: false },
+  };
+  function wbStatusPayload() {
+    const accounts = wbPanel.accounts;
+    const healthy = accounts.filter(a => !a.disabled && !a.paused && !a.cooling).length;
+    return {
+      ok: true, found: true, panelDir: "/Users/demo/WorkBuddy/demo-run/workbuddy2api-panel", configPath: "/Users/demo/WorkBuddy/demo-run/workbuddy2api-panel/config.json",
+      port: 7863, baseUrl: "http://127.0.0.1:7863", panelUrl: "http://127.0.0.1:7863/panel/",
+      running: !!wbPanel.running,
+      health: wbPanel.running ? { running: true, portOpen: true, healthy, total: accounts.length } : { running: false, portOpen: false, error: "127.0.0.1:7863 连接不上（wb2api 网关未运行）" },
+      process: { available: true, pid: 1423, ppid: 1, parent: "launchd", cpuPercent: 0.3, memPercent: 0.2, rssKb: 28416, memMb: 27.8, elapsed: "27:53", startedAt: "Mon Dec 29 18:30:00 2026", command: "/Users/demo/WorkBuddy/demo-run/workbuddy2api-panel/wb2api -config /Users/demo/WorkBuddy/demo-run/workbuddy2api-panel/config.json", launchd: { label: "com.workbuddy.wb2api", plist: true, loaded: true, state: "running", pid: 1423 } },
+      files: { config: { exists: true, size: 13341, modified: "2026-12-29 18:30:00" }, state: { exists: true, size: 6281, modified: "2026-12-29 18:40:00" }, authCount: accounts.length, taskRuns: { checkin: "2026-12-29", activity: "2026-12-29", growth: "2026-12-29" }, outLog: { exists: true, size: 1280000, modified: "2026-12-29 18:40:00" }, errLog: { exists: true, size: 120000, modified: "2026-12-29 18:40:00" }, gatewayLog: { exists: true, size: 2100, modified: "2026-11-23 14:26:00" }, hasBinary: true },
+      overview: { total: accounts.length, healthy, cooling: 0, disabled: 0, paused: accounts.filter(a => a.paused).length, inFlight: 0, stickySessions: 2, authRequired: true, version: "2026.11.21.939", uptimeSec: 3600, update: { currentVersion: "2026.11.21.939", latestVersion: "2026.12.28.2309", updateAvailable: true } },
+      accounts,
+      schedule: wbPanel.schedule,
+      dailyRuns: { checkin: "2026-12-29", activity: "2026-12-29", growth: "2026-12-29" },
+      jobs: [{ id: "job1", uid: accounts[0].uid, nickname: accounts[0].nickname, realm: "cn", trigger: "daily", status: "finished", startedAt: "2026-12-29T10:30:00Z", finishedAt: "2026-12-29T10:31:00Z", completed: 2, total: 2, currentTask: "", message: "", summary: { done: 1, error: 1, skipped: 0, other: 0 }, problems: [{ taskCode: "skill_1", status: "error", message: "示例失败原因" }] }],
+      queue: { running: false, started: true, seq: 3, conc: 1, startedAt: "2026-12-29T10:30:00Z", total: 1, done: 1, items: [{ uid: accounts[0].uid, nickname: accounts[0].nickname, code: "chat_5", title: "对话活跃", kind: "growth", status: "done", message: "完成" }] },
+      logs: [{ ts: "2026-12-29T10:00:00+08:00", ch: "task", text: "travel 演示账号甲(fake-uid-0001): claim ok reward=10" }],
+      warnLogs: [],
+      metrics: { completed: 12, inFlight: 0, succeeded: 11, failed: 1, successRate: 0.92, avgDurationMs: 800, archiveFiles: 3, archiveBytes: 2048 },
+      version: "2026.11.21.939", uptimeSec: 3600, errors: [], checkedAt: "2026-12-29 19:00:00",
+    };
+  }
   // 专属模特 / AI 试穿成片的桩图（SVG data URL：浅灰影棚背景 + 真人比例示意，和「试穿前 / 试穿后」用不同配色区分）
   function wdModelSvg(kind, itemIds) {
     const worn = kind === "tryon";
@@ -2074,6 +2108,61 @@ export default function StatusBar() {
         (window.__wdTunnelArgs ||= []).push("stop");
         wdTunnel.running = false;
         return { ok: true, running: false };
+      }
+      // ---- 侧栏 · WorkBuddy 管理面板（本机 wb2api 网关） ----
+      case "workbuddy_panel_badge":
+        return { found: true, running: !!wbPanel.running, healthy: wbPanel.accounts.filter(a => !a.disabled && !a.paused && !a.cooling).length, total: wbPanel.accounts.length, port: 7863 };
+      case "workbuddy_panel_status":
+        return wbStatusPayload();
+      case "workbuddy_panel_login_start": {
+        (window.__wbCalls ||= []).push({ cmd: "login_start", site: args.site });
+        wbPanel.loginSeq += 1;
+        wbPanel.login = { state: "st-" + wbPanel.loginSeq, url: "https://example.invalid/oauth/authorize?state=st-" + wbPanel.loginSeq, polls: 0, done: false };
+        return { ok: true, site: args.site || "cn", state: wbPanel.login.state, url: wbPanel.login.url, proxy: "直连" };
+      }
+      case "workbuddy_panel_login_poll": {
+        (window.__wbCalls ||= []).push({ cmd: "login_poll", state: args.state });
+        if (!wbPanel.login.state || args.state !== wbPanel.login.state) throw new Error("登录会话已过期或不存在：请关闭后重新获取授权链接（链接 15 分钟内有效）。");
+        wbPanel.login.polls += 1;
+        if (wbPanel.login.polls >= 2) {
+          if (!wbPanel.accounts.some(a => a.uid === "fake0000-0000-4000-8000-000000000009")) {
+            wbPanel.accounts.push({ uid: "fake0000-0000-4000-8000-000000000009", nickname: "新加的演示号", realm: "cn", credits: 500, creditsTotal: 2000, creditsRaw: 500, cooling: false, until: "", disabled: false, paused: false, checkinDone: false, successCount: 0, lastSuccess: "", lastErr: "", inFlight: 0, consecutiveFails: 0, sessionDeadFails: 0, earliestExpiry: "", earliestRemaining: 0, enterprise: false, apiKey: false, reserveBlocked: false });
+          }
+          return { ok: true, done: true, fatal: false, uid: "fake0000-0000-4000-8000-000000000009", nickname: "新加的演示号", realm: "cn", credits: 500, credits_total: 2000 };
+        }
+        return { ok: true, done: false, fatal: false, waiting: true };
+      }
+      case "workbuddy_panel_add_apikey": {
+        (window.__wbCalls ||= []).push({ cmd: "add_apikey", tokenLen: String(args.accessToken || "").length, nickname: args.nickname || "" });
+        if (!args.accessToken) throw new Error("请填写 API Key（通常以 ck_ 开头）。");
+        return { ok: true, uid: "static-key-uid", nickname: args.nickname || "API Key 账号", realm: "cn" };
+      }
+      case "workbuddy_panel_account_action": {
+        (window.__wbCalls ||= []).push({ cmd: "account_action", uid: args.uid, action: args.action });
+        const a = wbPanel.accounts.find(x => x.uid === args.uid);
+        if (!a) throw new Error("账号不存在");
+        if (args.action === "pause") a.paused = true;
+        else if (args.action === "resume") a.paused = false;
+        else if (args.action === "checkin") { a.checkinDone = true; return { ok: true, uid: a.uid, action: "checkin", checkinState: "checked", checkinDone: true, checkinMessage: "签到成功", credits: a.credits + 10, creditsTotal: a.creditsTotal }; }
+        return { ok: true, uid: a.uid, action: args.action };
+      }
+      case "workbuddy_panel_account_remove": {
+        (window.__wbCalls ||= []).push({ cmd: "account_remove", uid: args.uid, confirmed: !!args.confirmed });
+        if (!args.confirmed) throw new Error("移除账号需要二次确认：请先在确认弹窗里完成两次确认。");
+        wbPanel.accounts = wbPanel.accounts.filter(x => x.uid !== args.uid);
+        return { ok: true, uid: args.uid, fileError: "" };
+      }
+      case "workbuddy_panel_set_schedule": {
+        (window.__wbCalls ||= []).push({ cmd: "set_schedule", patch: JSON.parse(JSON.stringify(args.patch || {})) });
+        const p = args.patch || {};
+        for (const k of Object.keys(p)) wbPanel.schedule[k] = Array.isArray(p[k]) ? p[k].slice() : p[k];
+        return { ok: true, schedule: JSON.parse(JSON.stringify(wbPanel.schedule)), restartRequired: [], saved: Object.keys(p) };
+      }
+      case "workbuddy_panel_run_task": {
+        (window.__wbCalls ||= []).push({ cmd: "run_task", kind: args.kind, concurrency: args.concurrency });
+        if (args.kind === "growth_scan") return { ok: true, kind: "growth_scan", accountCount: wbPanel.accounts.length, taskCount: 2, accounts: [], message: "扫描完成：3 个账号共 2 项可自动执行的成长待办" };
+        if (args.kind === "growth_run") return { ok: true, kind: "growth_run", started: true, seq: 9, total: 2, concurrency: Number(args.concurrency) || 1, message: "成长任务队列已启动" };
+        return { ok: true, kind: args.kind, message: "已触发，结果见下方运行日志" };
       }
       // ---- 工具箱：零生图动画（无生图 / 纯代码渲染 → 导出 MP4） ----
       case "zero_anim_state":
@@ -5646,6 +5735,131 @@ def assert_context_budget_smoke(np):
     }""")
     np.click('.tab[data-tab="spec"]')
     np.click('.tab[data-tab="chat"]')
+
+def run_workbuddy_panel_smoke(browser, url, shot):
+    """侧栏 · WorkBuddy 管理面板：入口在任务中心上方 / 进程可视化 / 账号添加 / 删除二次确认 / 自动成长计划排程。"""
+    wp = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+    errors = []
+    wp.on("pageerror", lambda e: errors.append(str(e)))
+    wp.add_init_script(STUB)
+    wp.goto(url)
+    wp.wait_for_timeout(700)
+
+    # 1) 侧栏入口在「任务中心」上方，徽标显示运行状态
+    entry_ok = wp.evaluate("""() => {
+      const w = document.getElementById('workbuddyPanelBtn');
+      const t = document.getElementById('taskCenterBtn');
+      if (!w || !t) return { ok: false, reason: 'missing' };
+      const wr = w.getBoundingClientRect(), tr = t.getBoundingClientRect();
+      return { ok: !!w.closest('.sidebar-foot') && wr.bottom <= tr.top + 2 && wr.width > 100, label: w.textContent || '' };
+    }""")
+    assert entry_ok["ok"], f"WorkBuddy 管理面板入口应在侧栏底部任务中心上方: {entry_ok}"
+    assert "WorkBuddy" in entry_ok["label"], f"侧栏入口应显示 WorkBuddy 面板: {entry_ok['label']}"
+    wp.wait_for_function("() => (document.getElementById('workbuddyPanelTag')?.textContent || '') === '运行中'", timeout=3000)
+
+    wp.click("#workbuddyPanelBtn")
+    wp.wait_for_selector("#wbPage", timeout=3000)
+    assert wp.query_selector("#wbPage .vt-page-head .vt-tip-label"), "面板页头必须有「使用方式」提示（紧凑标题栏）"
+    assert "使用方式" in wp.inner_text("#wbPage .vt-tip"), "页头缺少使用方式文案"
+    scroll_ok = wp.evaluate("""() => { const el = document.getElementById('wbScroll'); if (!el) return false; const cs = getComputedStyle(el); return cs.overflowY === 'auto' || cs.overflowY === 'scroll'; }""")
+    assert scroll_ok, "主区域必须可滚动（#wbScroll overflow-y:auto）"
+    wp.wait_for_function("() => document.querySelectorAll('#wbAccountsCard .wb-acc').length === 3", timeout=4000)
+    page_text = wp.inner_text("#wbPage")
+    for want in ["进程可视化", "PID 1423", "127.0.0.1:7863", "账号池", "演示账号甲", "演示账号乙", "watch"]:
+        if want == "watch":
+            continue
+        assert want in page_text, f"面板应显示 {want}"
+    assert "自动成长计划" in page_text and "成长计划旅行" in page_text and "活跃地图兑换奖励" in page_text and "自动完成成长计划任务" in page_text, "缺少自动成长计划四项开关"
+    assert "api_key" not in page_text and "sk-test" not in page_text, "界面不得显示面板 api_key"
+    assert wp.evaluate("() => !document.querySelector('#wbScheduleCard .wb-switch input[data-wb-sch=growthEnabled]').checked"), "桩初始 growth 开关应关闭"
+    assert wp.inner_text("#wbSchSummary").strip() == "已开启 1 / 4 项", f"初始摘要应为 1/4: {wp.inner_text('#wbSchSummary')}"
+    shot(wp, "27o-侧栏-WorkBuddy管理面板")
+
+    # 2) 自动成长计划：单项开关 → set_schedule，一键全开，时段保存，立即执行
+    wp.evaluate("() => { window.__wbCalls = []; }")
+    wp.locator('#wbScheduleCard input[data-wb-sch="growthEnabled"]').check()
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'set_schedule' && c.patch && c.patch.growthEnabled === true)", timeout=3000)
+    wp.wait_for_function("() => (document.getElementById('wbSchSummary')?.textContent || '').trim() === '已开启 2 / 4 项'", timeout=3000)
+    wp.click('[data-wb-act="schedule-all-on"]')
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'set_schedule' && c.patch && c.patch.travelEnabled === true && c.patch.activityEnabled === true && c.patch.checkinEnabled === true && c.patch.growthEnabled === true)", timeout=3000)
+    wp.wait_for_function("() => (document.getElementById('wbSchSummary')?.textContent || '').trim() === '已开启 4 / 4 项'", timeout=3000)
+    wp.fill('#wbScheduleCard input[data-wb-hours="travelHours"]', "8, 20")
+    wp.press('#wbScheduleCard input[data-wb-hours="travelHours"]', "Enter")
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'set_schedule' && c.patch && Array.isArray(c.patch.travelHours) && c.patch.travelHours.join(',') === '8,20')", timeout=3000)
+    wp.select_option("#wbGrowthConc", "2")
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'set_schedule' && c.patch && c.patch.growthConcurrency === 2)", timeout=3000)
+    wp.click('[data-wb-run="growth_scan"]')
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'run_task' && c.kind === 'growth_scan')", timeout=3000)
+    wp.click('[data-wb-run="travel"]')
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'run_task' && c.kind === 'travel')", timeout=3000)
+
+    # 3) 添加账号（OAuth 授权）：获取链接 → 复制 → 自动轮询到完成 → 账号入池
+    wp.wait_for_function("() => !document.querySelector('#wbAddAccount')?.disabled", timeout=3000)
+    wp.click("#wbAddAccount")
+    wp.wait_for_selector("#wbModal", timeout=2000)
+    assert "添加 WorkBuddy 账号" in wp.inner_text("#wbModal"), "缺少添加账号弹窗"
+    wp.click('[data-wb-act="login-start"]')
+    wp.wait_for_selector("#wbAuthUrl", timeout=3000)
+    assert "state=st-" in wp.inner_text("#wbAuthUrl"), "应显示授权链接"
+    wp.click('[data-wb-act="login-copy"]')
+    wp.wait_for_function("() => (window.__copiedText || '').includes('example.invalid/oauth')", timeout=2000)
+    assert wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'login_start' && c.site === 'cn')"), "应调用 login_start(cn)"
+    wp.wait_for_function("() => (document.querySelector('#wbModal')?.textContent || '').includes('已添加 新加的演示号')", timeout=9000)
+    wp.wait_for_function("() => document.querySelectorAll('#wbAccountsCard .wb-acc').length === 4", timeout=4000)
+    wp.click('#wbModal [data-wb-act="modal-close"]')
+    wp.wait_for_function("() => document.getElementById('wbModalMask')?.hidden === true", timeout=2000)
+
+    # 4) 添加账号（API Key）：只提交本机、不回显 key
+    wp.click("#wbAddAccount")
+    wp.wait_for_selector('#wbModal [data-wb-tab="apikey"]', timeout=2000)
+    wp.click('#wbModal [data-wb-tab="apikey"]')
+    wp.wait_for_selector("#wbApiToken", timeout=2000)
+    wp.fill("#wbApiToken", "ck_demo_secret_token")
+    wp.fill("#wbApiNick", "演示 Key 号")
+    wp.click('[data-wb-act="apikey-add"]')
+    wp.wait_for_function("() => (document.querySelector('#wbModal')?.textContent || '').includes('已添加 演示 Key 号')", timeout=3000)
+    assert wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'add_apikey' && c.tokenLen === 20 && c.nickname === '演示 Key 号')"), "应调用 add_apikey（只传长度校验）"
+    assert "ck_demo_secret_token" not in wp.inner_text("#wbPage"), "API Key 不得回显在界面"
+    wp.click('#wbModal [data-wb-act="modal-close"]')
+    wp.wait_for_function("() => document.getElementById('wbModalMask')?.hidden === true", timeout=2000)
+
+    # 5) 删除账号：两次确认（默认焦点在取消），取消不删，二次确认后才移除
+    wp.evaluate("() => { window.__wbCalls = []; }")
+    row_b = wp.locator('#wbAccountsCard .wb-acc', has_text="演示账号乙").first
+    row_b.locator('[data-wb-act="account-delete"]').click()
+    wp.wait_for_selector("#wbModalOk", timeout=2000)
+    modal_text = wp.inner_text("#wbModal")
+    assert "移除账号「演示账号乙」？" in modal_text and "1 / 2 步确认" in modal_text, f"第一步确认文案不对: {modal_text}"
+    assert wp.evaluate("() => document.activeElement && document.activeElement.id === 'wbModalCancel'"), "删除确认框默认焦点必须在「取消」"
+    wp.click("#wbModalCancel")
+    wp.wait_for_function("() => document.getElementById('wbModalMask')?.hidden === true", timeout=2000)
+    assert not wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove')"), "第一步点取消不得移除账号"
+
+    row_b.locator('[data-wb-act="account-delete"]').click()
+    wp.wait_for_selector("#wbModalOk", timeout=2000)
+    wp.click("#wbModalOk")  # 继续 → 第二步
+    wp.wait_for_function("() => (document.querySelector('#wbModal')?.textContent || '').includes('再次确认')", timeout=2000)
+    modal2 = wp.inner_text("#wbModal")
+    assert "2 / 2 步确认" in modal2 and "不可恢复" in modal2 and "确认删除" in modal2, f"第二步确认文案不对: {modal2}"
+    assert wp.evaluate("() => document.activeElement && document.activeElement.id === 'wbModalCancel'"), "第二步确认默认焦点也应在「返回」"
+    assert not wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove')"), "第二次确认前不得移除账号"
+    wp.click("#wbModalOk")  # 确认删除
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove' && c.confirmed === true && c.uid === 'fake0000-0000-4000-8000-000000000002')", timeout=3000)
+    wp.wait_for_function("() => !(document.querySelector('#wbAccountsCard')?.textContent || '').includes('演示账号乙')", timeout=4000)
+    assert not wp.evaluate("() => (window.__wbCalls || []).some(c => c.cmd === 'account_remove' && c.confirmed === false)"), "确认弹窗流程不得发送 confirmed=false 的移除请求"
+    wp.wait_for_function("() => document.getElementById('wbModalMask')?.hidden === true", timeout=2000)
+    shot(wp, "27p-侧栏-WorkBuddy管理面板-删除二次确认后")
+
+    # 6) 账号单操作：签到 / 暂停恢复
+    wp.evaluate("() => { window.__wbCalls = []; }")
+    row_a = wp.locator('#wbAccountsCard .wb-acc', has_text="演示账号甲").first
+    wp.wait_for_function("() => !document.querySelector('#wbAccountsCard [data-wb-act=\"account-checkin\"]')?.disabled", timeout=3000)
+    row_a.locator('[data-wb-act="account-checkin"]').click()
+    wp.wait_for_function("() => (window.__wbCalls || []).some(c => c.cmd === 'account_action' && c.action === 'checkin')", timeout=3000)
+
+    wp.wait_for_timeout(200)
+    assert not errors, f"WorkBuddy 管理面板页面报错: {errors}"
+    wp.close()
 
 def main():
     if not (DIST / "index.html").exists():
@@ -13507,6 +13721,7 @@ def main():
         shot(ap, "27N-工具库-产物复核面板")
         ap.close()
 
+        run_workbuddy_panel_smoke(browser, url, shot)
         browser.close()
 
     httpd.shutdown()

@@ -14602,3 +14602,145 @@ pub async fn wardrobe_tunnel_stop() -> Result<serde_json::Value, String> {
         .await
         .map_err(|e| format!("关闭外网访问异常：{}；请重试。", e))
 }
+
+// ---------- WorkBuddy 管理面板（本机 wb2api 网关：进程可视化 / 账号 / 自动成长计划） ----------
+// 只读本机面板目录 + 只访问 127.0.0.1:<port>；api_key 只在 Rust 侧从本机 config.json 读取，
+// 不下发前端、不写日志、不进返回值。任何账号信息只在本机界面展示，不上传。
+
+fn workbuddy_panel_dir_for(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    let cfg = crate::config::load(app);
+    crate::workbuddy_panel::find_panel_dir(cfg.workbuddy_panel_dir.as_deref())
+}
+
+fn workbuddy_panel_config_for(app: &tauri::AppHandle) -> Result<crate::workbuddy_panel::PanelConfig, String> {
+    let dir = workbuddy_panel_dir_for(app).ok_or_else(|| {
+        "没有找到 workbuddy2api-panel 目录：默认自动查找 ~/WorkBuddy/*/workbuddy2api-panel；如需指定目录，可在本机 forge-config.json 里设置 workbuddyPanelDir。".to_string()
+    })?;
+    crate::workbuddy_panel::read_panel_config(&dir)
+}
+
+/// WorkBuddy 管理面板：完整状态快照（进程可视化 / 账号池 / 排程 / 任务队列 / 运行日志）。
+#[tauri::command]
+pub async fn workbuddy_panel_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = workbuddy_panel_dir_for(&app);
+        crate::workbuddy_panel::status_for_dir(dir.as_deref(), None)
+    })
+    .await
+    .map_err(|e| format!("读取 WorkBuddy 管理面板状态异常：{}；请重试。", e))
+}
+
+/// WorkBuddy 管理面板：侧栏徽标用的轻量状态（只看 /healthz，不读账号信息）。
+#[tauri::command]
+pub async fn workbuddy_panel_badge(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = workbuddy_panel_dir_for(&app);
+        crate::workbuddy_panel::badge_for_dir(dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("读取 WorkBuddy 面板徽标异常：{}；请重试。", e))
+}
+
+/// WorkBuddy 管理面板 · 添加账号（OAuth 设备授权）：发起登录并返回授权链接与 state。
+#[tauri::command]
+pub async fn workbuddy_panel_login_start(
+    app: tauri::AppHandle,
+    site: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::login_start(&cfg, site.as_deref().unwrap_or("cn"))
+    })
+    .await
+    .map_err(|e| format!("发起 WorkBuddy 账号授权异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 添加账号（OAuth 设备授权）：轮询登录结果。
+#[tauri::command]
+pub async fn workbuddy_panel_login_poll(
+    app: tauri::AppHandle,
+    state: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::login_poll(&cfg, &state)
+    })
+    .await
+    .map_err(|e| format!("查询 WorkBuddy 账号授权结果异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 添加账号（API Key 账号）：key 只用一次、不回显、不记录。
+#[tauri::command]
+pub async fn workbuddy_panel_add_apikey(
+    app: tauri::AppHandle,
+    access_token: String,
+    nickname: Option<String>,
+    uid: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::add_apikey(&cfg, &access_token, nickname.as_deref(), uid.as_deref())
+    })
+    .await
+    .map_err(|e| format!("添加 WorkBuddy API Key 账号异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 单账号操作：checkin 签到 / pause 暂停选号 / resume 恢复选号 / balance 刷新余额。
+#[tauri::command]
+pub async fn workbuddy_panel_account_action(
+    app: tauri::AppHandle,
+    uid: String,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::account_action(&cfg, &uid, &action)
+    })
+    .await
+    .map_err(|e| format!("WorkBuddy 账号操作异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 移除账号（必须 confirmed=true，界面二次确认后才提交；删除 auths/ 凭证）。
+#[tauri::command]
+pub async fn workbuddy_panel_account_remove(
+    app: tauri::AppHandle,
+    uid: String,
+    confirmed: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::account_remove(&cfg, &uid, confirmed.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("移除 WorkBuddy 账号异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 自动成长计划排程：保存开关 / 时段 / 并发（patch 只含改动的字段）。
+#[tauri::command]
+pub async fn workbuddy_panel_set_schedule(
+    app: tauri::AppHandle,
+    patch: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::set_schedule(&cfg, &patch)
+    })
+    .await
+    .map_err(|e| format!("保存 WorkBuddy 自动成长计划异常：{}；请重试。", e))?
+}
+
+/// WorkBuddy 管理面板 · 立即执行一次任务：checkin / travel / activity / keepalive / growth_scan / growth_run。
+#[tauri::command]
+pub async fn workbuddy_panel_run_task(
+    app: tauri::AppHandle,
+    kind: String,
+    concurrency: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = workbuddy_panel_config_for(&app)?;
+        crate::workbuddy_panel::run_task(&cfg, &kind, concurrency)
+    })
+    .await
+    .map_err(|e| format!("执行 WorkBuddy 面板任务异常：{}；请重试。", e))?
+}
+

@@ -152,4 +152,30 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
 }
 
+// 9) 侧栏 WorkBuddy 管理面板：任务中心上方入口 + 紧凑页头 / 使用方式 tip + 独立滚动区 + 删除二次确认 + 自动成长计划 + 本机隐私
+{
+  const wbRs = readFileSync(new URL("src-tauri/src/workbuddy_panel.rs", root), "utf8");
+  const sbStart = main.indexOf('<div class="sidebar-foot">');
+  const sbEnd = main.indexOf("</aside>", sbStart);
+  const sidebar = main.slice(sbStart, sbEnd);
+  const wbAt = sidebar.indexOf('id="workbuddyPanelBtn"');
+  const tcAt = sidebar.indexOf('id="taskCenterBtn"');
+  assert.ok(wbAt > 0 && wbAt < tcAt, "WorkBuddy 面板入口必须在侧栏「任务中心」上方");
+  assert.ok(main.includes('id="wbPage"') && main.includes('S.toolPage === "workbuddy"') && main.includes("mountWorkbuddyPanelPage(host)"), "缺少 WorkBuddy 管理面板路由 / 页面");
+  const wbMount = main.slice(main.indexOf("function mountWorkbuddyPanelPage"), main.indexOf("function toolboxPageHtml"));
+  assert.ok(wbMount.includes('vt-page-head wb-head') && wbMount.includes('vt-tip-label">使用方式'), "WorkBuddy 面板页头必须是紧凑标题栏 + 「使用方式」提示");
+  assert.ok(!main.slice(main.indexOf('id="wbPage"'), main.indexOf("function mountWorkbuddyPanelPage")).includes("vt-page-subtitle"), "WorkBuddy 面板不得使用多行副标题");
+  assert.ok(main.includes('<div class="vt-page-body vt-stack wb-body">') && main.includes('<div class="wb-scroll" id="wbScroll">'), "主区域必须 vt-page-body.vt-stack + 独立滚动容器");
+  assert.ok(/\.wb-scroll\s*\{[^}]*overflow-y:\s*auto/.test(css) && /\.wb-page \.btn-sm\s*\{[^}]*height:\s*30px/.test(css), "滚动区可滚动、按钮 / 输入框统一 30px 高度");
+  assert.ok(main.includes("wbDeleteSteps") && main.includes("第 ${WB_STATE.delStep} / 2 步确认") && main.includes('box.querySelector("#wbModalCancel")?.focus?.()'), "删除账号必须二次确认且默认焦点在取消");
+  assert.ok(main.includes('invoke("workbuddy_panel_account_remove", { uid: acc.uid, confirmed: true })') && wbRs.includes("if !confirmed {"), "删除账号前端二次确认 + 后端 confirmed 校验");
+  assert.ok(main.includes('data-wb-act="schedule-all-on"') && main.includes('data-wb-sch="${esc(item.key)}"') && main.includes('data-wb-run="growth_run"'), "缺少自动成长计划开关 / 一键开启 / 立即执行");
+  assert.ok(main.includes('data-wb-act="login-start"') && main.includes("data-wb-tab=\"apikey\"") && main.includes("wbPollLoginOnce"), "缺少添加账号（OAuth 授权轮询 / API Key）");
+  assert.ok(main.includes('tool:wb:run') && main.includes('tool:wb:login'), "后台浮窗缺少 WorkBuddy 面板任务来源");
+  assert.ok(wbRs.includes(".no_proxy()") && wbRs.includes("http://127.0.0.1:{}") && wbRs.includes("impl std::fmt::Debug for PanelConfig"), "Rust 侧只访问 127.0.0.1、不走代理、Debug 脱敏 api_key");
+  const sanitizeFn = wbRs.slice(wbRs.indexOf("pub fn sanitize_account"), wbRs.indexOf("pub fn sanitize_overview"));
+  assert.ok(!sanitizeFn.includes("token_usage") && !sanitizeFn.includes("access_token"), "状态白名单不得带 token_usage / 凭证");
+  assert.ok(smoke.includes("def run_workbuddy_panel_smoke") && smoke.includes("WorkBuddy 管理面板入口应在侧栏底部任务中心上方") && smoke.includes("删除确认框默认焦点必须在「取消」"), "冒烟应覆盖 WorkBuddy 面板入口 / 进程可视化 / 添加账号 / 删除二次确认 / 自动成长计划");
+}
+
 console.log("ui-discipline tests passed");
