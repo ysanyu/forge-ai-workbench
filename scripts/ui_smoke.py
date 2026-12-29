@@ -156,10 +156,18 @@ export default function StatusBar() {
     { id: "wd-shoes-1", name: "黑色厚底短靴", category: "shoes", categoryLabel: "鞋子", color: "黑色", colorHex: "#2b2b33", style: ["酷", "百搭"], note: "厚底", preview: wdSvg("shoes", "#2b2b33"), palette: ["#2b2b33"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:03:00" },
     { id: "wd-top-2", name: "碎花抹胸上衣", category: "top", categoryLabel: "上衣", color: "花色", colorHex: "#e9c8b8", style: ["甜美", "法式"], note: "碎花抹胸", preview: wdSvg("top", "#e9c8b8"), palette: ["#dad2bd"], favorite: false, auto: true, cutout: true, createdAt: "2026-12-29 10:04:00" },
   ];
+  let wdDefItems = [
+    { id: "wd-def-1", name: "白色圆领短袖T恤", category: "top", categoryLabel: "上衣", color: "白", colorHex: "#f4f0e6", style: ["T恤", "春夏"], season: "春夏", origin: "default", note: "T恤", preview: "", palette: [], favorite: false, auto: true, cutout: false, createdAt: "" },
+    { id: "wd-def-2", name: "黑色吊带连衣裙", category: "dress", categoryLabel: "连衣裙", color: "黑", colorHex: "#2b2b33", style: ["吊带裙", "春夏"], season: "春夏", origin: "default", note: "吊带裙", preview: "", palette: [], favorite: false, auto: true, cutout: false, createdAt: "" },
+    { id: "wd-def-3", name: "卡其长风衣", category: "outerwear", categoryLabel: "外套", color: "卡其", colorHex: "#e6d3b3", style: ["风衣", "秋冬"], season: "秋冬", origin: "default", note: "风衣", preview: "", palette: [], favorite: false, auto: true, cutout: false, createdAt: "" },
+    { id: "wd-def-4", name: "白色帆布鞋", category: "shoes", categoryLabel: "鞋子", color: "白", colorHex: "#f4f0e6", style: ["小白鞋", "四季"], season: "四季", origin: "default", note: "小白鞋", preview: "", palette: [], favorite: false, auto: true, cutout: false, createdAt: "" },
+  ];
   let wdProfile = { city: "广州", body: "肩膀宽", avoidColors: ["荧光绿"], styles: ["复古", "通勤"] };
   let wdOutfits = [];
   let wdImportSeq = 0;
   let wdModel = { exists: false, revision: 0, variant: "female", createdAt: "", width: 0, height: 0 };
+  let wdModels = [];
+  let wdFavorites = [];
   let wdTryons = [];
   let wdTunnel = { provider: "", token: "", command: "", publicUrl: "", running: false };
   const wdTunnelLabels = { cloudflared: "Cloudflare Tunnel（免账号）", natapp: "NATAPP（需 authtoken）", cpolar: "cpolar（需 authtoken）", custom: "自定义穿透命令" };
@@ -259,18 +267,21 @@ export default function StatusBar() {
     );
   }
   function wdStatePayload() {
+    const allItems = wdItems.concat(wdDefItems);
     const by = {};
-    for (const it of wdItems) by[it.category] = (by[it.category] || 0) + 1;
+    for (const it of allItems) by[it.category] = (by[it.category] || 0) + 1;
     return {
       workRoot: "/Users/demo/Documents/ForgeWardrobe",
-      items: JSON.parse(JSON.stringify(wdItems)),
+      items: JSON.parse(JSON.stringify(allItems)),
       profile: JSON.parse(JSON.stringify(wdProfile)),
       outfits: JSON.parse(JSON.stringify(wdOutfits)),
       model: JSON.parse(JSON.stringify(wdModel)),
+      models: JSON.parse(JSON.stringify(wdModels)),
+      favorites: JSON.parse(JSON.stringify(wdFavorites)),
       tryons: JSON.parse(JSON.stringify(wdTryons)),
       vision: { available: true, model: "cn:glm-5.3-flash", note: "本机网关视觉拆解已就绪（只走本机 127.0.0.1，不上传外网）" },
       imageGen: { available: true, provider: "local", providerLabel: "本机网关 · 混元生图", model: "cn:hunyuan-image-alpha / cn:hunyuan-image-alpha-edit", note: "专属模特（文生图）与 AI 试穿（图生图）走本机网关混元生图，只走本机 127.0.0.1，不上传外网" },
-      stats: { total: wdItems.length, byCategory: by },
+      stats: { total: allItems.length, byCategory: by },
       updatedAt: "2026-12-29 10:05:00",
     };
   }
@@ -1980,19 +1991,90 @@ export default function StatusBar() {
       case "wardrobe_state":
         return wdStatePayload();
       case "wardrobe_model_generate": {
-        (window.__wdModelGenArgs ||= []).push({ variant: args.variant || "female" });
+        (window.__wdModelGenArgs ||= []).push({ variant: args.variant || "female", description: args.description || "" });
         const finish = () => {
-          wdModel = { exists: true, revision: (wdModel.revision || 0) + 1, variant: args.variant || "female", createdAt: "2026-12-29 10:30:00", width: 1024, height: 1536 };
+          const rev = Math.max(0, ...wdModels.map((m) => Number(m.revision) || 0), Number(wdModel.revision) || 0) + 1;
+          const variant = args.variant || "female";
+          const desc = String(args.description || "").trim().slice(0, 200);
+          wdModels = wdModels.map((m) => Object.assign({}, m, { active: false }));
+          wdModel = { exists: true, id: `${variant}-r${rev}`, kind: "generated", description: desc, revision: rev, variant, createdAt: "2026-12-29 10:30:00", width: 1024, height: 1536 };
+          wdModels.push(Object.assign({}, wdModel, { active: true }));
           wdTryons = [];
-          return { ok: true, model: JSON.parse(JSON.stringify(wdModel)), dataUrl: wdModelSvg("model") };
+          return { ok: true, model: JSON.parse(JSON.stringify(wdModel)), models: JSON.parse(JSON.stringify(wdModels)), dataUrl: wdModelSvg("model") };
         };
         const delay = Number(window.__wdModelDelay) || 0;
         if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve(finish()), delay));
         return finish();
       }
-      case "wardrobe_model_png":
+      case "wardrobe_model_upload": {
+        (window.__wdModelUploadArgs ||= []).push({ path: args.path || "" });
+        const path = String(args.path || "");
+        if (!path || path.includes("bad")) throw new Error("这张照片看起来是空白或太小：请换一张正面全身照。");
+        const rev = Math.max(0, ...wdModels.map((m) => Number(m.revision) || 0), Number(wdModel.revision) || 0) + 1;
+        const name = path.split("/").pop() || "me.jpg";
+        wdModels = wdModels.map((m) => Object.assign({}, m, { active: false }));
+        wdModel = { exists: true, id: `upload-r${rev}`, kind: "uploaded", description: name, revision: rev, variant: "uploaded", createdAt: "2026-12-29 10:35:00", width: 900, height: 1350 };
+        wdModels.push(Object.assign({}, wdModel, { active: true }));
+        wdTryons = [];
+        return { ok: true, model: JSON.parse(JSON.stringify(wdModel)), models: JSON.parse(JSON.stringify(wdModels)), dataUrl: wdModelSvg("model") };
+      }
+      case "wardrobe_model_select": {
+        (window.__wdModelSelectArgs ||= []).push({ id: args.id || "" });
+        const hit = wdModels.find((m) => m.id === args.id);
+        if (!hit) throw new Error("找不到这个模特：请刷新衣柜后重试。");
+        const unchanged = wdModel.id === hit.id;
+        wdModels = wdModels.map((m) => Object.assign({}, m, { active: m.id === hit.id }));
+        wdModel = Object.assign({}, hit, { active: undefined });
+        delete wdModel.active;
+        wdTryons = [];
+        return { ok: true, unchanged, model: JSON.parse(JSON.stringify(wdModel)), models: JSON.parse(JSON.stringify(wdModels)) };
+      }
+      case "wardrobe_model_png": {
+        if (args && args.modelId) {
+          const m = wdModels.find((x) => x.id === args.modelId);
+          if (!m) throw new Error("找不到这个模特：请刷新衣柜后重试。");
+          return { ok: true, id: m.id, revision: m.revision, variant: m.variant, kind: m.kind, description: m.description, dataUrl: wdModelSvg("model") };
+        }
         if (!wdModel.exists) throw new Error("还没有生成模特照片：点「生成专属模特」稍等片刻（约 10~20 秒）即可。");
-        return { ok: true, revision: wdModel.revision, variant: wdModel.variant, dataUrl: wdModelSvg("model") };
+        return { ok: true, id: wdModel.id || "", revision: wdModel.revision, variant: wdModel.variant, kind: wdModel.kind || "generated", description: wdModel.description || "", dataUrl: wdModelSvg("model") };
+      }
+      case "wardrobe_item_thumb": {
+        (window.__wdItemThumbArgs ||= []).push(args.id);
+        const it = wdItems.concat(wdDefItems).find((x) => x.id === args.id);
+        if (!it) throw new Error("找不到这件单品：请刷新衣柜后重试。");
+        return { ok: true, id: it.id, mime: "image/svg+xml", dataUrl: wdSvg(it.category, it.colorHex || "#c9b8a8") };
+      }
+      case "wardrobe_set_item_color": {
+        (window.__wdColorArgs ||= []).push({ id: args.id, colorHex: args.colorHex });
+        const hex = String(args.colorHex || "").toLowerCase();
+        if (!/^#[0-9a-f]{6}$/.test(hex)) throw new Error("颜色格式不对：请用 #RRGGBB。");
+        const def = wdDefItems.find((x) => x.id === args.id);
+        const usr = wdItems.find((x) => x.id === args.id);
+        const target = def || usr;
+        if (!target) throw new Error("找不到这件单品：请刷新衣柜后重试。");
+        target.colorHex = hex;
+        target.color = "自定义色";
+        target.palette = [hex];
+        return { ok: true, origin: def ? "default" : "user", item: JSON.parse(JSON.stringify(target)) };
+      }
+      case "wardrobe_favorite_add": {
+        const key = String(args.key || "");
+        const hit = wdFavorites.find((f) => f.key === key);
+        if (!hit) {
+          wdFavorites.unshift({ key, title: "AI 试穿成片", itemIds: [], pinned: false, revision: 2, createdAt: "2026-12-29 10:40:00", exists: true });
+        }
+        return { ok: true, already: !!hit, favorite: wdFavorites.find((f) => f.key === key), favorites: JSON.parse(JSON.stringify(wdFavorites)) };
+      }
+      case "wardrobe_favorite_pin": {
+        const f = wdFavorites.find((x) => x.key === args.key);
+        if (f) f.pinned = !!args.pinned;
+        wdFavorites.sort((a, b) => (Number(!!b.pinned) - Number(!!a.pinned)));
+        return { ok: true, key: args.key, pinned: !!args.pinned, favorites: JSON.parse(JSON.stringify(wdFavorites)) };
+      }
+      case "wardrobe_favorite_remove": {
+        wdFavorites = wdFavorites.filter((x) => x.key !== args.key);
+        return { ok: true, removed: true, favorites: JSON.parse(JSON.stringify(wdFavorites)) };
+      }
       case "wardrobe_tryon": {
         const itemIds = Array.isArray(args.itemIds) ? args.itemIds.slice() : [];
         const force = !!args.force;
@@ -2018,7 +2100,7 @@ export default function StatusBar() {
       }
       case "wardrobe_item_png": {
         (window.__wdPngCalls ||= []).push(args.id);
-        const it = wdItems.find((x) => x.id === args.id);
+        const it = wdItems.concat(wdDefItems).find((x) => x.id === args.id);
         if (!it) throw new Error("找不到这件单品：请刷新衣柜后重试。");
         return { ok: true, id: it.id, dataUrl: wdSvg(it.category, it.colorHex || "#c9b8a8") };
       }
@@ -10899,7 +10981,7 @@ def main():
         assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 12 个功能工具"
         page.click("#toolboxWardrobe")
         page.wait_for_selector("#wdPage", timeout=3000)
-        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 5", timeout=5000)
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 4", timeout=5000)
         # 进入工具自动调用 AI 生图生成专属模特全身照 → 生成完徽标就绪
         page.wait_for_function("() => (window.__wdModelGenArgs || []).length >= 1", timeout=5000)
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('专属模特已就绪')", timeout=5000)
@@ -10926,11 +11008,45 @@ def main():
         }""")
         assert wd_init["head"] and wd_init["body"] and wd_init["back"] and wd_init["tip"], wd_init
         assert wd_init["settingsHidden"], "电子衣柜工具设置（偏好 / 专属模特）应默认收起"
-        assert wd_init["splitCols"] == 2 and wd_init["cards"] == 5 and wd_init["canvas"], wd_init
-        assert "衣柜 5 件" in wd_init["chip"] and "上衣 3" in wd_init["chip"], wd_init
+        assert wd_init["splitCols"] == 2 and wd_init["cards"] == 4 and wd_init["canvas"], wd_init
+        assert "衣柜 9 件" in wd_init["chip"] and "上衣 6" in wd_init["chip"], wd_init
         assert wd_init["stageW"] >= 180 and wd_init["stageH"] >= 230, f"试衣间画布应适配显示: {wd_init}"
         assert "混元" in wd_init["artMeta"], f"应显示生图通道（豆包 / 混元）: {wd_init['artMeta']}"
         assert wd_init["tipNote"] and "超现实" not in wd_init["tipText"], "使用方式应说明 AI 生图模特 + AI 试穿，不再写超现实拼贴"
+        # 系统默认衣柜：系统默认 / 用户生成 tab + 左侧全部分类 + 右侧按季节分组（一排两个）+ 点开放大 + 调主色
+        wd_def = page.evaluate("""() => ({
+          tabs: [...document.querySelectorAll('#wdClosetTabs .wd-ctab')].map((b) => (b.textContent || '').replace(/\\s+/g, ' ').trim()),
+          activeTab: document.querySelector('#wdClosetTabs .wd-ctab.on')?.textContent || '',
+          seasons: [...document.querySelectorAll('#wdGrid .wd-season-head span')].map((e) => e.textContent),
+          cards: document.querySelectorAll('#wdGrid .wd-card').length,
+          cols: getComputedStyle(document.querySelector('#wdGrid .wd-season-grid')).gridTemplateColumns.split(' ').filter(Boolean).length,
+          cats: [...document.querySelectorAll('#wdCats .wd-chip')].map((e) => (e.textContent || '').replace(/\\s+/g, ' ').trim()),
+          hasColor: !!document.querySelector('#wdGrid input.wd-color-pick'),
+          hasPick: !!document.querySelector('#wdGrid [data-wd-act="toggleItem"]'),
+          hasRemove: !!document.querySelector('#wdGrid [data-wd-act="removeItem"]'),
+          hasThumb: !!document.querySelector('#wdGrid img[data-item-thumb]'),
+        })""")
+        assert any("系统默认" in t for t in wd_def["tabs"]) and any("用户生成" in t for t in wd_def["tabs"]) and "系统默认" in wd_def["activeTab"], wd_def
+        assert wd_def["seasons"] == ["春夏", "秋冬", "四季"], f"右侧应按季节做一级标题: {wd_def['seasons']}"
+        assert wd_def["cards"] == 4 and wd_def["cols"] == 2, f"季节下面列表应一排两个: {wd_def}"
+        assert any("全部" in c for c in wd_def["cats"]) and any("上衣" in c for c in wd_def["cats"]), wd_def["cats"]
+        assert wd_def["hasColor"] and wd_def["hasPick"] and not wd_def["hasRemove"], "默认衣物卡片应有调主色 / 选去试穿，不应有移出按钮"
+        assert wd_def["hasThumb"], "系统默认衣物缩略图应懒加载（data-item-thumb）"
+        page.wait_for_function("() => (window.__wdItemThumbArgs || []).some(id => id.startsWith('wd-def-'))", timeout=3000)
+        page.wait_for_function("() => String(document.querySelector('#wdGrid img[data-item-thumb]')?.src || '').startsWith('data:image/')", timeout=3000)
+        # 点图片放大 → lightbox；Esc 关闭
+        page.click('#wdGrid .wd-card[data-id="wd-def-1"] [data-wd-act="zoomItem"]')
+        page.wait_for_selector("#wdLightboxOverlay", timeout=2000)
+        assert page.evaluate("() => String(document.querySelector('#wdLightboxOverlay .wd-lightbox-img')?.src || '').startsWith('data:image/')"), "点商品图应弹出放大预览"
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.querySelector('#wdLightboxOverlay')", timeout=2000)
+        # 图片底下调主色（只改主色）
+        page.evaluate("""() => { const el = document.querySelector('#wdGrid input.wd-color-pick[data-wd-color="wd-def-1"]'); el.value = '#123456'; el.dispatchEvent(new Event('change', { bubbles: true })); }""")
+        page.wait_for_function("() => (window.__wdColorArgs || []).some(a => a.id === 'wd-def-1' && a.colorHex === '#123456')", timeout=3000)
+        page.wait_for_function("() => { const b = document.querySelector('#wdGrid .wd-card[data-id=\"wd-def-1\"] .wd-color-dot'); return b && (String(b.style.background || '').includes('18, 52, 86') || (b.style.background || '').startsWith('rgb(18') || String(b.style.background || '').toLowerCase().includes('123456')); }", timeout=3000)
+        # 切到「用户生成」tab（AI 解析的衣物）继续后续流程
+        page.click('#wdClosetTabs .wd-ctab[data-tab="user"]')
+        page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 5", timeout=3000)
         # 画布必须真实把专属模特全身照画出来（非空白，有明显色彩层次）
         page.wait_for_timeout(260)
         wd_canvas_js = """() => {
@@ -10949,10 +11065,10 @@ def main():
         wd_canvas_model = page.evaluate(wd_canvas_js)
         assert wd_canvas_model["colors"] > 12 and wd_canvas_model["sig"] != 0, f"专属模特全身照应画到画布上（非空白）: {wd_canvas_model}"
         # 选择上衣 / 裤子 / 鞋子 → 自动 AI 试穿（带 模特 + 这 3 件单品，按槽位顺序）
-        page.click('#wdGrid .wd-card[data-id="wd-top-1"]')
+        page.click('#wdGrid .wd-card[data-id="wd-top-1"] [data-wd-act="toggleItem"]')
         page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 1", timeout=3000)
-        page.click('#wdGrid .wd-card[data-id="wd-pants-1"]')
-        page.click('#wdGrid .wd-card[data-id="wd-shoes-1"]')
+        page.click('#wdGrid .wd-card[data-id="wd-pants-1"] [data-wd-act="toggleItem"]')
+        page.click('#wdGrid .wd-card[data-id="wd-shoes-1"] [data-wd-act="toggleItem"]')
         page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 3", timeout=3000)
         page.wait_for_function("() => (window.__wdTryonArgs || []).some(a => JSON.stringify(a.itemIds) === JSON.stringify(['wd-top-1', 'wd-pants-1', 'wd-shoes-1']))", timeout=6000)
         wd_tryon_1 = page.evaluate("() => (window.__wdTryonArgs || []).find(a => a.itemIds.length === 3)")
@@ -10974,21 +11090,27 @@ def main():
         assert "AI 试穿完成" in wd_sel["note"] and "实测" not in wd_sel["note"], wd_sel["note"]
         assert "AI 试穿成片" in wd_sel["badge"] and "重新试穿" in wd_sel["tryBtn"], wd_sel
         assert wd_sel["canvas"] != wd_canvas_model["sig"], "AI 试穿完成后画布应换成试穿成片"
+        # 点试衣间模特 / 试穿图放大查看（桌面端 lightbox）
+        page.click("#wdCanvas")
+        page.wait_for_selector("#wdLightboxOverlay", timeout=2000)
+        assert page.evaluate("() => String(document.querySelector('#wdLightboxOverlay .wd-lightbox-img')?.src || '').startsWith('data:image/')"), "点试衣间大图应弹出放大预览"
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.querySelector('#wdLightboxOverlay')", timeout=2000)
         # 清空后再选同一组 → 命中本地缓存秒出，不再调用 AI 试穿（不重复扣生图）
         page.click('[data-wd-act="clear"]')
         page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card.selected').length === 0", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('专属模特已就绪')", timeout=3000)
         wd_calls_before = page.evaluate("() => (window.__wdTryonArgs || []).length")
-        page.click('#wdGrid .wd-card[data-id="wd-top-1"]')
-        page.click('#wdGrid .wd-card[data-id="wd-pants-1"]')
-        page.click('#wdGrid .wd-card[data-id="wd-shoes-1"]')
+        page.click('#wdGrid .wd-card[data-id="wd-top-1"] [data-wd-act="toggleItem"]')
+        page.click('#wdGrid .wd-card[data-id="wd-pants-1"] [data-wd-act="toggleItem"]')
+        page.click('#wdGrid .wd-card[data-id="wd-shoes-1"] [data-wd-act="toggleItem"]')
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('AI 试穿成片')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdComposePane .wd-tryon-note')?.textContent || '').includes('已缓存')", timeout=3000)
         wd_calls_after = page.evaluate("() => (window.__wdTryonArgs || []).length")
         assert wd_calls_after == wd_calls_before, f"同一组合缓存命中不应再次调用 AI 试穿: {wd_calls_before} -> {wd_calls_after}"
         # 换新组合（加外套）→ 进入 AI 试穿中 → 离开页面进右下角浮窗 → 点回继续 → 完成后显示成片
         page.evaluate("() => { window.__wdTryonDelay = 3000; }")
-        page.click('#wdGrid .wd-card[data-id="wd-outer-1"]')
+        page.click('#wdGrid .wd-card[data-id="wd-outer-1"] [data-wd-act="toggleItem"]')
         page.wait_for_function("() => (document.querySelector('#wdComposePane .wd-tryon-note')?.textContent || '').includes('AI 正在试穿')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('AI 试穿中')", timeout=2000)
         page.wait_for_timeout(800)  # 等防抖结束、请求真正发出
@@ -11004,7 +11126,7 @@ def main():
         page.evaluate("() => { window.__wdTryonDelay = 0; }")
         # 试穿失败（空白图）→ 明确显示失败原因 + 重试按钮，不把失败当成功
         page.evaluate("() => { window.__wdTryonFail = true; }")
-        page.click('#wdGrid .wd-card[data-id="wd-top-2"]')
+        page.click('#wdGrid .wd-card[data-id="wd-top-2"] [data-wd-act="toggleItem"]')
         page.wait_for_function("() => (document.querySelector('#wdComposePane .wd-tryon-note')?.textContent || '').includes('空白')", timeout=5000)
         wd_fail = page.evaluate("""() => ({
           note: document.querySelector('#wdComposePane .wd-tryon-note')?.textContent || '',
@@ -11183,17 +11305,23 @@ def main():
         page.wait_for_function("() => window.__wdH5Args.includes('stop') && !document.querySelector('#wdH5Modal')", timeout=3000)
         page.wait_for_function("() => document.querySelector('#wdH5Strip')?.hidden === true", timeout=3000)
         page.select_option("#wdModelVariant", "male")
+        page.fill("#wdModelDesc", "身高 180cm、黑色短发、戴眼镜")
         wd_gen_before = page.evaluate("() => (window.__wdModelGenArgs || []).length")
         page.click('[data-wd-act="genModel"]')
-        page.wait_for_selector("#cfOk", timeout=2000)
-        page.click("#cfCancel")
-        assert page.evaluate("() => (window.__wdModelGenArgs || []).length") == wd_gen_before, "取消重新生成不得调用生图"
-        page.click('[data-wd-act="genModel"]')
-        page.wait_for_selector("#cfOk", timeout=2000)
-        page.click("#cfOk")
         page.wait_for_function(f"() => (window.__wdModelGenArgs || []).length === {wd_gen_before + 1}", timeout=4000)
         wd_regen = page.evaluate("() => window.__wdModelGenArgs[window.__wdModelGenArgs.length - 1]")
-        assert wd_regen["variant"] == "male", f"重新生成应使用所选模特类型: {wd_regen}"
+        assert wd_regen["variant"] == "male" and wd_regen["description"] == "身高 180cm、黑色短发、戴眼镜", f"生成模特应带所选类型与形象特征描述: {wd_regen}"
+        page.wait_for_function("() => (document.querySelector('#wdModelList')?.textContent || '').includes('戴眼镜') && document.querySelectorAll('#wdModelList .wd-model-item').length >= 2", timeout=3000)
+        # 上传自己的照片当模特 → 设为当前（原图不改动）→ 可切换回之前生成的模特
+        page.evaluate("() => { window.__openDialogPaths = ['/Users/demo/me.jpg']; }")
+        page.click('[data-wd-act="uploadModel"]')
+        page.wait_for_function("() => (window.__wdModelUploadArgs || []).some(a => a.path === '/Users/demo/me.jpg')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdModelList')?.textContent || '').includes('我的照片') && (document.querySelector('#wdModelList .wd-model-item.active')?.textContent || '').includes('我的照片')", timeout=3000)
+        wd_sw_id = page.evaluate("() => { const el = [...document.querySelectorAll('#wdModelList .wd-model-item')].find((x) => (x.textContent || '').includes('男模特')); return el?.dataset.wdModel || ''; }")
+        assert wd_sw_id, "模特库应保留之前生成的男模特"
+        page.click(f'#wdModelList .wd-model-item[data-wd-model="{wd_sw_id}"] [data-wd-act="switchModel"]')
+        page.wait_for_function(f"() => (window.__wdModelSelectArgs || []).some(a => a.id === '{wd_sw_id}')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdModelList .wd-model-item.active')?.textContent || '').includes('男模特')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdTryonBadge')?.textContent || '').includes('专属模特已就绪')", timeout=4000)
         page.fill("#wdCity", "广州")
         page.fill("#wdBodyShape", "小个子")
@@ -11221,7 +11349,7 @@ def main():
         page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 9", timeout=4000)
         wd_imp = page.evaluate("() => ({ log: document.querySelector('#wdImport')?.textContent || '', args: window.__wdImportArgs, chip: document.querySelector('#wdHeadChip')?.textContent || '' })")
         assert "新增 4 件" in wd_imp["log"] and wd_imp["args"] == ["/Users/demo/img/1.jpg", "/Users/demo/img/2.jpg"], wd_imp
-        assert "衣柜 9 件" in wd_imp["chip"], wd_imp
+        assert "衣柜 13 件" in wd_imp["chip"], wd_imp
         shot(page, "27m-工具库-懒人电子衣柜")
         # 移出衣柜：二次确认默认危险操作（取消不移出，确认后移到 trash 并保留原图由后端保证）
         page.click('[data-wd-act="removeItem"][data-id="wd-top-2"]')

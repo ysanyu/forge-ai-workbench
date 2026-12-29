@@ -236,3 +236,84 @@ body {
   .card-img { height: 100px; }
   .actions .btn { padding: 0 10px; }
 }
+
+/* 试衣间成片右上角爱心（默认空心；新生成 / 重新试穿后恢复空心） */
+.stage-img-btn { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.stage-img-btn[disabled] { cursor: default; }
+.stage-fav {
+  position: absolute; right: 10px; top: 10px; z-index: 3; width: 40px; height: 40px; border-radius: 50%;
+  border: 1px solid rgba(255, 250, 240, .7); background: rgba(28, 22, 38, .55); color: #fffaf0;
+  display: grid; place-items: center; padding: 0; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .25);
+}
+.stage-fav.on { color: #e9553f; background: #fffaf0; border-color: #e9553f; }
+.stage-fav.on .ico svg { fill: currentColor; }
+
+/* 点击放大（全屏预览层） */
+.lightbox {
+  position: fixed; inset: 0; z-index: 80; background: rgba(16, 12, 22, .93);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 18px;
+}
+.lightbox[hidden] { display: none; }
+.lightbox-img { max-width: 94vw; max-height: 82vh; object-fit: contain; border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, .5); background: #111; }
+.lightbox-cap { color: rgba(255, 250, 240, .85); font-size: 12.5px; text-align: center; }
+.lightbox-close {
+  position: absolute; right: 12px; top: 14px; width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .35); background: rgba(28, 22, 38, .7); color: #fffaf0; display: grid; place-items: center; padding: 0;
+}
+
+/* 我的衣柜：系统默认 / 用户生成 + 左侧分类 + 右侧按季节分组（一排两个） */
+.closet-tabs { display: flex; gap: 6px; }
+.ctab {
+  flex: 1; height: 36px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2);
+  color: var(--ink-soft); font-family: inherit; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+}
+.ctab b { font-size: 11px; opacity: .75; font-weight: 600; }
+.ctab.on { background: var(--ink); border-color: var(--ink); color: var(--paper-2); }
+.closet-layout { display: flex; align-items: flex-start; gap: 8px; }
+.cat-side { flex: 0 0 74px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 52px; max-height: calc(100vh - 190px); overflow-y: auto; }
+.cat-side .chip { width: 100%; justify-content: space-between; height: 30px; padding: 0 7px; border-radius: 10px; font-size: 11.5px; gap: 2px; }
+.cat-side .chip b { font-size: 10.5px; }
+.closet-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.season-block { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.season-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 700; color: var(--ink-soft); padding: 2px 2px 0; }
+.season-head b { font-size: 11px; color: var(--muted); font-weight: 600; }
+.card-img-btn { border: 0; padding: 0; background: #f4eee0; cursor: zoom-in; font: inherit; }
+.color-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.color-row-k { font-size: 11px; color: var(--muted); }
+.color-dot-lg { width: 14px; height: 14px; }
+.color-pick { width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: transparent; overflow: hidden; cursor: pointer; flex: none; }
+.color-pick::-webkit-color-swatch-wrapper { padding: 1px; }
+.color-pick::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.pick-btn { margin-left: auto; height: 28px; padding: 0 8px; font-size: 11.5px; border-radius: 9px; }
+.pick-btn.on { background: var(--coral); border-color: var(--coral); color: #fffaf0; }
+
+/* 我的喜欢：一行两个 */
+.likes-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 2px 0; }
+.likes-head b { font-size: 15px; }
+.likes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.fav-card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px; box-shadow: 0 4px 14px rgba(40, 26, 14, .06);
+}
+.fav-card.pinned { border-color: var(--butter); box-shadow: 0 0 0 1.5px rgba(240, 189, 69, .55); }
+.fav-img-btn { position: relative; border: 0; padding: 0; background: #f4eee0; border-radius: 10px; overflow: hidden; cursor: zoom-in; display: block; }
+.fav-img-btn img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; }
+.fav-pin-tag {
+  position: absolute; left: 6px; top: 6px; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  background: var(--butter); color: #3a2a08;
+}
+.fav-title { font-size: 12.5px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fav-acts { display: flex; gap: 6px; }
+.fav-acts .btn { flex: 1; height: 30px; padding: 0 6px; font-size: 11.5px; border-radius: 9px; }
+
+/* 我的模特（模特库：生成带形象特征 / 上传照片 / 切换） */
+.model-list { display: flex; flex-direction: column; gap: 6px; }
+.model-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); }
+.model-item.active { border-color: var(--coral); background: rgba(233, 85, 63, .06); }
+.model-thumb-btn { border: 0; padding: 0; background: #e9e2d4; border-radius: 8px; overflow: hidden; flex: none; cursor: zoom-in; }
+.model-thumb { display: block; width: 42px; height: 60px; object-fit: cover; }
+.model-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.model-info b { font-size: 12.5px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.model-info span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-item .btn { flex: none; height: 32px; padding: 0 10px; font-size: 12px; }

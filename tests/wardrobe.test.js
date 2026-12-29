@@ -1,7 +1,7 @@
 // 懒人电子衣柜 · 纯逻辑测试（node tests/wardrobe.test.js）
 // 覆盖：分类 / 槽位 / 状态归一 / 搜索过滤 / 单人台选衣与换装互斥 / 自动搭配（颜色 + 偏好 + 反馈 + 身材）/
 // AI 试穿选品顺序与本地缓存键 / 试衣画布相框落位 / 源码守卫（工具页、命令注册、冒烟、AI 生图模特 + AI 试穿）。
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import {
   WD_CATEGORIES, WD_SLOTS, EMPTY_SELECTION,
   categoryLabel, slotLabel, colorHex, colorFamily,
-  normalizeItem, normalizeProfile, normalizeWardrobeState,
+  modelLabel, modelSubtitle, normalizeItem, normalizeProfile, normalizeWardrobeState,
   filterItems, slotForItem, toggleSelection, resolveSelected,
   outfitTitleFromSelection, outfitRecordFromSelection,
   autoMatchOutfit, nextSeed, profileFromForm, profileSummary,
@@ -79,7 +79,12 @@ const state = normalizeWardrobeState({
   profile: { city: "广州" },
   outfits: [{ kind: "like", itemIds: ["t1"] }],
   vision: { available: true, model: "cn:glm-5.3-flash", note: "ok" },
-  model: { exists: true, revision: 2, variant: "male", createdAt: "2026-12-29 10:00:00", width: 1024, height: 1536 },
+  model: { exists: true, id: "male-r2", kind: "generated", description: "戴眼镜", revision: 2, variant: "male", createdAt: "2026-12-29 10:00:00", width: 1024, height: 1536 },
+  models: [
+    { exists: true, id: "m-r3", kind: "uploaded", description: "me.png", revision: 3, variant: "uploaded", createdAt: "2026-12-29 10:05:00", width: 300, height: 450, active: false },
+    { exists: true, id: "male-r2", kind: "generated", description: "戴眼镜", revision: 2, variant: "male", createdAt: "2026-12-29 10:00:00", width: 1024, height: 1536, active: true },
+  ],
+  favorites: [{ key: "r2-w-t1", title: "白色印花长袖上衣", itemIds: ["t1"], pinned: true, revision: 2, createdAt: "2026-12-29 10:02:00", exists: true }],
   tryons: [{ key: "r2-w-t1", itemIds: ["t1"], title: "白色印花长袖上衣", createdAt: "2026-12-29 10:01:00" }, { nope: true }],
   imageGen: { available: true, provider: "local", providerLabel: "本机网关 · 混元生图", model: "cn:hunyuan-image-alpha / cn:hunyuan-image-alpha-edit", note: "本机网关" },
 });
@@ -90,6 +95,18 @@ assert.equal(state.outfits.length, 1);
 assert.equal(state.model.exists, true);
 assert.equal(state.model.revision, 2);
 assert.equal(state.model.variant, "male");
+assert.equal(state.model.kind, "generated");
+assert.equal(state.model.description, "戴眼镜");
+assert.equal(state.models.length, 2);
+assert.equal(state.models[0].kind, "uploaded");
+assert.equal(state.models[0].active, false);
+assert.equal(state.models[1].active, true);
+assert.equal(state.favorites.length, 1);
+assert.equal(state.favorites[0].pinned, true);
+assert.equal(modelLabel({ variant: "male" }), "男模特");
+assert.equal(modelLabel({ kind: "uploaded", variant: "uploaded" }), "我的照片");
+assert.equal(modelSubtitle({ kind: "generated", description: "戴眼镜" }), "戴眼镜");
+assert.equal(modelSubtitle({ kind: "uploaded", description: "me.png" }), "上传：me.png");
 assert.equal(state.tryons.length, 1);
 assert.equal(state.tryons[0].key, "r2-w-t1");
 assert.equal(state.imageGen.available, true);
@@ -99,6 +116,11 @@ assert.equal(emptyState.model.exists, false);
 assert.equal(emptyState.model.variant, "female");
 assert.equal(emptyState.imageGen.available, false);
 assert.deepEqual(emptyState.tryons, []);
+assert.deepEqual(emptyState.models, []);
+assert.deepEqual(emptyState.favorites, []);
+assert.equal(normalizeItem({ id: "d-1", name: "默认", category: "top", origin: "default", season: "春夏" }).origin, "default");
+assert.equal(normalizeItem({ id: "d-1", name: "默认", category: "top", origin: "default", season: "春夏" }).season, "春夏");
+assert.equal(normalizeItem({ id: "w-1", name: "导入", category: "top" }).origin, "user");
 
 const items = [
   top1,
@@ -342,14 +364,16 @@ assert.ok(!wdMount.includes("超现实") && !wdMount.includes("不生图"), "不
 for (const cmd of [
   "wardrobe_state", "wardrobe_import_photo", "wardrobe_item_png", "wardrobe_update_item",
   "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit",
-  "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon",
+  "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_png",
+  "wardrobe_tryon", "wardrobe_item_thumb", "wardrobe_set_item_color",
+  "wardrobe_favorite_add", "wardrobe_favorite_pin", "wardrobe_favorite_remove",
   "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop",
   "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop",
 ]) {
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
 }
-for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
+for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_upload", "wardrobe_model_select", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
   assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
 }
 // 试衣路径：必须走 AI 试穿（后端图生图），而不是本地拼贴 / 骨架
@@ -452,6 +476,35 @@ assert.ok(main.includes('provider: "cpolar"') && main.includes("cpolar 内网穿
 assert.ok(main.includes('id="wdH5ModalTunnelToken" type="password"') && !main.includes('id="wdH5ModalTunnelToken" type="text"'), "令牌输入必须是密码框（不回显）");
 assert.ok(main.includes('id="wdTunnelStripUrl"') && main.includes('id="wdH5ModalTunnelUrl"'), "外网地址应显示在页面地址条与手机访问弹窗里");
 assert.ok(css.includes(".wd-h5-modal-tunnel") && css.includes(".wd-tunnel-log") && css.includes(".wd-h5-strip-sep"), "缺少外网访问弹窗样式");
+
+// 模特库（生成可描述形象特征 / 上传自传照片当模特 / 切换模特；桌面 + 手机 H5）+ 模特图点击放大
+assert.ok(rs.includes("pub fn model_prompt_with") && rs.includes("pub fn model_upload_in") && rs.includes("pub fn model_select_in"), "Rust 应有带形象特征提示词 / 上传照片当模特 / 切换模特");
+assert.ok(rs.includes("pub fn set_item_color_in") && rs.includes("pub fn item_thumb_bytes") && rs.includes("pub fn item_image_bytes"), "Rust 应有调主色 / 缩略图 / 大图");
+assert.ok(rs.includes("pub fn favorite_add_in") && rs.includes("pub fn favorite_pin_in") && rs.includes("pub fn favorite_remove_in"), "Rust 应有「我的喜欢」增删置顶");
+assert.ok(rs.includes("pub fn default_items") && rs.includes("DEFAULT_ASSET_BYTES") && rs.includes("wardrobe-default/manifest.json"), "Rust 应内置系统默认衣物资源");
+assert.ok(rs.includes("origin") && rs.includes("season") && rs.includes("default_colors"), "单品应带来源 / 季节 / 默认衣物主色覆盖");
+const defManifest = JSON.parse(read("src-tauri/resources/wardrobe-default/manifest.json"));
+assert.equal(defManifest.items.length, 117, "系统默认衣物资源清单应为 117 件");
+assert.ok(defManifest.items.every((x) => x.id && x.name && x.category && x.season && x.color && x.file && x.thumb), "默认衣物清单字段应齐全");
+for (const path of ["src-tauri/resources/wardrobe-default/" + defManifest.items[0].file, "src-tauri/resources/wardrobe-default/" + defManifest.items[0].thumb, "src-tauri/src/wardrobe_default_assets.rs"]) {
+  assert.ok(existsSync(new URL(path, root)), `缺少默认衣物资源文件：${path}`);
+}
+assert.ok(main.includes("wdClosetTabs") && main.includes('data-wd-act="closetTab"') && main.includes("wd-season-block") && main.includes("wd-color-pick"), "桌面我的衣柜应有系统默认 / 用户生成 tab + 季节分组 + 主色调节");
+assert.ok(main.includes("wdModelDesc") && main.includes("uploadModel") && main.includes("switchModel") && main.includes("wd-model-list"), "桌面应有形象特征输入 / 上传照片当模特 / 我的模特列表切换");
+assert.ok(main.includes("wdOpenLightbox") && main.includes("wd-lightbox") && main.includes('data-wd-act="zoomItem"'), "桌面应有模特 / 单品图点击放大");
+assert.ok(h5js.includes("closetTab") && h5js.includes("SEASON_ORDER") && h5js.includes("color-pick") && h5js.includes("api/thumb/"), "手机 H5 我的衣柜应有系统默认 / 用户生成 + 季节分组 + 主色调节 + 懒加载缩略图");
+assert.ok(h5js.includes("modelDesc") && h5js.includes("uploadModel") && h5js.includes("switchModel") && h5js.includes("modelPhotoInput"), "手机 H5 应支持描述形象特征生成 / 上传照片当模特 / 切换模特");
+assert.ok(h5js.includes("paneLikes") && h5js.includes("toggleLike") && h5js.includes("pinFavorite") && h5js.includes("removeFavorite") && h5js.includes("likes-grid"), "手机 H5 应有成片爱心 + 我的喜欢 tab（一行两个 / 置顶 / 取消收藏）");
+assert.ok(h5js.includes("openLightbox") && h5js.includes("lightbox-img") && h5html.includes('id="paneLikes"') && h5html.includes('data-tab="likes"'), "手机 H5 应有我的喜欢 tab 与点击放大 lightbox");
+assert.ok(h5js.includes('S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady'), "手机 H5 试穿 loading 必须持续到 tryonImgReady");
+assert.ok(h5js.includes("S.currentLiked = false"), "新生成 / 重新试穿后爱心应恢复默认空心");
+assert.ok(h5rs.includes("api/thumb/") && h5rs.includes("api/item-image/") && h5rs.includes("api/item/color"), "H5 接口应有单品缩略图 / 大图 / 调主色");
+assert.ok(h5rs.includes("api/model/select") && h5rs.includes("api/model/upload") && h5rs.includes("api/favorite/add") && h5rs.includes("api/favorite/pin") && h5rs.includes("api/favorite/remove"), "H5 接口应有模特切换 / 上传 / 我的喜欢");
+for (const c of ["wardrobe_model_upload", "wardrobe_model_select", "wardrobe_item_thumb", "wardrobe_set_item_color", "wardrobe_favorite_add", "wardrobe_favorite_pin", "wardrobe_favorite_remove"]) {
+  assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
+}
+assert.ok(css.includes(".wd-season-block") && css.includes(".wd-color-pick") && css.includes(".wd-lightbox") && css.includes(".wd-model-list"), "桌面样式缺少季节分组 / 调主色 / 放大 / 模特库");
+assert.ok(h5css.includes(".closet-layout") && h5css.includes(".stage-fav") && h5css.includes(".likes-grid") && h5css.includes(".lightbox") && h5css.includes(".model-list"), "H5 样式缺少分类侧栏 / 爱心 / 我的喜欢 / 放大 / 模特库");
 
 // 冒烟：桩 + 全流程断言
 for (const c of [

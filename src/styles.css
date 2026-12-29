@@ -9723,6 +9723,40 @@ select[data-preset-picker] { cursor: pointer; }
 .wd-import-err { font-size: 11px; color: var(--danger-text); display: flex; flex-direction: column; gap: 2px; }
 .wd-import-log { font-size: 11px; color: var(--muted); line-height: 1.45; }
 .wd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
+/* 我的衣柜：系统默认 / 用户生成 + 左侧分类 + 右侧按季节分组（一排两个） */
+.wd-closet-tabs { display: flex; gap: 6px; flex: none; }
+.wd-ctab { flex: 1; height: 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 12px; font-family: inherit; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
+.wd-ctab b { font-size: 10.5px; font-weight: 600; opacity: .8; }
+.wd-ctab:hover { color: var(--text); border-color: var(--accent-soft-border); }
+.wd-ctab.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.wd-closet-layout { flex: 1; min-height: 0; display: flex; gap: 8px; align-items: stretch; }
+.wd-closet-layout .wd-cats { flex: 0 0 82px; flex-direction: column; flex-wrap: nowrap; gap: 4px; overflow-y: auto; max-height: 100%; padding-right: 2px; }
+.wd-closet-layout .wd-chip { width: 100%; justify-content: space-between; height: 30px; padding: 0 8px; }
+.wd-season-block { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.wd-season-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 0 1px; }
+.wd-season-head b { font-size: 10.5px; font-weight: 600; color: var(--muted-2); }
+.wd-season-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
+.wd-card-img-btn { border: 0; padding: 0; width: 100%; cursor: zoom-in; font: inherit; color: inherit; }
+.wd-color-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.wd-color-row-k { font-size: 10.5px; color: var(--muted-2); }
+.wd-color-pick { width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: transparent; overflow: hidden; cursor: pointer; flex: none; }
+.wd-color-pick::-webkit-color-swatch-wrapper { padding: 1px; }
+.wd-color-pick::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.wd-pick-btn { margin-left: auto; height: 26px; padding: 0 8px; font-size: 11px; }
+/* 我的模特（模特库：生成带形象特征 / 上传照片 / 切换） */
+.wd-model-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.wd-model-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--panel-2); }
+.wd-model-item.active { border-color: var(--accent-soft-border); background: var(--accent-soft); }
+.wd-model-thumb { width: 44px; height: 62px; object-fit: cover; border-radius: 8px; background: var(--sunken); flex: none; display: block; }
+.wd-model-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.wd-model-info b { font-size: 12.5px; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wd-model-row .wd-field-wide { flex: 1 1 260px; }
+/* 点击放大模特图 / 单品图 */
+.wd-lightbox { position: fixed; inset: 0; z-index: 1200; background: rgba(10, 12, 18, .84); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.wd-lightbox-box { position: relative; max-width: min(92vw, 900px); max-height: 92vh; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.wd-lightbox-img { max-width: min(92vw, 900px); max-height: calc(92vh - 40px); object-fit: contain; border-radius: 12px; box-shadow: 0 18px 50px rgba(0, 0, 0, .5); background: #111; }
+.wd-lightbox-close { position: absolute; right: -6px; top: -6px; z-index: 1; background: rgba(20, 22, 30, .85); color: #fff; border-radius: 999px; }
+.wd-lightbox-cap { font-size: 12px; color: rgba(255, 255, 255, .72); }
 .wd-card {
   display: flex; flex-direction: column; gap: 4px; padding: 7px; border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle); background: var(--panel-2); cursor: pointer; min-width: 0;

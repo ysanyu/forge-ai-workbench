@@ -8,7 +8,9 @@
 //!    （分类 / 槽位 / 自动搭配 / 试穿选品顺序 / 本地缓存键）；
 //! 3. 接口全部走 `wardrobe.rs` 同一套逻辑与同一份数据 `~/Documents/ForgeWardrobe/`：
 //!    `api/state`、`api/import`（手机相册照片原文 POST → 视觉拆解归档）、`api/model` / `api/model/generate`
-//!    （专属模特）、`api/tryon` + `api/tryon/<key>.png`（AI 真实试穿）、`api/item/update` / `api/item/remove`
+//!    / `api/model/select` / `api/model/upload`（模特库：生成带形象特征 / 切换 / 上传自己的照片）、
+//!    `api/tryon` + `api/tryon/<key>.png`（AI 真实试穿）、`api/favorite/add|pin|remove` + `api/favorite/<key>.png`
+//!    （我的喜欢）、`api/item/update` / `api/item/remove`
 //!    （改分类 / 移出衣柜）、`api/profile`（偏好）、`api/outfit`（反馈）；
 //! 4. AI 调用仍在电脑上完成（本机网关混元 / 豆包），Key 不出本机；电脑上的 Forge 要开着。
 //!    衣柜与电脑端共用同一份数据，任一端改了刷新即可看到。
@@ -446,24 +448,62 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
             json_result(out)
         }
 
-        // ---- 专属模特 ----
-        ("GET", "api/model") => match crate::wardrobe::model_file_path(root) {
-            Some(path) => match fs::read(&path) {
-                Ok(bytes) => RouteOut::Raw(200, "image/png", bytes),
-                Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取模特照片失败：{}", e) })),
-            },
-            None => RouteOut::Json(404, json!({ "ok": false, "error": "还没有生成模特照片" })),
-        },
+        // ---- 模特库（生成 / 切换 / 上传自己的照片） ----
+        ("GET", "api/model") => {
+            let id = query_param(&req.query, "id");
+            match crate::wardrobe::model_file_path(root, id.as_deref()) {
+                Some(path) => match fs::read(&path) {
+                    Ok(bytes) => RouteOut::Raw(200, "image/png", bytes),
+                    Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取模特照片失败：{}", e) })),
+                },
+                None => RouteOut::Json(404, json!({ "ok": false, "error": "还没有生成或上传模特照片" })),
+            }
+        }
         ("POST", "api/model/generate") => {
             let c = (*cfg)();
             let body = parse_json(&req.body);
             let variant = body.get("variant").and_then(|v| v.as_str()).unwrap_or("female").to_string();
-            json_result(crate::wardrobe::model_generate_in(root, c.as_ref(), &variant).map(|mut v| {
+            let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::model_generate_in(root, c.as_ref(), &variant, &description).map(|mut v| {
                 if let Some(o) = v.as_object_mut() {
                     o.remove("dataUrl");
                 }
                 v
             }))
+        }
+        ("POST", "api/model/select") => {
+            let body = parse_json(&req.body);
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::model_select_in(root, &id))
+        }
+        ("POST", "api/model/upload") => {
+            let name = query_param(&req.query, "name").unwrap_or_else(|| "model.jpg".to_string());
+            let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                return RouteOut::Json(400, json!({ "ok": false, "error": "只支持 jpg / png / webp 图片：请换一张正面全身照再试。" }));
+            }
+            if req.body.is_empty() {
+                return RouteOut::Json(400, json!({ "ok": false, "error": "没有收到图片内容：请重新选择照片。" }));
+            }
+            let dir = root.join(".h5-upload");
+            if let Err(e) = fs::create_dir_all(&dir) {
+                return RouteOut::Json(500, json!({ "ok": false, "error": format!("创建上传临时目录失败：{}", e) }));
+            }
+            let tmp = dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), ext));
+            if let Err(e) = fs::write(&tmp, &req.body) {
+                return RouteOut::Json(500, json!({ "ok": false, "error": format!("保存上传图片失败：{}", e) }));
+            }
+            let res = crate::wardrobe::model_upload_in(root, tmp.to_string_lossy().as_ref());
+            let _ = fs::remove_file(&tmp);
+            match res {
+                Ok(mut v) => {
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("dataUrl");
+                    }
+                    RouteOut::Json(200, v)
+                }
+                Err(e) => RouteOut::Json(400, json!({ "ok": false, "error": e })),
+            }
         }
 
         // ---- AI 试穿 ----
@@ -504,6 +544,61 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
                     Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取试穿结果失败：{}", e) })),
                 },
                 None => RouteOut::Json(404, json!({ "ok": false, "error": "试穿结果不存在或已失效：请重新试穿。" })),
+            }
+        }
+
+        // ---- 单品图（系统默认衣物来自内置资源，用户衣物来自衣柜目录） ----
+        ("GET", p) if p.starts_with("api/thumb/") => {
+            let id = &p["api/thumb/".len()..];
+            match crate::wardrobe::item_thumb_bytes(root, id) {
+                Ok((bytes, mime)) => RouteOut::Raw(200, mime, bytes),
+                Err(e) => RouteOut::Json(404, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("GET", p) if p.starts_with("api/item-image/") => {
+            let id = &p["api/item-image/".len()..];
+            match crate::wardrobe::item_image_bytes(root, id) {
+                Ok((bytes, mime)) => RouteOut::Raw(200, mime, bytes),
+                Err(e) => RouteOut::Json(404, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("POST", "api/item/color") => {
+            let body = parse_json(&req.body);
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let color_hex = body.get("colorHex").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::set_item_color_in(root, &id, &color_hex).map(|mut v| {
+                if let Some(o) = v.get_mut("item").and_then(|x| x.as_object_mut()) {
+                    o.remove("preview");
+                }
+                v
+            }))
+        }
+
+        // ---- 我的喜欢（收藏的 AI 试穿成片） ----
+        ("POST", "api/favorite/add") => {
+            let body = parse_json(&req.body);
+            let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::favorite_add_in(root, &key))
+        }
+        ("POST", "api/favorite/pin") => {
+            let body = parse_json(&req.body);
+            let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let pinned = body.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
+            json_result(crate::wardrobe::favorite_pin_in(root, &key, pinned))
+        }
+        ("POST", "api/favorite/remove") => {
+            let body = parse_json(&req.body);
+            let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::wardrobe::favorite_remove_in(root, &key))
+        }
+        ("GET", p) if p.starts_with("api/favorite/") && p.ends_with(".png") => {
+            let key = &p["api/favorite/".len()..p.len() - 4];
+            match crate::wardrobe::favorite_file_path(root, key) {
+                Some(path) => match fs::read(&path) {
+                    Ok(bytes) => RouteOut::Raw(200, "image/png", bytes),
+                    Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取喜欢的成片失败：{}", e) })),
+                },
+                None => RouteOut::Json(404, json!({ "ok": false, "error": "这条喜欢不存在或已取消收藏" })),
             }
         }
 
@@ -685,9 +780,44 @@ mod tests {
         assert!(html.contains("懒人电子衣柜") && html.contains("h5.js"), "H5 首页应可访问");
         let wjs = client.get(format!("{}wardrobe.js", base)).send().unwrap().text().unwrap();
         assert!(wjs.contains("autoMatchOutfit"), "H5 应复用桌面纯逻辑 wardrobe.js");
-        // 初始状态
+        // 初始状态：系统默认 117 件内置衣物（缩略图不进状态，按需走 /api/thumb）+ 0 件用户衣物
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
-        assert_eq!(st["items"].as_array().unwrap().len(), 0);
+        let init_items = st["items"].as_array().unwrap();
+        let def_items: Vec<&Value> = init_items.iter().filter(|x| x["origin"] == "default").collect();
+        assert_eq!(def_items.len(), 117);
+        assert_eq!(init_items.iter().filter(|x| x["origin"] != "default").count(), 0);
+        assert_eq!(def_items[0]["preview"], "", "系统默认衣物缩略图不塞进状态");
+        assert!(def_items[0]["season"].as_str().unwrap().len() >= 2, "系统默认衣物应带季节分组");
+        let def_id = def_items[0]["id"].as_str().unwrap().to_string();
+        let def_thumb = client.get(format!("{}api/thumb/{}", base, def_id)).send().unwrap();
+        assert_eq!(def_thumb.status().as_u16(), 200);
+        assert!(def_thumb.bytes().unwrap().len() > 100, "系统默认缩略图应可读取");
+        let def_img = client.get(format!("{}api/item-image/{}", base, def_id)).send().unwrap();
+        assert_eq!(def_img.status().as_u16(), 200);
+        assert!(def_img.bytes().unwrap().len() > 100, "系统默认单品大图应可读取");
+        // 系统默认衣物可调主色（写本机覆盖），但不能改分类 / 移出
+        let cset: Value = client
+            .post(format!("{}api/item/color", base))
+            .json(&json!({"id": def_id, "colorHex": "#123456"}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(cset["ok"], true, "{:?}", cset);
+        assert_eq!(cset["item"]["colorHex"], "#123456");
+        let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
+        assert!(st["items"].as_array().unwrap().iter().any(|x| x["id"] == def_id.as_str() && x["colorHex"] == "#123456"));
+        let bad_def: Value = client
+            .post(format!("{}api/item/update", base))
+            .json(&json!({"id": def_id, "patch": {"category": "pants"}}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(bad_def["ok"], false);
+        assert!(bad_def["error"].as_str().unwrap().contains("系统默认"), "{:?}", bad_def);
+        let bad_rm: Value = client.post(format!("{}api/item/remove", base)).json(&json!({"id": def_id})).send().unwrap().json().unwrap();
+        assert_eq!(bad_rm["ok"], false);
         assert_eq!(st["imageGen"]["available"], false);
         assert_eq!(st["model"]["exists"], false);
         // 没模特 / 没生图通道时试穿、生成模特都给人话错误（不崩）
@@ -719,9 +849,10 @@ mod tests {
         assert_eq!(up["addedCount"], 1);
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
         let items = st["items"].as_array().unwrap();
-        assert_eq!(items.len(), 1);
-        let id = items[0]["id"].as_str().unwrap().to_string();
-        assert!(items[0]["preview"].as_str().unwrap().starts_with("data:image/png;base64,"), "状态里应带缩略图预览");
+        let user_items: Vec<&Value> = items.iter().filter(|x| x["origin"] != "default").collect();
+        assert_eq!(user_items.len(), 1);
+        let id = user_items[0]["id"].as_str().unwrap().to_string();
+        assert!(user_items[0]["preview"].as_str().unwrap().starts_with("data:image/png;base64,"), "状态里应带缩略图预览");
         assert!(root.join("sources").read_dir().unwrap().next().is_some(), "原图副本应进 sources/");
         assert!(root.join(".h5-upload").read_dir().map(|mut d| d.next().is_none()).unwrap_or(true), "上传临时文件用完即删");
 
@@ -738,7 +869,7 @@ mod tests {
         assert_eq!(upd["item"]["favorite"], true);
         assert!(upd["item"].get("preview").is_none(), "更新回执不必带缩略图");
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
-        assert_eq!(st["items"][0]["category"], "pants");
+        assert!(st["items"].as_array().unwrap().iter().any(|x| x["id"] == id.as_str() && x["category"] == "pants"));
 
         // 偏好 / 反馈
         let prof: Value = client
@@ -770,8 +901,54 @@ mod tests {
         let rm: Value = client.post(format!("{}api/item/remove", base)).json(&json!({"id": id})).send().unwrap().json().unwrap();
         assert_eq!(rm["ok"], true, "{:?}", rm);
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
-        assert_eq!(st["items"].as_array().unwrap().len(), 0);
+        assert_eq!(st["items"].as_array().unwrap().iter().filter(|x| x["origin"] != "default").count(), 0);
+        assert_eq!(st["items"].as_array().unwrap().iter().filter(|x| x["origin"] == "default").count(), 117);
         assert!(root.join("sources").read_dir().unwrap().next().is_some(), "移出衣柜后原图副本仍保留在 sources/");
+
+        // ---- 我的喜欢（HTTP 层）：写入一条试穿成片记录 → 喜欢 → 置顶 → 取消收藏 ----
+        fs::create_dir_all(root.join("tryon")).unwrap();
+        fs::write(root.join("tryon/r1-t1.png"), tiny_png(200, 300)).unwrap();
+        let mut meta: Value = serde_json::from_str(&fs::read_to_string(root.join("wardrobe.json")).unwrap()).unwrap_or_else(|_| json!({}));
+        if !meta.is_object() {
+            meta = json!({});
+        }
+        meta["tryons"] = json!([{"key": "r1-t1", "itemIds": [id.clone()], "file": "tryon/r1-t1.png", "title": "测试搭配", "createdAt": "2026-12-29 22:00:00"}]);
+        fs::write(root.join("wardrobe.json"), serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+        let fav_add: Value = client
+            .post(format!("{}api/favorite/add", base))
+            .json(&json!({"key": "r1-t1"}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(fav_add["ok"], true, "{:?}", fav_add);
+        assert_eq!(fav_add["favorites"].as_array().unwrap().len(), 1);
+        assert!(root.join("favorites/r1-t1.png").is_file(), "喜欢的成片应复制到 favorites/ 持久保存");
+        let fav_img = client.get(format!("{}api/favorite/r1-t1.png", base)).send().unwrap();
+        assert_eq!(fav_img.status().as_u16(), 200);
+        let fav_pin: Value = client
+            .post(format!("{}api/favorite/pin", base))
+            .json(&json!({"key": "r1-t1", "pinned": true}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(fav_pin["ok"], true, "{:?}", fav_pin);
+        assert_eq!(fav_pin["favorites"][0]["pinned"], true);
+        let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
+        assert_eq!(st["favorites"][0]["key"], "r1-t1");
+        assert_eq!(st["favorites"][0]["pinned"], true);
+        let fav_rm: Value = client
+            .post(format!("{}api/favorite/remove", base))
+            .json(&json!({"key": "r1-t1"}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(fav_rm["ok"], true, "{:?}", fav_rm);
+        assert_eq!(fav_rm["favorites"].as_array().unwrap().len(), 0);
+        assert!(!root.join("favorites/r1-t1.png").exists());
+        assert!(root.join("trash/favorites/r1-t1.png").is_file(), "取消收藏应把应用生成的收藏图移到 trash/ 保留");
 
         rt.stop();
         // 停掉后端口不再接受连接

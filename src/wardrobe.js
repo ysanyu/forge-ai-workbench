@@ -88,6 +88,8 @@ export function normalizeItem(raw) {
     auto: !!it.auto,
     cutout: it.cutout !== false,
     extracted: !!it.extracted,
+    origin: it.origin === "default" ? "default" : "user",
+    season: str(it.season),
     createdAt: str(it.createdAt),
     bbox: Array.isArray(it.bbox) ? it.bbox : [],
   };
@@ -116,6 +118,39 @@ export function normalizeWardrobeState(raw) {
   const v = r.vision && typeof r.vision === "object" ? r.vision : {};
   const m = r.model && typeof r.model === "object" ? r.model : {};
   const ig = r.imageGen && typeof r.imageGen === "object" ? r.imageGen : {};
+  const normModel = (x) => {
+    const mm = x && typeof x === "object" ? x : {};
+    const kind = str(mm.kind) === "uploaded" ? "uploaded" : "generated";
+    return {
+      exists: !!mm.exists,
+      id: str(mm.id),
+      kind,
+      description: str(mm.description),
+      revision: Number(mm.revision) || 0,
+      variant: str(mm.variant) || (kind === "uploaded" ? "uploaded" : "female"),
+      createdAt: str(mm.createdAt),
+      width: Number(mm.width) || 0,
+      height: Number(mm.height) || 0,
+    };
+  };
+  const model = normModel(m);
+  let models = Array.isArray(r.models)
+    ? r.models.filter((x) => x && typeof x === "object" && str(x.id)).map((x) => Object.assign(normModel(x), { active: !!x.active }))
+    : [];
+  if (!models.length && model.exists) models = [Object.assign({}, model, { active: true })];
+  const favorites = Array.isArray(r.favorites)
+    ? r.favorites
+        .filter((f) => f && typeof f === "object" && str(f.key))
+        .map((f) => ({
+          key: str(f.key),
+          title: str(f.title),
+          itemIds: Array.isArray(f.itemIds) ? f.itemIds.map((x) => str(x)).filter(Boolean) : [],
+          pinned: !!f.pinned,
+          revision: Number(f.revision) || 0,
+          createdAt: str(f.createdAt),
+          exists: !!f.exists,
+        }))
+    : [];
   return {
     workRoot: str(r.workRoot),
     items,
@@ -123,14 +158,9 @@ export function normalizeWardrobeState(raw) {
     outfits: Array.isArray(r.outfits) ? r.outfits.filter((o) => o && typeof o === "object").slice(-60) : [],
     stats: { total: items.length, byCategory },
     vision: { available: !!v.available, model: str(v.model), note: str(v.note) },
-    model: {
-      exists: !!m.exists,
-      revision: Number(m.revision) || 0,
-      variant: str(m.variant) || "female",
-      createdAt: str(m.createdAt),
-      width: Number(m.width) || 0,
-      height: Number(m.height) || 0,
-    },
+    model,
+    models,
+    favorites,
     tryons: Array.isArray(r.tryons)
       ? r.tryons
           .filter((t) => t && typeof t === "object" && t.key)
@@ -151,6 +181,21 @@ export function normalizeWardrobeState(raw) {
     },
     updatedAt: str(r.updatedAt),
   };
+}
+
+/** 模特显示名：女模特 / 男模特 / 我的照片（上传的）。 */
+export function modelLabel(model) {
+  const m = model || {};
+  if (m.kind === "uploaded" || m.variant === "uploaded") return "我的照片";
+  return m.variant === "male" ? "男模特" : "女模特";
+}
+
+/** 模特副标题：AI 生成的形象特征描述，或上传的原文件名。 */
+export function modelSubtitle(model) {
+  const m = model || {};
+  const desc = String(m.description || "").trim();
+  if (m.kind === "uploaded" || m.variant === "uploaded") return desc ? `上传：${desc}` : "上传的全身照";
+  return desc || "默认影棚全身照";
 }
 
 export function filterItems(items, { cat = "all", query = "" } = {}) {

@@ -6,7 +6,7 @@ import {
   normalizeWardrobeState,
   filterItems, slotForItem, toggleSelection, resolveSelected, autoMatchOutfit, nextSeed,
   profileFromForm, profileSummary, feedbackStats, outfitRecordFromSelection, outfitTitleFromSelection,
-  tryonSelectionIds, tryonLocalKey, categoryLabel, colorHex, slotLabel,
+  tryonSelectionIds, tryonLocalKey, categoryLabel, colorHex, slotLabel, modelLabel, modelSubtitle,
 } from "./wardrobe.js";
 
 const S = {
@@ -15,9 +15,10 @@ const S = {
   cat: "all", query: "",
   selected: Object.assign({}, EMPTY_SELECTION),
   outfit: null, seed: 7,
-  modelUrl: "", modelRev: 0, modelLoading: false, modelError: "",
+  modelUrl: "", modelRev: 0, modelLoading: false, modelError: "", modelDesc: "", modelBusy: "",
   tryonStatus: "idle", tryonKey: "", tryonFor: "", tryonUrl: "", tryonError: "",
   tryonCached: false, tryonTookMs: 0, tryonImgReady: false, tryonCache: new Map(), tryonTimer: 0, tryonBusyKey: "",
+  currentLiked: false, favBusy: false, closetTab: "default",
   importing: false, importTotal: 0, importDone: 0, importAdded: 0, importCurrent: "", importLog: [], importErrors: [],
   busyItem: "", savingProfile: false, settingsMsg: "",
 };
@@ -31,6 +32,10 @@ const ICON_PATHS = {
   sparkles: '<path d="M12 3.5l1.7 4.4 4.4 1.7-4.4 1.7L12 15.7l-1.7-4.4-4.4-1.7 4.4-1.7L12 3.5z"/><path d="M18.5 14.5l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1z"/>',
   refresh: '<path d="M20 11.5a8 8 0 0 0-14.2-4.4L4.5 8.5"/><path d="M4.5 4.5v4h4"/><path d="M4 12.5a8 8 0 0 0 14.2 4.4l1.3-1.4"/><path d="M19.5 19.5v-4h-4"/>',
   star: '<path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.6z"/>',
+  heart: '<path d="M12 20.5s-7.5-4.5-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.7-7.5 10.2-7.5 10.2z"/>',
+  upload: '<path d="M12 16V5m-4.5 4.5L12 5l4.5 4.5"/><path d="M5 19h14"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
 };
 const ico = (name, size = 16) =>
   `<span class="ico" style="width:${size}px;height:${size}px" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] || ""}</svg></span>`;
@@ -129,27 +134,95 @@ function syncModel() {
   }
 }
 
-async function generateModel(variant) {
+function resetTryonLocal() {
+  S.tryonCache.clear();
+  S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = "";
+  S.tryonImgReady = false; S.tryonCached = false; S.tryonTookMs = 0; S.currentLiked = false; S.tryonBusyKey = "";
+}
+
+function applyModelResult(res) {
+  if (!S.data || !res || !res.model) return;
+  const norm = normalizeWardrobeState({ model: res.model, models: Array.isArray(res.models) ? res.models : [] });
+  S.data.model = norm.model;
+  if (Array.isArray(res.models)) S.data.models = norm.models;
+  else {
+    const rest = (S.data.models || []).filter((x) => x.id !== norm.model.id);
+    S.data.models = [Object.assign({}, norm.model, { active: true }), ...rest.map((x) => Object.assign({}, x, { active: false }))];
+  }
+  resetTryonLocal();
+  S.modelRev = Number(res.model.revision) || 0;
+  S.modelUrl = `api/model?rev=${S.modelRev}&v=${Date.now()}`;
+}
+
+async function generateModel(variant, description) {
   if (S.modelLoading) return;
-  const v = variant || (S.data && S.data.model && S.data.model.variant) || "female";
+  const curVariant = S.data && S.data.model && S.data.model.variant === "male" ? "male" : "female";
+  const v = variant || curVariant;
+  const desc = String(description != null ? description : S.modelDesc || "").trim().slice(0, 200);
   S.modelLoading = true;
+  S.modelBusy = "正在生成专属模特…";
   S.modelError = "";
   renderAll();
   try {
-    const res = await api("model/generate", { method: "POST", body: JSON.stringify({ variant: v }) });
+    const res = await api("model/generate", { method: "POST", body: JSON.stringify({ variant: v, description: desc }) });
     if (res && res.model) {
-      if (S.data) S.data.model = normalizeWardrobeState({ model: res.model }).model;
-      S.modelRev = Number(res.model.revision) || 0;
-      S.modelUrl = `api/model?rev=${S.modelRev}&v=${Date.now()}`;
-      S.tryonCache.clear();
-      S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false;
-      toast(`专属模特已生成（${res.model.variant === "male" ? "男模特" : "女模特"}）：点选单品即可 AI 试穿`);
+      applyModelResult(res);
+      S.modelDesc = "";
+      toast(`专属模特已生成（${modelLabel(res.model)}）：点选单品即可 AI 试穿`);
     }
   } catch (e) {
     S.modelError = e.message || String(e);
     toast("生成专属模特失败：" + S.modelError);
   }
   S.modelLoading = false;
+  S.modelBusy = "";
+  renderAll();
+  if (modelOk() && selectionIds().length) scheduleTryon(120);
+}
+
+async function switchModel(id) {
+  if (S.modelLoading) return;
+  const want = String(id || "").trim();
+  if (!want) return;
+  S.modelLoading = true;
+  S.modelBusy = "正在切换模特…";
+  S.modelError = "";
+  renderAll();
+  try {
+    const res = await api("model/select", { method: "POST", body: JSON.stringify({ id: want }) });
+    if (res && res.model) {
+      applyModelResult(res);
+      toast(`已切换到「${modelLabel(res.model)}」${res.model.kind === "uploaded" ? "" : (res.model.description ? "：" + res.model.description : "")}`);
+    }
+  } catch (e) {
+    S.modelError = e.message || String(e);
+    toast("切换模特失败：" + S.modelError);
+  }
+  S.modelLoading = false;
+  S.modelBusy = "";
+  renderAll();
+  if (modelOk() && selectionIds().length) scheduleTryon(120);
+}
+
+async function uploadModel(file) {
+  if (!file || S.modelLoading) return;
+  S.modelLoading = true;
+  S.modelBusy = "正在保存模特照片…";
+  S.modelError = "";
+  renderAll();
+  try {
+    const res = await api("model/upload?name=" + encodeURIComponent(file.name || "model.jpg"), { method: "POST", body: file });
+    if (res && res.model) {
+      applyModelResult(res);
+      S.modelDesc = "";
+      toast("已把这张照片设为专属模特（原图没有改动）");
+    }
+  } catch (e) {
+    S.modelError = e.message || String(e);
+    toast("上传模特照片失败：" + S.modelError);
+  }
+  S.modelLoading = false;
+  S.modelBusy = "";
   renderAll();
   if (modelOk() && selectionIds().length) scheduleTryon(120);
 }
@@ -160,7 +233,7 @@ function scheduleTryon(delay = 650) {
   if (S.tryonTimer) { clearTimeout(S.tryonTimer); S.tryonTimer = 0; }
   const ids = selectionIds();
   if (!ids.length) {
-    S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false;
+    S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false; S.currentLiked = false;
     renderAll();
     return;
   }
@@ -194,6 +267,7 @@ function applyTryon(key, url, info = {}) {
   S.tryonCached = !!info.cached;
   S.tryonTookMs = Number(info.tookMs) || 0;
   S.tryonImgReady = false;
+  S.currentLiked = false; // 每次新生成 / 重新试穿：爱心恢复默认空心
   const img = new Image();
   img.onload = () => {
     if (S.tryonUrl === url) { S.tryonImgReady = true; renderAll(); }
@@ -430,6 +504,106 @@ async function uploadFiles(files) {
   else toast(`拆解归档完成：新增 ${S.importAdded} 件单品`);
 }
 
+// ---------- 我的喜欢 / 点击放大 / 调主色 ----------
+
+function normalizeFavs(list) {
+  const out = [];
+  for (const f of Array.isArray(list) ? list : []) {
+    if (!f || !f.key) continue;
+    out.push({
+      key: String(f.key), title: String(f.title || ""),
+      itemIds: Array.isArray(f.itemIds) ? f.itemIds.map(String) : [],
+      pinned: !!f.pinned, revision: Number(f.revision) || 0, createdAt: String(f.createdAt || ""), exists: !!f.exists,
+    });
+  }
+  return out;
+}
+
+function openLightbox(src, caption) {
+  const url = String(src || "");
+  if (!url) return;
+  let ov = $("#h5Lightbox");
+  if (!ov) {
+    ov = document.createElement("div");
+    ov.id = "h5Lightbox";
+    ov.className = "lightbox";
+    ov.hidden = true;
+    ov.innerHTML = `<button class="lightbox-close" id="h5LightboxClose" type="button" aria-label="关闭大图">${ico("close", 20)}</button><img class="lightbox-img" id="h5LightboxImg" alt="" /><div class="lightbox-cap" id="h5LightboxCap"></div>`;
+    document.body.appendChild(ov);
+    ov.addEventListener("click", (ev) => {
+      if (ev.target.closest("#h5LightboxClose") || ev.target === ov || ev.target.id === "h5LightboxImg") closeLightbox();
+    });
+  }
+  const img = $("#h5LightboxImg");
+  if (img) img.src = url;
+  const cap = $("#h5LightboxCap");
+  if (cap) cap.textContent = caption || "";
+  ov.hidden = false;
+}
+function closeLightbox() {
+  const ov = $("#h5Lightbox");
+  if (ov) ov.hidden = true;
+}
+
+async function toggleLike() {
+  if (S.favBusy) return;
+  if (!(S.tryonStatus === "ok" && S.tryonUrl && S.tryonImgReady && S.tryonKey)) {
+    toast("等 AI 试穿成片加载好后再点喜欢");
+    return;
+  }
+  const key = S.tryonKey;
+  const was = S.currentLiked;
+  S.favBusy = true;
+  try {
+    const res = await api(was ? "favorite/remove" : "favorite/add", { method: "POST", body: JSON.stringify({ key }) });
+    if (S.data) S.data.favorites = normalizeFavs(res.favorites);
+    if (S.tryonKey === key) S.currentLiked = !was;
+    toast(was ? "已取消喜欢" : (res && res.already ? "已经在「我的喜欢」里了" : "已喜欢：到「我的喜欢」里查看"));
+  } catch (e) {
+    toast((was ? "取消喜欢失败：" : "喜欢失败：") + (e.message || e));
+  }
+  S.favBusy = false;
+  renderAll();
+}
+
+async function pinFavorite(key, pinned) {
+  try {
+    const res = await api("favorite/pin", { method: "POST", body: JSON.stringify({ key, pinned }) });
+    if (S.data) S.data.favorites = normalizeFavs(res.favorites);
+    toast(pinned ? "已置顶" : "已取消置顶");
+  } catch (e) {
+    toast("置顶失败：" + (e.message || e));
+  }
+  renderAll();
+}
+
+async function removeFavorite(key) {
+  try {
+    const res = await api("favorite/remove", { method: "POST", body: JSON.stringify({ key }) });
+    if (S.data) S.data.favorites = normalizeFavs(res.favorites);
+    if (S.tryonKey === key) S.currentLiked = false;
+    toast("已取消收藏");
+  } catch (e) {
+    toast("取消收藏失败：" + (e.message || e));
+  }
+  renderAll();
+}
+
+async function setItemColor(id, hex) {
+  try {
+    const res = await api("item/color", { method: "POST", body: JSON.stringify({ id, colorHex: hex }) });
+    const it = items().find((x) => x.id === id);
+    if (it && res && res.item) {
+      it.color = res.item.color || it.color;
+      it.colorHex = res.item.colorHex || hex;
+    }
+    toast("已更新主色（只改主色，不改图片）");
+    renderAll();
+  } catch (e) {
+    toast("调整主色失败：" + (e.message || e));
+  }
+}
+
 // ---------- 渲染 ----------
 
 function renderHeader() {
@@ -441,6 +615,7 @@ function renderTabs() {
   document.querySelectorAll("#bottomNav [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.tab));
   $("#paneTry").hidden = S.tab !== "try";
   $("#paneCloset").hidden = S.tab !== "closet";
+  $("#paneLikes").hidden = S.tab !== "likes";
   $("#paneMe").hidden = S.tab !== "me";
 }
 
@@ -449,6 +624,7 @@ function switchTab(tab, opts = {}) {
   renderTabs();
   if (tab === "try") renderTryPane();
   else if (tab === "closet") { renderClosetTabs(); renderClosetGrid(); renderImportBox(); }
+  else if (tab === "likes") renderLikesPane();
   else renderMePane();
   if (!opts.keepScroll) window.scrollTo(0, 0);
 }
@@ -468,6 +644,7 @@ function renderAll() {
   }
   if (S.tab === "try") renderTryPane();
   if (S.tab === "closet") { renderClosetTabs(); renderClosetGrid(); renderImportBox(); }
+  if (S.tab === "likes") renderLikesPane();
   if (S.tab === "me") renderMePane();
 }
 
@@ -478,15 +655,19 @@ function renderTryPane() {
   const sel = selectedItems();
   const hasAny = WD_SLOTS.some((s) => !!sel[s.id]);
   const dressOn = !!(sel.upper && sel.upper.category === "dress");
-  const loading = S.modelLoading || S.tryonStatus === "loading";
+  // loading 必须持续到换装完成：AI 返回后还要等新图真正加载（tryonImgReady）才撤掉 loading
+  const loading = S.modelLoading || S.tryonStatus === "loading" || (S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady);
   const ok = S.tryonStatus === "ok";
-  const showTryon = ok && S.tryonUrl && S.tryonImgReady;
+  const showTryon = ok && !!S.tryonUrl && S.tryonImgReady;
   const imgSrc = showTryon ? S.tryonUrl : (S.modelUrl || "");
-  const stageLoadingText = S.modelLoading ? "正在生成专属模特…" : "AI 试穿中…";
+  const stageLoadingText = S.modelLoading ? (S.modelBusy || "正在生成专属模特…") : "AI 试穿中…";
   let stage;
   if (imgSrc) {
     stage = `<div class="stage ${loading ? "dim" : ""}">
-      <img class="stage-img" src="${esc(imgSrc)}" alt="${showTryon ? "AI 试穿成片" : "专属模特"}" />
+      <button type="button" class="stage-img-btn" data-act="zoomStage" data-src="${esc(imgSrc)}" data-name="${showTryon ? "AI 试穿成片" : "专属模特"}" title="点开放大" ${loading ? "disabled" : ""}>
+        <img class="stage-img" src="${esc(imgSrc)}" alt="${showTryon ? "AI 试穿成片" : "专属模特"}" />
+      </button>
+      ${!loading && showTryon ? `<button type="button" class="stage-fav ${S.currentLiked ? "on" : ""}" data-act="toggleLike" title="${S.currentLiked ? "取消喜欢" : "喜欢这张成片（收藏到我的喜欢）"}" aria-label="${S.currentLiked ? "取消喜欢" : "喜欢"}">${ico("heart", 20)}</button>` : ""}
       ${loading ? `<div class="stage-overlay">${spinner}<span>${esc(stageLoadingText)}</span></div>` : ""}
       <div class="stage-tag">${showTryon ? "AI 试穿成片 · 按单品真实上身" : "专属模特 · AI 生成全身照"}</div>
     </div>`;
@@ -506,7 +687,7 @@ function renderTryPane() {
   if (!ig.available) note = `<div class="note error">${esc(ig.note || "还没有配置生图通道：请在电脑上「设置 → 图像生成」配置豆包或本机网关（混元）后再试穿。")}</div>`;
   else if (S.modelLoading) note = `<div class="note">${spinner} 正在生成专属模特全身照（${esc(ig.providerLabel || "豆包 / 混元生图")}，约 10~20 秒）…</div>`;
   else if (S.modelError) note = `<div class="note error">${esc(S.modelError)} <button class="mini-btn" type="button" data-act="genModel" title="重新生成模特" aria-label="重新生成模特">${ico("refresh", 15)}</button></div>`;
-  else if (!modelOk()) note = `<div class="note error">还没有专属模特：去「偏好」页点「生成 / 重新生成模特」稍等片刻。</div>`;
+  else if (!modelOk()) note = `<div class="note error">还没有专属模特：去「偏好」页生成一个（可写形象特征）或上传一张正面全身照。</div>`;
   else if (loading) note = `<div class="note">${spinner} AI 正在试穿${S.tryonFor ? `：<b>${esc(S.tryonFor)}</b>` : ""}（约 15~25 秒，好后自动显示）…</div>`;
   else if (S.tryonStatus === "error") note = `<div class="note error">${esc(S.tryonError || "AI 试穿失败")} <button class="mini-btn" type="button" data-act="tryon" data-force="1" title="重试" aria-label="重试">${ico("refresh", 15)}</button></div>`;
   else if (ok && S.tryonImgReady) note = `<div class="note ok">AI 试穿完成${S.tryonCached ? "（同一组合已缓存，秒出）" : ""}${S.tryonTookMs ? ` · 用时 ${Math.max(1, Math.round(S.tryonTookMs / 1000))} 秒` : ""}：真实上身效果见上方；不满意可点「重新试穿」。</div>`;
@@ -549,7 +730,6 @@ function renderTryPane() {
     <div class="feedback-row">
       <span class="hint">${esc(profileSummary(prof))}${fb.like || fb.dislike || fb.worn ? ` · 反馈：喜欢 ${fb.like} / 不喜欢 ${fb.dislike} / 穿过 ${fb.worn}` : ""}</span>
       <div class="feedback">
-        <button class="btn small" type="button" data-act="like" ${hasAny ? "" : "disabled"}>喜欢</button>
         <button class="btn small" type="button" data-act="dislike" ${hasAny ? "" : "disabled"}>不太喜欢</button>
         <button class="btn small" type="button" data-act="worn" ${hasAny ? "" : "disabled"}>今天穿了</button>
       </div>
@@ -557,10 +737,28 @@ function renderTryPane() {
     ${items().length ? "" : `<div class="card-box"><b>衣柜还是空的</b><div class="hint">去「我的衣柜」点「+ 添加照片」，选手机相册里的购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图，电脑会自动拆出单品、分类并归档（模特穿搭照会逐件 AI 提取成白底单品图）。</div><button class="btn primary" type="button" data-act="goCloset">去添加照片</button></div>`}`;
 }
 
+const SEASON_ORDER = ["春夏", "春秋", "秋冬", "四季"];
+const itemOrigin = (it) => ((it && it.origin) === "default" ? "default" : "user");
+const seasonOf = (it) => String((it && it.season) || "").trim() || "四季";
+function itemColorHex(it) {
+  return String((it && it.colorHex) || colorHex((it && it.color) || ""));
+}
+function closetTabItems() {
+  const tab = S.closetTab === "user" ? "user" : "default";
+  return items().filter((it) => (tab === "default" ? itemOrigin(it) === "default" : itemOrigin(it) !== "default"));
+}
+
 function renderClosetTabs() {
-  const box = $("#catChips");
-  if (!box) return;
-  const list = items();
+  const box = $("#closetTabs");
+  if (box) {
+    const all = items();
+    const nDef = all.filter((it) => itemOrigin(it) === "default").length;
+    const nUser = all.length - nDef;
+    box.innerHTML = `<button type="button" class="ctab ${S.closetTab !== "user" ? "on" : ""}" data-act="closetTab" data-tab="default">系统默认 <b>${nDef}</b></button><button type="button" class="ctab ${S.closetTab === "user" ? "on" : ""}" data-act="closetTab" data-tab="user">用户生成 <b>${nUser}</b></button>`;
+  }
+  const side = $("#catChips");
+  if (!side) return;
+  const list = closetTabItems();
   const searched = filterItems(list, { cat: "all", query: S.query });
   const counts = {};
   for (const it of searched) counts[it.category] = (counts[it.category] || 0) + 1;
@@ -568,18 +766,50 @@ function renderClosetTabs() {
   for (const c of WD_CATEGORIES) {
     if (counts[c.id] || S.cat === c.id) chips.push({ id: c.id, label: c.label, n: counts[c.id] || 0 });
   }
-  box.innerHTML = chips.map((c) => `<button type="button" class="chip ${S.cat === c.id ? "active" : ""}" data-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+  side.innerHTML = chips.map((c) => `<button type="button" class="chip ${S.cat === c.id ? "active" : ""}" data-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+}
+
+function closetItemCard(it) {
+  const slotKey = Object.keys(S.selected).find((k) => S.selected[k] === it.id) || "";
+  const isDef = itemOrigin(it) === "default";
+  const busy = S.busyItem === it.id;
+  const imgSrc = it.preview ? it.preview : `api/thumb/${encodeURIComponent(it.id)}`;
+  const hex = itemColorHex(it);
+  const pickVal = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#b9a89a";
+  return `<article class="card ${slotKey ? "selected" : ""}" data-id="${esc(it.id)}">
+    <button type="button" class="card-img card-img-btn" data-act="zoomItem" data-id="${esc(it.id)}" data-name="${esc(it.name)}" title="点开放大查看" aria-label="放大查看 ${esc(it.name)}">
+      <img src="${esc(imgSrc)}" alt="${esc(it.name)}" loading="lazy" decoding="async">
+      ${slotKey ? `<span class="card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
+      ${it.favorite ? `<span class="card-fav" title="已收藏：自动搭配优先">${ico("star", 14)}</span>` : ""}
+      ${!isDef && it.cutout === false ? `<span class="card-photo" title="复杂背景保留矩形（AI 试穿时作为单品参考图）">原图</span>` : ""}
+    </button>
+    <div class="card-name">${esc(it.name)}</div>
+    <div class="card-meta"><i class="color-dot" style="background:${esc(hex)}"></i><span>${esc(it.color || "未知")}${isDef && it.season ? " · " + esc(it.season) : (it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : "")}</span></div>
+    <div class="color-row">
+      <span class="color-row-k">主色</span>
+      <span class="color-dot color-dot-lg" style="background:${esc(hex)}"></span>
+      <input type="color" class="color-pick" data-color-id="${esc(it.id)}" value="${esc(pickVal)}" aria-label="调整${esc(it.name)}的主色" title="调主色（只改主色，不改图片）">
+      <button type="button" class="btn small pick-btn ${slotKey ? "on" : ""}" data-act="toggleItem" data-id="${esc(it.id)}">${slotKey ? `已选 · ${esc(slotLabel(slotKey))}` : "选去试穿"}</button>
+    </div>
+    ${isDef ? "" : `<div class="card-foot">
+        <select data-cat-id="${esc(it.id)}" aria-label="修改分类" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
+        <button type="button" class="mini-btn ${it.favorite ? "on" : ""}" data-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" aria-label="收藏" ${busy ? "disabled" : ""}>${ico("star", 15)}</button>
+        <button type="button" class="mini-btn" data-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>${ico("close", 13)}</button>
+      </div>`}
+  </article>`;
 }
 
 function renderClosetGrid() {
   const grid = $("#closetGrid");
   const empty = $("#closetEmpty");
   if (!grid || !empty) return;
-  const list = items();
-  const shown = filterItems(list, { cat: S.cat, query: S.query });
-  if (!list.length) {
+  const tabList = closetTabItems();
+  const shown = filterItems(tabList, { cat: S.cat, query: S.query });
+  if (!tabList.length) {
     grid.innerHTML = "";
-    empty.innerHTML = `<div class="card-box"><b>衣柜还是空的</b><div class="hint">点上方「+ 添加照片」，从手机相册选购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图——不用逐件平铺拍，电脑上的视觉模型会自动拆出多件单品（上衣 / 裤子 / 半身裙 / 长裙 / 鞋子…）、分类并抠图归档；模特穿搭照会逐件 AI 提取成白底单品图。</div></div>`;
+    empty.innerHTML = S.closetTab === "user"
+      ? `<div class="card-box"><b>还没有 AI 解析的衣服</b><div class="hint">点上方「+ 添加照片」，从手机相册选购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图——电脑上的视觉模型会自动拆出多件单品（上衣 / 裤子 / 半身裙 / 长裙 / 鞋子…）、分类并抠图归档，拆出来的衣物会出现在这里。</div></div>`
+      : `<div class="card-box"><b>系统默认衣物为空</b><div class="hint">当前版本没有内置默认衣物资源。</div></div>`;
     return;
   }
   if (!shown.length) {
@@ -588,25 +818,42 @@ function renderClosetGrid() {
     return;
   }
   empty.innerHTML = "";
-  grid.innerHTML = shown.map((it) => {
-    const slotKey = Object.keys(S.selected).find((k) => S.selected[k] === it.id) || "";
-    const busy = S.busyItem === it.id;
-    return `<article class="card ${slotKey ? "selected" : ""}" data-act="toggleItem" data-id="${esc(it.id)}" role="button" tabindex="0" title="${esc(it.name)}">
-      <div class="card-img">
-        ${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" decoding="async">` : `<span class="card-noimg">暂无图片</span>`}
-        ${slotKey ? `<span class="card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
-        ${it.favorite ? `<span class="card-fav" title="已收藏：自动搭配优先">${ico("star", 14)}</span>` : ""}
-        ${it.cutout === false ? `<span class="card-photo" title="复杂背景保留矩形（AI 试穿时作为单品参考图）">原图</span>` : ""}
-      </div>
-      <div class="card-name">${esc(it.name)}</div>
-      <div class="card-meta"><i class="color-dot" style="background:${esc(it.colorHex || colorHex(it.color))}"></i><span>${esc(it.color || "未知")}${it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : ""}</span></div>
-      <div class="card-foot">
-        <select data-cat-id="${esc(it.id)}" aria-label="修改分类" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
-        <button class="mini-btn ${it.favorite ? "on" : ""}" type="button" data-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" aria-label="收藏" ${busy ? "disabled" : ""}>${ico("star", 15)}</button>
-        <button class="mini-btn" type="button" data-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>×</button>
-      </div>
-    </article>`;
-  }).join("");
+  const groups = new Map();
+  for (const it of shown) {
+    const sea = seasonOf(it);
+    if (!groups.has(sea)) groups.set(sea, []);
+    groups.get(sea).push(it);
+  }
+  const order = [...SEASON_ORDER.filter((x) => groups.has(x)), ...[...groups.keys()].filter((x) => !SEASON_ORDER.includes(x))];
+  grid.innerHTML = order.map((sea) => `<section class="season-block">
+      <div class="season-head"><span>${esc(sea)}</span><b>${groups.get(sea).length} 件</b></div>
+      <div class="grid">${groups.get(sea).map(closetItemCard).join("")}</div>
+    </section>`).join("");
+}
+
+function renderLikesPane() {
+  const pane = $("#paneLikes");
+  if (!pane || S.tab !== "likes") return;
+  const favs = Array.isArray(S.data && S.data.favorites) ? S.data.favorites : [];
+  if (!favs.length) {
+    pane.innerHTML = `<div class="empty">${ico("heart", 40)}<div><b>还没有喜欢的成片</b></div><div class="hint">在「试衣间」AI 试穿出满意的成片后，点成片右上角的爱心收藏到这里；可以置顶或取消收藏，点图片放大查看。</div></div>`;
+    return;
+  }
+  pane.innerHTML = `<div class="likes-head"><b>我的喜欢</b><span class="hint">${favs.length} 张 · 置顶在前 · 点图片放大</span></div>
+    <div class="likes-grid">${favs.map((f) => {
+      const src = `api/favorite/${encodeURIComponent(f.key)}.png?v=${encodeURIComponent(f.createdAt || "")}`;
+      return `<article class="fav-card ${f.pinned ? "pinned" : ""}" data-fav-key="${esc(f.key)}">
+        <button type="button" class="fav-img-btn" data-act="zoomFav" data-src="${esc(src)}" data-name="${esc(f.title || "喜欢的成片")}" title="点开放大">
+          <img src="${esc(src)}" alt="${esc(f.title || "喜欢的成片")}" loading="lazy" decoding="async">
+          ${f.pinned ? `<span class="fav-pin-tag">已置顶</span>` : ""}
+        </button>
+        <div class="fav-title">${esc(f.title || "喜欢的成片")}</div>
+        <div class="fav-acts">
+          <button type="button" class="btn small" data-act="pinFav" data-key="${esc(f.key)}" data-pinned="${f.pinned ? "1" : "0"}">${f.pinned ? "取消置顶" : "置顶"}</button>
+          <button type="button" class="btn small" data-act="unfav" data-key="${esc(f.key)}">取消收藏</button>
+        </div>
+      </article>`;
+    }).join("")}</div>`;
 }
 
 function renderImportBox() {
@@ -636,26 +883,44 @@ function renderMePane() {
   if (!pane || S.tab !== "me") return;
   const ig = imageGen();
   const model = (S.data && S.data.model) || {};
+  const models = Array.isArray(S.data && S.data.models) ? S.data.models : [];
   const prof = (S.data && S.data.profile) || {};
   const modelStatus = S.modelLoading
-    ? `${spinner} 正在生成专属模特全身照…`
+    ? `${spinner} ${esc(S.modelBusy || "正在处理模特照片…")}`
     : model.exists
-      ? `当前模特：${model.variant === "male" ? "男模特" : "女模特"} · 第 ${model.revision || 1} 版${model.createdAt ? ` · ${esc(model.createdAt)} 生成` : ""}`
-      : (S.modelError ? `生成失败：${esc(S.modelError)}` : "还没有专属模特：点「生成 / 重新生成模特」即可");
+      ? `当前模特：${esc(modelLabel(model))} · 第 ${Number(model.revision) || 1} 版${model.kind === "uploaded" ? "" : ` · ${esc(modelSubtitle(model))}`}`
+      : (S.modelError ? `生成失败：${esc(S.modelError)}` : "还没有专属模特：生成一个（可写形象特征）或上传一张正面全身照即可");
+  const modelList = models.length
+    ? models.map((m) => {
+        const src = `api/model?id=${encodeURIComponent(m.id)}&v=${Number(m.revision) || 0}`;
+        return `<div class="model-item ${m.active ? "active" : ""}" data-model-id="${esc(m.id)}">
+          <button type="button" class="model-thumb-btn" data-act="zoomImg" data-src="${esc(src)}" data-name="${esc(modelLabel(m))}" title="点开放大">
+            <img class="model-thumb" src="${esc(src)}" alt="${esc(modelLabel(m))}" loading="lazy" decoding="async">
+          </button>
+          <div class="model-info"><b>${esc(modelLabel(m))} · 第 ${Number(m.revision) || 1} 版 ${m.active ? '<span class="badge ok">当前使用</span>' : ""}</b><span>${esc(modelSubtitle(m))}</span></div>
+          ${m.active ? "" : `<button type="button" class="btn small" data-act="switchModel" data-id="${esc(m.id)}">用这个</button>`}
+        </div>`;
+      }).join("")
+    : `<div class="hint">模特库还是空的：生成一个或上传一张正面全身照。</div>`;
   pane.innerHTML = `
-    <div class="card-box">
-      <div class="box-head"><b>专属模特（AI 生图全身照）</b><span class="badge ${ig.available ? "ok" : "warn"}">${ig.available ? esc(ig.providerLabel || "生图就绪") : "未配置生图通道"}</span></div>
+    <div class="card-box" id="modelCard">
+      <div class="box-head"><b>我的模特（AI 生成 / 上传照片）</b><span class="badge ${ig.available ? "ok" : "warn"}">${ig.available ? esc(ig.providerLabel || "生图就绪") : "未配置生图通道"}</span></div>
       <div class="hint">${modelStatus}</div>
+      <label class="field"><span>形象特征（可选，生成时按描述画）</span><input id="modelDesc" type="text" maxlength="120" placeholder="如 身高 172cm、黑色长直发、戴眼镜、偏瘦、25 岁左右" value="${esc(S.modelDesc || "")}"></label>
       <div class="field-row">
         <label class="field"><span>模特类型</span>
           <select id="modelVariant">
-            <option value="female" ${(model.variant || "female") === "female" ? "selected" : ""}>女模特（默认）</option>
+            <option value="female" ${(model.variant || "female") !== "male" ? "selected" : ""}>女模特（默认）</option>
             <option value="male" ${model.variant === "male" ? "selected" : ""}>男模特</option>
           </select>
         </label>
-        <button class="btn primary" type="button" data-act="genModel" ${S.modelLoading || !ig.available ? "disabled" : ""}>${S.modelLoading ? `${spinner} 生成中…` : "生成 / 重新生成模特"}</button>
+        <button class="btn primary" type="button" data-act="genModel" ${S.modelLoading || !ig.available ? "disabled" : ""}>${S.modelLoading ? `${spinner} ${esc(S.modelBusy || "处理中…")}` : "生成新模特"}</button>
+        <button class="btn" type="button" data-act="pickModelPhoto" ${S.modelLoading ? "disabled" : ""}>${ico("upload", 15)} 上传照片当模特</button>
+        <input id="modelPhotoInput" type="file" accept="image/*" hidden>
       </div>
-      <div class="hint">${esc(ig.note || "")}；换模特后旧 AI 试穿缓存自动失效。</div>
+      <div class="hint">${esc(ig.note || "")}；上传的照片只把处理后的副本存进衣柜 <code>model/</code>，原图不改动；生成 / 上传的模特都保留在下方，点「用这个」切换。</div>
+      <div class="box-head"><b>我的模特库</b><span class="hint">${models.length} 位 · 点图放大</span></div>
+      <div class="model-list">${modelList}</div>
     </div>
     <div class="card-box">
       <div class="box-head"><b>它认识你了 · 偏好</b><span class="hint">自动搭配会参考</span></div>
@@ -670,7 +935,7 @@ function renderMePane() {
       <div class="box-head"><b>关于手机版</b></div>
       <div class="hint">· 手机只是界面：照片拆解、专属模特生图、AI 试穿都在<b>电脑上的 Forge</b> 里完成（本机网关混元 / 豆包），Key 不出本机。</div>
       <div class="hint">· 衣柜数据与电脑端共用 <code>~/Documents/ForgeWardrobe/</code>；在手机或电脑任一端改了，另一端点「刷新」就能看到。</div>
-      <div class="hint">· 需要手机和电脑连<b>同一个 Wi-Fi</b>，电脑上的 Forge 保持开着；出门在外时回到电脑端继续用。</div>
+      <div class="hint">· 需要手机和电脑连<b>同一个 Wi-Fi</b>，电脑上的 Forge 保持开着；出门在外时可用「手机访问」弹窗里的 cpolar 内网穿透。</div>
       <button class="btn" type="button" data-act="reload">刷新衣柜数据</button>
     </div>`;
 }
@@ -686,7 +951,14 @@ function bindEvents() {
     if (!btn) return;
     const act = btn.dataset.act || "";
     if (act === "toggleItem") { toggleItem(btn.dataset.id || ""); return; }
+    if (act === "closetTab") { S.closetTab = btn.dataset.tab === "user" ? "user" : "default"; S.cat = "all"; renderClosetTabs(); renderClosetGrid(); return; }
     if (act === "cat") { S.cat = btn.dataset.cat || "all"; renderClosetTabs(); renderClosetGrid(); return; }
+    if (act === "zoomItem") { openLightbox(`api/item-image/${encodeURIComponent(btn.dataset.id || "")}`, btn.dataset.name || "单品大图"); return; }
+    if (act === "zoomStage") { openLightbox(btn.dataset.src || "", btn.dataset.name || "试穿成片"); return; }
+    if (act === "zoomFav" || act === "zoomImg") { openLightbox(btn.dataset.src || "", btn.dataset.name || ""); return; }
+    if (act === "toggleLike") { void toggleLike(); return; }
+    if (act === "pinFav") { void pinFavorite(btn.dataset.key || "", btn.dataset.pinned !== "1"); return; }
+    if (act === "unfav") { void removeFavorite(btn.dataset.key || ""); return; }
     if (act === "fav") {
       ev.stopPropagation();
       const it = items().find((x) => x.id === btn.dataset.id);
@@ -711,16 +983,19 @@ function bindEvents() {
     if (act === "genModel") {
       if (S.modelLoading) return;
       const selEl = $("#modelVariant");
-      const variant = (selEl && selEl.value) || (S.data && S.data.model && S.data.model.variant) || "female";
-      if (modelOk()) {
-        if (window.confirm("重新生成会替换当前专属模特（旧照片移到衣柜 trash/model/ 保留），已缓存的 AI 试穿结果会失效。大约需要 10~20 秒，继续吗？")) {
-          void generateModel(variant);
-        }
-      } else {
-        void generateModel(variant);
-      }
+      const descEl = $("#modelDesc");
+      const curVariant = S.data && S.data.model && S.data.model.variant === "male" ? "male" : "female";
+      const variant = (selEl && selEl.value) || curVariant;
+      const desc = (descEl && descEl.value) || S.modelDesc || "";
+      void generateModel(variant, desc);
       return;
     }
+    if (act === "pickModelPhoto") {
+      const inp = $("#modelPhotoInput");
+      if (inp) inp.click();
+      return;
+    }
+    if (act === "switchModel") { void switchModel(btn.dataset.id || ""); return; }
     if (act === "saveProfile") { void saveProfile(); return; }
   });
 
@@ -733,6 +1008,16 @@ function bindEvents() {
       void uploadFiles(files);
       return;
     }
+    if (t.id === "modelPhotoInput") {
+      const f = (t.files || [])[0];
+      t.value = "";
+      if (f) void uploadModel(f);
+      return;
+    }
+    if (t.matches && t.matches("input.color-pick")) {
+      void setItemColor(t.dataset.colorId || "", t.value || "");
+      return;
+    }
     if (t.matches && t.matches("select[data-cat-id]")) {
       void updateItem(t.dataset.catId || "", { category: t.value || "other" });
     }
@@ -740,11 +1025,14 @@ function bindEvents() {
 
   document.addEventListener("input", (ev) => {
     const t = ev.target;
-    if (t && t.id === "searchInput") {
+    if (!t || !t.id) return;
+    if (t.id === "searchInput") {
       S.query = t.value || "";
       renderClosetTabs();
       renderClosetGrid();
+      return;
     }
+    if (t.id === "modelDesc") { S.modelDesc = t.value || ""; return; }
   });
 
   document.addEventListener("keydown", (ev) => {

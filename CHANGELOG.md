@@ -5,6 +5,30 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.194] - 2026-12-29
+
+### 新增
+- **懒人电子衣柜 · 模特库（AI 生成可描述形象特征 / 上传自己的照片当模特 / 切换模特；桌面 + 手机 H5）**
+  - **后端 `wardrobe.rs`**：`WardrobeModel` 新增 `id / kind(generated|uploaded) / description`，`WardrobeMeta` 新增 `models` 模特库（旧单模数据自动迁移进库，id 取文件名）；`model_prompt_with(variant, description)` 把用户填的形象特征（身高 / 发型 / 眼镜 / 体型等）并进生图提示词；`model_generate_in(..., description)` 生成的新模特加入模特库并设为当前（旧模特保留在库里可随时切回，不再删旧文件 / 清旧缓存）；新增 `model_upload_in`（用户照片 → jpg/png/webp 解码 → 非空白 / 最小尺寸校验 → 长边 >1536 等比缩小 → 存 `model/upload-r<rev>.png`，原图不动）、`model_select_in(id)` 切换当前模特（每个模特 revision 唯一，试穿缓存互不串）、`model_png_in(id)` / `model_file_path(id)`；`tryon_prompt` 对 `uploaded` 模特用通用替换 / 保留文案（用户上传照片）；状态返回 `models` 列表与 `model.id/kind/description`。
+  - **桌面**：工具设置「我的模特」卡片——模特类型 + **形象特征**输入（`#wdModelDesc`）+「生成新模特」+「上传照片当模特」（本机选图，原图不改动）+ 我的模特库列表（缩略图 / 类型 / 形象特征 / 当前使用 / 「用这个」切换）。
+  - **手机 H5**：偏好页同样支持形象特征输入、生成新模特、上传手机相册照片当模特（`POST api/model/upload?name=`）、我的模特库列表与切换（`POST api/model/select`、`GET api/model?id=`）。
+  - **新命令**：`wardrobe_model_upload` / `wardrobe_model_select` / `wardrobe_item_thumb` / `wardrobe_set_item_color` / `wardrobe_favorite_add` / `wardrobe_favorite_pin` / `wardrobe_favorite_remove`（共 **550** 个命令）。
+- **我的衣柜 · 系统默认 117 件内置衣物 + 用户生成 tab（桌面 + 手机 H5）**
+  - **内置资源 `src-tauri/resources/wardrobe-default/`**：从用户提供的 `new-chat/wardrobe-assets` 导入 117 张真实商品实拍 / 平铺图（8 分类：上衣 25 / 外套 11 / 连衣裙 15 / 裤子 14 / 半身裙 11 / 鞋子 14 / 包 12 / 配饰 15），生成 `manifest.json`（id / 名称 / 分类 / 细分品类 / 季节 / 主色 / 原图 / 缩略图）与 420px 缩略图，`wardrobe_default_assets.rs` 用 `include_bytes!` 内嵌（`default_items()` 加载）。本机旧衣柜 17 件衣物已按用户要求清空（应用产物移到 `trash/replaced-default-*`，`sources/` 原图副本保留）。
+  - **我的衣柜改版**：顶部 tab「系统默认 / 用户生成（AI 解析）」；**左侧**全部分类（全部 + 8 类带数量）；**右侧**按**季节**做一级标题（春夏 / 春秋 / 秋冬 / 四季），季节下面**一排两个**卡片；卡片图片懒加载缩略图（`GET api/thumb/<id>` / `wardrobe_item_thumb`），**点图片放大**（lightbox，`GET api/item-image/<id>` / `wardrobe_item_png`），**图片底下可调主色**（取色器 `item/color` / `wardrobe_set_item_color`：只改主色不改图；系统默认衣物写本机 `default_colors` 覆盖，用户衣物写回单品）；系统默认衣物不能改分类 / 移出（只可调主色），用户生成保留改分类 / 收藏 / 移出 / 「选去试穿」。
+  - 状态 `items` 合并为「用户衣物 + 系统默认 117 件」（带 `origin / season / colorHex`）；默认衣物预览不塞进状态（117 张按需走缩略图接口 / 命令）。
+- **手机 H5 · 我的喜欢（收藏试穿成片）**
+  - 试衣间成片**右上角爱心**（默认空心；每次新生成 / 重新试穿恢复空心），点爱心收藏 / 取消收藏（`api/favorite/add|remove`，同 key 不重复）；底部反馈行去掉「喜欢」（保留 不太喜欢 / 今天穿了）。
+  - 底部导航新增**「我的喜欢」tab**（`paneLikes`）：**一行两个**卡片展示喜欢的成片与标题，**点图片放大**；卡片**底部**「置顶 / 取消置顶」「取消收藏」；置顶在前、其余按时间倒序；喜欢时把成片复制到 `favorites/<key>.png` 持久保存（不随试穿缓存淘汰丢），取消收藏移到 `trash/favorites/` 保留；状态返回 `favorites`。
+- **模特图 / 单品图 / 试穿图点击放大（桌面 + 手机 H5）**：桌面点试衣间 canvas 弹出大图 lightbox（Esc / 点空白关闭），点单品图放大；手机 H5 点试衣间成片 / 衣柜单品图 / 我的喜欢 / 我的模特缩略图全屏预览。
+
+### 修复
+- **移动端 AI 试穿 loading 结束后半天才换装**：`renderTryPane` 的 `loading` 改为 `S.modelLoading || S.tryonStatus === "loading" || (S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady)`——接口返回后继续显示 loading，直到新试穿成片真正加载完成（`img.onload` → `tryonImgReady`）才撤掉 loading 并换装。
+
+### 测试
+- Rust：`wardrobe` 新增 5 条单测（系统默认 117 件资源与季节 / 调主色覆盖与默认衣物保护 / 模特库生成描述 + 上传 + 切换与模型库迁移 / 旧单模迁移 / 我的喜欢增删置顶去重与路径校验），`wardrobe_h5` 补默认衣物接口 / 调主色 / 喜欢接口 HTTP 断言；全量 `cargo test --lib` **1040 passed / 13 ignored**。
+- JS / 冒烟：`tests/wardrobe.test.js` / `tests/ui-discipline.test.js` 同步；`scripts/ui_smoke.py` 电子衣柜段扩展（系统默认 tab / 季节分组 / 一排两个 / 缩略图懒加载 / 点图放大 / 调主色 / 切用户生成 / 桌面 canvas 放大 / 形象特征生成 / 上传照片当模特 / 切换模特），专项 Playwright 通过；真实 H5 服务（`live_h5_server`）+ 手机视口实测：衣柜 117 件、系统默认 117 / 用户生成 0、4 个季节标题、左侧 8 分类、缩略图加载、点图放大、我的喜欢空态、我的模特库正常。
+
 ## [2.33.193] - 2026-12-29
 
 ### 修复

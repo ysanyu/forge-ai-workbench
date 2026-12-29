@@ -25,9 +25,12 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+include!("wardrobe_default_assets.rs");
 
 pub const WORK_ROOT_FOLDER: &str = "ForgeWardrobe";
 pub const WORK_MARKER: &str = "forge-wardrobe";
@@ -38,6 +41,7 @@ const THUMBS_REL: &str = "thumbs";
 const TRASH_REL: &str = "trash";
 const MODEL_REL: &str = "model";
 const TRYON_REL: &str = "tryon";
+const FAVORITES_REL: &str = "favorites";
 /// 试穿结果缓存最多保留多少套（应用生成的缓存，超出的旧缓存文件会被清理）。
 const MAX_TRYONS: usize = 24;
 /// 生图通道每次返回的图片长边至少这么大，否则视为异常返回。
@@ -163,6 +167,15 @@ pub struct WardrobeItem {
     /// 是否由 AI 从模特穿搭照 / 复杂背景里提取成干净的白底平铺单品图
     #[serde(default)]
     pub extracted: bool,
+    /// user（AI 解析导入）/ default（系统默认衣物）
+    #[serde(default)]
+    pub origin: String,
+    /// 季节分组：春夏 / 春秋 / 秋冬 / 四季
+    #[serde(default)]
+    pub season: String,
+    /// 用户手动调整过的主色 HEX（空 = 用 color 推导）
+    #[serde(default)]
+    pub color_hex: String,
     #[serde(default)]
     pub created_at: String,
 }
@@ -191,13 +204,19 @@ impl Default for WardrobeProfile {
     }
 }
 
-/// 专属模特（AI 生图生成的全身照）。`revision` 每次重新生成 +1，用来区分试穿缓存。
+/// 模特库条目（AI 生成的专属模特或用户上传的照片）。`revision` 全局递增且唯一，用来区分试穿缓存。
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct WardrobeModel {
+    /// 模特库里稳定的 id（默认取文件名去掉扩展名，如 `female-r1` / `upload-r3`）
+    #[serde(default)]
+    pub id: String,
+    /// generated（AI 生成）/ uploaded（用户上传照片）
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub revision: u32,
-    /// female / male
+    /// female / male / uploaded
     #[serde(default)]
     pub variant: String,
     /// 相对衣柜根目录的文件路径，例如 `model/female-r1.png`
@@ -205,12 +224,39 @@ pub struct WardrobeModel {
     pub file: String,
     #[serde(default)]
     pub prompt: String,
+    /// 生成时填写的形象特征描述 / 上传原文件名
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub width: u32,
     #[serde(default)]
     pub height: u32,
+}
+
+/// 「我的喜欢」里收藏的一张 AI 试穿成片（点喜欢时从 tryon/ 复制到 favorites/ 持久保存，不随试穿缓存淘汰丢失）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WardrobeFavorite {
+    /// 对应试穿缓存键（唯一）
+    #[serde(default)]
+    pub key: String,
+    /// 相对衣柜根目录的文件路径，例如 `favorites/r3-top-pants.png`
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub item_ids: Vec<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 /// 一套 AI 试穿结果（按 模特版本 + 单品组合 缓存）。
@@ -244,8 +290,17 @@ pub struct WardrobeMeta {
     pub outfits: Vec<Value>,
     #[serde(default)]
     pub model: WardrobeModel,
+    /// 模特库（AI 生成的 + 用户上传的）；`model` 始终指向当前使用的那一条。
+    #[serde(default)]
+    pub models: Vec<WardrobeModel>,
     #[serde(default)]
     pub tryons: Vec<WardrobeTryon>,
+    /// 我的喜欢：收藏的 AI 试穿成片
+    #[serde(default)]
+    pub favorites: Vec<WardrobeFavorite>,
+    /// 系统默认衣物的主色覆盖（id → #rrggbb）
+    #[serde(default)]
+    pub default_colors: HashMap<String, String>,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -259,18 +314,82 @@ impl Default for WardrobeMeta {
             items: Vec::new(),
             outfits: Vec::new(),
             model: WardrobeModel::default(),
+            models: Vec::new(),
             tryons: Vec::new(),
+            favorites: Vec::new(),
+            default_colors: HashMap::new(),
             updated_at: String::new(),
         }
     }
 }
 
 fn ensure_root(root: &Path) -> Result<(), String> {
-    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL, MODEL_REL, TRYON_REL] {
+    for rel in ["", SOURCES_REL, ITEMS_REL, THUMBS_REL, TRASH_REL, MODEL_REL, TRYON_REL, FAVORITES_REL] {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
         fs::create_dir_all(&dir).map_err(|e| format!("创建衣柜目录失败（{}）：{}；请检查目录权限。", dir.display(), e))?;
     }
     Ok(())
+}
+
+fn model_default_id(m: &WardrobeModel) -> String {
+    let stem = Path::new(m.file.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !stem.is_empty() {
+        return stem;
+    }
+    if m.revision > 0 {
+        return format!("m-r{}", m.revision);
+    }
+    String::new()
+}
+
+fn normalize_model_entry(m: &mut WardrobeModel) {
+    if m.id.trim().is_empty() {
+        m.id = model_default_id(m);
+    }
+    if m.kind.trim().is_empty() {
+        m.kind = "generated".to_string();
+    }
+    if m.variant.trim().is_empty() {
+        m.variant = if m.kind == "uploaded" { "uploaded".to_string() } else { "female".to_string() };
+    }
+    m.description = clip_chars(m.description.trim(), 200);
+}
+
+/// 旧版本只有单个 `model` 字段：加载时迁移进 `models` 模特库，并保证 `model` 始终指向库里存在的一条。
+fn sync_model_library(meta: &mut WardrobeMeta) {
+    for m in meta.models.iter_mut() {
+        normalize_model_entry(m);
+    }
+    let active_file = meta.model.file.trim().to_string();
+    if !active_file.is_empty() && !meta.models.iter().any(|m| m.file.trim() == active_file) {
+        let mut m = meta.model.clone();
+        normalize_model_entry(&mut m);
+        if m.id.is_empty() || meta.models.iter().any(|x| x.id == m.id) {
+            m.id = format!("m-r{}", m.revision.max(meta.models.iter().map(|x| x.revision).max().unwrap_or(0) + 1));
+        }
+        meta.models.push(m);
+    }
+    if let Some(pos) = meta.models.iter().position(|m| !active_file.is_empty() && m.file.trim() == active_file) {
+        meta.model = meta.models[pos].clone();
+    } else if !meta.model.file.trim().is_empty() {
+        normalize_model_entry(&mut meta.model);
+    } else if let Some(last) = meta.models.iter().rev().find(|m| !m.file.trim().is_empty()).cloned() {
+        meta.model = last;
+    }
+}
+
+/// 下一个可用 revision：所有模特里最大 revision + 1（保证试穿缓存键不会串）。
+fn next_model_revision(meta: &WardrobeMeta) -> u32 {
+    let mut max_rev = meta.model.revision;
+    for m in &meta.models {
+        max_rev = max_rev.max(m.revision);
+    }
+    max_rev + 1
 }
 
 fn load_meta(root: &Path) -> Result<WardrobeMeta, String> {
@@ -280,19 +399,141 @@ fn load_meta(root: &Path) -> Result<WardrobeMeta, String> {
     }
     let raw = fs::read_to_string(&path)
         .map_err(|e| format!("读取衣柜数据失败（{}）：{}；请检查文件权限。", path.display(), e))?;
-    let meta: WardrobeMeta = serde_json::from_str(&raw)
+    let mut meta: WardrobeMeta = serde_json::from_str(&raw)
         .map_err(|e| format!("衣柜数据 wardrobe.json 格式损坏：{}；请从备份恢复或清空重试。", e))?;
+    sync_model_library(&mut meta);
     Ok(meta)
 }
 
 fn save_meta(root: &Path, meta: &mut WardrobeMeta) -> Result<(), String> {
     ensure_root(root)?;
+    sync_model_library(meta);
     meta.version = 1;
     meta.marker = WORK_MARKER.to_string();
     meta.updated_at = now_str();
     let path = root.join(META_REL);
     let text = serde_json::to_string_pretty(meta).map_err(|e| format!("序列化衣柜数据失败：{}", e))?;
     fs::write(&path, text).map_err(|e| format!("写入衣柜数据失败（{}）：{}；请检查磁盘空间。", path.display(), e))
+}
+
+/// 季节分组（系统默认衣物在 manifest 里已标好；用户导入的按品类 / 名称粗分）：春夏 / 春秋 / 秋冬 / 四季。
+pub fn infer_season(category: &str, name: &str, style: &[String]) -> &'static str {
+    let text = format!("{} {} {} {}", category, name, style.join(" "), name);
+    let has = |kw: &[&str]| kw.iter().any(|k| text.contains(k));
+    if has(&["衬衫", "马甲", "风衣", "西装", "开衫", "牛仔外套", "百褶", "包臀", "西裤", "阔腿", "丝巾", "高跟", "春秋"]) {
+        return "春秋";
+    }
+    if has(&["卫衣", "毛衣", "针织衫", "羽绒", "棉服", "大衣", "围巾", "短靴", "靴", "冬"]) {
+        return "秋冬";
+    }
+    if has(&["抹胸", "吊带", "短袖", "T恤", "雪纺", "短裤", "凉鞋", "一字肩", "碎花", "墨镜", "帽子", "A字", "夏"]) {
+        return "春夏";
+    }
+    "四季"
+}
+
+static DEFAULT_ITEMS: std::sync::OnceLock<Vec<WardrobeItem>> = std::sync::OnceLock::new();
+
+/// 内置「系统默认」衣物（真实商品实拍 / 平铺图，117 件；资源目录 resources/wardrobe-default/）。
+pub fn default_items() -> &'static [WardrobeItem] {
+    DEFAULT_ITEMS.get_or_init(|| {
+        let v: Value = serde_json::from_str(include_str!("../resources/wardrobe-default/manifest.json")).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        for it in v.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+            let s = |k: &str| it.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let cat = normalize_category(&s("category")).to_string();
+            let style: Vec<String> = it
+                .get("style")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let season = {
+                let ss = s("season");
+                if ss.is_empty() { infer_season(&cat, &s("name"), &style).to_string() } else { ss }
+            };
+            out.push(WardrobeItem {
+                id: s("id"),
+                name: s("name"),
+                category: cat,
+                color: s("color"),
+                style,
+                note: s("note"),
+                source: format!("default/{}", s("file")),
+                source_name: s("sub"),
+                file: s("file"),
+                thumb: s("thumb"),
+                auto: true,
+                origin: "default".to_string(),
+                season,
+                ..Default::default()
+            });
+        }
+        out
+    })
+}
+
+fn asset_bytes(rel: &str) -> Option<&'static [u8]> {
+    DEFAULT_ASSET_BYTES.iter().find(|(p, _)| *p == rel).map(|(_, b)| *b)
+}
+
+fn is_default_item(item: &WardrobeItem) -> bool {
+    item.origin.trim() == "default"
+}
+
+fn mime_for_bytes(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if b.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn normalize_hex_color(raw: &str) -> Option<String> {
+    let h = raw.trim().trim_start_matches('#');
+    if h.len() == 3 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut out = String::from("#");
+        for c in h.chars() {
+            out.push(c);
+            out.push(c);
+        }
+        return Some(out.to_ascii_lowercase());
+    }
+    if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("#{}", h.to_ascii_lowercase()));
+    }
+    None
+}
+
+/// 系统默认衣物 + 用户调过的主色覆盖。
+fn defaults_with_overrides(meta: &WardrobeMeta) -> Vec<WardrobeItem> {
+    let mut list: Vec<WardrobeItem> = default_items().to_vec();
+    if !meta.default_colors.is_empty() {
+        for it in list.iter_mut() {
+            if let Some(hex) = meta.default_colors.get(&it.id).and_then(|h| normalize_hex_color(h)) {
+                if let Some((r, g, b)) = hex_to_rgb(&hex) {
+                    it.color = color_name_from_rgb(r, g, b).to_string();
+                }
+                it.color_hex = hex;
+            }
+        }
+    }
+    list
+}
+
+/// 全部可试穿 / 可选单品：用户导入的 + 系统默认的（都带 origin / season）。
+pub fn all_items_with_defaults(meta: &WardrobeMeta) -> Vec<WardrobeItem> {
+    let mut out: Vec<WardrobeItem> = meta.items.clone();
+    for it in out.iter_mut() {
+        if it.origin.trim().is_empty() {
+            it.origin = "user".to_string();
+        }
+    }
+    out.extend(defaults_with_overrides(meta));
+    out
 }
 
 pub fn normalize_category(raw: &str) -> &'static str {
@@ -1369,15 +1610,33 @@ pub fn heuristic_bbox(img: &crate::game_anim_demo::ImageRgba) -> Option<[f64; 4]
 // ---------------------------------------------------------------------------
 
 fn item_summary(item: &WardrobeItem, root: &Path) -> Value {
-    let preview = fs::read(root.join(&item.thumb))
-        .ok()
-        .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
-        .unwrap_or_default();
+    // 系统默认衣物 117 张图不进状态（避免每次状态请求都塞几 MB 缩略图）：前端按需走 /api/thumb 或命令加载
+    let preview = if is_default_item(item) {
+        String::new()
+    } else {
+        fs::read(root.join(&item.thumb))
+            .ok()
+            .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
+            .unwrap_or_default()
+    };
     let mut v = serde_json::to_value(item).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
+        let color_hex = if !item.color_hex.trim().is_empty() {
+            item.color_hex.trim().to_string()
+        } else {
+            color_hex_for_name(&item.color).to_string()
+        };
+        let season = if item.season.trim().is_empty() {
+            infer_season(&item.category, &item.name, &item.style).to_string()
+        } else {
+            item.season.clone()
+        };
+        let origin = if item.origin.trim().is_empty() { "user".to_string() } else { item.origin.clone() };
         obj.insert("preview".to_string(), json!(preview));
         obj.insert("categoryLabel".to_string(), json!(category_label(&item.category)));
-        obj.insert("colorHex".to_string(), json!(color_hex_for_name(&item.color)));
+        obj.insert("colorHex".to_string(), json!(color_hex));
+        obj.insert("season".to_string(), json!(season));
+        obj.insert("origin".to_string(), json!(origin));
     }
     v
 }
@@ -1386,6 +1645,9 @@ fn model_summary(root: &Path, m: &WardrobeModel) -> Value {
     let exists = !m.file.trim().is_empty() && root.join(&m.file).is_file();
     json!({
         "exists": exists,
+        "id": m.id,
+        "kind": if m.kind.trim().is_empty() { "generated" } else { m.kind.as_str() },
+        "description": m.description,
         "revision": m.revision,
         "variant": if m.variant.trim().is_empty() { "female" } else { m.variant.as_str() },
         "createdAt": m.created_at,
@@ -1394,11 +1656,49 @@ fn model_summary(root: &Path, m: &WardrobeModel) -> Value {
     })
 }
 
+fn favorite_summary(root: &Path, f: &WardrobeFavorite) -> Value {
+    let exists = !f.file.trim().is_empty() && root.join(&f.file).is_file();
+    json!({
+        "key": f.key,
+        "title": f.title,
+        "itemIds": f.item_ids,
+        "pinned": f.pinned,
+        "revision": f.revision,
+        "modelId": f.model_id,
+        "createdAt": f.created_at,
+        "exists": exists,
+    })
+}
+
+/// 「我的喜欢」列表：置顶在前，其余按收藏时间倒序。
+fn favorites_summary(root: &Path, meta: &WardrobeMeta) -> Vec<Value> {
+    let mut list: Vec<&WardrobeFavorite> = meta.favorites.iter().filter(|f| !f.key.trim().is_empty()).collect();
+    list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.created_at.cmp(&a.created_at)));
+    list.into_iter().map(|f| favorite_summary(root, f)).collect()
+}
+
+/// 模特库列表（最新在前；`active` 标记当前使用的模特）。
+fn models_summary(root: &Path, meta: &WardrobeMeta) -> Vec<Value> {
+    let active_file = meta.model.file.trim();
+    let mut list: Vec<&WardrobeModel> = meta.models.iter().filter(|m| !m.file.trim().is_empty()).collect();
+    list.sort_by(|a, b| b.revision.cmp(&a.revision).then_with(|| a.id.cmp(&b.id)));
+    list.into_iter()
+        .map(|m| {
+            let mut v = model_summary(root, m);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("active".to_string(), json!(!active_file.is_empty() && m.file.trim() == active_file));
+            }
+            v
+        })
+        .collect()
+}
+
 fn state_from_meta(root: &Path, meta: &WardrobeMeta) -> Value {
-    let items: Vec<Value> = meta.items.iter().map(|it| item_summary(it, root)).collect();
+    let all = all_items_with_defaults(meta);
+    let items: Vec<Value> = all.iter().map(|it| item_summary(it, root)).collect();
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for it in &meta.items {
-        *counts.entry(it.category.clone()).or_insert(0) += 1;
+    for it in &all {
+        *counts.entry(if it.category.is_empty() { "other".to_string() } else { it.category.clone() }).or_insert(0) += 1;
     }
     let tryons: Vec<Value> = meta
         .tryons
@@ -1417,8 +1717,10 @@ fn state_from_meta(root: &Path, meta: &WardrobeMeta) -> Value {
         "profile": meta.profile,
         "outfits": meta.outfits,
         "model": model_summary(root, &meta.model),
+        "models": models_summary(root, meta),
         "tryons": tryons,
-        "stats": { "total": meta.items.len(), "byCategory": counts },
+        "favorites": favorites_summary(root, meta),
+        "stats": { "total": all.len(), "byCategory": counts },
         "updatedAt": meta.updated_at,
     })
 }
@@ -1512,6 +1814,9 @@ pub fn update_item_in(root: &Path, id: &str, patch: &Value) -> Result<Value, Str
     ensure_root(root)?;
     let mut meta = load_meta(root)?;
     let id = id.trim();
+    if default_items().iter().any(|i| i.id == id) {
+        return Err("系统默认衣物是内置素材：不能改分类 / 名称 / 收藏或移出，只能在图片下方调整主色。".to_string());
+    }
     let Some(item) = meta.items.iter_mut().find(|i| i.id == id) else {
         return Err("找不到这件单品：它可能已被移出衣柜，请刷新衣柜后重试。".to_string());
     };
@@ -1543,6 +1848,9 @@ pub fn remove_item_in(root: &Path, id: &str) -> Result<Value, String> {
     ensure_root(root)?;
     let mut meta = load_meta(root)?;
     let id = id.trim();
+    if default_items().iter().any(|i| i.id == id) {
+        return Err("系统默认衣物是内置素材，不能移出衣柜（只可调整主色）。".to_string());
+    }
     let Some(pos) = meta.items.iter().position(|i| i.id == id) else {
         return Err("找不到这件单品：它可能已被移出衣柜，请刷新后重试。".to_string());
     };
@@ -1583,20 +1891,94 @@ pub fn remove_item_in(root: &Path, id: &str) -> Result<Value, String> {
 }
 
 /// 读取单件单品的透明 PNG（data URL，前端试衣拼贴用；结果由前端缓存）。
-pub fn item_png_in(root: &Path, id: &str) -> Result<Value, String> {
+fn find_any_item(root: &Path, id: &str) -> Result<(WardrobeMeta, WardrobeItem), String> {
     let meta = load_meta(root)?;
-    let item = meta
-        .items
-        .iter()
-        .find(|i| i.id == id.trim())
-        .ok_or_else(|| "找不到这件单品：请刷新衣柜后重试。".to_string())?;
-    let bytes = fs::read(root.join(&item.file))
-        .map_err(|e| format!("读取单品图片失败（{}）：{}；请重新导入这张图片。", item.file, e))?;
+    let want = id.trim();
+    if let Some(it) = meta.items.iter().find(|i| i.id == want).cloned() {
+        return Ok((meta, it));
+    }
+    if let Some(it) = defaults_with_overrides(&meta).into_iter().find(|i| i.id == want) {
+        return Ok((meta, it));
+    }
+    Err("找不到这件单品：请刷新衣柜后重试。".to_string())
+}
+
+pub fn item_png_in(root: &Path, id: &str) -> Result<Value, String> {
+    let (_meta, item) = find_any_item(root, id)?;
+    let bytes: Vec<u8> = if is_default_item(&item) {
+        asset_bytes(&item.file).ok_or_else(|| format!("系统默认衣物「{}」的资源缺失：请重新安装 / 更新 Forge。", item.name))?.to_vec()
+    } else {
+        fs::read(root.join(&item.file))
+            .map_err(|e| format!("读取单品图片失败（{}）：{}；请重新导入这张图片。", item.file, e))?
+    };
+    let mime = mime_for_bytes(&bytes);
     Ok(json!({
         "ok": true,
         "id": item.id,
-        "dataUrl": format!("data:image/png;base64,{}", B64.encode(bytes)),
+        "mime": mime,
+        "dataUrl": format!("data:{};base64,{}", mime, B64.encode(&bytes)),
     }))
+}
+
+/// 单品缩略图字节（系统默认读内置缩略图；用户生成为 thumbs/<id>.png）→ (bytes, mime)。
+pub fn item_thumb_bytes(root: &Path, id: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let (_meta, item) = find_any_item(root, id)?;
+    if is_default_item(&item) {
+        let b = asset_bytes(&item.thumb).ok_or_else(|| format!("系统默认衣物「{}」的缩略图缺失。", item.name))?;
+        return Ok((b.to_vec(), mime_for_bytes(b)));
+    }
+    let b = fs::read(root.join(&item.thumb))
+        .map_err(|e| format!("读取单品缩略图失败（{}）：{}；请重新导入这张图片。", item.thumb, e))?;
+    let m = mime_for_bytes(&b);
+    Ok((b, m))
+}
+
+/// 单品缩略图 data URL（桌面端懒加载缩略图用）。
+pub fn item_thumb_json(root: &Path, id: &str) -> Result<Value, String> {
+    let (bytes, mime) = item_thumb_bytes(root, id)?;
+    Ok(json!({
+        "ok": true,
+        "id": id.trim(),
+        "mime": mime,
+        "dataUrl": format!("data:{};base64,{}", mime, B64.encode(bytes)),
+    }))
+}
+
+/// 单品大图字节（点击放大 / 详情预览用，jpg / png / webp）→ (bytes, mime)。
+pub fn item_image_bytes(root: &Path, id: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let (_meta, item) = find_any_item(root, id)?;
+    if is_default_item(&item) {
+        let b = asset_bytes(&item.file).ok_or_else(|| format!("系统默认衣物「{}」的图片缺失。", item.name))?;
+        return Ok((b.to_vec(), mime_for_bytes(b)));
+    }
+    let b = fs::read(root.join(&item.file))
+        .map_err(|e| format!("读取单品图片失败（{}）：{}；请重新导入这张图片。", item.file, e))?;
+    let m = mime_for_bytes(&b);
+    Ok((b, m))
+}
+
+/// 调整单品主色（只改主色，不改图）：系统默认衣物写 default_colors 覆盖；用户导入衣物写 item.color / color_hex。
+pub fn set_item_color_in(root: &Path, id: &str, color_hex: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let some_hex = normalize_hex_color(color_hex).ok_or_else(|| "颜色格式不对：请用 #RRGGBB（例如 #c23b2c）或取色器选一个颜色。".to_string())?;
+    let (r, g, b) = hex_to_rgb(&some_hex).ok_or_else(|| "颜色格式不对：请用取色器重新选一个颜色。".to_string())?;
+    let color_name = color_name_from_rgb(r, g, b).to_string();
+    let id = id.trim();
+    let mut meta = load_meta(root)?;
+    if let Some(item) = meta.items.iter_mut().find(|i| i.id == id) {
+        item.color = color_name;
+        item.color_hex = some_hex.clone();
+        let out = item.clone();
+        save_meta(root, &mut meta)?;
+        return Ok(json!({ "ok": true, "origin": "user", "item": item_summary(&out, root) }));
+    }
+    if default_items().iter().any(|i| i.id == id) {
+        meta.default_colors.insert(id.to_string(), some_hex.clone());
+        let out = defaults_with_overrides(&meta).into_iter().find(|i| i.id == id);
+        save_meta(root, &mut meta)?;
+        return Ok(json!({ "ok": true, "origin": "default", "item": out.map(|i| item_summary(&i, root)) }));
+    }
+    Err("找不到这件单品：请刷新衣柜后重试。".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1854,6 +2236,9 @@ pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_pat
             auto: used_vision,
             cutout: was_cut,
             extracted,
+            origin: "user".to_string(),
+            season: infer_season(&det.category, &det.name, &det.style).to_string(),
+            color_hex: String::new(),
             created_at: now_str(),
         };
         meta.items.insert(0, item);
@@ -1985,15 +2370,27 @@ pub fn normalize_model_variant(raw: &str) -> &'static str {
 
 /// 专属模特全身照的文生图提示词：正面站姿、浅灰影棚背景、简洁打底、全身完整入镜、留出脚下空白。
 pub fn model_prompt(variant: &str) -> String {
-    let (who, hair, top) = if normalize_model_variant(variant) == "male" {
-        ("一位 26 岁左右的年轻中国男性模特", "黑色短发", "简约的白色修身圆领短袖 T 恤")
+    model_prompt_with(variant, "")
+}
+
+/// 同上；`description` 是用户填写的形象特征（身高 / 发型 / 肤色 / 体型 / 年龄 / 眼镜等），会并进提示词。
+pub fn model_prompt_with(variant: &str, description: &str) -> String {
+    let male = normalize_model_variant(variant) == "male";
+    let (base_who, hair, top) = if male {
+        ("26 岁左右的年轻中国男性模特", "黑色短发", "简约的白色修身圆领短袖 T 恤")
     } else {
-        ("一位 24 岁左右的年轻中国女性模特", "棕黑色长卷发带刘海", "简约的白色修身吊带背心")
+        ("24 岁左右的年轻中国女性模特", "棕黑色长卷发带刘海", "简约的白色修身吊带背心")
     };
-    let ta = if normalize_model_variant(variant) == "male" { "他" } else { "她" };
+    let ta = if male { "他" } else { "她" };
+    let desc = clip_chars(description.trim(), 200);
+    let look = if desc.is_empty() {
+        format!("{hair}，身材匀称修长")
+    } else {
+        format!("形象特征：{desc}（发型、年龄、肤色、体型、配饰等以形象特征为准，没提到的保持自然）")
+    };
     format!(
-        "一张真实摄影棚全身人像照片：{who}，正面站立面向镜头、自然微笑，{hair}，身材匀称修长。\
-{ta}穿着{top}和浅灰色高腰短裤，赤脚。双臂自然垂在身体两侧并稍微离开身体，双腿并拢站直。\
+        "一张真实摄影棚全身人像照片：一位{base_who}，{look}。\
+{ta}正面站立面向镜头、自然微笑，穿着{top}和浅灰色高腰短裤，赤脚。双臂自然垂在身体两侧并稍微离开身体，双腿并拢站直。\
 纯浅灰色摄影棚背景（干净无缝的浅灰渐变），柔和均匀的棚拍灯光。\
 竖构图 2:3：人物正面全身居中、略偏上，头顶上方留约 6% 空白，脚底下方留出约 10% 空白，从头顶到脚底完整入镜。\
 真实照片质感，高清，85mm 人像镜头。画面里只有{ta}一个人，不要文字、不要水印、不要 logo、不要裁切。"
@@ -2122,6 +2519,25 @@ fn decode_image_bytes(bytes: &[u8]) -> Result<crate::game_anim_demo::ImageRgba, 
     let out = crate::game_anim_demo::decode_any(&tmp);
     let _ = fs::remove_file(&tmp);
     out.map_err(|e| format!("解码生成图片失败（{}）：请重试。", e))
+}
+
+/// 解码用户上传的照片（jpg / png / webp），错误信息按「用户照片」说人话。
+fn decode_user_image(bytes: &[u8]) -> Result<crate::game_anim_demo::ImageRgba, String> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return decode_png_rgba(bytes).map_err(|e| format!("这张 PNG 图片无法解码（{}）：请换一张清晰的全身照再试。", e));
+    }
+    let ext = if bytes.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return Err("只支持 jpg / png / webp 图片：请换一张正面全身照再试。".to_string());
+    };
+    let tmp = std::env::temp_dir().join(format!("forge-wardrobe-model-{}.{}", uuid::Uuid::new_v4(), ext));
+    fs::write(&tmp, bytes).map_err(|e| format!("写入临时图片失败：{}", e))?;
+    let out = crate::game_anim_demo::decode_any(&tmp);
+    let _ = fs::remove_file(&tmp);
+    out.map_err(|e| format!("这张照片无法解码（{}）：请换一张清晰的 jpg / png / webp 全身照再试。", e))
 }
 
 /// 生成结果是不是空白 / 纯色 / 过小（不把空白当成功）。
@@ -2317,6 +2733,7 @@ fn item_brief(item: &WardrobeItem) -> String {
 /// 试穿提示词：逐张说明参考图、逐件写清穿法、保留模特身份与构图、替换打底衣物。
 pub fn tryon_prompt(picked: &[&WardrobeItem], model_variant: &str) -> String {
     let n = picked.len();
+    let uploaded = model_variant.trim() == "uploaded";
     let male = normalize_model_variant(model_variant) == "male";
     let base_top = if male { "白色短袖 T 恤" } else { "白色吊带背心" };
     let mut s = String::new();
@@ -2332,19 +2749,31 @@ pub fn tryon_prompt(picked: &[&WardrobeItem], model_variant: &str) -> String {
     s.push_str("衣服要真正穿在模特身上、贴合身体轮廓并带自然的褶皱与光影，不要像贴图一样浮在身上；保留每件单品原有的颜色、花纹、图案方向与款式细节。\n");
     let replace_top = picked.iter().any(|it| matches!(normalize_category(&it.category), "top" | "dress"));
     let replace_bottom = picked.iter().any(|it| matches!(normalize_category(&it.category), "pants" | "skirt" | "maxi" | "dress"));
-    if replace_top {
-        s.push_str(&format!("模特原来的{}被新穿的上衣完全替换（或遮住），不要露出来；", base_top));
+    if uploaded {
+        // 用户上传的照片：不知道原来穿什么，用通用说法（选中上衣 / 下装就替换原衣物，没选中就保留）
+        if replace_top {
+            s.push_str("模特照片里原来穿的上衣被新穿的上衣完全替换（或遮住），不要露出来；");
+        }
+        if replace_bottom {
+            s.push_str("模特照片里原来穿的下装被新穿的下装完全替换（或遮住），不要露出来；");
+        }
+        if !replace_top && !replace_bottom {
+            s.push_str("模特照片里原来的衣物保持原样，只把选中的单品戴 / 穿到模特身上；");
+        }
+        s.push_str("保持第 1 张模特（用户上传照片）的真实相貌、发型、表情、站姿、身材比例与背景和原图完全一致，不要改变人物长相。\n");
+    } else {
+        if replace_top {
+            s.push_str(&format!("模特原来的{}被新穿的上衣完全替换（或遮住），不要露出来；", base_top));
+        }
+        if replace_bottom {
+            s.push_str("模特原来的浅灰色短裤被新穿的下装完全替换（或遮住），不要露出来；");
+        }
+        if !replace_top && !replace_bottom {
+            s.push_str(&format!("模特原来的{}和浅灰色短裤保留不变，只加上面选中的单品；", base_top));
+        }
+        s.push_str("保持第 1 张模特的脸、发型、表情、站姿、身材比例、赤脚和浅灰色摄影棚背景与原图完全一致。\n");
     }
-    if replace_bottom {
-        s.push_str("模特原来的浅灰色短裤被新穿的下装完全替换（或遮住），不要露出来；");
-    }
-    if !replace_top && !replace_bottom {
-        s.push_str(&format!("模特原来的{}和浅灰色短裤保留不变，只加上面选中的单品；", base_top));
-    }
-    s.push_str(&format!(
-        "保持第 1 张模特的脸、发型、表情、站姿、身材比例、赤脚和浅灰色摄影棚背景与原图完全一致。\n\
-只输出一张模特单人正面全身照，竖构图 2:3，头顶到脚底完整入镜、居中。不要拼接图，不要保留参考图边框，不要文字、不要水印、不要 logo。"
-    ));
+    s.push_str("只输出一张模特单人正面全身照，竖构图 2:3，头顶到脚底完整入镜、居中。不要拼接图，不要保留参考图边框，不要文字、不要水印、不要 logo。");
     s
 }
 
@@ -2362,13 +2791,19 @@ fn tryon_title(picked: &[&WardrobeItem]) -> String {
     clip_chars(&picked.iter().map(|it| it.name.as_str()).collect::<Vec<_>>().join(" + "), 60)
 }
 
-/// 生成专属模特全身照（豆包 / 混元文生图）→ 抹平水印 → 存 `model/<variant>-r<rev>.png`。
-/// 旧模特照片移到 `trash/model/` 保留不删；旧试穿缓存（应用生成的缓存）随模特更换失效清理。
-pub fn model_generate_in(root: &Path, cfg: Option<&crate::config::Config>, variant: &str) -> Result<Value, String> {
+/// 生成一张新的专属模特全身照（豆包 / 混元文生图）→ 抹平水印 → 存 `model/<variant>-r<rev>.png`，加入模特库并设为当前模特。
+/// 旧模特保留在模特库里（可随时切换回来）；每个模特 revision 唯一，试穿缓存互不串。
+pub fn model_generate_in(
+    root: &Path,
+    cfg: Option<&crate::config::Config>,
+    variant: &str,
+    description: &str,
+) -> Result<Value, String> {
     let gcfg = image_gen_config(cfg)?;
     ensure_root(root)?;
     let variant = normalize_model_variant(variant);
-    let prompt = model_prompt(variant);
+    let desc = clip_chars(description.trim(), 200);
+    let prompt = model_prompt_with(variant, &desc);
     let size = image_size_for(&gcfg);
     let bytes = image_api_call(&gcfg, &prompt, &[], size)?;
     let mut img = decode_image_bytes(&bytes)?;
@@ -2377,72 +2812,281 @@ pub fn model_generate_in(root: &Path, cfg: Option<&crate::config::Config>, varia
     }
     clean_watermark(&mut img);
     let mut meta = load_meta(root)?;
-    let rev = meta.model.revision + 1;
+    let rev = next_model_revision(&meta);
     let rel = format!("{}/{}-r{}.png", MODEL_REL, variant, rev);
     let png = encode_png_rgba(&img)?;
     fs::write(root.join(&rel), &png)
         .map_err(|e| format!("保存模特照片失败（{}）：{}；请检查磁盘空间。", rel, e))?;
-    // 旧模特照片（应用生成）：移到 trash/model/ 保留，不删除
-    if !meta.model.file.trim().is_empty() && meta.model.file != rel {
-        let old = root.join(&meta.model.file);
-        if old.is_file() {
-            let dir = root.join(TRASH_REL).join("model");
-            let _ = fs::create_dir_all(&dir);
-            if let Some(name) = old.file_name() {
-                let _ = fs::rename(&old, dir.join(name));
-            }
-        }
-    }
-    // 旧试穿缓存随模特更换失效：仅清理应用生成的缓存文件
-    for t in meta.tryons.drain(..) {
-        if !t.file.trim().is_empty() {
-            let p = root.join(&t.file);
-            if p.is_file() {
-                let _ = fs::remove_file(&p);
-            }
-        }
-    }
-    meta.model = WardrobeModel {
+    let entry = WardrobeModel {
+        id: format!("{}-r{}", variant, rev),
+        kind: "generated".to_string(),
         revision: rev,
         variant: variant.to_string(),
         file: rel,
         prompt,
+        description: desc,
         created_at: now_str(),
         width: img.w,
         height: img.h,
     };
+    meta.models.push(entry.clone());
+    meta.model = entry;
     save_meta(root, &mut meta)?;
     Ok(json!({
         "ok": true,
         "model": model_summary(root, &meta.model),
+        "models": models_summary(root, &meta),
         "dataUrl": format!("data:image/png;base64,{}", B64.encode(&png)),
     }))
 }
 
-/// 读取当前专属模特全身照（data URL，前端画布显示用）。
-pub fn model_png_in(root: &Path) -> Result<Value, String> {
-    let meta = load_meta(root)?;
-    if meta.model.file.trim().is_empty() || !root.join(&meta.model.file).is_file() {
-        return Err("还没有生成模特照片：点「生成专属模特」稍等片刻（约 10~20 秒）即可。".to_string());
+/// 上传用户自己的照片当模特：解码 → 校验不是空白 / 太小 → 长边超过 1536 等比缩小 → 存 `model/upload-r<rev>.png`，
+/// 加入模特库并设为当前模特。不改动、不删除用户原始照片（只把处理后的副本存进衣柜 model/）。
+pub fn model_upload_in(root: &Path, src_path: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let path = Path::new(src_path);
+    if !path.is_file() {
+        return Err("找不到要上传的模特照片文件：请重新选择一张正面全身照。".to_string());
     }
-    let bytes = fs::read(root.join(&meta.model.file))
-        .map_err(|e| format!("读取模特照片失败（{}）：{}；请重新生成模特。", meta.model.file, e))?;
-    let data = data_url_bytes(&bytes).ok_or_else(|| "模特照片文件损坏：请重新生成模特。".to_string())?;
+    let len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return Err("这张图片是空文件：请重新选择一张正面全身照。".to_string());
+    }
+    if len > 30 * 1024 * 1024 {
+        return Err("照片太大了（超过 30 MB）：请选一张小一些的全身照再上传。".to_string());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("读取照片失败（{}）：{}；请检查文件权限。", src_path, e))?;
+    let mut img = decode_user_image(&bytes)?;
+    if image_looks_blank(&img) {
+        return Err("这张照片看起来是空白或太小（需要至少 256×256 的清晰照片）：请换一张正面全身照。".to_string());
+    }
+    let long = img.w.max(img.h);
+    if long > 1536 {
+        let scale = 1536.0 / long as f64;
+        let nw = ((img.w as f64 * scale).round() as u32).max(1);
+        let nh = ((img.h as f64 * scale).round() as u32).max(1);
+        img = resize_rgba(&img, nw, nh);
+    }
+    let mut meta = load_meta(root)?;
+    let rev = next_model_revision(&meta);
+    let rel = format!("{}/upload-r{}.png", MODEL_REL, rev);
+    let png = encode_png_rgba(&img)?;
+    fs::write(root.join(&rel), &png)
+        .map_err(|e| format!("保存模特照片失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    let orig_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("我的照片").to_string();
+    let entry = WardrobeModel {
+        id: format!("upload-r{}", rev),
+        kind: "uploaded".to_string(),
+        revision: rev,
+        variant: "uploaded".to_string(),
+        file: rel,
+        prompt: String::new(),
+        description: clip_chars(&orig_name, 80),
+        created_at: now_str(),
+        width: img.w,
+        height: img.h,
+    };
+    meta.models.push(entry.clone());
+    meta.model = entry;
+    save_meta(root, &mut meta)?;
     Ok(json!({
         "ok": true,
-        "revision": meta.model.revision,
-        "variant": meta.model.variant,
+        "model": model_summary(root, &meta.model),
+        "models": models_summary(root, &meta),
+        "dataUrl": format!("data:image/png;base64,{}", B64.encode(&png)),
+    }))
+}
+
+/// 切换当前使用的模特（从模特库里选一个）：改 `meta.model` 并保存；试穿缓存按各自 revision 区分，切回旧模特仍可命中。
+pub fn model_select_in(root: &Path, id: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let mut meta = load_meta(root)?;
+    let want = id.trim();
+    if want.is_empty() {
+        return Err("请选择要切换的模特。".to_string());
+    }
+    let Some(entry) = meta.models.iter().find(|m| m.id == want).cloned() else {
+        return Err(format!("找不到这个模特（{}）：可能已不存在，请刷新衣柜后重试。", want));
+    };
+    if entry.file.trim().is_empty() || !root.join(&entry.file).is_file() {
+        return Err("这个模特的照片文件不见了：请重新生成或重新上传一张。".to_string());
+    }
+    let unchanged = meta.model.id == entry.id || meta.model.file.trim() == entry.file.trim();
+    if !unchanged {
+        meta.model = entry;
+        save_meta(root, &mut meta)?;
+    }
+    Ok(json!({
+        "ok": true,
+        "unchanged": unchanged,
+        "model": model_summary(root, &meta.model),
+        "models": models_summary(root, &meta),
+    }))
+}
+
+fn valid_media_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 80 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn revision_from_tryon_key(key: &str) -> u32 {
+    key.strip_prefix('r')
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// 「我的喜欢」：喜欢当前这套 AI 试穿成片 → 把 tryon/<key>.png 复制到 favorites/<key>.png 持久保存（同一 key 已喜欢过不重复）。
+pub fn favorite_add_in(root: &Path, key: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let k = key.trim();
+    if !valid_media_key(k) {
+        return Err("试穿成片标识不对：请重新试穿后再点喜欢。".to_string());
+    }
+    let mut meta = load_meta(root)?;
+    if let Some(existing) = meta.favorites.iter().find(|f| f.key == k).cloned() {
+        return Ok(json!({
+            "ok": true,
+            "already": true,
+            "favorite": favorite_summary(root, &existing),
+            "favorites": favorites_summary(root, &meta),
+        }));
+    }
+    let Some(t) = meta.tryons.iter().find(|t| t.key == k).cloned() else {
+        return Err("这套试穿成片还没生成好或已失效：请先重新试穿，再点喜欢。".to_string());
+    };
+    let src = root.join(&t.file);
+    if !src.is_file() {
+        return Err("这套试穿成片的文件不见了：请重新试穿，再点喜欢。".to_string());
+    }
+    let rel = format!("{}/{}.png", FAVORITES_REL, k);
+    let dst = root.join(&rel);
+    fs::copy(&src, &dst).map_err(|e| format!("保存喜欢的成片失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    let fav = WardrobeFavorite {
+        key: k.to_string(),
+        file: rel,
+        item_ids: t.item_ids.clone(),
+        title: t.title.clone(),
+        model_id: meta.model.id.clone(),
+        revision: revision_from_tryon_key(k),
+        pinned: false,
+        created_at: now_str(),
+    };
+    meta.favorites.push(fav.clone());
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "already": false,
+        "favorite": favorite_summary(root, &fav),
+        "favorites": favorites_summary(root, &meta),
+    }))
+}
+
+/// 「我的喜欢」：置顶 / 取消置顶一条喜欢的成片。
+pub fn favorite_pin_in(root: &Path, key: &str, pinned: bool) -> Result<Value, String> {
+    ensure_root(root)?;
+    let k = key.trim();
+    let mut meta = load_meta(root)?;
+    let Some(f) = meta.favorites.iter_mut().find(|f| f.key == k) else {
+        return Err("这条喜欢不存在（可能已取消收藏）：请刷新「我的喜欢」后重试。".to_string());
+    };
+    f.pinned = pinned;
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "key": k,
+        "pinned": pinned,
+        "favorites": favorites_summary(root, &meta),
+    }))
+}
+
+/// 「我的喜欢」：取消收藏（应用生成的收藏图移到 trash/favorites/ 保留，不直接删除）。
+pub fn favorite_remove_in(root: &Path, key: &str) -> Result<Value, String> {
+    ensure_root(root)?;
+    let k = key.trim();
+    if !valid_media_key(k) {
+        return Err("这条喜欢的标识不对：请刷新「我的喜欢」后重试。".to_string());
+    }
+    let mut meta = load_meta(root)?;
+    let before = meta.favorites.len();
+    meta.favorites.retain(|f| f.key != k);
+    if meta.favorites.len() == before {
+        return Ok(json!({
+            "ok": true,
+            "removed": false,
+            "favorites": favorites_summary(root, &meta),
+        }));
+    }
+    let src = root.join(FAVORITES_REL).join(format!("{}.png", k));
+    if src.is_file() {
+        let dir = root.join(TRASH_REL).join("favorites");
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::rename(&src, dir.join(format!("{}.png", k)));
+    }
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "removed": true,
+        "favorites": favorites_summary(root, &meta),
+    }))
+}
+
+/// 某条喜欢的成片文件路径（key 白名单校验，防路径穿越）。
+pub fn favorite_file_path(root: &Path, key: &str) -> Option<PathBuf> {
+    let k = key.trim();
+    if !valid_media_key(k) {
+        return None;
+    }
+    let meta = load_meta(root).ok()?;
+    meta.favorites.iter().find(|f| f.key == k)?;
+    let p = root.join(FAVORITES_REL).join(format!("{}.png", k));
+    if p.is_file() { Some(p) } else { None }
+}
+
+/// 读取指定（`id` 为空时取当前）模特的照片（data URL，画布 / 缩略图显示用）。
+pub fn model_png_in(root: &Path, id: Option<&str>) -> Result<Value, String> {
+    let meta = load_meta(root)?;
+    let want = id.map(str::trim).filter(|s| !s.is_empty());
+    let target = match want {
+        Some(mid) => meta
+            .models
+            .iter()
+            .find(|m| m.id == mid)
+            .ok_or_else(|| format!("找不到这个模特（{}）：请刷新衣柜后重试。", mid))?,
+        None => &meta.model,
+    };
+    if target.file.trim().is_empty() || !root.join(&target.file).is_file() {
+        return Err(if want.is_some() {
+            "这个模特的照片文件不见了：请重新生成或重新上传一张。".to_string()
+        } else {
+            "还没有模特照片：生成专属模特或上传一张正面全身照（约 10~20 秒）即可。".to_string()
+        });
+    }
+    let bytes = fs::read(root.join(&target.file))
+        .map_err(|e| format!("读取模特照片失败（{}）：{}；请重新生成或上传模特。", target.file, e))?;
+    let data = data_url_bytes(&bytes).ok_or_else(|| "模特照片文件损坏：请重新生成或上传一张。".to_string())?;
+    Ok(json!({
+        "ok": true,
+        "id": target.id,
+        "revision": target.revision,
+        "variant": target.variant,
+        "kind": target.kind,
+        "description": target.description,
         "dataUrl": data,
     }))
 }
 
-/// 当前专属模特照片文件路径（存在时；手机 H5 直接按文件返回 PNG，不走 data URL）。
-pub fn model_file_path(root: &Path) -> Option<PathBuf> {
+/// 指定（`id` 为空时取当前）模特照片文件路径（存在时；手机 H5 直接按文件返回 PNG，不走 data URL）。
+pub fn model_file_path(root: &Path, id: Option<&str>) -> Option<PathBuf> {
     let meta = load_meta(root).ok()?;
-    if meta.model.file.trim().is_empty() {
+    let want = id.map(str::trim).filter(|s| !s.is_empty());
+    let target = match want {
+        Some(mid) => meta.models.iter().find(|m| m.id == mid)?,
+        None => &meta.model,
+    };
+    if target.file.trim().is_empty() {
         return None;
     }
-    let p = root.join(&meta.model.file);
+    let p = root.join(&target.file);
     if p.is_file() { Some(p) } else { None }
 }
 
@@ -2467,8 +3111,9 @@ pub fn tryon_in(
     ensure_root(root)?;
     let mut meta = load_meta(root)?;
     if meta.model.file.trim().is_empty() || !root.join(&meta.model.file).is_file() {
-        return Err("还没有模特照片：请先点「生成专属模特」（约 10~20 秒）再试穿。".to_string());
+        return Err("还没有模特照片：请先生成专属模特或上传一张正面全身照，再试穿。".to_string());
     }
+    let pool = all_items_with_defaults(&meta);
     let mut picked: Vec<WardrobeItem> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for raw in item_ids {
@@ -2477,7 +3122,7 @@ pub fn tryon_in(
             continue;
         }
         seen.push(id.to_string());
-        let Some(it) = meta.items.iter().find(|x| x.id == id) else {
+        let Some(it) = pool.iter().find(|x| x.id == id) else {
             return Err(format!("找不到单品「{}」：它可能已被移出衣柜，请刷新衣柜后重试。", id));
         };
         if normalize_category(&it.category) == "other" {
@@ -2530,6 +3175,15 @@ pub fn tryon_in(
     let mut images: Vec<String> = Vec::with_capacity(1 + picked.len());
     images.push(data_url_file(&root.join(&meta.model.file))?);
     for it in &picked {
+        if is_default_item(it) {
+            let bytes = asset_bytes(&it.file)
+                .ok_or_else(|| format!("系统默认衣物「{}」的资源缺失：请重新安装 / 更新 Forge 后重试。", it.name))?;
+            images.push(
+                data_url_bytes(bytes)
+                    .ok_or_else(|| format!("系统默认衣物「{}」的图片无法识别：请重新安装 / 更新 Forge。", it.name))?,
+            );
+            continue;
+        }
         let p = root.join(&it.file);
         if !p.is_file() {
             return Err(format!("单品「{}」的图片文件不见了（{}）：请重新导入这张图片后重试。", it.name, it.file));
@@ -2866,11 +3520,16 @@ mod tests {
         assert!(root.join(added["file"].as_str().unwrap()).is_file());
         assert!(root.join(added["source"].as_str().unwrap()).is_file(), "原图副本应存 sources/");
 
-        // 状态
+        // 状态：用户导入 1 件 + 内置系统默认 117 件（origin=default）
         let st = state_in(&root).unwrap();
-        assert_eq!(st["items"].as_array().unwrap().len(), 1);
-        assert_eq!(st["stats"]["total"], 1);
+        let all_items = st["items"].as_array().unwrap();
+        let user_items: Vec<&Value> = all_items.iter().filter(|x| x["origin"] != "default").collect();
+        let def_items: Vec<&Value> = all_items.iter().filter(|x| x["origin"] == "default").collect();
+        assert_eq!(user_items.len(), 1);
+        assert_eq!(def_items.len(), 117, "系统默认衣物应为 117 件");
+        assert_eq!(st["stats"]["total"], 118);
         assert!(st["profile"]["avoidColors"].is_array());
+        assert_eq!(user_items[0]["season"].as_str().is_some(), true, "单品应带季节分组");
 
         // 修改分类 / 名称 / 收藏
         let upd = update_item_in(&root, &id, &json!({"category":"pants","name":"红色工装裤","favorite":true})).unwrap();
@@ -3105,6 +3764,207 @@ mod tests {
         assert!(!image_looks_blank(&real), "有主体的图不应判为空白");
     }
 
+    fn temp_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("forge-wardrobe-{}-{}", tag, uuid::Uuid::new_v4()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sample_png(w: u32, h: u32) -> Vec<u8> {
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if x > w / 4 && x < w * 3 / 4 && y > h / 6 && y < h * 5 / 6 { 50u8 } else { 225u8 };
+                px.extend_from_slice(&[v, (v as u16 / 2) as u8, 180u8, 255]);
+            }
+        }
+        encode_png_rgba(&crate::game_anim_demo::ImageRgba { w, h, px }).unwrap()
+    }
+
+    #[test]
+    fn default_wardrobe_assets_are_bundled_with_seasons() {
+        let items = default_items();
+        assert_eq!(items.len(), 117, "系统默认衣物应为 117 件");
+        let mut cats = std::collections::BTreeSet::new();
+        let mut seasons = std::collections::BTreeSet::new();
+        for it in items {
+            assert!(!it.id.trim().is_empty() && it.id.starts_with("d-"), "id 应稳定生成：{}", it.id);
+            assert!(!it.name.trim().is_empty());
+            assert!(!it.color.trim().is_empty(), "{} 应带主色", it.name);
+            assert!(asset_bytes(&it.file).is_some(), "缺少原图资源：{}", it.file);
+            assert!(asset_bytes(&it.thumb).is_some(), "缺少缩略图资源：{}", it.thumb);
+            assert!(matches!(it.category.as_str(), "top" | "outerwear" | "dress" | "pants" | "skirt" | "shoes" | "bag" | "accessory"));
+            cats.insert(it.category.clone());
+            seasons.insert(it.season.clone());
+            assert!(matches!(it.season.as_str(), "春夏" | "春秋" | "秋冬" | "四季"));
+        }
+        assert_eq!(cats.len(), 8, "应覆盖 8 个分类");
+        assert_eq!(seasons.len(), 4, "应覆盖 4 个季节分组");
+        assert!(items.iter().filter(|i| i.season == "春夏").count() > 20);
+        assert!(items.iter().filter(|i| i.season == "秋冬").count() >= 5);
+    }
+
+    #[test]
+    fn default_item_color_override_and_protection_work() {
+        let root = temp_root("color");
+        let def_id = default_items()[0].id.clone();
+        let def_name = default_items()[0].name.clone();
+        // 默认衣物可调主色（只改主色）
+        let r = set_item_color_in(&root, &def_id, "#123456").unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["origin"], "default");
+        assert_eq!(r["item"]["colorHex"], "#123456");
+        let st = state_in(&root).unwrap();
+        // 状态里前 117 件为默认衣物（没有用户衣物时）
+        let it = st["items"].as_array().unwrap().iter().find(|x| x["id"] == def_id.as_str()).unwrap().clone();
+        assert_eq!(it["colorHex"], "#123456");
+        assert_eq!(it["preview"], "", "默认衣物不进状态预览");
+        // 下次加载仍保持覆盖
+        let meta = load_meta(&root).unwrap();
+        assert_eq!(meta.default_colors.get(&def_id).map(String::as_str), Some("#123456"));
+        // 非法颜色 / 不存在的单品
+        assert!(set_item_color_in(&root, &def_id, "red").is_err());
+        assert!(set_item_color_in(&root, "nope", "#ffffff").is_err());
+        // 默认衣物不能改分类 / 移出
+        assert!(update_item_in(&root, &def_id, &json!({"category": "pants"})).unwrap_err().contains("系统默认"));
+        assert!(remove_item_in(&root, &def_id).is_err());
+        // 用户衣物也能调主色（写回 item.color / color_hex）
+        let src = root.join("src.png");
+        fs::write(&src, sample_png(300, 400)).unwrap();
+        let imp = import_photo_in(&root, None, src.to_str().unwrap()).unwrap();
+        let uid = imp["added"][0]["id"].as_str().unwrap().to_string();
+        let r2 = set_item_color_in(&root, &uid, "#cc3366").unwrap();
+        assert_eq!(r2["origin"], "user");
+        assert_eq!(r2["item"]["colorHex"], "#cc3366");
+        assert!(r2["item"]["color"].as_str().unwrap().contains("红") || r2["item"]["color"].as_str().unwrap().contains("粉"));
+        let _ = def_name;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn model_library_generates_with_description_uploads_and_switches() {
+        // 形象特征会进提示词
+        let p = model_prompt_with("female", "身高 172cm、黑色长直发、戴眼镜");
+        assert!(p.contains("黑色长直发") && p.contains("戴眼镜"), "形象特征应进入模特提示词");
+        // 上传的模特用通用试穿文案
+        let top = WardrobeItem { id: "t1".into(), name: "白色T恤".into(), category: "top".into(), ..Default::default() };
+        let up_prompt = tryon_prompt(&[&top], "uploaded");
+        assert!(up_prompt.contains("用户上传照片") && up_prompt.contains("真实相貌"), "{}", up_prompt);
+
+        let root = temp_root("models");
+        let img_a = root.join("me-a.png");
+        let img_b = root.join("me-b.jpg"); // 故意用 .jpg 扩展名但写 PNG 内容：按文件魔数解码
+        fs::write(&img_a, sample_png(320, 460)).unwrap();
+        fs::write(&img_b, sample_png(300, 420)).unwrap();
+        let r1 = model_upload_in(&root, img_a.to_str().unwrap()).unwrap();
+        assert_eq!(r1["model"]["kind"], "uploaded");
+        assert_eq!(r1["model"]["description"], "me-a.png");
+        assert_eq!(r1["models"].as_array().unwrap().len(), 1);
+        let id1 = r1["model"]["id"].as_str().unwrap().to_string();
+        let rev1 = r1["model"]["revision"].as_u64().unwrap();
+        let r2 = model_upload_in(&root, img_b.to_str().unwrap()).unwrap();
+        let id2 = r2["model"]["id"].as_str().unwrap().to_string();
+        let rev2 = r2["model"]["revision"].as_u64().unwrap();
+        assert!(rev2 > rev1, "每次上传 / 生成分配新的唯一 revision");
+        assert_eq!(r2["models"].as_array().unwrap().len(), 2);
+        assert_ne!(id1, id2);
+        assert!(r2["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        // 原图没有被动过
+        assert!(img_a.is_file() && img_b.is_file(), "上传不应移动 / 删除用户原始照片");
+        // 切换回第一个
+        let sel = model_select_in(&root, &id1).unwrap();
+        assert_eq!(sel["unchanged"], false);
+        assert_eq!(sel["model"]["id"], id1.as_str());
+        let active_flags: Vec<(String, bool)> = sel["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap().to_string(), m["active"].as_bool().unwrap()))
+            .collect();
+        assert!(active_flags.iter().any(|(id, a)| id == &id1 && *a));
+        assert!(active_flags.iter().any(|(id, a)| id == &id2 && !*a));
+        // 旧模特文件保留，可切回
+        let sel2 = model_select_in(&root, &id2).unwrap();
+        assert_eq!(sel2["model"]["id"], id2.as_str());
+        assert!(root.join(format!("{}/upload-r{}.png", MODEL_REL, rev1)).is_file());
+        // 读指定模特图 + 默认取当前
+        let png1 = model_png_in(&root, Some(&id1)).unwrap();
+        assert_eq!(png1["id"], id1.as_str());
+        assert!(png1["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        let cur = model_png_in(&root, None).unwrap();
+        assert_eq!(cur["id"], id2.as_str());
+        assert!(model_select_in(&root, "nope").is_err());
+        // 衣柜状态里带 models 列表
+        let st = state_in(&root).unwrap();
+        assert_eq!(st["models"].as_array().unwrap().len(), 2);
+        assert_eq!(st["model"]["id"], id2.as_str());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_single_model_is_migrated_into_library() {
+        let root = temp_root("legacy-model");
+        ensure_root(&root).unwrap();
+        fs::write(root.join("model/female-r1.png"), sample_png(300, 450)).unwrap();
+        let legacy = json!({
+            "version": 1, "marker": WORK_MARKER,
+            "model": {"revision": 1, "variant": "female", "file": "model/female-r1.png", "createdAt": "2026-12-29 10:00:00", "width": 300, "height": 450}
+        });
+        fs::write(root.join(META_REL), legacy.to_string()).unwrap();
+        let st = state_in(&root).unwrap();
+        let models = st["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1, "旧单模数据应迁移进模特库");
+        assert_eq!(models[0]["id"], "female-r1");
+        assert_eq!(models[0]["kind"], "generated");
+        assert_eq!(models[0]["active"], true);
+        assert_eq!(st["model"]["id"], "female-r1");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn favorites_add_pin_remove_and_dedupe() {
+        let root = temp_root("fav");
+        ensure_root(&root).unwrap();
+        fs::write(root.join("tryon/r2-t1-p1.png"), sample_png(200, 300)).unwrap();
+        let meta_json = json!({
+            "version": 1, "marker": WORK_MARKER,
+            "tryons": [{"key": "r2-t1-p1", "itemIds": ["t1", "p1"], "file": "tryon/r2-t1-p1.png", "title": "白色T恤 + 黑色西裤", "createdAt": "2026-12-29 22:00:00"}]
+        });
+        fs::write(root.join(META_REL), meta_json.to_string()).unwrap();
+        // 缺 key / 不存在的成片
+        assert!(favorite_add_in(&root, "").is_err());
+        assert!(favorite_add_in(&root, "r9-nope").is_err());
+        let r = favorite_add_in(&root, "r2-t1-p1").unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["already"], false);
+        assert_eq!(r["favorite"]["revision"], 2, "revision 从 tryon key 解析");
+        assert!(root.join("favorites/r2-t1-p1.png").is_file());
+        assert!(favorite_file_path(&root, "r2-t1-p1").is_some());
+        // 重复喜欢不重复添加
+        let r2 = favorite_add_in(&root, "r2-t1-p1").unwrap();
+        assert_eq!(r2["already"], true);
+        assert_eq!(r2["favorites"].as_array().unwrap().len(), 1);
+        // 再加一条并置顶 → 排序置顶在前
+        fs::write(root.join("tryon/r2-t2.png"), sample_png(200, 300)).unwrap();
+        let mut meta = load_meta(&root).unwrap();
+        meta.tryons.push(WardrobeTryon { key: "r2-t2".into(), item_ids: vec!["t2".into()], file: "tryon/r2-t2.png".into(), title: "白色衬衫".into(), created_at: "2026-12-29 22:05:00".into() });
+        save_meta(&root, &mut meta).unwrap();
+        favorite_add_in(&root, "r2-t2").unwrap();
+        let pinned = favorite_pin_in(&root, "r2-t1-p1", true).unwrap();
+        assert_eq!(pinned["favorites"][0]["key"], "r2-t1-p1");
+        assert_eq!(pinned["favorites"][0]["pinned"], true);
+        assert!(favorite_pin_in(&root, "nope", true).is_err());
+        // 取消收藏 → 收藏图移到 trash/favorites 保留
+        let rm = favorite_remove_in(&root, "r2-t1-p1").unwrap();
+        assert_eq!(rm["removed"], true);
+        assert_eq!(rm["favorites"].as_array().unwrap().len(), 1);
+        assert!(!root.join("favorites/r2-t1-p1.png").exists());
+        assert!(root.join("trash/favorites/r2-t1-p1.png").is_file());
+        assert!(favorite_file_path(&root, "r2-t1-p1").is_none());
+        assert!(favorite_remove_in(&root, "../x").is_err(), "非法 key 拒绝（防路径穿越）");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     #[ignore = "live：真实调用本机生图网关生成专属模特 + 用测试衣柜的抹胸 / 裤子 / 开衫做一次 AI 试穿（手动运行 cargo test --lib wardrobe::tests::live_model_and_tryon -- --ignored --nocapture）"]
     fn live_model_and_tryon_for_real_wardrobe() {
@@ -3116,7 +3976,7 @@ mod tests {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        let m = model_generate_in(&root, Some(&cfg), "female").expect("生成模特");
+        let m = model_generate_in(&root, Some(&cfg), "female", "").expect("生成模特");
         eprintln!("MODEL rev={} size={}x{} file={}", m["model"]["revision"], m["model"]["width"], m["model"]["height"], m["model"]["file"]);
         let st = state_in(&root).unwrap();
         let items = st["items"].as_array().cloned().unwrap_or_default();

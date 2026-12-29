@@ -33,10 +33,15 @@
       <div class="search-row">
         <input id="searchInput" type="search" placeholder="搜名称、颜色、风格，比如「黑色」「针织」" autocomplete="off" spellcheck="false">
       </div>
-      <div class="chips" id="catChips"></div>
-      <div class="grid" id="closetGrid"></div>
+      <div class="closet-tabs" id="closetTabs"></div>
+      <div class="closet-layout">
+        <aside class="cat-side" id="catChips" aria-label="全部分类"></aside>
+        <div class="closet-main" id="closetGrid"></div>
+      </div>
       <div id="closetEmpty"></div>
     </section>
+
+    <section class="pane" id="paneLikes" hidden aria-label="我的喜欢"></section>
 
     <section class="pane" id="paneMe" hidden aria-label="偏好与设置"></section>
   </main>
@@ -44,6 +49,7 @@
   <nav class="bottom-nav" id="bottomNav" aria-label="主导航">
     <button type="button" data-tab="try" class="on"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a2 2 0 0 1 2 2c0 1.3-1.1 1.8-2 2.4"/><path d="M12 8.4 4.4 13.5a1.1 1.1 0 0 0 .6 2h14a1.1 1.1 0 0 0 .6-2L12 8.4z"/></svg></span><span>试衣间</span></button>
     <button type="button" data-tab="closet"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 9.5h16"/><path d="M9 14h6"/></svg></span><span>我的衣柜</span></button>
+    <button type="button" data-tab="likes"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.5-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.7-7.5 10.2-7.5 10.2z"/></svg></span><span>我的喜欢</span></button>
     <button type="button" data-tab="me"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 19.5c.6-3.3 3.1-5 6.5-5s5.9 1.7 6.5 5"/></svg></span><span>偏好</span></button>
   </nav>
   <div id="toast" hidden></div>

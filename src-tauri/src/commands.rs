@@ -14444,6 +14444,28 @@ pub async fn wardrobe_item_png(id: String) -> Result<serde_json::Value, String> 
     .map_err(|e| format!("读取单品图片异常：{}；请重试。", e))?
 }
 
+/// 电子衣柜：读取单件单品缩略图（data URL；系统默认衣物读内置缩略图，用户衣物读 thumbs/）。
+#[tauri::command]
+pub async fn wardrobe_item_thumb(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::item_thumb_json(&root, &id)
+    })
+    .await
+    .map_err(|e| format!("读取单品缩略图异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：调整单品主色（只改主色色值：系统默认衣物写本机覆盖，用户衣物写回单品；不改图片）。
+#[tauri::command]
+pub async fn wardrobe_set_item_color(id: String, color_hex: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::set_item_color_in(&root, &id, &color_hex)
+    })
+    .await
+    .map_err(|e| format!("调整主色异常：{}；请重试。", e))?
+}
+
 /// 电子衣柜：改单品分类 / 名称 / 颜色 / 收藏。
 #[tauri::command]
 pub async fn wardrobe_update_item(id: String, patch: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -14488,27 +14510,91 @@ pub async fn wardrobe_record_outfit(outfit: serde_json::Value, kind: String) -> 
     .map_err(|e| format!("记录搭配反馈异常：{}；请重试。", e))?
 }
 
-/// 电子衣柜：生成专属模特全身照（豆包 / 混元文生图，正面站姿、浅灰影棚背景）→ 缓存到 model/。
+/// 电子衣柜：生成新模特（可带形象特征描述；豆包 / 混元文生图，正面站姿、浅灰影棚背景）→ 加入模特库并设为当前模特。
 #[tauri::command]
-pub async fn wardrobe_model_generate(app: tauri::AppHandle, variant: Option<String>) -> Result<serde_json::Value, String> {
+pub async fn wardrobe_model_generate(
+    app: tauri::AppHandle,
+    variant: Option<String>,
+    description: Option<String>,
+) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
         let cfg = crate::config::load(&app);
-        crate::wardrobe::model_generate_in(&root, Some(&cfg), variant.as_deref().unwrap_or("female"))
+        crate::wardrobe::model_generate_in(
+            &root,
+            Some(&cfg),
+            variant.as_deref().unwrap_or("female"),
+            description.as_deref().unwrap_or(""),
+        )
     })
     .await
     .map_err(|e| format!("生成专属模特异常：{}；请重试。", e))?
 }
 
-/// 电子衣柜：读取当前专属模特全身照（data URL，画布显示用）。
+/// 电子衣柜：上传用户自己的照片当模特（本地图片路径）→ 存进模特库并设为当前模特（不动原图）。
 #[tauri::command]
-pub async fn wardrobe_model_png() -> Result<serde_json::Value, String> {
+pub async fn wardrobe_model_upload(path: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
-        crate::wardrobe::model_png_in(&root)
+        crate::wardrobe::model_upload_in(&root, &path)
+    })
+    .await
+    .map_err(|e| format!("上传模特照片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：切换当前使用的模特（从模特库里选一个）。
+#[tauri::command]
+pub async fn wardrobe_model_select(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::model_select_in(&root, &id)
+    })
+    .await
+    .map_err(|e| format!("切换模特异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：读取指定（默认当前）模特的全身照（data URL，画布 / 模特库缩略图显示用）。
+#[tauri::command]
+pub async fn wardrobe_model_png(model_id: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::model_png_in(&root, model_id.as_deref())
     })
     .await
     .map_err(|e| format!("读取模特照片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：「我的喜欢」——喜欢当前这套 AI 试穿成片（复制到 favorites/ 持久保存）。
+#[tauri::command]
+pub async fn wardrobe_favorite_add(key: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::favorite_add_in(&root, &key)
+    })
+    .await
+    .map_err(|e| format!("收藏试穿成片异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：「我的喜欢」——置顶 / 取消置顶。
+#[tauri::command]
+pub async fn wardrobe_favorite_pin(key: String, pinned: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::favorite_pin_in(&root, &key, pinned)
+    })
+    .await
+    .map_err(|e| format!("调整置顶异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜：「我的喜欢」——取消收藏（收藏图移到衣柜 trash/favorites/ 保留）。
+#[tauri::command]
+pub async fn wardrobe_favorite_remove(key: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::wardrobe::favorite_remove_in(&root, &key)
+    })
+    .await
+    .map_err(|e| format!("取消收藏异常：{}；请重试。", e))?
 }
 
 /// 电子衣柜：AI 试穿（模特 + 所选单品多图参考 → 图生图），同组合命中缓存秒出；`force` 强制重新生成。

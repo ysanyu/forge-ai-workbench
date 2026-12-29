@@ -148,6 +148,12 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(/[^:\n]sources[^\n]*trash|trash[^\n]*sources/.test("") || (wdRs.includes("sources") && wdRs.includes("trash") && wdRs.includes("rename")), "移出衣柜只能移动应用生成产物、保留原图副本（不删用户文件）");
   assert.ok(css.includes(".wd-stage") && css.includes("#wdComposePane") && css.includes(".wd-grid") && css.includes(".wd-tryon-note"), "缺少电子衣柜样式");
   assert.ok(main.includes("showWdH5Modal") && main.includes("wdH5Strip") && main.includes("wdH5ModalCopy") && main.includes("wdH5Open"), "手机访问地址必须常驻可复制（弹窗 + 页面地址条），不能只在 toast 里一闪而过");
+  assert.ok(main.includes("wdModelDesc") && main.includes("wdModelList") && main.includes("uploadModel") && main.includes("switchModel"), "电子衣柜：生成模特可描述形象特征 + 上传自传照片当模特 + 切换模特（桌面）");
+  assert.ok(main.includes("wdClosetTabs") && main.includes("wd-season-block") && main.includes("wd-color-pick") && main.includes("wdOpenLightbox"), "我的衣柜：系统默认 / 用户生成 tab + 左侧分类 + 右侧季节分组 + 调主色 + 点图放大（桌面）");
+  const h5ui = readFileSync(new URL("src-tauri/resources/wardrobe-h5/h5.js", root), "utf8");
+  assert.ok(h5ui.includes("modelDesc") && h5ui.includes("uploadModel") && h5ui.includes("switchModel") && h5ui.includes("paneLikes") && h5ui.includes("toggleLike"), "手机 H5：支持形象特征生成 / 上传照片当模特 / 切换模特 / 我的喜欢");
+  assert.ok(h5ui.includes("closetTab") && h5ui.includes("SEASON_ORDER") && h5ui.includes("color-pick") && h5ui.includes("openLightbox"), "手机 H5：系统默认 / 用户生成 + 季节分组 + 调主色 + 点击放大");
+  assert.ok(h5ui.includes('S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady'), "手机 H5：AI 试穿 loading 必须持续到换装（新图加载）完成");
   assert.ok(main.includes("wdH5ModalTunnelToken") && main.includes("wdH5ModalTunnelStart") && main.includes("wdH5ModalTunnelStop") && main.includes("wdH5ModalTunnelUrl"), "cpolar 内网穿透必须在手机访问弹窗内可填令牌 / 获取外网地址 / 关闭并显示公网地址");
   assert.ok(!main.includes('id="wdTunnelCard"') && !main.includes('id="wdTunnelProvider"'), "工具设置里不再放内网穿透卡片（已挪进手机访问弹窗）");
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
