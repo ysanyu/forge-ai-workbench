@@ -5,6 +5,27 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.196] - 2026-12-29
+
+### 新增
+- **新工具「懒人化妆」（仿照懒人电子衣柜）**：桌面工具库第 13 个入口 + 手机 H5「妆造」页，和换装共用同一份衣柜数据与生图通道。
+  - **系统默认化妆用品目录（43 件 / 7 类）**：底妆（妆前乳、粉底液、气垫、粉底霜、遮瑕、素颜霜、散粉、粉饼、定妆喷雾）、眉妆（眉笔、眉粉、染眉膏、眉胶）、眼妆（眼影盘、单色眼影、眼线笔、眼线液、睫毛膏、假睫毛、双眼皮贴、卧蚕笔、眼部打底）、腮红（腮红、腮红膏、腮红液）、修容高光（修容粉、修容棒、高光、鼻影粉）、唇妆（口红、唇釉、唇泥、唇蜜、唇线笔、润唇膏）、卸妆 / 工具（卸妆水、卸妆油、卸妆膏、化妆刷、美妆蛋、睫毛夹、修眉刀、卸妆棉）；`src/makeup-art.js` 给每种品类画 SVG 线条插画（桌面 / 手机共用）。
+  - **一键换色**：每件化妆品下方取色器改主色（只存本机 `~/Documents/ForgeWardrobe/makeup.json` 的 `colors` 覆盖，不改内置目录）；插画与妆容提示词立即用新颜色。
+  - **AI 妆造**：选几样化妆品（最多 8 件）→「生成妆造」→ 以衣柜当前模特全身照为参考图生图（没有模特就先生成默认女模特），提示词要求「只给模特化妆，保持脸型 / 发型 / 身材 / 姿势 / 原有服装与背景一致」，逐件写入品类、颜色 HEX 与妆效（如口红「唇部上色饱满、唇线清晰」），约 15~30 秒；成片存 `makeup/looks/mk-*.png`（最多 12 张，超出移 `trash/makeup/`）。
+  - **默认脸部特写半身照，放大看全身**：妆造预览用 `object-fit: cover; object-position: 50% 8%`（4:5 画框）默认展示脸部特写；点图片（或「放大看全身」）弹全屏 lightbox 查看完整全身照。
+  - **带妆造归档为衣柜模特**：「归档为衣柜模特」→ `wardrobe::model_import_png_in` 把带妆全身照存进 `model/makeup-r<rev>.png`（`kind: makeup`），加入懒人电子衣柜「我的模特」并设为当前模特；切回换装即可用带妆模特试穿，可在「我的模特」里切换 / 删除。
+  - **后端**：新增 `src-tauri/src/makeup.rs`（`CATALOG` 43 件 / `state_in` / `set_color_in` / `set_selected_in` / `makeup_prompt` / `generate_in` / `look_png_in` / `look_file_path` / `archive_in` + 5 单测）；`wardrobe.rs` 新增 `active_model_info` / `ensure_model_for_makeup` / `makeup_generate_image` / `model_import_png_in`；6 个 async 命令 `makeup_state` / `makeup_set_color` / `makeup_set_selected` / `makeup_generate` / `makeup_look_png` / `makeup_archive`（共 **557** 个命令）；H5 接口 `api/makeup/state|color|select|generate|archive`、`api/makeup/look/<id>.png`、静态 `makeup-art.js`。
+- **手机 H5 默认进入选择页（妆造 / 换装）**：打开手机访问地址先显示选择页（两张卡片：妆造 · 懒人化妆 / 换装 · 懒人电子衣柜），点选后进入对应工具，并可随时「返回选择」；两个工具共用同一口令地址、同一份 `~/Documents/ForgeWardrobe/` 与电脑端 AI 能力（Key 不出本机）。
+- **懒人电子衣柜画布去掉默认边框、高度占满**：`wardrobe-art.js` 重写为全幅展示（`WARDROBE_ART 720×1080` 2:3，`PHOTO_INNER = 整张画布`，无相框 / 纸边 / 胶带 / 底部说明条），`fitCanvas` 按展示区可用高度撑满（宽度不够再按宽收缩）；`#wdCanvas` 1440×2160，舞台去边框与阴影，模特 / 试穿成片直接铺满右侧展示区；点图片仍可放大看大图。
+- **工具库列表加高，描述不再被截断**：`.toolbox-card` 由正方形 `aspect-ratio:1/1` 改为 `min-height:232px`，`.toolbox-desc` 由 3 行 49.5px 改为 4 行 66px（`-webkit-line-clamp:4`），保持 `grid-auto-rows:1fr` 等高；工具库入口 12 → **13** 个（新增「懒人化妆」）。
+
+### 修复
+- **女模特默认形象描述太露骨**：`model_prompt_with` 女性默认形象由「童颜巨乳，丸子头，白幼瘦」改为「清纯娃娃脸，丸子头，皮肤白皙，身材纤细」（已存在本机衣柜女模特旧描述 / 提示词同步替换）。
+
+### 测试
+- Rust：`makeup` 5 条单测（默认目录 43 件 + 7 类 + 常见品名 / 换色与选品本机持久化 / 提示词含品名颜色与只改妆容规则 / 未选品与只选工具与无生图通道给人话错 / 归档需先有妆造）；`wardrobe_h5` 补选择页 HTML、`makeup-art.js`、`api/makeup/*` 状态 / 换色 / 选品 / 无生图通道报错 / 无妆造归档报错 / look 404；全量 `cargo test --lib` **1047 passed / 13 ignored**。
+- JS / 冒烟：`tests/wardrobe.test.js` 补化妆品 SVG 插画 / 化妆页命令注册 / H5 选择页与化妆接口守卫；`tests/ui-discipline.test.js` 补懒人化妆页与全幅画布 / 4 行描述守卫；工具数 13 同步到各测试；`scripts/ui_smoke.py` 新增 `makeup_*` 桩与懒人化妆冒烟（分类 / SVG / 选 2 件 / 换色 / 生成妆造 / 归档为衣柜模特），`/tmp/wd_smoke.py` 节选通过；真实 H5 服务 + 手机视口实测：默认选择页（2 卡片）→ 妆造页 43 件化妆品 / 8 个分类 / SVG / 取色器 / 基础模特图 → 选 2 件 + 口红换色 → 返回选择 → 换装 117 件，页面 0 报错。
+
 ## [2.33.195] - 2026-12-29
 
 ### 新增

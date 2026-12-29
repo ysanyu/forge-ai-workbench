@@ -14620,6 +14620,80 @@ pub async fn wardrobe_tryon(app: tauri::AppHandle, item_ids: Vec<String>, force:
     .map_err(|e| format!("AI 试穿异常：{}；请重试。", e))?
 }
 
+// ---------- 工具库 · 懒人化妆（系统默认化妆品目录 + 一键换色 + AI 妆造 + 归档为衣柜模特） ----------
+
+/// 懒人化妆：状态（系统默认化妆品 / 选中 / 当前妆造 / 衣柜当前模特 / 是否可用生图通道）。
+#[tauri::command]
+pub async fn makeup_state(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        let mut st = crate::makeup::state_in(&root)?;
+        if let Some(o) = st.as_object_mut() {
+            o.insert("imageGen".into(), crate::wardrobe::image_gen_status(Some(&cfg)));
+        }
+        Ok(st)
+    })
+    .await
+    .map_err(|e| format!("读取懒人化妆状态异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：一键换色（某件化妆品的颜色，本机 makeup.json 覆盖）。
+#[tauri::command]
+pub async fn makeup_set_color(id: String, color_hex: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::set_color_in(&root, &id, &color_hex)
+    })
+    .await
+    .map_err(|e| format!("调整化妆品颜色异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：选择 / 取消选择本次要用的化妆品（传完整 ids）。
+#[tauri::command]
+pub async fn makeup_set_selected(ids: Vec<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::set_selected_in(&root, &ids)
+    })
+    .await
+    .map_err(|e| format!("保存化妆品选择异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：生成妆造（衣柜当前模特全身照 + 所选化妆品 / 颜色 → 图生图，只改妆容）。
+#[tauri::command]
+pub async fn makeup_generate(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        crate::makeup::generate_in(&root, Some(&cfg))
+    })
+    .await
+    .map_err(|e| format!("生成妆造异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：读取当前 / 指定妆造全身照（data URL，桌面显示用）。
+#[tauri::command]
+pub async fn makeup_look_png(look_id: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::look_png_in(&root, look_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("读取妆造成片异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：把当前 / 指定妆造归档为衣柜模特（进入懒人电子衣柜「我的模特」）。
+#[tauri::command]
+pub async fn makeup_archive(look_id: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::archive_in(&root, look_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("归档为衣柜模特异常：{}；请重试。", e))?
+}
+
 /// 电子衣柜 · 手机 H5 访问：启动（同一 Wi-Fi 下用手机浏览器打开，AI 仍在电脑上跑）。
 #[tauri::command]
 pub async fn wardrobe_h5_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {

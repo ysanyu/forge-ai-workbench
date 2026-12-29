@@ -205,6 +205,7 @@ import {
   tryonSelectionIds,
 } from "./wardrobe.js";
 import { WARDROBE_ART, drawWardrobeArt } from "./wardrobe-art.js";
+import { makeupSvg } from "./makeup-art.js";
 import {
   WB_AUTO_ITEMS,
   formatWbBytes,
@@ -3647,7 +3648,7 @@ function renderApp() {
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
             </button>
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
-              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">12 个工具</span>
+              ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">13 个工具</span>
             </button>
           </div>
           <div class="side-foot-info">
@@ -3807,6 +3808,8 @@ function renderApp() {
         mountZeroAnimPage(host);
       } else if (S.toolPage === "wardrobe") {
         mountWardrobePage(host);
+      } else if (S.toolPage === "makeup") {
+        mountMakeupPage(host);
       } else {
         host.innerHTML = toolboxPageHtml(active);
         bindToolboxPage();
@@ -33756,7 +33759,7 @@ function mountWardrobePage(host) {
                 <div class="ic-card-actions"><span class="ic-muted" id="wdArtMeta"></span></div>
               </div>
               <div class="wd-stage" id="wdStage">
-                <canvas id="wdCanvas" width="1440" height="1840" aria-label="AI 专属模特试衣间：选单品后 AI 生成模特真实上身照"></canvas>
+                <canvas id="wdCanvas" width="1440" height="2160" aria-label="AI 专属模特试衣间：选单品后 AI 生成模特真实上身照"></canvas>
               </div>
             </section>
             <section class="ic-pane ic-compose-pane" id="wdComposePane"></section>
@@ -33773,9 +33776,14 @@ function mountWardrobePage(host) {
     if (!stage || !cv) return;
     const r = stage.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    const scale = Math.min((r.width - 10) / WARDROBE_ART.w, (r.height - 10) / WARDROBE_ART.h);
-    cv.style.width = `${Math.max(90, Math.floor(WARDROBE_ART.w * scale))}px`;
-    cv.style.height = `${Math.max(115, Math.floor(WARDROBE_ART.h * scale))}px`;
+    // 高度占满展示区（去掉相框后整张画布就是模特 / 试穿成片），宽度放不下时再按宽度收缩
+    const availW = Math.max(120, r.width - 2);
+    const availH = Math.max(180, r.height - 2);
+    let h = availH;
+    let w = h * (WARDROBE_ART.w / WARDROBE_ART.h);
+    if (w > availW) { w = availW; h = w * (WARDROBE_ART.h / WARDROBE_ART.w); }
+    cv.style.width = `${Math.floor(w)}px`;
+    cv.style.height = `${Math.floor(h)}px`;
   };
 
   const redrawArt = () => {
@@ -35645,6 +35653,31 @@ function toolboxPageHtml(active) {
           <span class="toolbox-name">懒人电子衣柜</span>
           <span class="toolbox-desc">照片自动拆解单品归档 · AI 生图全身模特 + AI 真实试穿搭配</span>
         </button>
+        <button class="toolbox-card" id="toolboxMakeup" type="button" data-tool="makeup" title="打开懒人化妆：系统默认化妆品（口红 / 粉底液 / 眼影…）一键换色，AI 给模特上妆生成带妆全身照，可归档为衣柜模特">
+          <span class="toolbox-art" aria-hidden="true">
+            <svg viewBox="0 0 120 84" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="tboxMakeupGrad" x1="8" y1="8" x2="112" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#f7b7c8"/><stop offset=".55" stop-color="#e4658a"/><stop offset="1" stop-color="#7b4db8"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="7" width="108" height="70" rx="16" fill="url(#tboxMakeupGrad)"/>
+              <rect x="20" y="32" width="16" height="30" rx="4" fill="#2b2530"/>
+              <rect x="20" y="26" width="16" height="7" fill="#d9c9b8"/>
+              <path d="M22 26l2-13 10 3-2 10z" fill="#e2374f"/>
+              <circle cx="60" cy="28" r="9" fill="#fbf5e6"/>
+              <path d="M60 19c5 0 8 4 8 9 0 6-4 10-8 10V19Z" fill="#241f2c" fill-opacity=".85"/>
+              <path d="M44 46h34l8 18H36l8-18Z" fill="#fbf5e6" fill-opacity=".93"/>
+              <circle cx="52" cy="55" r="3.5" fill="#e2374f"/><circle cx="62" cy="55" r="3.5" fill="#f0a04b"/><circle cx="72" cy="55" r="3.5" fill="#7b4db8"/>
+              <circle cx="94" cy="30" r="11" fill="#fbf5e6" fill-opacity=".92"/>
+              <circle cx="90" cy="27" r="1.8" fill="#241f2c"/><circle cx="98" cy="27" r="1.8" fill="#241f2c"/>
+              <path d="M90 34q4 3 8 0" stroke="#e2374f" stroke-width="2" stroke-linecap="round"/>
+              <path d="M100 52l1.6 3.4 3.4 1.6-3.4 1.6L100 62l-1.6-3.4-3.4-1.6 3.4-1.6L100 52Z" fill="#fff" fill-opacity=".9"/>
+            </svg>
+          </span>
+          <span class="toolbox-name">懒人化妆</span>
+          <span class="toolbox-desc">默认化妆品目录一键换色 · AI 带妆模特脸部特写，可归档为衣柜模特</span>
+        </button>
         <div class="toolbox-card toolbox-card-more" aria-hidden="true">
           <span class="toolbox-art toolbox-art-more">${icon("sparkles", 28)}</span>
           <span class="toolbox-name">更多工具</span>
@@ -35710,6 +35743,262 @@ function bindToolboxPage() {
     S.toolPage = "wardrobe";
     renderApp();
   });
+  document.getElementById("toolboxMakeup")?.addEventListener("click", () => {
+    S.toolPage = "makeup";
+    renderApp();
+  });
+}
+
+/* ---------------- 工具箱：懒人化妆（系统默认化妆品一键换色 + AI 妆造 + 归档为衣柜模特） ---------------- */
+let MU = null;
+function makeupUiState() {
+  if (!MU) {
+    MU = { session: 0, data: null, loading: true, error: "", cat: "all", busy: false, busyText: "", msg: "", msgTone: "", lookUrl: "", lookIsBase: true };
+  }
+  return MU;
+}
+
+async function makeupLoadState(showLoading = true) {
+  const st = makeupUiState();
+  const session = ++st.session;
+  if (showLoading) { st.loading = true; makeupRefresh(); }
+  try {
+    const raw = await invoke("makeup_state");
+    if (st.session !== session) return;
+    st.data = raw || null;
+    st.error = "";
+    st.loading = false;
+    // 当前妆造成片 > 基础模特全身照
+    const cur = st.data && st.data.current;
+    if (cur && cur.exists) {
+      try {
+        const png = await invoke("makeup_look_png", { lookId: cur.id });
+        if (st.session === session && png && png.dataUrl) { st.lookUrl = String(png.dataUrl); st.lookIsBase = false; }
+      } catch (e) { /* 读成片失败：退回基础模特预览 */ }
+    }
+    if (!st.lookUrl || st.lookIsBase) {
+      const model = st.data && st.data.model;
+      if (model && model.exists) {
+        try {
+          const mp = await invoke("wardrobe_model_png");
+          if (st.session === session && mp && mp.dataUrl && !st.lookUrl) { st.lookUrl = String(mp.dataUrl); st.lookIsBase = true; }
+        } catch (e) { /* 无基础模特：显示占位 */ }
+      }
+    }
+  } catch (e) {
+    if (st.session !== session) return;
+    st.loading = false;
+    st.error = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  makeupRefresh();
+}
+
+function makeupRefresh() {
+  const host = document.getElementById("muPage");
+  if (!host) return;
+  const st = makeupUiState();
+  const d = st.data || {};
+  const items = Array.isArray(d.items) ? d.items : [];
+  const cats = Array.isArray(d.categories) ? d.categories : [];
+  const selected = items.filter((x) => x.selected);
+  const selCount = document.getElementById("muSelCount");
+  if (selCount) selCount.textContent = `已选 ${selected.length} / 8`;
+  const meta = document.getElementById("muModelMeta");
+  if (meta) {
+    const ig = d.imageGen || {};
+    meta.textContent = `${ig.available ? (ig.providerLabel || "生图就绪") : "生图未配置"} · 基础模特 ${d.model && d.model.exists ? "已就绪" : "未生成"}`;
+  }
+  const catsBox = document.getElementById("muCats");
+  if (catsBox) {
+    const counts = {};
+    for (const it of items) counts[it.category] = (counts[it.category] || 0) + 1;
+    const chips = [{ id: "all", label: "全部", n: items.length }, ...cats.map((c) => ({ id: c.id, label: c.label, n: counts[c.id] || 0 }))];
+    catsBox.innerHTML = chips.map((c) => `<button type="button" class="mu-chip ${st.cat === c.id ? "active" : ""}" data-mu-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+  }
+  const grid = document.getElementById("muGrid");
+  if (grid) {
+    const list = items.filter((it) => st.cat === "all" || it.category === st.cat);
+    grid.innerHTML = list.map((it) => `<article class="mu-card ${it.selected ? "selected" : ""}" data-mu-id="${esc(it.id)}">
+      <div class="mu-art">${makeupSvg(it.shape, it.colorHex, 54)}</div>
+      <div class="mu-name">${esc(it.name)}</div>
+      <div class="mu-cat">${esc(it.categoryLabel || "")}</div>
+      <div class="mu-color-row">
+        <i class="mu-dot" style="background:${esc(it.colorHex)}"></i>
+        <input class="mu-color-pick" type="color" data-mu-color="${esc(it.id)}" value="${esc(/^#[0-9a-fA-F]{6}$/.test(it.colorHex || "") ? it.colorHex : "#c23b2c")}" title="一键换颜色（只改这件化妆品的颜色）" aria-label="调整${esc(it.name)}的颜色" />
+        <button type="button" class="btn-sm mu-pick ${it.selected ? "primary" : ""}" data-mu-act="toggle" data-id="${esc(it.id)}">${it.selected ? "已选" : "选用"}</button>
+      </div>
+    </article>`).join("") || `<div class="ic-hint">这个分类下还没有化妆品。</div>`;
+  }
+  const stage = document.getElementById("muStage");
+  if (stage) {
+    if (st.lookUrl) {
+      stage.classList.remove("empty");
+      stage.innerHTML = `<img class="mu-stage-img" src="${st.lookUrl}" alt="${st.lookIsBase ? "基础模特（默认脸部特写，点击放大看全身）" : "当前妆造（默认脸部特写，点击放大看全身）"}" title="点一下放大看全身" />${st.busy ? `<div class="mu-stage-overlay"><span class="spinner"></span><span>${esc(st.busyText || "AI 正在化妆…")}</span></div>` : ""}<span class="mu-stage-tag">${st.lookIsBase ? "基础模特 · 点开放大看全身" : "当前妆造 · 点开放大看全身"}</span>`;
+    } else {
+      stage.classList.add("empty");
+      stage.innerHTML = st.loading ? `<div class="mu-stage-empty"><span class="spinner"></span> 正在读取化妆箱…</div>` : `<div class="mu-stage-empty">${st.error ? esc(st.error) : "还没有模特：选好化妆品点「生成妆造」，会自动生成默认女模特并上妆。"}</div>`;
+    }
+  }
+  const cur = d.current;
+  const note = document.getElementById("muNote");
+  if (note) {
+    const selNames = selected.map((x) => `${x.name}（${x.colorHex}）`).join("、");
+    note.innerHTML = st.error
+      ? `<span class="mu-err">${icon("triangle-alert", 12)} ${esc(st.error)}</span>`
+      : cur
+        ? `<b>当前妆造：</b>${esc(cur.title)}${cur.archivedModelId ? ` · <span class="mu-ok">${icon("circle-check", 12)} 已归档为衣柜模特（${esc(cur.archivedModelId)}）</span>` : ""}<br/><span class="mu-muted">${esc(cur.createdAt || "")} 生成；默认显示脸部特写，点图片或「放大看全身」可查看全身照。</span>`
+        : `<span class="mu-muted">选好化妆品后点「生成妆造」：AI 会用基础模特全身照做参考，只改妆容（保持人物 / 服装 / 背景），约 15~30 秒。</span>`;
+    if (selNames) note.innerHTML += `<br/><span class="mu-muted">本次已选：${esc(selNames)}</span>`;
+    if (st.msg) note.innerHTML += `<br/><span class="${st.msgTone === "error" ? "mu-err" : "mu-ok"}">${esc(st.msg)}</span>`;
+  }
+  const genBtn = document.getElementById("muGenBtn");
+  if (genBtn) {
+    genBtn.disabled = !!st.busy || !selected.length;
+    genBtn.textContent = st.busy ? (st.busyText || "生成中…") : (cur ? "重新生成妆造" : "生成妆造");
+  }
+  const archBtn = document.getElementById("muArchiveBtn");
+  if (archBtn) archBtn.disabled = !!st.busy || !(cur && cur.exists);
+}
+
+function mountMakeupPage(host) {
+  const st = makeupUiState();
+  const alive = () => host.isConnected && S.toolsOpen && S.toolPage === "makeup";
+  host.innerHTML = `
+    <div class="vt-page" id="muPage">
+      <div class="vt-page-head">
+        <button class="toolbox-back" id="muBack" type="button" title="返回工具库">${icon("arrow-left", 14)}<span>返回工具库</span></button>
+        <div class="vt-page-titles">
+          <div class="vt-page-title">${icon("sparkles", 19)}<span>懒人化妆</span>
+            <span class="vt-tip" tabindex="0" role="note" aria-label="使用方式">
+              ${icon("info", 13)}<span class="vt-tip-label">使用方式</span>
+              <span class="vt-tip-pop">
+                <b>使用方式</b>
+                <ol>
+                  <li><b>选化妆品</b>：左侧「我的化妆箱」是系统默认化妆品目录（底妆 / 眉妆 / 眼妆 / 腮红 / 修容高光 / 唇妆 / 卸妆工具），点「选用」挑几样（最多 8 件）。</li>
+                  <li><b>一键换色</b>：每件化妆品下方点色块 / 取色器就能换颜色（如口红换豆沙色、眼影换大地色），改色只影响这件化妆品，并写进妆容提示词。</li>
+                  <li><b>生成妆造</b>：点「生成妆造」——以衣柜当前模特全身照为参考图（没有就先生成默认女模特），只改妆容、保持人物 / 服装 / 背景；右侧默认显示<b>脸部特写半身照</b>，点图片或「放大看全身」查看完整全身照。</li>
+                  <li><b>归档为衣柜模特</b>：满意后点「归档为衣柜模特」，带妆全身照会存进懒人电子衣柜「我的模特」（kind：妆造），切回换装即可用这个带妆模特试穿。</li>
+                  <li><b>手机也能用</b>：点右上「手机访问」，手机打开同一地址默认进入选择页（妆造 / 换装），两个工具共用同一份数据。</li>
+                </ol>
+              </span>
+            </span>
+          </div>
+        </div>
+        <div class="wb-head-actions mu-head-actions">
+          <button class="btn-sm" id="muH5Btn" type="button" title="手机 H5 访问（手机打开地址默认进入选择页：妆造 / 换装）">${icon("globe", 12)} 手机访问</button>
+          <button class="btn-sm" id="muRefreshBtn" type="button" title="刷新化妆箱 / 当前妆造">${icon("refresh-cw", 12)} 刷新</button>
+        </div>
+      </div>
+      <div class="vt-page-body vt-stack mu-body">
+        <div class="mu-work" id="muWork">
+          <section class="ic-pane ic-history-pane mu-left">
+            <div class="ic-card-head">
+              <div class="ic-card-title">${icon("palette", 15)}<span>我的化妆箱</span><span class="ic-badge" id="muSelCount">已选 0 / 8</span></div>
+              <div class="ic-card-actions"><button class="btn-sm" type="button" data-mu-act="clearSel" title="取消全部已选化妆品">清空选择</button></div>
+            </div>
+            <div class="mu-cats" id="muCats"></div>
+            <div class="ic-history-scroll" id="muScroll"><div class="mu-grid" id="muGrid"></div></div>
+          </section>
+          <section class="ic-pane ic-effect-pane mu-right">
+            <div class="ic-card-head">
+              <div class="ic-card-title">${icon("sparkles", 15)}<span>妆造预览</span><span class="ic-badge" id="muBadge">脸部特写</span></div>
+              <div class="ic-card-actions"><span class="ic-muted" id="muModelMeta"></span></div>
+            </div>
+            <div class="mu-stage empty" id="muStage"></div>
+            <div class="mu-actions">
+              <button class="btn-sm primary" id="muGenBtn" type="button" data-mu-act="generate">生成妆造</button>
+              <button class="btn-sm" id="muArchiveBtn" type="button" data-mu-act="archive" title="把带妆全身照归档为懒人电子衣柜的模特">${icon("archive", 12)} 归档为衣柜模特</button>
+              <button class="btn-sm" type="button" data-mu-act="zoom" title="放大查看全身照">${icon("maximize-2", 12)} 放大看全身</button>
+            </div>
+            <div class="mu-note" id="muNote"></div>
+          </section>
+        </div>
+      </div>
+    </div>`;
+  const q = (s) => host.querySelector(s);
+  q("#muBack")?.addEventListener("click", () => { S.toolPage = ""; renderApp(); });
+  q("#muRefreshBtn")?.addEventListener("click", () => { void makeupLoadState(true); });
+  q("#muH5Btn")?.addEventListener("click", () => { void wdH5Open(); });
+  q("#muStage")?.addEventListener("click", () => { if (st.lookUrl) wdOpenLightbox(st.lookUrl, st.lookIsBase ? "基础模特 · 全身照" : "妆造 · 全身照"); });
+  host.addEventListener("click", async (ev) => {
+    if (!alive()) return;
+    const cat = ev.target.closest("[data-mu-act='cat']");
+    if (cat) { st.cat = cat.dataset.cat || "all"; makeupRefresh(); return; }
+    const toggle = ev.target.closest("[data-mu-act='toggle']");
+    if (toggle) {
+      const id = toggle.dataset.id || "";
+      const items = (st.data && st.data.items) || [];
+      let ids = items.filter((x) => x.selected).map((x) => x.id);
+      ids = ids.includes(id) ? ids.filter((x) => x !== id) : ids.concat([id]);
+      if (ids.length > 8) { toast("一次最多选 8 件化妆品", "info"); return; }
+      try {
+        const raw = await invoke("makeup_set_selected", { ids });
+        st.data = Object.assign({}, st.data || {}, raw || {});
+        st.error = ""; st.msg = "";
+      } catch (e) { toast(`选择失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error"); }
+      makeupRefresh();
+      return;
+    }
+    const act = ev.target.closest("[data-mu-act]")?.dataset.muAct || "";
+    if (act === "clearSel") {
+      try { const raw = await invoke("makeup_set_selected", { ids: [] }); st.data = Object.assign({}, st.data || {}, raw || {}); } catch (e) { /* ignore */ }
+      makeupRefresh();
+      return;
+    }
+    if (act === "generate") {
+      if (st.busy) return;
+      if (!(st.data && st.data.items || []).some((x) => x.selected)) { toast("先在左边「我的化妆箱」选几样化妆品（如粉底液、口红）", "info"); return; }
+      st.busy = true; st.busyText = "AI 正在化妆…"; st.msg = ""; st.error = "";
+      makeupRefresh();
+      try {
+        const res = await invoke("makeup_generate");
+        if (res && res.look) {
+          if (res.dataUrl) { st.lookUrl = String(res.dataUrl); st.lookIsBase = false; }
+          st.msg = "妆造已生成：默认显示脸部特写，点图片放大可看全身。";
+          st.msgTone = "";
+        }
+      } catch (e) {
+        st.error = String(e && e.message ? e.message : e).split("\n")[0];
+      }
+      st.busy = false; st.busyText = "";
+      await makeupLoadState(false);
+      return;
+    }
+    if (act === "archive") {
+      if (st.busy) return;
+      st.busy = true; st.busyText = "正在归档…"; st.msg = ""; makeupRefresh();
+      try {
+        const res = await invoke("makeup_archive", { lookId: (st.data && st.data.current && st.data.current.id) || null });
+        st.msg = `已归档为衣柜模特${res && res.model ? "（" + (res.model.id || "") + "）" : ""}：切到懒人电子衣柜「我的模特」即可选用。`;
+        st.msgTone = "";
+        toast("已归档为衣柜模特", "success");
+      } catch (e) {
+        st.error = String(e && e.message ? e.message : e).split("\n")[0];
+      }
+      st.busy = false; st.busyText = "";
+      await makeupLoadState(false);
+      return;
+    }
+    if (act === "zoom") {
+      if (!st.lookUrl) { toast("还没有可查看的模特 / 妆造图", "info"); return; }
+      wdOpenLightbox(st.lookUrl, st.lookIsBase ? "基础模特 · 全身照" : "妆造 · 全身照");
+    }
+  });
+  host.addEventListener("change", async (ev) => {
+    if (!alive()) return;
+    const t = ev.target;
+    if (!t || !t.matches || !t.matches("input[data-mu-color]")) return;
+    const id = t.dataset.muColor || "";
+    const hex = t.value || "";
+    try {
+      const raw = await invoke("makeup_set_color", { id, colorHex: hex });
+      st.data = Object.assign({}, st.data || {}, raw || {});
+      st.error = "";
+    } catch (e) { toast(`换色失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error"); }
+    makeupRefresh();
+  });
+  makeupRefresh();
+  void makeupLoadState(true);
 }
 
 /* ---------------- 工具箱：画风志（Frame Atlas：32 种画风 + 预制 Forge 风格参考样图） ---------------- */

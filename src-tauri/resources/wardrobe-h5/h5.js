@@ -8,8 +8,11 @@ import {
   profileFromForm, profileSummary, feedbackStats, outfitRecordFromSelection, outfitTitleFromSelection,
   tryonSelectionIds, tryonLocalKey, categoryLabel, colorHex, slotLabel, modelLabel, modelSubtitle,
 } from "./wardrobe.js";
+import { makeupSvg } from "./makeup-art.js";
 
 const S = {
+  mode: "home",
+  mu: null, muLoading: false, muBusy: false, muBusyText: "", muCat: "all", muLookUrl: "", muLookIsBase: true, muMsg: "", muError: "",
   data: null, loading: true, loadError: "",
   tab: "try",
   cat: "all", query: "",
@@ -650,6 +653,172 @@ async function setItemColor(id, hex) {
   if (involves && modelOk()) scheduleTryon(220);
 }
 
+// ---------- 默认选择页（妆造 / 换装）+ 懒人化妆（手机版） ----------
+
+function chooseMode(mode) {
+  S.mode = mode === "makeup" ? "makeup" : mode === "wardrobe" ? "wardrobe" : "home";
+  const home = $("#homeScreen"), app = $("#app"), mu = $("#makeupApp");
+  if (home) home.hidden = S.mode !== "home";
+  if (app) app.hidden = S.mode !== "wardrobe";
+  if (mu) mu.hidden = S.mode !== "makeup";
+  if (S.mode === "wardrobe") {
+    if (!S.data) void loadState();
+    else { renderAll(); syncModel(); }
+  } else if (S.mode === "makeup") {
+    void loadMakeupState(true);
+  }
+  if (!mode || mode === "home") window.scrollTo(0, 0);
+}
+
+function normalizeMakeupState(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  return {
+    items: Array.isArray(r.items) ? r.items.filter((x) => x && x.id).map((x) => ({
+      id: String(x.id), name: String(x.name || ""), category: String(x.category || ""), categoryLabel: String(x.categoryLabel || ""),
+      shape: String(x.shape || "jar"), colorHex: String(x.colorHex || "#c23b2c"), defaultColorHex: String(x.defaultColorHex || ""),
+      hint: String(x.hint || ""), selected: !!x.selected,
+    })) : [],
+    categories: Array.isArray(r.categories) ? r.categories.map((c) => ({ id: String(c.id || ""), label: String(c.label || "") })) : [],
+    selectedIds: Array.isArray(r.selectedIds) ? r.selectedIds.map(String) : [],
+    current: r.current && typeof r.current === "object" ? r.current : null,
+    model: r.model && typeof r.model === "object" ? r.model : { exists: false },
+    imageGen: r.imageGen && typeof r.imageGen === "object" ? r.imageGen : { available: false },
+  };
+}
+
+async function loadMakeupState(showLoading = true) {
+  if (showLoading) { S.muLoading = true; renderMakeupPane(); }
+  try {
+    const raw = await api("makeup/state");
+    S.mu = normalizeMakeupState(raw);
+    S.muError = "";
+    const cur = S.mu.current;
+    if (cur && cur.exists) {
+      S.muLookUrl = `api/makeup/look/${encodeURIComponent(cur.id)}.png?v=${encodeURIComponent(cur.createdAt || "")}`;
+      S.muLookIsBase = false;
+    } else if (S.mu.model && S.mu.model.exists) {
+      S.muLookUrl = `api/model?v=${Date.now()}`;
+      S.muLookIsBase = true;
+    } else {
+      S.muLookUrl = "";
+      S.muLookIsBase = true;
+    }
+  } catch (e) {
+    S.muError = e.message || String(e);
+  }
+  S.muLoading = false;
+  renderMakeupPane();
+}
+
+function renderMakeupPane() {
+  const pane = $("#makeupPane");
+  if (!pane || S.mode !== "makeup") return;
+  const st = S.mu || { items: [], categories: [], selectedIds: [], current: null, model: { exists: false } };
+  const items = st.items;
+  const cats = st.categories;
+  const selected = items.filter((x) => x.selected);
+  const chip = $("#muChip");
+  if (chip) chip.textContent = `已选 ${selected.length} / 8`;
+  const counts = {};
+  for (const it of items) counts[it.category] = (counts[it.category] || 0) + 1;
+  const catChips = [{ id: "all", label: "全部" }, ...cats]
+    .map((c) => `<button type="button" class="chip ${S.muCat === c.id ? "active" : ""}" data-mu-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} ${c.id === "all" ? items.length : (counts[c.id] || 0)}</button>`).join("");
+  const list = items.filter((it) => S.muCat === "all" || it.category === S.muCat);
+  const stage = S.muLookUrl
+    ? `<div class="mu-stage" data-mu-act="zoom" title="点开放大查看全身">
+        <img class="mu-stage-img" src="${esc(S.muLookUrl)}" alt="${S.muLookIsBase ? "基础模特" : "当前妆造"}" />
+        ${S.muBusy ? `<div class="stage-overlay">${spinner}<span>${esc(S.muBusyText || "AI 正在化妆…")}</span></div>` : ""}
+        <span class="stage-tag">${S.muLookIsBase ? "基础模特 · 点图放大看全身" : "当前妆造 · 点图放大看全身"}</span>
+      </div>`
+    : `<div class="mu-stage empty"><div class="stage-hint">${S.muLoading ? "正在读取化妆箱…" : "还没有模特：选好化妆品点「生成妆造」，会自动生成默认女模特并上妆"}</div></div>`;
+  const cur = st.current;
+  pane.innerHTML = `
+    ${S.muError ? `<div class="note error">${esc(S.muError)}</div>` : ""}
+    ${stage}
+    <div class="actions">
+      <button class="btn primary" type="button" data-mu-act="generate" ${S.muBusy || !selected.length ? "disabled" : ""}>${S.muBusy ? `${spinner} ${esc(S.muBusyText || "生成中…")}` : (cur ? "重新生成妆造" : "生成妆造")}</button>
+      <button class="btn" type="button" data-mu-act="archive" ${S.muBusy || !cur ? "disabled" : ""}>归档为衣柜模特</button>
+      <button class="btn" type="button" data-mu-act="refresh">刷新</button>
+    </div>
+    <div class="note">${cur ? `<b>当前妆造：</b>${esc(cur.title)}${cur.archivedModelId ? " · 已归档为衣柜模特" : ""}` : "选好化妆品点「生成妆造」：AI 以衣柜当前模特全身照为参考，只改妆容；默认脸部特写，点图片放大看全身。"}${selected.length ? `<br>已选：${esc(selected.map((x) => `${x.name}（${x.colorHex}）`).join("、"))}` : ""}${S.muMsg ? `<br>${esc(S.muMsg)}` : ""}</div>
+    <div class="chips mu-cats">${catChips}</div>
+    <div class="grid mu-grid">${list.map((it) => `<article class="card mu-card ${it.selected ? "selected" : ""}" data-mu-id="${esc(it.id)}">
+      <div class="mu-art">${makeupSvg(it.shape, it.colorHex, 54)}</div>
+      <div class="card-name">${esc(it.name)}</div>
+      <div class="card-meta">${esc(it.categoryLabel || "")}</div>
+      <div class="color-row">
+        <span class="color-dot" style="background:${esc(it.colorHex)}"></span>
+        <input type="color" class="color-pick" data-mu-color="${esc(it.id)}" value="${esc(/^#[0-9a-fA-F]{6}$/.test(it.colorHex || "") ? it.colorHex : "#c23b2c")}" aria-label="调整${esc(it.name)}的颜色" title="一键换色" />
+        <button type="button" class="btn small pick-btn ${it.selected ? "on" : ""}" data-mu-act="toggle" data-id="${esc(it.id)}">${it.selected ? "已选" : "选用"}</button>
+      </div>
+    </article>`).join("")}</div>`;
+}
+
+async function toggleMakeup(id) {
+  if (!S.mu) return;
+  let ids = S.mu.items.filter((x) => x.selected).map((x) => x.id);
+  ids = ids.includes(id) ? ids.filter((x) => x !== id) : ids.concat([id]);
+  if (ids.length > 8) { toast("一次最多选 8 件化妆品"); return; }
+  try {
+    const raw = await api("makeup/select", { method: "POST", body: JSON.stringify({ ids }) });
+    S.mu = normalizeMakeupState(raw);
+    S.muMsg = "";
+  } catch (e) { toast("选择失败：" + (e.message || e)); }
+  renderMakeupPane();
+}
+
+async function setMakeupColor(id, hex) {
+  try {
+    const raw = await api("makeup/color", { method: "POST", body: JSON.stringify({ id, colorHex: hex }) });
+    S.mu = normalizeMakeupState(raw);
+    S.muMsg = "";
+  } catch (e) { toast("换色失败：" + (e.message || e)); }
+  renderMakeupPane();
+}
+
+async function generateMakeup() {
+  if (S.muBusy) return;
+  if (!(S.mu && S.mu.items || []).some((x) => x.selected)) { toast("先在下面选几样化妆品（如粉底液、口红）"); return; }
+  S.muBusy = true; S.muBusyText = "AI 正在化妆…"; S.muMsg = ""; S.muError = "";
+  renderMakeupPane();
+  try {
+    const res = await api("makeup/generate", { method: "POST", body: "{}" });
+    if (res && res.look) {
+      S.muMsg = "妆造已生成：默认显示脸部特写，点图片放大可看全身。";
+      S.muBusyText = "正在加载成片…";
+      renderMakeupPane();
+      await loadMakeupState(false);
+      if (S.mu && S.mu.current) {
+        S.muLookUrl = `api/makeup/look/${encodeURIComponent(S.mu.current.id)}.png?v=${Date.now()}`;
+        S.muLookIsBase = false;
+      }
+    }
+  } catch (e) {
+    S.muError = e.message || String(e);
+    toast("生成妆造失败：" + S.muError);
+  }
+  S.muBusy = false; S.muBusyText = "";
+  renderMakeupPane();
+}
+
+async function archiveMakeup() {
+  if (S.muBusy) return;
+  if (!(S.mu && S.mu.current)) { toast("先生成一次妆造再归档"); return; }
+  S.muBusy = true; S.muBusyText = "正在归档…"; S.muMsg = ""; S.muError = "";
+  renderMakeupPane();
+  try {
+    const res = await api("makeup/archive", { method: "POST", body: JSON.stringify({ lookId: S.mu.current.id }) });
+    S.muMsg = `已归档为衣柜模特${res && res.model ? "（" + (res.model.id || "") + "）" : ""}：切到「换装」→ 偏好 → 我的模特里即可选用`;
+    toast("已归档为衣柜模特");
+    await loadMakeupState(false);
+  } catch (e) {
+    S.muError = e.message || String(e);
+    toast("归档失败：" + S.muError);
+  }
+  S.muBusy = false; S.muBusyText = "";
+  renderMakeupPane();
+}
+
 // ---------- 渲染 ----------
 
 function renderHeader() {
@@ -993,6 +1162,23 @@ function renderMePane() {
 
 function bindEvents() {
   document.addEventListener("click", (ev) => {
+    const homeBtn = ev.target.closest("[data-home]");
+    if (homeBtn) { chooseMode(homeBtn.dataset.home || "home"); return; }
+    if (ev.target.closest("#muHomeBtn")) { chooseMode("home"); return; }
+    const muBtn = ev.target.closest("[data-mu-act]");
+    if (muBtn) {
+      const act = muBtn.dataset.muAct || "";
+      if (act === "cat") { S.muCat = muBtn.dataset.cat || "all"; renderMakeupPane(); return; }
+      if (act === "toggle") { void toggleMakeup(muBtn.dataset.id || ""); return; }
+      if (act === "generate") { void generateMakeup(); return; }
+      if (act === "archive") { void archiveMakeup(); return; }
+      if (act === "refresh") { S.muMsg = ""; void loadMakeupState(true); return; }
+      if (act === "zoom") {
+        if (S.muLookUrl) openLightbox(S.muLookUrl, S.muLookIsBase ? "基础模特 · 全身照" : "妆造 · 全身照");
+        else toast("还没有可查看的模特 / 妆造图");
+        return;
+      }
+    }
     const tabBtn = ev.target.closest("#bottomNav [data-tab]");
     if (tabBtn) { switchTab(tabBtn.dataset.tab || "try"); return; }
     if (ev.target.closest("select")) return; // 下拉交给 change 事件，别触发卡片选中
@@ -1064,6 +1250,10 @@ function bindEvents() {
       if (f) void uploadModel(f);
       return;
     }
+    if (t.matches && t.matches("input[data-mu-color]")) {
+      void setMakeupColor(t.dataset.muColor || "", t.value || "");
+      return;
+    }
     if (t.matches && t.matches("input.color-pick")) {
       void setItemColor(t.dataset.colorId || "", t.value || "");
       return;
@@ -1101,7 +1291,8 @@ function bindEvents() {
 async function init() {
   bindEvents();
   renderTabs();
-  await loadState();
+  // 默认进入选择页（妆造 / 换装）；选「换装」后才加载衣柜数据
+  chooseMode("home");
 }
 
 void init();

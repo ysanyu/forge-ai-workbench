@@ -178,7 +178,7 @@ assert.equal(ZA_PROBE.minStd, 5);
 
 // 7) 源码守卫：入口 / 工具页 / 命令注册 / 冒烟桩 / 引擎资源
 assert.ok(main.includes('id="toolboxZeroAnim"') && main.includes("零生图动画"), "工具箱缺少零生图动画卡片");
-assert.ok(main.includes("12 个工具"), "侧栏应显示 12 个工具");
+assert.ok(main.includes("13 个工具"), "侧栏应显示 13 个工具");
 assert.ok(main.includes('id="zaPage"') && main.includes("mountZeroAnimPage"), "缺少零生图动画页面");
 assert.ok(main.includes('data-think-open="za"') && main.includes('case "za":'), "缺少思考过程入口 / 来源");
 assert.ok(main.includes("tool:za:chat") && main.includes("tool:za:probe") && main.includes("tool:za:export"), "后台浮窗缺少零生图动画任务");
@@ -195,6 +195,6 @@ for (const token of [".za-stage", ".za-controls", ".za-status", ".za-tabs", ".za
 assert.ok(rs.includes('include_str!("../resources/zero-anim/forge-papercraft.js")') && rs.includes('include_str!("../resources/zero-anim/forge-craft.js")') && rs.includes('include_str!("../resources/zero-anim/forge-anim-runtime.js")'), "Rust 应内嵌两套引擎与运行时");
 assert.ok(rs.includes("零生图") && rs.includes("ForgePaper.define") && rs.includes("ForgeCraft.define"), "提示词应说明两套引擎与零生图约束");
 assert.ok(smoke.includes('case "zero_anim_state"') && smoke.includes('case "zero_anim_chat"') && smoke.includes('case "zero_anim_encode_video"'), "冒烟缺少 zero_anim_* 桩");
-assert.ok(smoke.includes("#toolboxZeroAnim") && smoke.includes('"12 个工具"'), "冒烟需同步 12 个工具与零生图动画入口");
+assert.ok(smoke.includes("#toolboxZeroAnim") && smoke.includes('"13 个工具"'), "冒烟需同步 13 个工具与零生图动画入口");
 
 console.log("zero-anim tests passed");

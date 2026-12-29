@@ -31,6 +31,7 @@ const helperFiles = [
   ["zero-anim", "src/zero-anim.js"],
   ["wardrobe", "src/wardrobe.js"],
   ["wardrobe-art", "src/wardrobe-art.js"],
+  ["makeup-art", "src/makeup-art.js"],
   ["workbuddy-panel", "src/workbuddy-panel.js"],
 ];
 

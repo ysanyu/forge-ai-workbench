@@ -17,6 +17,7 @@ import {
   tryonSelectionIds, tryonLocalKey,
 } from "../src/wardrobe.js";
 import { WARDROBE_ART, PHOTO_FRAME, PHOTO_INNER, fitPhotoRect, drawWardrobeArt, WARDROBE_ART_META } from "../src/wardrobe-art.js";
+import { makeupSvg, MAKEUP_SHAPES } from "../src/makeup-art.js";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -327,11 +328,12 @@ assert.deepEqual(tryonSelectionIds(Object.assign({}, EMPTY_SELECTION), items), [
 assert.equal(tryonLocalKey(2, ["t1", "p1"]), "r2:t1,p1");
 assert.notEqual(tryonLocalKey(2, ["t1"]), tryonLocalKey(3, ["t1"]), "换模特版本后缓存键必须变化");
 
-assert.deepEqual(WARDROBE_ART, { w: 720, h: 920 });
-assert.equal(WARDROBE_ART_META.name, "ai-tryon-photo-frame");
-assert.ok(PHOTO_FRAME.x >= 0 && PHOTO_FRAME.x + PHOTO_FRAME.w <= WARDROBE_ART.w, "相框应在画布内");
-assert.ok(PHOTO_FRAME.y >= 0 && PHOTO_FRAME.y + PHOTO_FRAME.h <= WARDROBE_ART.h, "相框应在画布内");
-assert.ok(PHOTO_INNER.w >= 400 && PHOTO_INNER.h >= 600, "照片内框应足够大");
+assert.deepEqual(WARDROBE_ART, { w: 720, h: 1080 });
+assert.equal(WARDROBE_ART_META.name, "ai-tryon-full-bleed");
+// 去掉默认相框：内框 = 整张画布（2:3 全幅），模特图高度占满展示区
+assert.equal(PHOTO_FRAME.border, 0);
+assert.deepEqual(PHOTO_INNER, { x: 0, y: 0, w: WARDROBE_ART.w, h: WARDROBE_ART.h });
+assert.ok(PHOTO_INNER.h === WARDROBE_ART.h && WARDROBE_ART.h > WARDROBE_ART.w, "画布为 2:3 竖幅全幅展示");
 assert.equal(typeof drawWardrobeArt, "function");
 // 1024×1536 全身照按 cover 铺满内框（比例接近 2:3，几乎不裁切）
 const fit = fitPhotoRect(1024, 1536);
@@ -377,13 +379,14 @@ assert.ok(winterFallback.selected.upper && winterFallback.selected.lower, "全�
 // ---------- 8) 源码守卫：工具页 / 路由 / 命令 / 后台浮窗 / 冒烟 / AI 生图模特 + AI 试穿 ----------
 const main = read("src/main.js");
 const css = read("src/styles.css");
+const CSS_TEST = css;
 const smoke = read("scripts/ui_smoke.py");
 const commands = read("src-tauri/src/commands.rs");
 const lib = read("src-tauri/src/lib.rs");
 const rs = read("src-tauri/src/wardrobe.rs");
 
 assert.ok(main.includes('id="toolboxWardrobe"') && main.includes("懒人电子衣柜"), "工具箱缺少懒人电子衣柜卡片");
-assert.ok(main.includes("12 个工具"), "侧栏应显示 12 个工具");
+assert.ok(main.includes("13 个工具"), "侧栏应显示 13 个工具");
 assert.ok(main.includes('S.toolPage === "wardrobe"') && main.includes("mountWardrobePage"), "缺少懒人电子衣柜路由 / 页面");
 assert.ok(main.includes('id="wdPage"') && main.includes('id="wdCanvas"') && main.includes('id="wdWork"'), "缺少电子衣柜页面结构");
 const wdMount = main.slice(main.indexOf("function mountWardrobePage"), main.indexOf("function toolboxPageHtml"));
@@ -551,7 +554,35 @@ for (const c of [
 ]) {
   assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
 }
-assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes('"12 个工具"'), "冒烟应覆盖懒人电子衣柜入口与 12 个工具");
+assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes('"13 个工具"'), "冒烟应覆盖懒人电子衣柜入口与 13 个工具");
 assert.ok(smoke.includes("专属模特已就绪") && smoke.includes("AI 试穿中") && smoke.includes("正在拆解衣物照片"), "冒烟应校验专属模特 / AI 试穿 / 拆解后台浮窗任务");
+
+// ---------- 懒人化妆（系统默认化妆品 / 一键换色 / 妆造 / 归档为衣柜模特）+ 手机选择页 ----------
+assert.ok(MAKEUP_SHAPES.length >= 15, "化妆品插画应覆盖常见品类形状");
+const lipSvg = makeupSvg("lipstick", "#d24a5d", 48);
+assert.ok(lipSvg.startsWith("<svg") && lipSvg.includes("#d24a5d") && lipSvg.includes('width="48"'), "口红插画应按所选颜色填色");
+assert.ok(makeupSvg("bottle", "not-a-color").includes("#c23b2c"), "非法颜色回退默认色");
+assert.ok(makeupSvg("unknown-shape", "#123456").includes("#123456"), "未知形状也要有兜底插画");
+const mkRs = read("src-tauri/src/makeup.rs");
+assert.ok(mkRs.includes("pub const CATALOG") && mkRs.includes("粉底液") && mkRs.includes("口红") && mkRs.includes("眼影盘") && mkRs.includes("卸妆水") && mkRs.includes("CATALOG.len()"), "Rust 应有系统默认化妆品目录（口红 / 粉底液 / 眼影等）");
+assert.ok(mkRs.includes("pub fn set_color_in") && mkRs.includes("pub fn set_selected_in") && mkRs.includes("pub fn generate_in") && mkRs.includes("pub fn archive_in") && mkRs.includes("pub fn look_png_in"), "Rust 应有懒人化妆换色 / 选品 / 生成 / 归档 / 读图");
+assert.ok(mkRs.includes("只给模特化妆") && mkRs.includes("不要改衣服") && mkRs.includes("妆造"), "妆容提示词应只改妆容、保留人物 / 服装 / 背景");
+assert.ok(rs.includes("pub fn makeup_generate_image") && rs.includes("pub fn ensure_model_for_makeup") && rs.includes("pub fn model_import_png_in"), "衣柜应提供化妆图生图 / 确保模特 / 归档为衣柜模特的入口");
+for (const cmd of ["makeup_state", "makeup_set_color", "makeup_set_selected", "makeup_generate", "makeup_look_png", "makeup_archive"]) {
+  assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
+  assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
+  assert.ok(smoke.includes(`case "${cmd}":`), `冒烟缺少 ${cmd} 桩`);
+  assert.ok(main.includes(`invoke("${cmd}"`), `桌面应调用 ${cmd}`);
+}
+assert.ok(main.includes('id="toolboxMakeup"') && main.includes('S.toolPage === "makeup"') && main.includes("mountMakeupPage"), "工具箱应有懒人化妆入口与页面路由");
+assert.ok(main.includes("makeupSvg") && main.includes("13 个工具"), "桌面化妆页复用 SVG 插画，工具库 13 个入口");
+assert.ok(main.includes("mu-stage-img") && CSS_TEST.includes("object-position: 50% 8%") && main.includes("放大看全身"), "懒人化妆默认脸部特写、放大看全身");
+assert.ok(main.includes("makeup_archive") && main.includes("归档为衣柜模特"), "桌面应支持带妆造归档为衣柜模特");
+assert.ok(h5rs.includes("api/makeup/state") && h5rs.includes("api/makeup/color") && h5rs.includes("api/makeup/select") && h5rs.includes("api/makeup/generate") && h5rs.includes("api/makeup/archive") && h5rs.includes("api/makeup/look/"), "H5 应有懒人化妆接口");
+assert.ok(h5rs.includes("makeup-art.js") && h5js.includes('from "./makeup-art.js"') && h5js.includes("makeupSvg"), "H5 复用化妆品 SVG 插画模块");
+assert.ok(h5html.includes('id="homeScreen"') && h5html.includes('data-home="makeup"') && h5html.includes('data-home="wardrobe"') && h5js.includes("chooseMode(\"home\")"), "手机 H5 默认进入选择页（妆造 / 换装）");
+assert.ok(h5html.includes('id="makeupApp"') && h5js.includes("renderMakeupPane") && h5js.includes("generateMakeup") && h5js.includes("archiveMakeup"), "手机 H5 应有懒人化妆页面（生成妆造 / 归档）");
+assert.ok(h5js.includes("mu-stage") && h5css.includes(".mu-stage-img"), "手机 H5 妆造默认脸部特写 + 点击放大看全身");
+assert.ok(css.includes(".mu-grid") && css.includes(".mu-stage") && css.includes(".mu-card"), "桌面缺少懒人化妆样式");
 
 console.log("wardrobe tests passed");

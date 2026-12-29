@@ -3415,6 +3415,98 @@ pub fn model_remove_in(root: &Path, id: &str) -> Result<Value, String> {
     }))
 }
 
+/// 当前衣柜模特摘要（懒人化妆等其它工具读取用）。
+pub fn active_model_info(root: &Path) -> Result<Value, String> {
+    let meta = load_meta(root)?;
+    Ok(model_summary(root, &meta.model))
+}
+
+/// 懒人化妆：确保有可用的衣柜模特（没有就生成默认女模特），返回 (modelId, variant)。
+pub fn ensure_model_for_makeup(root: &Path, cfg: Option<&crate::config::Config>) -> Result<(String, String), String> {
+    ensure_root(root)?;
+    let meta = load_meta(root)?;
+    if !meta.model.file.trim().is_empty() && root.join(&meta.model.file).is_file() {
+        let variant = if meta.model.variant.trim().is_empty() { "female".to_string() } else { meta.model.variant.clone() };
+        return Ok((meta.model.id.clone(), variant));
+    }
+    model_generate_in(root, cfg, "female", "")?;
+    let meta = load_meta(root)?;
+    let variant = if meta.model.variant.trim().is_empty() { "female".to_string() } else { meta.model.variant.clone() };
+    Ok((meta.model.id.clone(), variant))
+}
+
+/// 懒人化妆图生图：以当前 / 指定模特全身照为参考图 + 妆容提示词，生成带妆全身照（PNG 字节 + 宽高）。
+pub fn makeup_generate_image(
+    root: &Path,
+    cfg: Option<&crate::config::Config>,
+    model_id: Option<&str>,
+    prompt: &str,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let gcfg = image_gen_config(cfg)?;
+    let meta = load_meta(root)?;
+    let target = match model_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(mid) => meta
+            .models
+            .iter()
+            .find(|m| m.id == mid)
+            .cloned()
+            .ok_or_else(|| "找不到基础模特：请到懒人电子衣柜刷新后重试。".to_string())?,
+        None => meta.model.clone(),
+    };
+    if target.file.trim().is_empty() || !root.join(&target.file).is_file() {
+        return Err("还没有模特照片：请先生成或上传一个模特。".to_string());
+    }
+    let data = data_url_file(&root.join(&target.file))?;
+    let size = image_size_for(&gcfg);
+    let bytes = image_api_call(&gcfg, prompt, &[data], size)?;
+    let mut img = decode_image_bytes(&bytes)?;
+    if image_looks_blank(&img) {
+        return Err("生成的妆造图片是空白 / 异常：已放弃保存，请重试。".to_string());
+    }
+    clean_watermark(&mut img);
+    let png = encode_png_rgba(&img)?;
+    Ok((png, img.w, img.h))
+}
+
+/// 把一张 PNG（懒人化妆生成的带妆模特全身照）归档进衣柜模特库（kind: makeup），并设为当前模特。
+pub fn model_import_png_in(
+    root: &Path,
+    png_bytes: &[u8],
+    variant: &str,
+    kind: &str,
+    description: &str,
+) -> Result<Value, String> {
+    ensure_root(root)?;
+    let img = decode_png_rgba(png_bytes).map_err(|e| format!("归档为衣柜模特失败：图片数据异常（{}）。", e))?;
+    let mut meta = load_meta(root)?;
+    let rev = next_model_revision(&meta);
+    let kind_norm = if kind.trim().is_empty() { "generated" } else { kind.trim() };
+    let prefix = if kind_norm == "uploaded" { "upload" } else if kind_norm == "makeup" { "makeup" } else { normalize_model_variant(variant) };
+    let variant_s = if variant.trim() == "uploaded" { "uploaded".to_string() } else { normalize_model_variant(variant).to_string() };
+    let rel = format!("{}/{}-r{}.png", MODEL_REL, prefix, rev);
+    fs::write(root.join(&rel), png_bytes).map_err(|e| format!("保存归档模特失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    let entry = WardrobeModel {
+        id: format!("{}-r{}", prefix, rev),
+        kind: kind_norm.to_string(),
+        revision: rev,
+        variant: variant_s,
+        file: rel,
+        prompt: String::new(),
+        description: clip_chars(description.trim(), 200),
+        created_at: now_str(),
+        width: img.w,
+        height: img.h,
+    };
+    meta.models.push(entry.clone());
+    meta.model = entry;
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "model": model_summary(root, &meta.model),
+        "models": models_summary(root, &meta),
+    }))
+}
+
 /// 读取指定（`id` 为空时取当前）模特的照片（data URL，画布 / 缩略图显示用）。
 pub fn model_png_in(root: &Path, id: Option<&str>) -> Result<Value, String> {
     let meta = load_meta(root)?;

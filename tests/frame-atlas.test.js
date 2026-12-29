@@ -162,7 +162,7 @@ assert.ok(!/^\s*import\s+/m.test(atlasModule), "frame-atlas.js 不应有顶层 i
 assert.ok(entryImport.includes('["frame-atlas", "src/frame-atlas.js"]'), "tests/entry-import.test.js 需同步 frame-atlas 模块");
 assert.ok(main.includes('from "./frame-atlas.js"'), "main.js 未导入 frame-atlas.js");
 assert.ok(main.includes('id="toolboxFrameAtlas"') && main.includes("画风志 Frame Atlas"), "工具箱缺少画风志卡片");
-assert.ok(main.includes("12 个工具"), "工具库角标应显示 12 个工具");
+assert.ok(main.includes("13 个工具"), "工具库角标应显示 13 个工具");
 assert.ok(main.includes('S.toolPage === "frame-atlas"'), "renderApp 缺少 frame-atlas 路由");
 assert.ok(main.includes("function mountFrameAtlasPage(host)"), "缺少 mountFrameAtlasPage");
 assert.ok(main.includes("function openFrameAtlasDetail(key)"), "缺少画风详情弹窗");
@@ -189,7 +189,7 @@ assert.ok(main.includes('select[data-preset-picker]') && main.includes("openPres
 assert.ok(css.includes(".pp-grid") && css.includes(".pp-card") && css.includes(".pp-thumb img") && css.includes(".pp-desc"), "缺少预设图鉴弹窗样式");
 // 冒烟脚本同步
 assert.ok(smoke.includes("#toolboxFrameAtlas"), "冒烟缺少画风志工具卡断言");
-assert.ok(smoke.includes('"12 个工具"'), "冒烟断言需同步 12 个工具");
+assert.ok(smoke.includes('"13 个工具"'), "冒烟断言需同步 13 个工具");
 assert.ok(smoke.includes("frameAtlasPage") && smoke.includes("faCopyPrompt"), "冒烟缺少画风志详情 / 复制提示词断言");
 assert.ok(smoke.includes("preset-picker-overlay") && smoke.includes("pp-card"), "冒烟缺少预设图鉴弹窗断言");
 console.log("frame-atlas tests passed");

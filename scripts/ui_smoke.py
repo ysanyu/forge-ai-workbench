@@ -170,6 +170,28 @@ export default function StatusBar() {
   let wdFavorites = [];
   let wdTryons = [];
   let wdTunnel = { provider: "", token: "", command: "", publicUrl: "", running: false };
+  // 懒人化妆桩状态
+  let mkCurrent = null;
+  let mkItems = [
+    { id: "mk-foundation", name: "粉底液", category: "base", categoryLabel: "底妆", shape: "bottle", colorHex: "#e3bc9a", defaultColorHex: "#e3bc9a", hint: "均匀肤色", selected: false },
+    { id: "mk-lipstick", name: "口红", category: "lips", categoryLabel: "唇妆", shape: "lipstick", colorHex: "#c23b2c", defaultColorHex: "#c23b2c", hint: "唇部上色饱满", selected: false },
+    { id: "mk-eyeshadow", name: "眼影盘", category: "eyes", categoryLabel: "眼妆", shape: "palette", colorHex: "#b06a70", defaultColorHex: "#b06a70", hint: "眼影晕染", selected: false },
+    { id: "mk-brush", name: "化妆刷", category: "tools", categoryLabel: "卸妆 / 工具", shape: "brush", colorHex: "#8a5a3c", defaultColorHex: "#8a5a3c", hint: "", selected: false },
+  ];
+  function mkSvg() {
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1536"><rect width="1024" height="1536" fill="#d8d6d2"/><circle cx="512" cy="430" r="170" fill="#f0d3bc"/><rect x="330" y="640" width="364" height="760" rx="60" fill="#e9553f"/></svg>');
+  }
+  function mkState() {
+    return {
+      ok: true,
+      items: JSON.parse(JSON.stringify(mkItems)),
+      categories: [{ id: "base", label: "底妆" }, { id: "brows", label: "眉妆" }, { id: "eyes", label: "眼妆" }, { id: "blush", label: "腮红" }, { id: "contour", label: "修容高光" }, { id: "lips", label: "唇妆" }, { id: "tools", label: "卸妆 / 工具" }],
+      selectedIds: mkItems.filter((x) => x.selected).map((x) => x.id),
+      current: mkCurrent ? { id: mkCurrent.id, title: mkCurrent.title, createdAt: mkCurrent.createdAt, archivedModelId: mkCurrent.archivedModelId || "", exists: true } : null,
+      model: JSON.parse(JSON.stringify(wdModel)),
+      imageGen: { available: true, provider: "local", providerLabel: "本机网关 · 混元生图", model: "cn:hunyuan-image-alpha / cn:hunyuan-image-alpha-edit", note: "" },
+    };
+  }
   const wdTunnelLabels = { cloudflared: "Cloudflare Tunnel（免账号）", natapp: "NATAPP（需 authtoken）", cpolar: "cpolar（需 authtoken）", custom: "自定义穿透命令" };
   function wdTunnelStatus() {
     const h5Token = "abc123def";
@@ -1987,6 +2009,38 @@ export default function StatusBar() {
       }
       case "world_creator_help":
         return { cliPath: "/Applications/造世界编辑器.app/Contents/Resources/addon/awc-cli/bin/douyin-world", version: "1.0.105", help: "douyin-world 1.0.105 — WPrefab 公共自动化 CLI\n\n业务：\n  instance     发现、启动和退出实例\n  project      项目目录、封面、来源定位与作者工作区\n  authoring    资源作者内容、WPrefab 编辑构建与正式交付\n" };
+      // ---- 工具箱：懒人化妆（系统默认化妆品 / 一键换色 / 生成妆造 / 归档为衣柜模特） ----
+      case "makeup_state":
+        return mkState();
+      case "makeup_set_color": {
+        (window.__mkColorArgs ||= []).push({ id: args.id, colorHex: args.colorHex });
+        const it = mkItems.find((x) => x.id === args.id);
+        if (!it) throw new Error("找不到化妆品：请刷新化妆箱后重试。");
+        if (!/^#[0-9a-fA-F]{6}$/.test(String(args.colorHex || ""))) throw new Error("颜色格式不对：请用取色器选一个颜色。");
+        it.colorHex = String(args.colorHex).toLowerCase();
+        return mkState();
+      }
+      case "makeup_set_selected": {
+        const ids = Array.isArray(args.ids) ? args.ids.slice() : [];
+        (window.__mkSelectArgs ||= []).push({ ids });
+        for (const it of mkItems) it.selected = ids.includes(it.id);
+        return mkState();
+      }
+      case "makeup_generate": {
+        (window.__mkGenArgs ||= []).push(Date.now());
+        if (!mkItems.some((x) => x.selected)) throw new Error("先在化妆箱里选几样化妆品，再点「生成妆造」。");
+        mkCurrent = { id: "mk-live-1", title: "妆造：" + mkItems.filter((x) => x.selected).map((x) => x.name).join(" + "), createdAt: "2026-12-30 00:30:00", archivedModelId: "" };
+        return { ok: true, look: JSON.parse(JSON.stringify(mkCurrent)), dataUrl: mkSvg() };
+      }
+      case "makeup_look_png":
+        if (!mkCurrent) throw new Error("还没有妆造成片：先选好化妆品点「生成妆造」即可。");
+        return { ok: true, id: mkCurrent.id, title: mkCurrent.title, dataUrl: mkSvg() };
+      case "makeup_archive": {
+        (window.__mkArchiveArgs ||= []).push({ lookId: args.lookId || "" });
+        if (!mkCurrent) throw new Error("还没有可归档的妆造：先生成一次妆造，再点「归档为衣柜模特」。");
+        mkCurrent.archivedModelId = "makeup-r9";
+        return { ok: true, lookId: mkCurrent.id, model: { id: "makeup-r9", exists: true, kind: "makeup", variant: "female" }, models: [] };
+      }
       // ---- 工具箱：懒人电子衣柜（照片拆解 / AI 生图专属模特 / AI 真实试穿） ----
       case "wardrobe_state":
         return wdStatePayload();
@@ -9825,7 +9879,7 @@ def main():
         assert tbox2["hasBlender"], f"工具箱应有第二个工具卡片: {tbox2}"
         assert tbox2["cards"] >= 3, f"工具箱应有两个工具卡片 + 更多占位卡: {tbox2}"
         assert "Blender" in tbox2["blenderName"] and "Cycles" in tbox2["blenderDesc"], tbox2
-        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 12 个功能工具"
+        assert "13 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 13 个功能工具"
         assert page.query_selector(".tool-lib-hint") is None, "侧栏工具库下方不再显示会变长的工具名称提示"
         page.click("#toolboxBlender")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -10812,7 +10866,7 @@ def main():
         }""")
         assert za_card["has"] and za_card["name"] == "零生图动画", za_card
         assert "不生图" in za_card["desc"] and "MP4" in za_card["desc"], za_card
-        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 12 个功能工具"
+        assert "13 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 13 个功能工具"
         page.click("#toolboxZeroAnim")
         page.wait_for_selector("#zaPage", timeout=3000)
         page.wait_for_function("() => document.querySelectorAll('#zaWorksList .za-work-row').length === 2", timeout=8000)
@@ -10991,7 +11045,7 @@ def main():
         }""")
         assert wd_card["has"] and wd_card["name"] == "懒人电子衣柜", wd_card
         assert "AI 生图全身模特" in wd_card["desc"] and "AI 真实试穿" in wd_card["desc"], wd_card
-        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 12 个功能工具"
+        assert "13 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应显示 13 个功能工具"
         page.click("#toolboxWardrobe")
         page.wait_for_selector("#wdPage", timeout=3000)
         page.wait_for_function("() => document.querySelectorAll('#wdGrid .wd-card').length === 4", timeout=5000)
@@ -11399,13 +11453,41 @@ def main():
         page.click("#wdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
+        # ---- 懒人化妆：系统默认化妆品（分类 / SVG 插画）/ 一键换色 / 生成妆造 / 归档为衣柜模特 ----
+        page.click("#toolboxMakeup")
+        page.wait_for_selector("#muPage", timeout=3000)
+        page.wait_for_function("() => document.querySelectorAll('#muGrid .mu-card').length >= 4", timeout=3000)
+        mu_init = page.evaluate("""() => ({
+          title: document.querySelector('#muPage .vt-page-title')?.textContent || '',
+          cats: [...document.querySelectorAll('#muCats .mu-chip')].map(e => (e.textContent || '').replace(/\\s+/g, ' ').trim()),
+          cards: document.querySelectorAll('#muGrid .mu-card').length,
+          hasSvg: !!document.querySelector('#muGrid .mu-art svg'),
+          hasColor: !!document.querySelector('#muGrid input[data-mu-color]'),
+        })""")
+        assert "懒人化妆" in mu_init["title"] and mu_init["hasSvg"] and mu_init["hasColor"], mu_init
+        assert any("底妆" in c for c in mu_init["cats"]) and any("唇妆" in c for c in mu_init["cats"]), mu_init["cats"]
+        page.click('#muGrid .mu-card[data-mu-id="mk-foundation"] [data-mu-act="toggle"]')
+        page.click('#muGrid .mu-card[data-mu-id="mk-lipstick"] [data-mu-act="toggle"]')
+        page.wait_for_function("() => (window.__mkSelectArgs || []).some(a => a.ids.includes('mk-lipstick') && a.ids.includes('mk-foundation'))", timeout=3000)
+        page.evaluate("""() => { const el = document.querySelector('#muGrid input[data-mu-color="mk-lipstick"]'); el.value = '#d24a5d'; el.dispatchEvent(new Event('change', { bubbles: true })); }""")
+        page.wait_for_function("() => (window.__mkColorArgs || []).some(a => a.id === 'mk-lipstick' && a.colorHex === '#d24a5d')", timeout=3000)
+        page.click("#muGenBtn")
+        page.wait_for_function("() => (window.__mkGenArgs || []).length >= 1", timeout=3000)
+        page.wait_for_function("() => !!document.querySelector('#muStage .mu-stage-img')", timeout=3000)
+        assert "已选 2 / 8" in page.inner_text("#muSelCount"), page.inner_text("#muSelCount")
+        page.click("#muArchiveBtn")
+        page.wait_for_function("() => (window.__mkArchiveArgs || []).length >= 1", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('已归档为衣柜模特')", timeout=3000)
+        page.click("#muBack")
+        page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
+
         # ---- 第六个工具：Blender 动捕动画质量闸门 ----
         tbox6 = page.evaluate("""() => {
           const b = document.getElementById('toolboxAnimGate');
           return { has: !!b, name: b?.querySelector('.toolbox-name').textContent.trim(), desc: b?.querySelector('.toolbox-desc').textContent.trim(), cards: document.querySelectorAll('#toolboxGrid .toolbox-card').length };
         }""")
         assert not tbox6["has"], "闸门不应作为工具箱卡片"
-        assert "12 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 12 个功能工具"
+        assert "13 个工具" in page.inner_text("#toolLibBtn"), "侧栏工具库应保留 13 个功能工具"
         # 闸门入口已收进 Blender 工具；测试直接切到该工具页验证入口仍可用
         page.evaluate("""() => { window.__forgeDebugSetTool?.('blender'); }""")
         page.wait_for_selector("#btPage", timeout=2000)
@@ -11580,7 +11662,7 @@ def main():
             && getComputedStyle(split).display === 'grid';
         }"""), "阻断项页必须左右分屏，报告与主视图不被覆盖"
         assert page.query_selector("#brBack"), "阻断项页必须保留返回入口"
-        assert "12 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十二个功能入口"
+        assert "13 个工具" in page.inner_text("#toolLibBtn"), "新增质检页不能改变工具箱十二个功能入口"
         page.fill("#brPath", "/Users/demo/Downloads/Forge3D/quality-reports/walk.html")
         page.click('[data-br-act="loadPath"]')
         page.wait_for_function("() => document.querySelectorAll('#brPage .br-item').length === 3", timeout=3000)

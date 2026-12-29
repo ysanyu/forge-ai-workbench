@@ -10,7 +10,7 @@
 //!    `api/state`、`api/import`（手机相册照片原文 POST → 视觉拆解归档）、`api/model` / `api/model/generate`
 //!    / `api/model/select` / `api/model/upload`（模特库：生成带形象特征 / 切换 / 上传自己的照片）、
 //!    `api/tryon` + `api/tryon/<key>.png`（AI 真实试穿）、`api/favorite/add|pin|remove` + `api/favorite/<key>.png`
-//!    （我的喜欢）、`api/item/update` / `api/item/remove`
+//!    （我的喜欢）、`api/makeup/state|color|select|generate|archive` + `api/makeup/look/<id>.png`（懒人化妆 · 妆造；与换装同一口令入口，默认选择页）、`api/item/update` / `api/item/remove`
 //!    （改分类 / 移出衣柜）、`api/profile`（偏好）、`api/outfit`（反馈）；
 //! 4. AI 调用仍在电脑上完成（本机网关混元 / 豆包），Key 不出本机；电脑上的 Forge 要开着。
 //!    衣柜与电脑端共用同一份数据，任一端改了刷新即可看到。
@@ -28,6 +28,7 @@ const H5_HTML: &str = include_str!("../resources/wardrobe-h5/index.html");
 const H5_CSS: &str = include_str!("../resources/wardrobe-h5/h5.css");
 const H5_JS: &str = include_str!("../resources/wardrobe-h5/h5.js");
 const WARDROBE_JS: &str = include_str!("../../src/wardrobe.js");
+const MAKEUP_ART_JS: &str = include_str!("../../src/makeup-art.js");
 const DEFAULT_PORT: u16 = 18765;
 const PORT_TRIES: u16 = 12;
 /// 手机上传的照片上限（手机原图一般 2~8MB，留足余量）。
@@ -433,6 +434,7 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
         ("GET", "h5.css") => RouteOut::Raw(200, "text/css; charset=utf-8", H5_CSS.as_bytes().to_vec()),
         ("GET", "h5.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", H5_JS.as_bytes().to_vec()),
         ("GET", "wardrobe.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", WARDROBE_JS.as_bytes().to_vec()),
+        ("GET", "makeup-art.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", MAKEUP_ART_JS.as_bytes().to_vec()),
 
         // ---- 状态 ----
         ("GET", "api/state") => {
@@ -549,6 +551,58 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
                     Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取试穿结果失败：{}", e) })),
                 },
                 None => RouteOut::Json(404, json!({ "ok": false, "error": "试穿结果不存在或已失效：请重新试穿。" })),
+            }
+        }
+
+        // ---- 懒人化妆（妆造）：系统默认化妆品 / 一键换色 / 选品 / 生成妆造 / 归档为衣柜模特 ----
+        ("GET", "api/makeup/state") => {
+            let c = (*cfg)();
+            let out = (|| -> Result<Value, String> {
+                let mut st = crate::makeup::state_in(root)?;
+                if let Some(o) = st.as_object_mut() {
+                    o.insert("imageGen".into(), crate::wardrobe::image_gen_status(c.as_ref()));
+                }
+                Ok(st)
+            })();
+            json_result(out)
+        }
+        ("POST", "api/makeup/color") => {
+            let body = parse_json(&req.body);
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let color_hex = body.get("colorHex").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            json_result(crate::makeup::set_color_in(root, &id, &color_hex))
+        }
+        ("POST", "api/makeup/select") => {
+            let body = parse_json(&req.body);
+            let ids: Vec<String> = body
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            json_result(crate::makeup::set_selected_in(root, &ids))
+        }
+        ("POST", "api/makeup/generate") => {
+            let c = (*cfg)();
+            json_result(crate::makeup::generate_in(root, c.as_ref()).map(|mut v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("dataUrl");
+                }
+                v
+            }))
+        }
+        ("POST", "api/makeup/archive") => {
+            let body = parse_json(&req.body);
+            let look_id = body.get("lookId").and_then(|v| v.as_str()).map(str::to_string);
+            json_result(crate::makeup::archive_in(root, look_id.as_deref()))
+        }
+        ("GET", p) if p.starts_with("api/makeup/look/") && p.ends_with(".png") => {
+            let key = &p["api/makeup/look/".len()..p.len() - 4];
+            match crate::makeup::look_file_path(root, key) {
+                Some(path) => match fs::read(&path) {
+                    Ok(bytes) => RouteOut::Raw(200, "image/png", bytes),
+                    Err(e) => RouteOut::Json(500, json!({ "ok": false, "error": format!("读取妆造成片失败：{}", e) })),
+                },
+                None => RouteOut::Json(404, json!({ "ok": false, "error": "妆造成片不存在或已失效：请重新生成妆造。" })),
             }
         }
 
@@ -756,6 +810,8 @@ mod tests {
         let emoji_like = |c: char| matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x263A | 0x25A6 | 0x25CE);
         assert!(!H5_HTML.chars().any(emoji_like) && !H5_JS.chars().any(emoji_like), "H5 不应包含 emoji / 符号字形图标");
         assert!(H5_JS.contains("ICON_PATHS") && H5_JS.contains("const ico ="), "H5 图标应走统一 SVG 图标函数");
+        assert!(H5_HTML.contains("homeScreen") && H5_JS.contains("chooseMode(\"home\")"), "H5 默认进入选择页（妆造 / 换装）");
+        assert!(H5_JS.contains("makeupSvg") && H5_JS.contains("renderMakeupPane") && H5_JS.contains("\"makeup/state\"") && H5_JS.contains("makeup/archive"), "H5 应内置懒人化妆（妆造）页面逻辑");
     }
 
     #[test]
@@ -783,8 +839,44 @@ mod tests {
         // 静态页面 + 复用桌面逻辑
         let html = client.get(format!("{}", base)).send().unwrap().text().unwrap();
         assert!(html.contains("懒人电子衣柜") && html.contains("h5.js"), "H5 首页应可访问");
+        assert!(html.contains("homeScreen") && html.contains("data-home=\"makeup\"") && html.contains("data-home=\"wardrobe\""), "H5 首页默认进入选择页（妆造 / 换装）");
+        assert!(html.contains("makeupApp") && html.contains("makeupPane"), "H5 应内置懒人化妆页面容器");
         let wjs = client.get(format!("{}wardrobe.js", base)).send().unwrap().text().unwrap();
         assert!(wjs.contains("autoMatchOutfit"), "H5 应复用桌面纯逻辑 wardrobe.js");
+        let mjs = client.get(format!("{}makeup-art.js", base)).send().unwrap().text().unwrap();
+        assert!(mjs.contains("makeupSvg") && mjs.contains("lipstick"), "H5 应可加载化妆品 SVG 插画模块");
+
+        // ---- 懒人化妆接口：状态 / 一键换色 / 选品 / 生成（无生图通道给人话错）/ 归档（无妆造给人话错） ----
+        let mst: Value = client.get(format!("{}api/makeup/state", base)).send().unwrap().json().unwrap();
+        assert_eq!(mst["ok"], true, "{:?}", mst);
+        assert!(mst["items"].as_array().unwrap().len() >= 35, "系统默认化妆品应覆盖常见品类");
+        assert_eq!(mst["categories"].as_array().unwrap().len(), 7);
+        assert_eq!(mst["imageGen"]["available"], false);
+        let mc: Value = client
+            .post(format!("{}api/makeup/color", base))
+            .json(&json!({"id": "mk-lipstick", "colorHex": "#ff3366"}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(mc["ok"], true, "{:?}", mc);
+        assert!(mc["items"].as_array().unwrap().iter().any(|x| x["id"] == "mk-lipstick" && x["colorHex"] == "#ff3366"));
+        let ms: Value = client
+            .post(format!("{}api/makeup/select", base))
+            .json(&json!({"ids": ["mk-lipstick", "mk-foundation"]}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(ms["selectedIds"], json!(["mk-lipstick", "mk-foundation"]));
+        let mg: Value = client.post(format!("{}api/makeup/generate", base)).json(&json!({})).send().unwrap().json().unwrap();
+        assert_eq!(mg["ok"], false);
+        assert!(mg["error"].as_str().unwrap().contains("图像生成") || mg["error"].as_str().unwrap().contains("生图"), "{:?}", mg);
+        let ma: Value = client.post(format!("{}api/makeup/archive", base)).json(&json!({})).send().unwrap().json().unwrap();
+        assert_eq!(ma["ok"], false);
+        assert!(ma["error"].as_str().unwrap().contains("还没有可归档的妆造"), "{:?}", ma);
+        let ml = client.get(format!("{}api/makeup/look/mk-none.png", base)).send().unwrap();
+        assert_eq!(ml.status().as_u16(), 404);
         // 初始状态：系统默认 117 件内置衣物（缩略图不进状态，按需走 /api/thumb）+ 0 件用户衣物
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
         let init_items = st["items"].as_array().unwrap();

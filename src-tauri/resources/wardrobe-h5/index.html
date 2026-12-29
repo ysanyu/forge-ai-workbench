@@ -11,7 +11,39 @@
 <link rel="stylesheet" href="h5.css">
 </head>
 <body>
-<div id="app">
+<section id="homeScreen" class="home-screen" aria-label="选择工具">
+  <header class="home-head">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">衣</span>
+      <div class="brand-txt"><b>懒人换装 · 懒人化妆</b><small>手机版 · AI 仍在电脑上跑</small></div>
+    </div>
+  </header>
+  <p class="home-tip">选择今天要用的工具：</p>
+  <div class="home-cards">
+    <button type="button" class="home-card home-card-makeup" data-home="makeup">
+      <span class="home-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l1.7 4.4 4.4 1.7-4.4 1.7L12 15.7l-1.7-4.4-4.4-1.7 4.4-1.7L12 3.5z"/><path d="M18.5 15l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1z"/></svg></span>
+      <b>妆造</b>
+      <span>懒人化妆：系统默认化妆品（口红 / 粉底液 / 眼影…）一键换色，AI 给模特上妆，带妆可归档为衣柜模特</span>
+    </button>
+    <button type="button" class="home-card home-card-wardrobe" data-home="wardrobe">
+      <span class="home-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a2 2 0 0 1 2 2c0 1.3-1.1 1.8-2 2.4"/><path d="M12 8.4 4.4 13.5a1.1 1.1 0 0 0 .6 2h14a1.1 1.1 0 0 0 .6-2L12 8.4z"/></svg></span>
+      <b>换装</b>
+      <span>懒人电子衣柜：117 件系统默认衣物 + 用户导入衣物，AI 真实试穿、我的喜欢、我的模特</span>
+    </button>
+  </div>
+  <p class="home-foot">同一 Wi-Fi 打开本页；照片拆解 / AI 试穿 / AI 化妆都在电脑上的 Forge 里完成，Key 不出本机。</p>
+</section>
+
+<section id="makeupApp" class="makeup-app" hidden aria-label="懒人化妆">
+  <header class="top">
+    <button class="home-back" id="muHomeBtn" type="button">返回选择</button>
+    <div class="brand"><div class="brand-txt"><b>懒人化妆</b><small>AI 妆造 · 带妆模特</small></div></div>
+    <span class="count-chip" id="muChip">已选 0</span>
+  </header>
+  <div class="makeup-pane" id="makeupPane"></div>
+</section>
+
+<div id="app" hidden>
   <header class="top">
     <div class="brand">
       <span class="logo" aria-hidden="true">衣</span>

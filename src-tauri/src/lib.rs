@@ -6,6 +6,7 @@ mod zero_anim;
 mod combat_feel;
 mod wardrobe;
 mod wardrobe_h5;
+mod makeup;
 mod wardrobe_tunnel;
 mod workbuddy_panel;
 mod need_first;
@@ -596,6 +597,12 @@ pub fn run() {
             commands::wardrobe_model_remove,
             commands::wardrobe_model_png,
             commands::wardrobe_tryon,
+            commands::makeup_state,
+            commands::makeup_set_color,
+            commands::makeup_set_selected,
+            commands::makeup_generate,
+            commands::makeup_look_png,
+            commands::makeup_archive,
             commands::wardrobe_favorite_add,
             commands::wardrobe_favorite_pin,
             commands::wardrobe_favorite_remove,

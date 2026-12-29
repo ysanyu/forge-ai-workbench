@@ -36,9 +36,9 @@ for (const [id, pageId] of [["diskPage", "id=\"diskPage\""], ["icPage", "id=\"ic
 const toolboxGridCss = css.slice(css.indexOf(".toolbox-grid {"), css.indexOf(".toolbox-card {"));
 assert.ok(toolboxGridCss.includes("grid-auto-rows: 1fr"), "工具箱网格行高应一致");
 const toolboxCardCss = css.slice(css.indexOf(".toolbox-card {"), css.indexOf(".toolbox-card:hover"));
-assert.ok(toolboxCardCss.includes("aspect-ratio: 1 / 1") && toolboxCardCss.includes("overflow: hidden"), "工具箱卡片应为等高方形且裁掉溢出");
+assert.ok(toolboxCardCss.includes("min-height: 232px") && toolboxCardCss.includes("overflow: hidden"), "工具箱卡片应等高（加高列表）且裁掉溢出");
 const toolboxDescCss = css.slice(css.indexOf(".toolbox-desc {"), css.indexOf(".toolbox-card-more {"));
-assert.ok(toolboxDescCss.includes("height: 49.5px") && toolboxDescCss.includes("-webkit-line-clamp: 3"), "工具箱描述应固定三行高度保证卡片等高");
+assert.ok(toolboxDescCss.includes("height: 66px") && toolboxDescCss.includes("-webkit-line-clamp: 4"), "工具箱描述应固定四行高度，避免描述被截断");
 assert.ok(smoke.includes("工具箱卡片应等高"), "冒烟应校验工具箱卡片等高");
 
 // 3) 右下角后台浮窗：所有工具工作时退出工作区都进浮窗
@@ -158,6 +158,16 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(main.includes("deleteModel") && h5ui.includes("removeModel") && wdRs.includes("model_remove_in"), "电子衣柜：模特允许删除（桌面 + 手机 H5）");
   assert.ok(h5ui.includes("tryonServerKey") && h5ui.includes("res.key"), "手机 H5 点喜欢必须用后端 tryon key");
   assert.ok(readFileSync(new URL("src/wardrobe.js", root), "utf8").includes("currentSeasonBucket"), "自动搭配参考当前季节");
+  // 懒人化妆：工具页（紧凑页头 + 使用方式 tip）、一键换色、脸部特写默认 + 放大看全身、归档为衣柜模特、手机默认选择页
+  assert.ok(main.includes('id="toolboxMakeup"') && main.includes('id="muPage"') && main.includes("function mountMakeupPage"), "缺少懒人化妆工具页");
+  assert.ok(main.includes("使用方式") && main.includes("makeupSvg") && main.includes("makeup_set_color") && main.includes("makeup_archive"), "懒人化妆应支持一键换色与归档为衣柜模特");
+  assert.ok(/\.mu-stage-img\s*\{[^}]*object-fit:\s*cover/.test(css), "妆造图默认脸部特写裁切（放大看全身）");
+  const h5index = readFileSync(new URL("src-tauri/resources/wardrobe-h5/index.html", root), "utf8");
+  assert.ok(h5index.includes('id="homeScreen"') && h5index.includes('data-home="makeup"') && h5index.includes('data-home="wardrobe"') && h5ui.includes('chooseMode("home")'), "手机 H5 默认进入选择页（妆造 / 换装）");
+  assert.ok(h5ui.includes("renderMakeupPane") && h5ui.includes("makeup/state") && h5ui.includes("mu-stage-img"), "手机 H5 支持懒人化妆（妆造）");
+  // 懒人衣柜画布去掉默认相框、高度占满
+  const wdArtOut = readFileSync(new URL("src/wardrobe-art.js", root), "utf8");
+  assert.ok(wdArtOut.includes("ai-tryon-full-bleed") && wdArtOut.includes("PHOTO_INNER = { x: 0, y: 0, w: WARDROBE_ART.w, h: WARDROBE_ART.h }"), "衣柜画布应去掉默认边框、全幅展示");
   assert.ok(main.includes("wdH5ModalTunnelToken") && main.includes("wdH5ModalTunnelStart") && main.includes("wdH5ModalTunnelStop") && main.includes("wdH5ModalTunnelUrl"), "cpolar 内网穿透必须在手机访问弹窗内可填令牌 / 获取外网地址 / 关闭并显示公网地址");
   assert.ok(!main.includes('id="wdTunnelCard"') && !main.includes('id="wdTunnelProvider"'), "工具设置里不再放内网穿透卡片（已挪进手机访问弹窗）");
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
