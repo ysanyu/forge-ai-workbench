@@ -5,6 +5,16 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.193] - 2026-12-29
+
+### 修复
+- **cpolar 外网地址带反斜杠（`http://xxx.cpolar.top\/t/...` 打不开）**：cpolar 开启 `-log=stdout` 后会先打印 JSON 调试日志（logrus 转义成 `\"Url\":\"http://1be72787.r2.cpolar.top\"`），`extract_public_url` 的结束符没有反斜杠，把 `\"` 里的 `\` 吃进了公网地址 → 拼 `/t/<口令>/` 后变成 `http://xxx.cpolar.top\/t/...`；且先命中 JSON 里的 http 地址而不是后面 `Tunnel established at https://...` 的 https。
+  - **Rust `wardrobe_tunnel.rs`**：`extract_public_url` 先把 `\/` 还原成 `/`、把 `\` 当分隔符并 trim、同一行优先 https；忽略 cpolar 服务器域名 `cpolard.*`；`public_url_from_tunnels_json` 优先 https 并清理转义；`build_public_url` 防御性清理尾部反斜杠 / 空白并拒绝仍带反斜杠的地址；cpolar 收到 http 地址时最多等 1.2 秒看有没有 https 再定（最终给出 `https://xxx.r2.cpolar.top/t/<口令>/`）。
+  - **测试**：Rust `wardrobe_tunnel` 单测补 cpolar 真实日志样例（转义引号 / JSON 转义斜杠 / 行内 https 优先 / `cpolard` 噪声排除 / `build_public_url` 清理反斜杠），全量 `cargo test --lib` **1035 passed / 13 ignored**。
+
+### 新增
+- 
+
 ## [2.33.192] - 2026-12-29
 
 ### 新增

@@ -118,7 +118,11 @@ fn url_host(raw: &str) -> Option<&str> {
     } else {
         hostport.split(':').next().unwrap_or("")
     };
-    if host.is_empty() { None } else { Some(host) }
+    if host.is_empty() || host.contains('\\') || host.contains('"') || host.contains('\'') {
+        None
+    } else {
+        Some(host)
+    }
 }
 
 fn is_private_host(host: &str) -> bool {
@@ -143,21 +147,26 @@ fn is_noise_host(host: &str) -> bool {
     ) || h.ends_with(".cpolar.com")
         || h.ends_with(".natapp.cn")
         || h.ends_with(".cloudflare.com")
+        || h.starts_with("cpolard.")
 }
 
 /// 从一行穿透工具输出里识别公网地址（跳过 localhost / 内网 IP / 官网噪声域名）。
+/// cpolar / ngrok 的 JSON 调试日志会用 `\"` 转义引号、用 `\/` 转义斜杠（如 `\"Url\":\"http://xxx.cpolar.top\"`），
+/// 必须先还原 `\/` 并把反斜杠当分隔符，否则会把 `\"` 里的反斜杠吃进地址（曾生成 `http://xxx.cpolar.top\/t/...`）。
+/// 同一行里同时有 http 与 https 时优先 https。
 pub fn extract_public_url(line: &str) -> Option<String> {
+    let normalized = line.replace("\\/", "/");
     let mut candidates: Vec<(String, String)> = Vec::new();
-    let mut rest = line;
+    let mut rest = normalized.as_str();
     while !rest.is_empty() {
         let Some(pos) = ["http://", "https://"].iter().filter_map(|p| rest.find(p)).min() else {
             break;
         };
         let tail = &rest[pos..];
         let end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | ')' | ']' | '}' | '|' | ',' | ';'))
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | ')' | ']' | '}' | '|' | ',' | ';' | '\\'))
             .unwrap_or(tail.len());
-        let raw = tail[..end].trim_end_matches(|c: char| matches!(c, '.' | ':' | '!' | '?'));
+        let raw = tail[..end].trim_end_matches(|c: char| matches!(c, '.' | ':' | '!' | '?' | '\\' | '"' | '\''));
         if let Some(host) = url_host(raw) {
             if !is_private_host(host) && !is_noise_host(host) {
                 candidates.push((host.to_ascii_lowercase(), raw.to_string()));
@@ -180,29 +189,39 @@ pub fn extract_public_url(line: &str) -> Option<String> {
             || h.contains("localhost.run")
             || h.contains("serveo")
     };
+    let is_https = |c: &(String, String)| c.1.starts_with("https://");
     candidates
         .iter()
-        .find(|(h, _)| known(h))
+        .find(|c| is_https(c) && known(&c.0))
+        .or_else(|| candidates.iter().find(|c| known(&c.0)))
+        .or_else(|| candidates.iter().find(|c| is_https(c)))
         .or_else(|| candidates.first())
         .map(|(_, u)| u.clone())
 }
 
-/// 从 cpolar 本机查看接口 `GET http://127.0.0.1:4040/api/tunnels` 的 JSON 里取公网地址（跳过本机 / 官网噪声）。
+/// 从 cpolar 本机查看接口 `GET http://127.0.0.1:4040/api/tunnels` 的 JSON 里取公网地址（跳过本机 / 官网噪声；优先 https）。
 pub fn public_url_from_tunnels_json(v: &Value) -> Option<String> {
     let arr = v.get("tunnels")?.as_array()?;
+    let mut http_fallback: Option<String> = None;
     for t in arr {
         for key in ["public_url", "publicUrl"] {
             if let Some(raw) = t.get(key).and_then(Value::as_str) {
-                let raw = raw.trim().trim_end_matches('/');
+                let raw = raw.trim().replace("\\/", "/");
+                let raw = raw.trim_end_matches(|c: char| c == '/' || c == '\\');
                 if let Some(host) = url_host(raw) {
                     if !is_private_host(host) && !is_noise_host(host) {
-                        return Some(raw.to_string());
+                        if raw.starts_with("https://") {
+                            return Some(raw.to_string());
+                        }
+                        if http_fallback.is_none() {
+                            http_fallback = Some(raw.to_string());
+                        }
                     }
                 }
             }
         }
     }
-    None
+    http_fallback
 }
 
 /// cpolar 客户端会在本机 127.0.0.1:4040 暴露查看接口；stdout 日志里暂时拿不到地址时用它兜底。
@@ -222,7 +241,12 @@ fn probe_cpolar_local_api() -> Option<String> {
 
 /// 拼出最终对外的手机访问地址：公网地址 + H5 的随机口令路径 `/t/<token>/`（已经带过就不重复拼）。
 pub fn build_public_url(base: &str, h5_token: &str) -> Result<String, String> {
-    let b = base.trim().trim_end_matches('/');
+    // 防御性清理：转义斜杠 `\/` 还原、去掉尾部反斜杠（旧 cpolar 日志里 `\"` 可能把 `\` 带进地址）
+    let cleaned = base.trim().replace("\\/", "/");
+    let b = cleaned.trim_end_matches(|c: char| c == '/' || c == '\\' || c.is_whitespace());
+    if b.contains('\\') || b.chars().any(|c| c.is_whitespace()) {
+        return Err(format!("公网地址「{}」里有多余的转义 / 空白字符：请重新点「获取外网地址」获取干净的地址。", base.trim()));
+    }
     if b.is_empty() {
         return Err("公网地址为空：请确认穿透工具已输出公网地址（可在手机访问弹窗里重新点「获取外网地址」重试）。".to_string());
     }
@@ -486,6 +510,7 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
     let wait = if is_cpolar { wait.max(CPOLAR_WAIT) } else { wait };
     let started = Instant::now();
     let mut found: Option<String> = None;
+    let mut pending_http: Option<(String, Instant)> = None;
     let mut last_probe: Option<Instant> = None;
     loop {
         if let Ok(Some(st)) = child.try_wait() {
@@ -498,17 +523,33 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
         }
         match rx.recv_timeout(Duration::from_millis(120)) {
             Ok(u) => {
-                found = Some(u);
-                break;
+                // cpolar 会先打印 JSON 调试日志里的 http 地址、紧接着打印 https 地址：
+                // 先记下 http，等一小会儿看有没有 https（优先给出 https 公网地址）。
+                if !is_cpolar || u.starts_with("https://") {
+                    found = Some(u);
+                    break;
+                }
+                pending_http = Some((u, Instant::now()));
             }
             Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
         }
-        // cpolar 本机查看接口兜底（stdout 日志格式 / 缓冲不稳定时也能拿到公网地址）
+        if is_cpolar {
+            if let Some((u, at)) = &pending_http {
+                if at.elapsed() >= Duration::from_millis(1200) {
+                    found = Some(u.clone());
+                    break;
+                }
+            }
+        }
+        // cpolar 本机查看接口兜底（stdout 日志格式 / 缓冲不稳定时也能拿到公网地址；接口里也优先 https）
         if is_cpolar && found.is_none() && last_probe.map_or(true, |t| t.elapsed() >= Duration::from_millis(700)) {
             last_probe = Some(Instant::now());
             if let Some(u) = probe_cpolar_local_api() {
-                found = Some(u);
-                break;
+                if u.starts_with("https://") || pending_http.is_none() {
+                    found = Some(u);
+                    break;
+                }
+                pending_http = Some((u, Instant::now()));
             }
             // 等待期间手机访问被关闭：别再把穿透留在后台
             let (h5_still, _, _) = h5_ctx();
@@ -524,6 +565,9 @@ fn start_with(settings: &TunnelSettings, h5_port: u16, h5_token: &str, wait: Dur
         if started.elapsed() >= wait {
             break;
         }
+    }
+    if found.is_none() {
+        found = pending_http.take().map(|(u, _)| u);
     }
     let Some(base) = found else {
         let tail = tail_of(&log);
@@ -672,6 +716,22 @@ mod tests {
         // 一般公网地址兜底
         let u = extract_public_url("public url: https://wd.example.com/path.").unwrap();
         assert_eq!(u, "https://wd.example.com/path");
+
+        // cpolar JSON 调试日志：URL 包在转义引号里（\"），不能把反斜杠吃进地址（曾生成 http://xxx.cpolar.top\/t/...）
+        let u = extract_public_url(
+            r#"time="2026-12-29T22:13:42+08:00" level=debug msg="[tunnelServerCtl] Read message {\"Type\":\"NewTunnel\",\"Payload\":{\"Url\":\"http://1be72787.r2.cpolar.top\",\"Protocol\":\"http\"}}""#,
+        )
+        .unwrap();
+        assert_eq!(u, "http://1be72787.r2.cpolar.top");
+        // 同一行同时有 http 与 https → 优先 https
+        let u = extract_public_url(r#"msg="Tunnel established at http://abc.r2.cpolar.top then https://abc.r2.cpolar.top""#).unwrap();
+        assert_eq!(u, "https://abc.r2.cpolar.top");
+        // JSON 转义斜杠 \/ 也要还原
+        let u = extract_public_url(r#"{"public_url":"https:\/\/abc.r2.cpolar.top\/"}"#).unwrap();
+        assert_eq!(u, "https://abc.r2.cpolar.top/");
+        // cpolar 的服务器地址不是公网地址
+        assert!(extract_public_url("host: cpolard.r2.cpolar.top:4443").is_none());
+        assert!(extract_public_url("see http://cpolard.r2.cpolar.top:4443").is_none());
     }
 
     #[test]
@@ -680,10 +740,13 @@ mod tests {
             "tunnels": [
                 {"public_url": "http://127.0.0.1:18765", "proto": "http"},
                 {"public_url": "https://www.cpolar.com/download", "proto": "https"},
+                {"public_url": "http://12ab34cd.r3.cpolar.top/", "proto": "http"},
                 {"public_url": "https://12ab34cd.r3.cpolar.top/", "proto": "https"}
             ]
         });
         assert_eq!(public_url_from_tunnels_json(&j).as_deref(), Some("https://12ab34cd.r3.cpolar.top"));
+        let j_http_only = json!({"tunnels": [{"public_url": r"http://12ab34cd.r3.cpolar.top\/"}]});
+        assert_eq!(public_url_from_tunnels_json(&j_http_only).as_deref(), Some("http://12ab34cd.r3.cpolar.top"));
         assert_eq!(public_url_from_tunnels_json(&json!({"tunnels": []})), None);
         assert_eq!(public_url_from_tunnels_json(&json!({})), None);
     }
@@ -696,6 +759,10 @@ mod tests {
         assert_eq!(build_public_url("https://abc.natappfree.cc/t/h5tok/", "h5tok").unwrap(), "https://abc.natappfree.cc/t/h5tok/");
         assert!(build_public_url("abc.natappfree.cc", "h5tok").is_err());
         assert!(build_public_url("https://abc.natappfree.cc", "").is_err());
+        // 旧 cpolar 输出带的反斜杠 / 转义斜杠：清理后生成干净地址
+        assert_eq!(build_public_url("http://abc.r2.cpolar.top\\", "h5tok").unwrap(), "http://abc.r2.cpolar.top/t/h5tok/");
+        assert_eq!(build_public_url("https:\\/\\/abc.r2.cpolar.top\\/", "h5tok").unwrap(), "https://abc.r2.cpolar.top/t/h5tok/");
+        assert!(build_public_url("http://abc.r2.cpolar.top/tmp\\x", "h5tok").is_err());
     }
 
     #[cfg(unix)]
