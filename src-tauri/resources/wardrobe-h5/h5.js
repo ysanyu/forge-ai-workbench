@@ -545,7 +545,7 @@ function renderTryPane() {
         <button class="btn small" type="button" data-act="worn" ${hasAny ? "" : "disabled"}>今天穿了</button>
       </div>
     </div>
-    ${items().length ? "" : `<div class="card-box"><b>衣柜还是空的</b><div class="hint">去「我的衣柜」点「＋ 添加照片」，选手机相册里的购物截图 / 穿搭照 / 平铺拼图，电脑会自动拆出单品并归档。</div><button class="btn primary" type="button" data-act="goCloset">去添加照片</button></div>`}`;
+    ${items().length ? "" : `<div class="card-box"><b>衣柜还是空的</b><div class="hint">去「我的衣柜」点「＋ 添加照片」，选手机相册里的购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图，电脑会自动拆出单品、分类并归档（模特穿搭照会逐件 AI 提取成白底单品图）。</div><button class="btn primary" type="button" data-act="goCloset">去添加照片</button></div>`};
 }
 
 function renderClosetTabs() {
@@ -570,7 +570,7 @@ function renderClosetGrid() {
   const shown = filterItems(list, { cat: S.cat, query: S.query });
   if (!list.length) {
     grid.innerHTML = "";
-    empty.innerHTML = `<div class="card-box"><b>衣柜还是空的</b><div class="hint">点上方「＋ 添加照片」，从手机相册选购物截图 / 穿搭照 / 平铺拼图——不用逐件平铺拍，电脑上的视觉模型会自动拆出多件单品、抠图、命名并分类归档。</div></div>`;
+    empty.innerHTML = `<div class="card-box"><b>衣柜还是空的</b><div class="hint">点上方「＋ 添加照片」，从手机相册选购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图——不用逐件平铺拍，电脑上的视觉模型会自动拆出多件单品（上衣 / 裤子 / 半身裙 / 长裙 / 鞋子…）、分类并抠图归档；模特穿搭照会逐件 AI 提取成白底单品图。</div></div>`;
     return;
   }
   if (!shown.length) {
@@ -613,7 +613,7 @@ function renderImportBox() {
   if (S.importing) {
     const cur = Math.min(S.importDone + 1, S.importTotal || 1);
     const pct = S.importTotal ? Math.round((S.importDone / S.importTotal) * 100) : 0;
-    box.innerHTML = `<div class="import-row">${spinner}<span>正在拆解第 ${cur}/${S.importTotal || 1} 张：<b>${esc(S.importCurrent)}</b>（电脑上自动拆解 → 抠图 → 分类归档）</span></div>
+    box.innerHTML = `<div class="import-row">${spinner}<span>正在拆解第 ${cur}/${S.importTotal || 1} 张：<b>${esc(S.importCurrent)}</b>（电脑上自动拆解 → 分类 → 抠图归档；模特穿搭照会逐件 AI 提取衣服，约 10~25 秒）</span></div>
       <div class="import-bar"><i style="width:${pct}%"></i></div>`;
     return;
   }

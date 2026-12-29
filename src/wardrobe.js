@@ -7,6 +7,7 @@ export const WD_CATEGORIES = [
   { id: "dress", label: "连衣裙" },
   { id: "pants", label: "裤子" },
   { id: "skirt", label: "半身裙" },
+  { id: "maxi", label: "长裙" },
   { id: "shoes", label: "鞋子" },
   { id: "bag", label: "包" },
   { id: "accessory", label: "配饰" },
@@ -16,7 +17,7 @@ export const WD_CATEGORIES = [
 export const WD_SLOTS = [
   { id: "upper", label: "上衣", hint: "上衣 / 连衣裙" },
   { id: "outer", label: "外套", hint: "外套 / 开衫" },
-  { id: "lower", label: "下装", hint: "裤子 / 半身裙" },
+  { id: "lower", label: "下装", hint: "裤子 / 半身裙 / 长裙" },
   { id: "shoes", label: "鞋子", hint: "鞋子" },
   { id: "bag", label: "包", hint: "包" },
   { id: "accessory", label: "配饰", hint: "项链 / 手链 / 帽子" },
@@ -86,6 +87,7 @@ export function normalizeItem(raw) {
     favorite: !!it.favorite,
     auto: !!it.auto,
     cutout: it.cutout !== false,
+    extracted: !!it.extracted,
     createdAt: str(it.createdAt),
     bbox: Array.isArray(it.bbox) ? it.bbox : [],
   };
@@ -171,6 +173,7 @@ export function slotForItem(item) {
       return "outer";
     case "pants":
     case "skirt":
+    case "maxi":
       return "lower";
     case "shoes":
       return "shoes";
@@ -393,10 +396,11 @@ export function autoMatchOutfit(items, profile, outfits, opts = {}) {
   const dresses = byCat("dress");
   const pants = byCat("pants");
   const skirts = byCat("skirt");
+  const maxis = byCat("maxi");
   const shoes = byCat("shoes");
   const bags = byCat("bag");
   const accs = byCat("accessory");
-  const lowers = pants.concat(skirts);
+  const lowers = pants.concat(skirts, maxis);
 
   const selected = Object.assign({}, EMPTY_SELECTION);
   const missing = [];
@@ -420,7 +424,7 @@ export function autoMatchOutfit(items, profile, outfits, opts = {}) {
       lower = best;
       selected.lower = lower.id;
     } else {
-      missing.push("裤子 / 半身裙");
+      missing.push("裤子 / 半身裙 / 长裙");
     }
   } else if (outers.length) {
     // 没有内搭上衣时用外套充当上衣

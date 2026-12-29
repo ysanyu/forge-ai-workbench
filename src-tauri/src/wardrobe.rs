@@ -6,10 +6,13 @@
 //!
 //! 本模块负责后端（数据本机 `~/Documents/ForgeWardrobe/`，不删除用户原图、不外传）：
 //! 1. 拆解：本机网关视觉模型（`cn:glm-5.3-flash` low / 失败回退 `cn:fast-model`）识别图里所有可穿戴单品
-//!    （上衣 / 外套 / 连衣裙 / 裤子 / 半身裙 / 鞋子 / 包 / 配饰）并给出归一化 bbox；只走本机网关（127.0.0.1 / localhost），
-//!    网关不可用时退回本地裁切（黑边 / 纯色背景检测）为「待分类」单品，不阻塞导入。
+//!    （上衣 / 外套 / 连衣裙 / 裤子 / 半身裙 / 长裙 / 鞋子 / 包 / 配饰）并给出归一化 bbox；只走本机网关
+//!    （127.0.0.1 / localhost），网关不可用时退回本地裁切（黑边 / 纯色背景检测）为「待分类」单品，不阻塞导入。
 //! 2. 抠图归档：按 bbox 裁切 → 纯色底洪水填充抠图（`game_cutout::cutout_to_transparent` + 宽松兜底）→ 去透明边 →
 //!    缩到 ≤512px 存 `items/<id>.png` + 160px 缩略图 `thumbs/<id>.png`；原图副本存 `sources/`。
+//!    模特穿搭照 / 复杂实景背景（边框颜色不统一，或视觉模型判定 scene=model）里，逐件再走本机生图通道
+//!    （`/v1/images/edits` `cn:hunyuan-image-alpha-edit`）把模特身上的衣服提取成纯白底平铺单品图再抠透明底
+//!    （并发 ≤3 张，失败回退原图矩形裁切）；纯色底商品图 / 购物截图仍直接确定性抠图，不调用生图。
 //! 3. 衣柜元数据 `wardrobe.json`：单品（名称 / 分类 / 颜色 / 风格 / 调色板 / 来源 / 收藏）、偏好档案（城市 / 身材 /
 //!    不穿颜色 / 喜欢风格）、搭配反馈记录（喜欢 / 不太喜欢 / 今天穿了，供自动搭配参考）。
 //! 4. 专属模特：调用应用「图像生成」通道（豆包 Seedream / 本机网关混元 `cn:hunyuan-image-alpha`）生成一张
@@ -47,6 +50,8 @@ const ITEM_MAX_EDGE: u32 = 512;
 const THUMB_MAX_EDGE: u32 = 160;
 const MAX_ITEMS_PER_PHOTO: usize = 8;
 const MAX_OUTFITS: usize = 60;
+/// 模特穿搭照 AI 提取单品的最大并发数（本机网关实测可并行 2~3 路）。
+const EXTRACT_CONCURRENCY: usize = 3;
 
 pub const CATEGORIES: &[(&str, &str)] = &[
     ("top", "上衣"),
@@ -54,21 +59,23 @@ pub const CATEGORIES: &[(&str, &str)] = &[
     ("dress", "连衣裙"),
     ("pants", "裤子"),
     ("skirt", "半身裙"),
+    ("maxi", "长裙"),
     ("shoes", "鞋子"),
     ("bag", "包"),
     ("accessory", "配饰"),
     ("other", "其他"),
 ];
 
-const VISION_PROMPT: &str = "你是电子衣柜的服装拆解助手。看这张图片（购物截图 / 商品图 / 模特穿搭照），找出图里真正可穿戴的衣物单品。\n\
+const VISION_PROMPT: &str = "你是电子衣柜的服装拆解助手。看这张图片（购物截图 / 商品平铺图 / 模特穿搭照 / 对镜自拍 / 街拍），找出图里所有可穿戴的衣物单品并分类。\n\
 规则：\n\
-1. 忽略手机状态栏、黑边、品牌 logo、文字说明、价格按钮和重复的细节展示图；同一件衣服出现多次只保留最完整清晰的一处、只算一件。\n\
-2. 成套展示的不同衣物（如外层上衣 + 内搭吊带、模特身上的连衣裙 + 包 + 项链）分别列出；被人穿着的衣服也要单独列出，并给出紧贴衣服本体的 bbox。\n\
-3. bbox 必须是 0~1 的归一化小数 [左x, 上y, 宽w, 高h]（相对整张图），不是像素、也不是 0~1000；要尽量贴紧衣物本体，不要把人物皮肤、背景、文字算进去。\n\
-4. category 只能是 top（上衣/衬衫/T恤/吊带/抹胸）、outerwear（外套/开衫/夹克/大衣）、dress（连衣裙）、pants（裤子）、skirt（半身裙）、shoes（鞋子）、bag（包）、accessory（项链/手链/耳环/帽子/围巾等配饰）、other 之一。\n\
-5. 最多列出 8 件最重要的单品。\n\
+1. 忽略手机、手、人物脸部、状态栏、黑边、品牌 logo、文字说明、价格按钮和重复的细节展示图；同一件衣服出现多次只保留最完整清晰的一处、只算一件。\n\
+2. 模特身上穿着的衣物要逐件拆开列出：上衣、外套、连衣裙、裤子、半身裙、长裙、鞋子、包、配饰（一条穿搭里可以同时有 上衣 + 裤子 / 半身裙 / 长裙 + 鞋子 + 包 + 配饰）；脚上的鞋子不能漏（哪怕被裤脚 / 裙摆挡住一点，或是毛绒拖鞋 / 一脚蹬）；不要把整套穿搭当成一件。\n\
+3. 分类：上衣 / 衬衫 / T恤 / 吊带 / 抹胸 / 针织衫 / 卫衣 → top；外套 / 开衫 / 夹克 / 大衣 / 西装 / 风衣 → outerwear；连衣裙（上身和裙摆连成一件、没有上下分开）→ dress；长裤 / 短裤 / 牛仔裤 / 阔腿裤 → pants；短裙 / 半身裙 / 百褶裙 / A字裙 / 包臀裙 → skirt；长裙 / 半身长裙 / 及踝长裙 / 拖地长裙（从腰部到脚踝、上衣是分开的另一件）→ maxi；运动鞋 / 靴子 / 高跟鞋 / 凉鞋 / 拖鞋 / 毛毛鞋 / 乐福鞋 → shoes；手提包 / 腋下包 / 背包 / 挎包 → bag；项链 / 手链 / 耳环 / 帽子 / 围巾 / 眼镜 / 手表 → accessory；其余 → other。长裙与连衣裙拿不准时，看上衣是否分开、腰部是否有分界：分开的就归 maxi。\n\
+4. bbox 必须是 0~1 的归一化小数 [左x, 上y, 宽w, 高h]（相对整张图），不是像素、也不是 0~1000；紧贴这件衣物在模特身上的可见轮廓（含袖子 / 裙摆 / 鞋），不要把人物皮肤、头发、背景、文字算进去；被挡住一部分的按可见部分框。\n\
+5. 最多列出 8 件最重要的单品；name 用「颜色+款式」（如 蓝灰色系带长袖上衣 / 米白色高腰长裙 / 白色毛毛乐福鞋）。\n\
 只输出一个 JSON 对象，不要输出其它文字：\n\
-{\"items\":[{\"name\":\"不超过12字 颜色+款式\",\"category\":\"top|outerwear|dress|pants|skirt|shoes|bag|accessory|other\",\"color\":\"主色中文（黑/白/灰/米/粉/红/蓝/绿/棕/黄/紫/银/金/花色等）\",\"style\":[\"风格词\"],\"bbox\":[x,y,w,h],\"note\":\"不超过20字说明\"}]}";
+{\"scene\":\"model|product|collage|screenshot\",\"items\":[{\"name\":\"不超过12字 颜色+款式\",\"category\":\"top|outerwear|dress|pants|skirt|maxi|shoes|bag|accessory|other\",\"color\":\"主色中文（黑/白/灰/米/粉/红/蓝/绿/棕/黄/紫/银/金/花色等）\",\"style\":[\"风格词\"],\"bbox\":[x,y,w,h],\"note\":\"不超过20字说明\"}]}\n\
+scene：真人模特穿着 / 对镜自拍 / 街拍 = model；单件商品图 / 平铺图 = product；多件商品拼图 = collage；购物 App 截图 = screenshot。";
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -153,6 +160,9 @@ pub struct WardrobeItem {
     /// 是否已成功抠成透明底（false = 复杂背景保留原图矩形，拼贴时按杂志剪报处理）
     #[serde(default)]
     pub cutout: bool,
+    /// 是否由 AI 从模特穿搭照 / 复杂背景里提取成干净的白底平铺单品图
+    #[serde(default)]
+    pub extracted: bool,
     #[serde(default)]
     pub created_at: String,
 }
@@ -288,14 +298,15 @@ fn save_meta(root: &Path, meta: &mut WardrobeMeta) -> Result<(), String> {
 pub fn normalize_category(raw: &str) -> &'static str {
     let t = raw.trim().to_lowercase();
     match t.as_str() {
-        "top" | "上衣" | "衬衫" | "t恤" | "吊带" | "抹胸" | "内搭" | "针织衫" | "卫衣" => return "top",
-        "outerwear" | "外套" | "开衫" | "夹克" | "大衣" | "西装" | "风衣" | "披肩" => return "outerwear",
-        "dress" | "连衣裙" | "长裙" | "礼服" => return "dress",
-        "pants" | "裤子" | "裤" | "牛仔裤" | "阔腿裤" | "短裤" => return "pants",
-        "skirt" | "半身裙" | "短裙" | "百褶裙" => return "skirt",
-        "shoes" | "鞋" | "鞋子" | "运动鞋" | "靴子" | "高跟鞋" | "凉鞋" | "拖鞋" => return "shoes",
-        "bag" | "包" | "包包" | "手提包" | "腋下包" | "背包" | "挎包" => return "bag",
-        "accessory" | "配饰" | "首饰" | "项链" | "手链" | "耳环" | "帽子" | "围巾" | "手表" | "发饰" => return "accessory",
+        "top" | "上衣" | "衬衫" | "t恤" | "吊带" | "抹胸" | "内搭" | "针织衫" | "卫衣" | "背心" | "吊带背心" | "打底衫" | "毛衣" => return "top",
+        "outerwear" | "外套" | "开衫" | "夹克" | "大衣" | "西装" | "风衣" | "披肩" | "羽绒服" | "马甲" => return "outerwear",
+        "dress" | "连衣裙" | "长款连衣裙" | "吊带连衣裙" | "吊带长裙" | "衬衫裙" | "礼服" | "礼服裙" | "连体裙" => return "dress",
+        "pants" | "裤子" | "裤" | "牛仔裤" | "阔腿裤" | "短裤" | "长裤" | "工装裤" | "直筒裤" => return "pants",
+        "maxi" | "maxiskirt" | "maxi_skirt" | "maxi skirt" | "longskirt" | "long_skirt" | "长裙" | "半身长裙" | "长半身裙" | "长款半身裙" | "及踝裙" | "及踝长裙" | "拖地长裙" | "高腰长裙" => return "maxi",
+        "skirt" | "半身裙" | "裙子" | "短裙" | "百褶裙" | "百褶短裙" | "a字裙" | "伞裙" | "包臀裙" | "鱼尾裙" | "牛仔裙" | "马面裙" | "半裙" | "半身短裙" | "蛋糕裙" | "工装裙" => return "skirt",
+        "shoes" | "鞋" | "鞋子" | "运动鞋" | "靴子" | "高跟鞋" | "凉鞋" | "拖鞋" | "毛毛鞋" | "乐福鞋" | "单鞋" | "板鞋" | "帆布鞋" | "短靴" | "长靴" | "穆勒鞋" | "洞洞鞋" => return "shoes",
+        "bag" | "包" | "包包" | "手提包" | "腋下包" | "背包" | "挎包" | "双肩包" | "斜挎包" | "单肩包" | "手拿包" | "水桶包" => return "bag",
+        "accessory" | "配饰" | "首饰" | "项链" | "手链" | "耳环" | "耳钉" | "帽子" | "围巾" | "丝巾" | "手表" | "发饰" | "眼镜" | "墨镜" | "戒指" => return "accessory",
         _ => {}
     }
     for (id, label) in CATEGORIES {
@@ -304,6 +315,56 @@ pub fn normalize_category(raw: &str) -> &'static str {
         }
     }
     "other"
+}
+
+/// 从名称 / 备注里的关键词推断分类（视觉模型 category 给得含糊或漏填时兜底）。
+fn infer_category_from_text(text: &str) -> Option<&'static str> {
+    let t = text.to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| t.contains(k));
+    if has(&["连衣裙", "连体裙", "吊带裙", "吊带长裙", "衬衫裙", "礼服"]) {
+        if has(&["半身"]) && !has(&["连衣裙"]) {
+            return Some("maxi");
+        }
+        return Some("dress");
+    }
+    if has(&["长裙", "半身长裙", "长款半身裙", "及踝裙", "及踝长裙", "拖地长裙", "高腰长裙"]) {
+        return Some("maxi");
+    }
+    if has(&["半身裙", "短裙", "百褶裙", "a字裙", "伞裙", "包臀裙", "鱼尾裙", "牛仔裙", "马面裙", "半裙", "裙子"]) {
+        return Some("skirt");
+    }
+    if has(&["裤"]) {
+        return Some("pants");
+    }
+    if has(&["高跟鞋", "运动鞋", "帆布鞋", "板鞋", "靴", "凉鞋", "拖鞋", "乐福鞋", "毛毛鞋", "穆勒鞋", "单鞋", "洞洞鞋", "鞋子"]) {
+        return Some("shoes");
+    }
+    if has(&["项链", "手链", "手镯", "耳环", "耳钉", "帽子", "帽", "围巾", "丝巾", "手表", "发饰", "眼镜", "墨镜", "戒指", "配饰", "首饰"]) {
+        return Some("accessory");
+    }
+    if has(&["双肩包", "背包", "腋下包", "手提包", "挎包", "手拿包", "水桶包", "包包", "包"]) {
+        return Some("bag");
+    }
+    if has(&["外套", "开衫", "夹克", "大衣", "西装", "风衣", "羽绒服", "马甲"]) {
+        return Some("outerwear");
+    }
+    if has(&["上衣", "衬衫", "t恤", "吊带", "抹胸", "背心", "针织", "卫衣", "毛衣", "打底"]) {
+        return Some("top");
+    }
+    None
+}
+
+/// 按名称 / 备注细化分类：半身长裙归「长裙」而不是连衣裙；标错的长裙 / 连衣裙互相纠正。
+fn refine_category(cat: &str, text: &str) -> Option<&'static str> {
+    let t = text.to_lowercase();
+    let has = |k: &str| t.contains(k);
+    match cat {
+        "skirt" if has("长裙") || has("及踝") || has("拖地") || has("过膝") || has("及地") || has("长款") => Some("maxi"),
+        "dress" if (has("半身") || has("半裙")) && !has("连衣裙") => Some("maxi"),
+        "maxi" if has("连衣裙") && !has("半身") => Some("dress"),
+        "pants" if has("裙") && !has("裤") => Some(if has("长裙") { "maxi" } else { "skirt" }),
+        _ => None,
+    }
 }
 
 pub fn category_label(id: &str) -> &'static str {
@@ -617,20 +678,17 @@ fn keep_main_components(img: &crate::game_anim_demo::ImageRgba) -> crate::game_a
     out
 }
 
-/// 衣柜专用抠图（色度感知洪水填充，专治「白/浅色衣物 + 米色商品图底」）：
-/// 以边框 16 级量化众数为主背景色；背景判定同时要求「通道差小」且「红蓝色温差与背景接近」
-/// （米色底 R-B 约 16，白色布料 R-B≈0 → 不会把白衣服当背景吃掉）；只从边框连通扩散，最后只保留主要前景连通块（丢掉说明文字 / logo）。
-pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_anim_demo::ImageRgba, bool) {
-    let w = crop.w as usize;
-    let h = crop.h as usize;
-    if w < 8 || h < 8 || crop.px.len() < w * h * 4 {
-        return (clone_img(crop), false);
+/// 边框 4px 的众数颜色（16 级量化）与占比：用于估计纯色底主背景色，也用于判断整张图是商品图还是实景 / 模特照。
+fn border_background(img: &crate::game_anim_demo::ImageRgba) -> Option<(f64, [i32; 3])> {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < 8 || h < 8 || img.px.len() < w * h * 4 {
+        return None;
     }
-    // 边框 4px 主背景色
     let mut bins: std::collections::HashMap<u32, (usize, [u64; 3])> = std::collections::HashMap::new();
     let mut add = |x: usize, y: usize| {
         let i = (y * w + x) * 4;
-        let (r, g, b) = (crop.px[i] as u64, crop.px[i + 1] as u64, crop.px[i + 2] as u64);
+        let (r, g, b) = (img.px[i] as u64, img.px[i + 1] as u64, img.px[i + 2] as u64);
         let key = ((r / 24) << 8 | (g / 24) << 4 | (b / 24)) as u32;
         let e = bins.entry(key).or_insert((0, [0, 0, 0]));
         e.0 += 1;
@@ -646,19 +704,73 @@ pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_
         }
     }
     let total_border = bins.values().map(|v| v.0).sum::<usize>().max(1);
-    let Some(best) = bins.values().max_by_key(|v| v.0) else {
-        return (clone_img(crop), false);
-    };
+    let best = bins.values().max_by_key(|v| v.0)?;
     let ratio = best.0 as f64 / total_border as f64;
-    // 边框主色占比太低 → 复杂背景（模特照 / 实景），不做硬抠，保留矩形剪报
-    if ratio < 0.25 {
-        return (clone_img(crop), false);
-    }
     let bg = [
         (best.1[0] as f64 / best.0 as f64).round() as i32,
         (best.1[1] as f64 / best.0 as f64).round() as i32,
         (best.1[2] as f64 / best.0 as f64).round() as i32,
     ];
+    Some((ratio, bg))
+}
+
+/// 是否像实景 / 模特穿搭照（不是干净纯色底的商品图）：边框颜色不统一，且不是已透明的抠图素材。
+pub fn photo_is_scene_like(img: &crate::game_anim_demo::ImageRgba) -> bool {
+    let w = img.w as usize;
+    let h = img.h as usize;
+    if w < 8 || h < 8 || img.px.len() < w * h * 4 {
+        return false;
+    }
+    let mut border_total = 0usize;
+    let mut transparent = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            if x < 4 || y < 4 || x + 4 >= w || y + 4 >= h {
+                border_total += 1;
+                if img.px[(y * w + x) * 4 + 3] < 16 {
+                    transparent += 1;
+                }
+            }
+        }
+    }
+    if border_total > 0 && transparent * 100 >= border_total * 30 {
+        return false;
+    }
+    match border_background(img) {
+        Some((ratio, _)) => ratio < 0.25,
+        None => false,
+    }
+}
+
+/// 衣柜专用抠图（色度感知洪水填充，专治「白/浅色衣物 + 米色商品图底」）：
+/// 以边框 16 级量化众数为主背景色；背景判定同时要求「通道差小」且「红蓝色温差与背景接近」
+/// （米色底 R-B 约 16，白色布料 R-B≈0 → 不会把白衣服当背景吃掉）；只从边框连通扩散，最后只保留主要前景连通块（丢掉说明文字 / logo）。
+pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_anim_demo::ImageRgba, bool) {
+    cutout_impl(crop, false)
+}
+
+/// 白底平铺单品（AI 提取出的干净商品图）抠图：允许项链这类只占画面 1~4% 的细小配饰。
+fn flatlay_cutout(crop: &crate::game_anim_demo::ImageRgba) -> Option<crate::game_anim_demo::ImageRgba> {
+    let (cut, was) = cutout_impl(crop, true);
+    if !was {
+        return None;
+    }
+    Some(trim_alpha(&cut, 6))
+}
+
+fn cutout_impl(crop: &crate::game_anim_demo::ImageRgba, allow_sparse: bool) -> (crate::game_anim_demo::ImageRgba, bool) {
+    let w = crop.w as usize;
+    let h = crop.h as usize;
+    if w < 8 || h < 8 || crop.px.len() < w * h * 4 {
+        return (clone_img(crop), false);
+    }
+    let Some((ratio, bg)) = border_background(crop) else {
+        return (clone_img(crop), false);
+    };
+    // 边框主色占比太低 → 复杂背景（模特照 / 实景），不做硬抠，保留矩形剪报
+    if ratio < 0.25 {
+        return (clone_img(crop), false);
+    }
     let bg_rb = bg[0] - bg[2];
     let total = w * h;
     let mut px = crop.px.clone();
@@ -688,7 +800,9 @@ pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_
         let b = src_px[i * 4 + 2] as i32;
         let d = (r - bg[0]).abs().max((g - bg[1]).abs()).max((b - bg[2]).abs());
         let rdiff = ((r - b) - bg_rb).abs();
-        (d <= 16 && rdiff <= 8) || d <= 4
+        // 白底平铺单品图（AI 提取结果）额外把贴近白底的「平滑浅灰投影」当背景，避免留下一圈灰边；
+        // 必须加纹理护栏（tex 小 = 平滑背景），否则白色毛绒衣物贴边的亮毛会被一起吃掉。
+        (d <= 16 && rdiff <= 8) || d <= 4 || (allow_sparse && d <= 48 && rdiff <= 10 && tex[i] <= 16)
     };
     // 第一遍：按颜色从边框洪水填充（会留下紧贴衣物边缘的 5px 背景环 → 干净无毛边）
     let flood_from_border = |guarded: bool| -> (Vec<bool>, usize, usize) {
@@ -737,7 +851,12 @@ pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_
         vis = v2;
         removed = c2;
     }
-    if removed * 100 < total * 4 || removed * 100 > total * 95 {
+    let too_much_removed = if allow_sparse {
+        total.saturating_sub(removed) < 1200
+    } else {
+        removed * 100 > total * 95
+    };
+    if removed * 100 < total * 4 || too_much_removed {
         return (clone_img(crop), false);
     }
     for idx in 0..total {
@@ -765,7 +884,7 @@ pub fn wardrobe_cutout(crop: &crate::game_anim_demo::ImageRgba) -> (crate::game_
         let b = px[idx * 4 + 2] as i32;
         let d = (r - bg[0]).abs().max((g - bg[1]).abs()).max((b - bg[2]).abs());
         let rdiff = ((r - b) - bg_rb).abs();
-        if d <= 40 && rdiff <= 14 {
+        if (d <= 40 || (allow_sparse && d <= 52)) && rdiff <= 14 {
             let k = ((d as f32 - 16.0) / 24.0).clamp(0.0, 1.0);
             let a = ((k * 255.0) as u8).max(60);
             feather.push((idx, a));
@@ -1028,7 +1147,7 @@ pub fn parse_detected_items(v: &Value) -> Vec<DetectedItem> {
             .map(|a| a.iter().filter_map(|n| n.as_f64()).collect())
             .unwrap_or_default();
         let Some(bbox) = normalize_bbox(&raw_bbox) else { continue };
-        let category = normalize_category(it.get("category").and_then(|c| c.as_str()).unwrap_or("")).to_string();
+        let mut category = normalize_category(it.get("category").and_then(|c| c.as_str()).unwrap_or("")).to_string();
         let name = {
             let n = clip_json_str(it.get("name"), 22);
             if n.is_empty() { format!("{}单品", category_label(&category)) } else { n }
@@ -1043,6 +1162,16 @@ pub fn parse_detected_items(v: &Value) -> Vec<DetectedItem> {
             .map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| clip_chars(x, 8)).filter(|x| !x.is_empty()).take(4).collect())
             .unwrap_or_default();
         let note = clip_json_str(it.get("note"), 36);
+        // 用名称 / 备注进一步校准分类：标成半身裙的长裙归「长裙」，标成连衣裙的半身长裙也归「长裙」
+        let hay = format!("{} {}", name, note);
+        let fixed = if category == "other" {
+            infer_category_from_text(&hay).map(str::to_string)
+        } else {
+            refine_category(&category, &hay).map(str::to_string)
+        };
+        if let Some(c) = fixed {
+            category = c;
+        }
         // 去重：同分类且高度重叠 → 保留面积更大的
         if let Some(existing) = out.iter_mut().find(|e| e.category == category && bbox_iou(e.bbox, bbox) > 0.55) {
             let area_new = bbox[2] * bbox[3];
@@ -1060,7 +1189,7 @@ pub fn parse_detected_items(v: &Value) -> Vec<DetectedItem> {
     out
 }
 
-fn vision_detect(cfg: &crate::game_asset_library::DoubaoConfig, data_url: &str) -> Option<Vec<DetectedItem>> {
+fn vision_detect(cfg: &crate::game_asset_library::DoubaoConfig, data_url: &str) -> Option<(Vec<DetectedItem>, bool)> {
     // 1) 快模型低思考；2) 回退 fast-model 高 token
     let attempts: [(&str, Option<&str>, u32); 2] = [
         (VISION_MODEL_FAST, Some("low"), 4000),
@@ -1071,12 +1200,65 @@ fn vision_detect(cfg: &crate::game_asset_library::DoubaoConfig, data_url: &str) 
             if let Some(v) = pick_json_object(&text) {
                 let items = parse_detected_items(&v);
                 if !items.is_empty() {
-                    return Some(items);
+                    return Some((items, scene_is_model_like(&v)));
                 }
             }
         }
     }
     None
+}
+
+/// 视觉结果里的 scene 是否表示「真人模特穿着 / 对镜自拍 / 街拍」（这类照片要逐件 AI 提取衣服）。
+pub fn scene_is_model_like(v: &Value) -> bool {
+    let s = v.get("scene").and_then(|x| x.as_str()).unwrap_or("").trim().to_lowercase();
+    if s.is_empty() {
+        return false;
+    }
+    s.contains("model") || s.contains("wear") || s.contains("person") || s.contains("outfit")
+        || s.contains("模特") || s.contains("穿搭") || s.contains("上身") || s.contains("自拍") || s.contains("街拍")
+}
+
+/// AI 提取单品的提示词：把模特身上 / 复杂背景里的那件衣服单独提取成纯白底平铺商品图。
+pub fn garment_extract_prompt(det: &DetectedItem) -> String {
+    let raw_cat = det.category.as_str();
+    let cat = if raw_cat == "skirt" || raw_cat == "maxi" {
+        let hay = format!("{} {}", det.name, det.note);
+        match refine_category(raw_cat, &hay) {
+            Some(c) => c,
+            None => normalize_category(raw_cat),
+        }
+    } else {
+        normalize_category(raw_cat)
+    };
+    let noun = match cat {
+        "top" => "上衣",
+        "outerwear" => "外套",
+        "dress" => "连衣裙",
+        "pants" => "裤子",
+        "skirt" => "半身裙",
+        "maxi" => "半身长裙（长裙）",
+        "shoes" => "鞋子",
+        "bag" => "包",
+        "accessory" => "配饰",
+        _ => "单品",
+    };
+    let name = det.name.trim();
+    let label = if name.is_empty() { format!("这件{}", noun) } else { format!("「{}」这件{}", name, noun) };
+    let kind_hint = match cat {
+        "top" | "outerwear" | "dress" => "只保留这一件衣服，不要保留人物身体、皮肤、头发、手或其他衣物。",
+        "pants" => "只保留这一条裤子（两条裤腿完整），不要保留人物、上衣、鞋子或其他衣物。",
+        "skirt" => "这是半身裙（从腰部到裙摆的半身裙，不是连衣裙）：只保留这一条裙子，不要生成上半身或上衣，不要保留人物、鞋子或其他衣物。",
+        "maxi" => "这是半身长裙（从腰部到脚踝的半身长裙，不是连衣裙）：只保留这一条长裙，不要生成上半身、上衣或连衣裙，不要保留人物、鞋子或其他衣物。",
+        "shoes" => "只保留这一双鞋（左右两只都完整保留），不要保留人物的脚、袜子、腿或其他衣物。",
+        "bag" => "只保留这个包，不要保留人物、衣服和背景。",
+        "accessory" => "只保留这一件配饰，不要保留人物、衣服和背景。",
+        _ => "只保留这一件单品，不要保留人物、其他衣物和背景。",
+    };
+    format!(
+        "请从这张穿搭照片里，把模特身上 / 画面里的{label}单独提取出来：{kind_hint}\
+把这一件单品完整、端正地平铺放在纯白色背景（#FFFFFF）正中央，正面平拍电商商品图，单品的颜色、材质、花纹、领型、袖子、腰带、扣子、版型和细节与原图完全一致，边缘清晰完整、四周留出白色边距不要贴边裁切。\
+画面里只能有这一件单品，不要人物、不要模特、不要其他衣物、不要房间或街景背景、不要拼接图、不要文字、不要水印、不要 logo。"
+    )
 }
 
 /// 本地兜底：跳过手机截图黑边，估计纯色背景，框出主体作为「待分类」单品。
@@ -1440,8 +1622,104 @@ fn save_item_files(root: &Path, id: &str, img: &crate::game_anim_demo::ImageRgba
     Ok((file_rel, thumb_rel, palette))
 }
 
+/// 按视觉 bbox 计算裁切范围（含最小边长 / 安全外扩 / 手机截图黑边收口），返回 (x, y, w, h)。
+fn crop_bounds_for_det(det: &DetectedItem, img: &crate::game_anim_demo::ImageRgba, band_y0: u32, band_y1: u32) -> (u32, u32, u32, u32) {
+    let w = img.w as f64;
+    let h = img.h as f64;
+    let bx = det.bbox[0];
+    let by = det.bbox[1];
+    let bw = det.bbox[2];
+    let bh = det.bbox[3];
+    let mut x0 = (bx * w).floor() as i64;
+    let mut y0 = ((by * h).floor() as i64).max(band_y0 as i64);
+    let mut x1 = ((bx + bw) * w).ceil() as i64;
+    let mut y1 = (((by + bh) * h).ceil() as i64).min(band_y1 as i64);
+    // 至少 56px 边长（避免项链 / 耳环这类小配饰裁出来只有几十像素）
+    let min_side = 56i64;
+    if x1 - x0 < min_side {
+        let cx = (x0 + x1) / 2;
+        x0 = cx - min_side / 2;
+        x1 = x0 + min_side;
+    }
+    if y1 - y0 < min_side {
+        let cy = (y0 + y1) / 2;
+        y0 = cy - min_side / 2;
+        y1 = y0 + min_side;
+    }
+    // 2% 安全外扩
+    let pad_x = (((x1 - x0) as f64) * 0.02).ceil() as i64 + 2;
+    let pad_y = (((y1 - y0) as f64) * 0.02).ceil() as i64 + 2;
+    x0 -= pad_x;
+    y0 -= pad_y;
+    x1 += pad_x;
+    y1 += pad_y;
+    let x0c = x0.clamp(0, img.w as i64 - 1) as u32;
+    let y0c = y0.clamp(0, img.h as i64 - 1) as u32;
+    let x1c = x1.clamp(1, img.w as i64) as u32;
+    let y1c = y1.clamp(1, img.h as i64) as u32;
+    (x0c, y0c, x1c.saturating_sub(x0c).max(1), y1c.saturating_sub(y0c).max(1))
+}
+
+/// 用本机生图通道把裁出来的衣物区域提取成干净的白底平铺单品图，再抠成透明底。
+/// 失败返回原因，由调用方回退原图裁切（不阻塞导入）。
+fn extract_garment_ai(
+    gcfg: &crate::game_asset_library::DoubaoConfig,
+    crop: &crate::game_anim_demo::ImageRgba,
+    det: &DetectedItem,
+) -> Result<crate::game_anim_demo::ImageRgba, String> {
+    let src = fit_within(crop, 1024);
+    let png = encode_png_rgba(&src)?;
+    let data_url = format!("data:image/png;base64,{}", B64.encode(&png));
+    let prompt = garment_extract_prompt(det);
+    let bytes = image_api_call(gcfg, &prompt, &[data_url], "1024x1024")?;
+    let mut out = decode_image_bytes(&bytes)?;
+    clean_watermark(&mut out);
+    // 注意：项链等细小配饰在整张 1024 白底图里像素很少，不能用 image_looks_blank（整图方差）判空；
+    // 改由白底抠图判断——纯白空白图会因抠掉 >99.9% 像素、剩余不足 1200px 而失败。
+    let cut = flatlay_cutout(&out).ok_or_else(|| "AI 提取结果无法去掉白底".to_string())?;
+    if cut.w < 48 || cut.h < 48 {
+        return Err("AI 提取结果过小".to_string());
+    }
+    Ok(cut)
+}
+
+/// 模特穿搭照 / 复杂背景的单品并发提取（最多 3 路）；结果顺序与传入一致。
+fn extract_garments_parallel(
+    gcfg: &crate::game_asset_library::DoubaoConfig,
+    crops: &[crate::game_anim_demo::ImageRgba],
+    dets: &[DetectedItem],
+) -> Vec<Result<crate::game_anim_demo::ImageRgba, String>> {
+    let n = crops.len().min(dets.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let collected: std::sync::Mutex<Vec<(usize, Result<crate::game_anim_demo::ImageRgba, String>)>> = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..n.min(EXTRACT_CONCURRENCY) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if i >= n {
+                    break;
+                }
+                let r = extract_garment_ai(gcfg, &crops[i], &dets[i]);
+                if let Ok(mut guard) = collected.lock() {
+                    guard.push((i, r));
+                }
+            });
+        }
+    });
+    let list = collected.into_inner().unwrap_or_default();
+    let mut out: Vec<Option<Result<crate::game_anim_demo::ImageRgba, String>>> = (0..n).map(|_| None).collect();
+    for (i, r) in list {
+        out[i] = Some(r);
+    }
+    out.into_iter().map(|o| o.unwrap_or_else(|| Err("AI 提取被中断".to_string()))).collect()
+}
+
 /// 导入一张图片：视觉拆解（失败回退本地裁切）→ 抠图归档到衣柜。
-/// 只走本机网关识别（127.0.0.1），不上传外网；原图复制到 `sources/`，不改动用户原文件。
+/// 模特穿搭照 / 实景复杂背景：逐件用本机生图通道 AI 提取成白底平铺单品图再抠透明底（失败回退原图裁切）。
+/// 只走本机网关识别与提取（127.0.0.1），不上传外网；原图复制到 `sources/`，不改动用户原文件。
 pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_path: &str) -> Result<Value, String> {
     ensure_root(root)?;
     let src = PathBuf::from(src_path.trim());
@@ -1473,12 +1751,14 @@ pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_pat
     let mut warnings: Vec<String> = Vec::new();
     let mut detected: Vec<DetectedItem> = Vec::new();
     let mut used_vision = false;
+    let mut vision_scene_model = false;
     if let Some(gcfg) = cfg.and_then(crate::game_asset_library::doubao_config_from) {
         if !gcfg.api_key.trim().is_empty() && is_local_gateway(&gcfg.base_url) {
             if let Some(url) = data_url_for_source(&src, &img) {
-                if let Some(items) = vision_detect(&gcfg, &url) {
+                if let Some((items, scene_model)) = vision_detect(&gcfg, &url) {
                     detected = items;
                     used_vision = true;
+                    vision_scene_model = scene_model;
                 }
             }
         }
@@ -1502,47 +1782,50 @@ pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_pat
         });
     }
 
+    // 按 bbox 裁出每件单品区域（模特穿搭照还会逐件 AI 提取成白底平铺图）
+    let (band_y0, band_y1) = content_band(&img);
+    let bounds: Vec<(u32, u32, u32, u32)> = detected.iter().map(|d| crop_bounds_for_det(d, &img, band_y0, band_y1)).collect();
+    let crops: Vec<crate::game_anim_demo::ImageRgba> = bounds
+        .iter()
+        .map(|&(x, y, w, h)| crop_rgba(&img, x, y, w, h))
+        .collect();
+    let scene_like = used_vision && (vision_scene_model || photo_is_scene_like(&img));
+    let extract_cfg = if scene_like {
+        cfg.and_then(crate::game_asset_library::doubao_config_from)
+            .filter(|c| !c.api_key.trim().is_empty() && is_local_gateway(&c.base_url))
+    } else {
+        None
+    };
+    let ai_results: Vec<Option<crate::game_anim_demo::ImageRgba>> = if let Some(gcfg) = &extract_cfg {
+        extract_garments_parallel(gcfg, &crops, &detected)
+            .into_iter()
+            .map(|r| r.ok())
+            .collect()
+    } else {
+        (0..crops.len()).map(|_| None).collect()
+    };
+    let ai_failed_total = if extract_cfg.is_some() {
+        ai_results.iter().filter(|x| x.is_none()).count()
+    } else {
+        0
+    };
+
     let mut meta = load_meta(root)?;
     let mut added: Vec<Value> = Vec::new();
-    let (band_y0, band_y1) = content_band(&img);
-    for det in detected {
-        let w = img.w as f64;
-        let h = img.h as f64;
-        let bx = det.bbox[0];
-        let by = det.bbox[1];
-        let bw = det.bbox[2];
-        let bh = det.bbox[3];
-        let mut x0 = (bx * w).floor() as i64;
-        let mut y0 = ((by * h).floor() as i64).max(band_y0 as i64);
-        let mut x1 = ((bx + bw) * w).ceil() as i64;
-        let mut y1 = ((by + bh) * h).ceil() as i64;
-        y1 = y1.min(band_y1 as i64);
-        // 至少 56px 边长（避免项链 / 耳环这类小配饰裁出来只有几十像素）
-        let min_side = 56i64;
-        if x1 - x0 < min_side {
-            let cx = (x0 + x1) / 2;
-            x0 = cx - min_side / 2;
-            x1 = x0 + min_side;
-        }
-        if y1 - y0 < min_side {
-            let cy = (y0 + y1) / 2;
-            y0 = cy - min_side / 2;
-            y1 = y0 + min_side;
-        }
-        // 2% 安全外扩
-        let pad_x = (((x1 - x0) as f64) * 0.02).ceil() as i64 + 2;
-        let pad_y = (((y1 - y0) as f64) * 0.02).ceil() as i64 + 2;
-        x0 -= pad_x;
-        y0 -= pad_y;
-        x1 += pad_x;
-        y1 += pad_y;
-        let x0c = x0.clamp(0, img.w as i64 - 1) as u32;
-        let y0c = y0.clamp(0, img.h as i64 - 1) as u32;
-        let x1c = x1.clamp(1, img.w as i64) as u32;
-        let y1c = y1.clamp(1, img.h as i64) as u32;
-        let crop = crop_rgba(&img, x0c, y0c, x1c.saturating_sub(x0c).max(1), y1c.saturating_sub(y0c).max(1));
-        let (cut, was_cut) = wardrobe_cutout(&crop);
-        let final_img = if was_cut { trim_alpha(&cut, 4) } else { cut };
+    let mut ai_extracted = 0usize;
+    for (idx, det) in detected.into_iter().enumerate() {
+        let (final_img, was_cut, extracted) = if let Some(ai_img) = ai_results.get(idx).and_then(|x| x.as_ref()) {
+            ai_extracted += 1;
+            (clone_img(ai_img), true, true)
+        } else {
+            let crop = crops
+                .get(idx)
+                .map(clone_img)
+                .unwrap_or_else(|| crop_rgba(&img, 0, 0, img.w, img.h));
+            let (cut, was_cut) = wardrobe_cutout(&crop);
+            let final_img = if was_cut { trim_alpha(&cut, 4) } else { cut };
+            (final_img, was_cut, false)
+        };
         let id = make_id();
         let (file_rel, thumb_rel, palette) = save_item_files(root, &id, &final_img)?;
         let mut color = det.color.clone();
@@ -1570,6 +1853,7 @@ pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_pat
             favorite: false,
             auto: used_vision,
             cutout: was_cut,
+            extracted,
             created_at: now_str(),
         };
         meta.items.insert(0, item);
@@ -1577,18 +1861,43 @@ pub fn import_photo_in(root: &Path, cfg: Option<&crate::config::Config>, src_pat
             added.push(item_summary(last, root));
         }
     }
+    if ai_failed_total > 0 {
+        warnings.push(format!(
+            "有 {} 件单品 AI 提取失败或超时，已保留原图裁切区域；可重新导入这张照片重试。",
+            ai_failed_total
+        ));
+    }
     save_meta(root, &mut meta)?;
     let total = meta.items.len();
+    let mut cat_parts: Vec<String> = Vec::new();
+    if used_vision {
+        for (cid, label) in CATEGORIES {
+            let n = added
+                .iter()
+                .filter(|it| it.get("category").and_then(|c| c.as_str()) == Some(*cid))
+                .count();
+            if n > 0 {
+                cat_parts.push(format!("{} {}", label, n));
+            }
+        }
+    }
+    let cat_summary = if cat_parts.is_empty() { String::new() } else { format!("（{}）", cat_parts.join(" / ")) };
+    let extract_note = if ai_extracted > 0 {
+        format!("，已逐件 AI 提取衣服 {}", ai_extracted)
+    } else {
+        String::new()
+    };
     Ok(json!({
         "ok": true,
         "added": added,
         "addedCount": added.len(),
         "total": total,
         "vision": used_vision,
+        "aiExtracted": ai_extracted,
         "warnings": warnings,
         "source": src_rel,
         "message": if used_vision {
-            format!("已从「{}」拆出 {} 件单品并归档", orig_name, added.len())
+            format!("已从「{}」拆出 {} 件单品{}并归档{}", orig_name, added.len(), cat_summary, extract_note)
         } else {
             format!("已归档「{}」为 1 件待分类单品（可手动改分类）", orig_name)
         },
@@ -1913,7 +2222,7 @@ fn slot_order(cat: &str) -> u8 {
     match normalize_category(cat) {
         "top" | "dress" => 0,
         "outerwear" => 1,
-        "pants" | "skirt" => 2,
+        "pants" | "skirt" | "maxi" => 2,
         "shoes" => 3,
         "bag" => 4,
         "accessory" => 5,
@@ -1952,7 +2261,8 @@ pub fn wearing_instruction(item: &WardrobeItem) -> String {
                 "穿在腰部以下：裤腰在自然腰线处，两条裤腿朝下、裤脚垂到脚踝附近（长裤），门襟、纽扣与口袋在正面外侧、不要穿反".to_string()
             }
         }
-        "skirt" => "穿在腰部以下：裙腰在自然腰线处，裙摆自然垂下，正面朝外、不要穿反".to_string(),
+        "maxi" => "这条是半身长裙（长裙，不是连衣裙）：穿在腰部以下，裙腰在自然腰线处（上衣下摆自然盖住或塞进裙腰），裙摆自然垂到脚踝附近或脚面；上衣另穿在上半身，不要把长裙当连衣裙套在肩上、不要穿反".to_string(),
+        "skirt" => "这条是半身裙（不是连衣裙）：穿在腰部以下，裙腰在自然腰线处，裙摆自然垂下，正面朝外、不要穿反".to_string(),
         "shoes" => "穿在双脚上，左右脚各一只、鞋尖朝前、不要穿反".to_string(),
         "bag" => {
             if has(&["腋下"]) {
@@ -2021,7 +2331,7 @@ pub fn tryon_prompt(picked: &[&WardrobeItem], model_variant: &str) -> String {
     }
     s.push_str("衣服要真正穿在模特身上、贴合身体轮廓并带自然的褶皱与光影，不要像贴图一样浮在身上；保留每件单品原有的颜色、花纹、图案方向与款式细节。\n");
     let replace_top = picked.iter().any(|it| matches!(normalize_category(&it.category), "top" | "dress"));
-    let replace_bottom = picked.iter().any(|it| matches!(normalize_category(&it.category), "pants" | "skirt" | "dress"));
+    let replace_bottom = picked.iter().any(|it| matches!(normalize_category(&it.category), "pants" | "skirt" | "maxi" | "dress"));
     if replace_top {
         s.push_str(&format!("模特原来的{}被新穿的上衣完全替换（或遮住），不要露出来；", base_top));
     }
@@ -2290,13 +2600,21 @@ mod tests {
         assert_eq!(normalize_category("吊带"), "top");
         assert_eq!(normalize_category("开衫"), "outerwear");
         assert_eq!(normalize_category("连衣裙"), "dress");
+        assert_eq!(normalize_category("长款连衣裙"), "dress");
         assert_eq!(normalize_category("阔腿裤"), "pants");
         assert_eq!(normalize_category("半身裙"), "skirt");
+        assert_eq!(normalize_category("短裙"), "skirt");
+        assert_eq!(normalize_category("A字裙"), "skirt");
+        assert_eq!(normalize_category("长裙"), "maxi");
+        assert_eq!(normalize_category("半身长裙"), "maxi");
+        assert_eq!(normalize_category("及踝长裙"), "maxi");
         assert_eq!(normalize_category("运动鞋"), "shoes");
+        assert_eq!(normalize_category("乐福鞋"), "shoes");
         assert_eq!(normalize_category("腋下包"), "bag");
         assert_eq!(normalize_category("项链"), "accessory");
         assert_eq!(normalize_category("未知分类"), "other");
         assert_eq!(category_label("shoes"), "鞋子");
+        assert_eq!(category_label("maxi"), "长裙");
         assert_eq!(color_hex_for_name("藏青色"), "#26355c");
         assert_eq!(color_hex_for_name("红色"), "#d8394a");
         assert_eq!(color_name_from_rgb(240, 240, 240), "白");
@@ -2337,6 +2655,125 @@ mod tests {
         assert_eq!(items[1].category, "pants");
         // 重叠时保留面积更大的（第二个框略小 → 保留第一个）
         assert_eq!(items[0].name, "白色衬衫");
+    }
+
+    #[test]
+    fn parse_detected_items_classifies_long_skirt_and_refines_names() {
+        let v = json!({"scene":"model","items":[
+            {"name":"米白色高腰A字长裙","category":"skirt","color":"米","bbox":[0.1,0.2,0.3,0.4]},
+            {"name":"碎花半身长裙","category":"dress","color":"花","bbox":[0.5,0.2,0.3,0.4]},
+            {"name":"黑色高腰长裙","category":"长裙","color":"黑","bbox":[0.1,0.65,0.3,0.3]},
+            {"name":"白色吊带连衣裙","category":"dress","color":"白","bbox":[0.5,0.65,0.3,0.3]},
+            {"name":"蓝色牛仔裤","category":"other","color":"蓝","bbox":[0.2,0.1,0.2,0.2]},
+            {"name":"白色毛毛乐福鞋","category":"鞋子","color":"白","bbox":[0.7,0.1,0.2,0.12]}
+        ]});
+        assert!(scene_is_model_like(&v), "scene=model 应判为模特穿搭照");
+        let items = parse_detected_items(&v);
+        let cat = |name: &str| items.iter().find(|i| i.name == name).map(|i| i.category.clone());
+        assert_eq!(cat("米白色高腰A字长裙").as_deref(), Some("maxi"), "标成半身裙的长裙应归长裙");
+        assert_eq!(cat("碎花半身长裙").as_deref(), Some("maxi"), "标成连衣裙的半身长裙应纠正为长裙");
+        assert_eq!(cat("黑色高腰长裙").as_deref(), Some("maxi"), "长裙分类词应归一成 maxi");
+        assert_eq!(cat("白色吊带连衣裙").as_deref(), Some("dress"));
+        assert_eq!(cat("蓝色牛仔裤").as_deref(), Some("pants"), "category 含糊时按名称兜底");
+        assert_eq!(cat("白色毛毛乐福鞋").as_deref(), Some("shoes"));
+        assert!(scene_is_model_like(&json!({"scene":"product"})) == false);
+        assert!(scene_is_model_like(&json!({})) == false);
+    }
+
+    #[test]
+    fn garment_extract_prompt_is_category_specific_and_white_bg() {
+        let mk = |name: &str, cat: &str| DetectedItem {
+            name: name.into(), category: cat.into(), color: "蓝".into(), style: vec![], note: String::new(), bbox: [0.0, 0.0, 1.0, 1.0],
+        };
+        let top = garment_extract_prompt(&mk("雾霾蓝V领系带长袖上衣", "top"));
+        assert!(top.contains("雾霾蓝V领系带长袖上衣") && top.contains("纯白色背景"));
+        assert!(top.contains("不要人物") && top.contains("不要拼接图") && top.contains("不要水印"), "{}", top);
+        let skirt = garment_extract_prompt(&mk("黑色百褶短裙", "skirt"));
+        assert!(skirt.contains("半身裙") && skirt.contains("不是连衣裙") && skirt.contains("不要生成上半身"), "{}", skirt);
+        // 名称里带「长裙」的即使分类标成 skirt 也按半身长裙提取
+        let maxi = garment_extract_prompt(&mk("米白色高腰A字长裙", "skirt"));
+        assert!(maxi.contains("半身长裙（长裙）") && maxi.contains("不要生成上半身、上衣或连衣裙"), "{}", maxi);
+        let shoes = garment_extract_prompt(&mk("白色毛毛乐福鞋", "shoes"));
+        assert!(shoes.contains("白色毛毛乐福鞋") && shoes.contains("一双鞋"), "{}", shoes);
+    }
+
+    #[test]
+    fn photo_scene_detection_and_flatlay_cutout() {
+        let mk_img = |w: u32, h: u32, mut f: Box<dyn FnMut(u32, u32) -> [u8; 4]>| {
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    px.extend_from_slice(&f(x, y));
+                }
+            }
+            crate::game_anim_demo::ImageRgba { w, h, px }
+        };
+        // 纯色底商品图：边框主色占比高 → 不是实景
+        let solid = mk_img(80, 80, Box::new(|_, _| [240, 238, 230, 255]));
+        assert!(!photo_is_scene_like(&solid));
+        // 边框颜色五花八门 → 实景 / 模特照
+        let palette = [[220u8, 60, 40], [40, 80, 200], [40, 170, 70], [230, 210, 60], [20, 20, 20], [245, 245, 245]];
+        let scene = mk_img(120, 120, Box::new(move |x, y| {
+            if x < 4 || y < 4 || x >= 116 || y >= 116 {
+                let c = palette[((x + y) % 6) as usize];
+                [c[0], c[1], c[2], 255]
+            } else {
+                [200, 200, 200, 255]
+            }
+        }));
+        assert!(photo_is_scene_like(&scene), "杂色边框应判为实景 / 模特照");
+        // 已经透明底的 PNG 素材不算实景
+        let transparent = mk_img(60, 60, Box::new(|x, y| {
+            if (20..40).contains(&x) && (20..40).contains(&y) { [50, 90, 140, 255] } else { [0, 0, 0, 0] }
+        }));
+        assert!(!photo_is_scene_like(&transparent));
+
+        // 白底平铺 AI 提取图：柔和浅灰投影（渐变）能被抠掉（普通抠图会留下灰边），衣物本体保留
+        let white_flat = mk_img(200, 200, Box::new(|x, y| {
+            let garment = (60..140).contains(&x) && (50..150).contains(&y);
+            if garment {
+                return [70, 110, 140, 255];
+            }
+            let dx = if x < 60 { 60 - x } else if x >= 140 { x - 139 } else { 0 };
+            let dy = if y < 50 { 50 - y } else if y >= 150 { y - 149 } else { 0 };
+            let dist = ((dx * dx + dy * dy) as f64).sqrt();
+            if dist < 34.0 {
+                // 柔和投影：贴衣物处最深（RGB 225），向外平滑渐变回纯白
+                let t = (1.0 - dist / 34.0) as f32;
+                let v = (255.0 - 30.0 * t).round().clamp(0.0, 255.0) as u8;
+                [v, v, v, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        }));
+        let (normal, _) = wardrobe_cutout(&white_flat);
+        // (52,100) 在衣物左侧 8px 的柔和投影里：普通抠图会留下不透明的灰边
+        assert!(normal.px[((100 * 200) + 52) * 4 + 3] > 0, "普通抠图会保留浅灰投影（预期行为，供对比）");
+        let (flat, was) = cutout_impl(&white_flat, true);
+        assert!(was);
+        assert_eq!(flat.px[((100 * 200) + 52) * 4 + 3], 0, "平铺抠图应把浅灰投影抠成透明");
+        // 贴衣物 5px 的投影会被羽化成半透明过渡带（不再是硬灰边）
+        assert!(flat.px[((100 * 200) + 55) * 4 + 3] < 200, "贴边投影应羽化成半透明");
+        assert_eq!(flat.px[((100 * 200) + 100) * 4 + 3], 255, "衣物本体必须保留");
+        assert!(flatlay_cutout(&white_flat).is_some());
+
+        // 细小配饰（项链）：只占画面 ~1.5%，普通抠图因 >95% 背景被拒，平铺抠图仍能抠出
+        let mut sparse = mk_img(256, 256, Box::new(|_, _| [255, 255, 255, 255]));
+        for i in 20..236usize {
+            for d in 0..8usize {
+                let idx = (((i.min(255) * 256) + (i.min(255) + d).min(255)) * 4) as usize;
+                sparse.px[idx] = 120;
+                sparse.px[idx + 1] = 125;
+                sparse.px[idx + 2] = 135;
+            }
+        }
+        assert!(!wardrobe_cutout(&sparse).1, "普通抠图会拒绝 >95% 背景的稀疏单品");
+        let out = flatlay_cutout(&sparse).expect("平铺抠图应支持细小配饰");
+        assert!(out.w >= 150 && out.h >= 150 && out.w <= 256 && out.h <= 256, "{}x{}", out.w, out.h);
+        assert_eq!(out.px[3], 0, "裁剪后的四角应为透明");
+        // 纯白空白图不能当成功
+        let blank = mk_img(256, 256, Box::new(|_, _| [255, 255, 255, 255]));
+        assert!(flatlay_cutout(&blank).is_none(), "纯白空白图必须被拒");
     }
 
     #[test]
@@ -2591,6 +3028,21 @@ mod tests {
         // 男模的打底描述
         let male_prompt = tryon_prompt(&[&top], "male");
         assert!(male_prompt.contains("白色短袖 T 恤"), "{}", male_prompt);
+        // 长裙（半身长裙）不是连衣裙：穿在腰部以下、与上衣分开搭配；算下装替换
+        assert_eq!(slot_order("maxi"), 2, "长裙按「下装」排在试穿提示词里");
+        let maxi = WardrobeItem {
+            id: "m1".into(),
+            name: "米白色高腰长裙".into(),
+            category: "maxi".into(),
+            color: "米".into(),
+            note: "垂坠及踝半身长裙".into(),
+            ..Default::default()
+        };
+        let wi = wearing_instruction(&maxi);
+        assert!(wi.contains("半身长裙") && wi.contains("不是连衣裙") && wi.contains("不要把长裙当连衣裙"), "{}", wi);
+        let long_prompt = tryon_prompt(&[&top, &maxi], "female");
+        assert!(long_prompt.contains("米白色高腰长裙") && long_prompt.contains("长裙（长裙，不是连衣裙）"), "{}", long_prompt);
+        assert!(long_prompt.contains("浅灰色短裤被新穿的下装完全替换"), "长裙属于下装，要替换打底短裤: {}", long_prompt);
     }
 
     #[test]
@@ -2687,5 +3139,42 @@ mod tests {
         let r2 = tryon_in(&root, Some(&cfg), &ids, false).expect("AI 试穿缓存");
         assert_eq!(r2["cached"], true, "同一组合第二次应命中缓存");
         assert!(r["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    #[ignore = "live：模特穿搭照拆解——WD_TEST_PHOTO=<模特穿搭照> WD_TEST_ROOT=<临时衣柜> cargo test --lib wardrobe::tests::live_import_model_outfit_photo -- --ignored --nocapture"]
+    fn live_import_model_outfit_photo() {
+        let Ok(photo) = std::env::var("WD_TEST_PHOTO") else {
+            eprintln!("跳过：请设置 WD_TEST_PHOTO 指向一张模特穿搭照（如对镜自拍 / 街拍）");
+            return;
+        };
+        let root = PathBuf::from(
+            std::env::var("WD_TEST_ROOT")
+                .unwrap_or_else(|_| std::env::temp_dir().join("forge-wardrobe-live-model").to_string_lossy().to_string()),
+        );
+        let _ = fs::remove_dir_all(&root);
+        let cfg_path = home_dir()
+            .map(|h| h.join("Library/Application Support/com.forge.workbench/forge-config.json"))
+            .unwrap();
+        let cfg: crate::config::Config = fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let res = import_photo_in(&root, Some(&cfg), &photo).unwrap();
+        eprintln!("message = {}", res["message"]);
+        let added = res["added"].as_array().cloned().unwrap_or_default();
+        let cats: Vec<String> = added.iter().map(|it| it["category"].as_str().unwrap_or("").to_string()).collect();
+        eprintln!("categories = {:?}, aiExtracted = {}", cats, res["aiExtracted"]);
+        for it in &added {
+            eprintln!(
+                "  - {} [{}] 颜色={} extracted={} cutout={}",
+                it["name"], it["category"], it["color"], it["extracted"], it["cutout"]
+            );
+        }
+        assert!(added.len() >= 3, "模特穿搭照至少应拆出 上衣 + 下装 + 鞋子：{}", res["message"]);
+        assert!(cats.iter().any(|c| matches!(c.as_str(), "top" | "outerwear" | "dress")), "应拆出上衣类：{:?}", cats);
+        assert!(cats.iter().any(|c| matches!(c.as_str(), "pants" | "skirt" | "maxi")), "应拆出裤子 / 裙子 / 长裙：{:?}", cats);
+        assert!(cats.iter().any(|c| c == "shoes"), "应拆出鞋子：{:?}", cats);
+        assert!(res["aiExtracted"].as_u64().unwrap_or(0) >= 1, "模特穿搭照应逐件 AI 提取成白底单品图：{}", res["message"]);
     }
 }

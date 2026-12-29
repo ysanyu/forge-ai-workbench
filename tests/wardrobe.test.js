@@ -19,11 +19,14 @@ const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 
 // ---------- 1) 分类 / 槽位 / 颜色 ----------
-assert.equal(WD_CATEGORIES.length, 9);
+assert.equal(WD_CATEGORIES.length, 10);
 assert.ok(WD_CATEGORIES.some((c) => c.id === "top" && c.label === "上衣"));
+assert.ok(WD_CATEGORIES.some((c) => c.id === "maxi" && c.label === "长裙"), "应支持「长裙」分类（半身长裙，区别于连衣裙）");
 assert.equal(categoryLabel("top"), "上衣");
 assert.equal(categoryLabel("outerwear"), "外套");
 assert.equal(categoryLabel("pants"), "裤子");
+assert.equal(categoryLabel("maxi"), "长裙");
+assert.equal(categoryLabel("skirt"), "半身裙");
 assert.equal(categoryLabel("shoes"), "鞋子");
 assert.equal(categoryLabel("not-a-cat"), "其他");
 assert.equal(slotLabel("upper"), "上衣");
@@ -45,6 +48,7 @@ assert.equal(slotForItem({ category: "dress" }), "upper");
 assert.equal(slotForItem({ category: "outerwear" }), "outer");
 assert.equal(slotForItem({ category: "pants" }), "lower");
 assert.equal(slotForItem({ category: "skirt" }), "lower");
+assert.equal(slotForItem({ category: "maxi" }), "lower", "长裙应进入下装槽位");
 assert.equal(slotForItem({ category: "shoes" }), "shoes");
 assert.equal(slotForItem({ category: "bag" }), "bag");
 assert.equal(slotForItem({ category: "accessory" }), "accessory");
@@ -198,6 +202,18 @@ assert.equal(autoDress.selected.lower, "");
 assert.ok(autoDress.title.includes("白色一字肩网纱连衣裙"));
 assert.ok(autoDress.reason.includes("一件成套"));
 
+// 长裙（maxi）也作为下装参与自动搭配（上衣 + 长裙 + 鞋子）
+const maxiSet = [
+  normalizeItem({ id: "mt", name: "蓝灰色系带长袖上衣", category: "top", color: "蓝" }),
+  normalizeItem({ id: "mm", name: "米白色高腰长裙", category: "maxi", color: "米" }),
+  normalizeItem({ id: "ms", name: "白色毛毛乐福鞋", category: "shoes", color: "白色" }),
+];
+const autoMaxi = autoMatchOutfit(maxiSet, {}, [], { seed: 5 });
+assert.equal(autoMaxi.selected.upper, "mt");
+assert.equal(autoMaxi.selected.lower, "mm", "长裙应被自动搭配选为下装");
+assert.equal(autoMaxi.selected.shoes, "ms");
+assert.deepEqual(autoMaxi.missing, []);
+
 // ---------- 5) 自动搭配：偏好 / 身材 / 避开色 / 喜欢不喜欢 / 最近穿过 ----------
 const twoTops = [
   normalizeItem({ id: "n1", name: "荧光绿短袖", category: "top", color: "荧光绿" }),
@@ -346,6 +362,14 @@ assert.ok(/\.ic-settings-body\[hidden\]\s*\{[^}]*display:\s*none/.test(css), "�
 // 后端：本机视觉拆解 + 抠图 + 分类 + 归档 + 不删原图
 assert.ok(rs.includes("VISION_PROMPT") && rs.includes("bbox") && rs.includes("category"), "Rust 应包含视觉拆解提示词与 bbox / 分类");
 assert.ok(rs.includes("fn is_local_gateway") && rs.includes("pub fn vision_available"), "视觉拆解只应走本机网关");
+// 模特穿搭照：分类补「长裙」(maxi) + 逐件 AI 提取衣服成白底单品图 + 白底抠图
+assert.ok(rs.includes('("maxi", "长裙")') && rs.includes("半身长裙"), "Rust 应有「长裙」分类并区分连衣裙");
+assert.ok(rs.includes("garment_extract_prompt") && rs.includes("fn extract_garment_ai") && rs.includes("extract_garments_parallel"), "模特穿搭照应逐件 AI 提取衣服");
+assert.ok(rs.includes("scene_is_model_like") && rs.includes("photo_is_scene_like") && rs.includes("fn flatlay_cutout"), "应识别模特 / 实景照片并走白底抠图");
+assert.ok(rs.includes("不是连衣裙") && rs.includes("不要把长裙当连衣裙"), "长裙穿法与提取提示词要明确不是连衣裙");
+assert.ok(main.includes("模特穿搭照") && main.includes("长裙") && main.includes("AI 提取"), "工具页应说明模特穿搭照逐件 AI 提取与长裙分类");
+const h5SrcForCats = read("src-tauri/resources/wardrobe-h5/h5.js");
+assert.ok(h5SrcForCats.includes("长裙") && h5SrcForCats.includes("AI 提取"), "手机 H5 同步说明模特穿搭照 AI 提取与长裙分类");
 assert.ok(rs.includes("pub fn wardrobe_cutout") && rs.includes("keep_main_components") && rs.includes("content_band"), "Rust 应包含抠图 / 去掉截图黑边 / 保留主体连通域");
 assert.ok(rs.includes("pub fn import_photo_in") && rs.includes("sources") && rs.includes("trash"), "原图副本归档 sources/，移出到 trash/ 不删原图");
 // 后端：AI 生图专属模特 + AI 试穿（多图参考图生图 + 抹胸方向 / 叠穿穿法提示词 + 缓存 + 去水印）
@@ -374,6 +398,14 @@ assert.ok(h5js.includes("autoMatchOutfit") && h5js.includes("tryonSelectionIds")
 assert.ok(main.includes("wardrobe_h5_start") && main.includes("wardrobe_h5_stop") && main.includes("wardrobe_h5_status"), "前端应接入手机 H5 命令");
 assert.ok(main.includes("手机 H5 访问") && main.includes("wdH5Toggle") && main.includes('data-wd-act="h5Copy"'), "工具设置应有手机 H5 访问卡片（开启 / 复制链接）");
 assert.ok(css.includes(".wd-h5-url"), "缺少手机 H5 地址样式");
+// 手机访问地址不能只在 toast 里一闪而过：开启后弹常驻地址窗 + 页面上方常驻地址条，顶部按钮已开启时只打开地址窗不关服务
+assert.ok(main.includes("function showWdH5Modal") && main.includes('id="wdH5Modal"') && main.includes('id="wdH5ModalCopy"') && main.includes('id="wdH5ModalStop"'), "应提供常驻的手机访问地址弹窗（复制链接 / 停止服务 / 关闭不停止）");
+assert.ok(main.includes('id="wdH5Strip"') && main.includes("renderH5Strip") && main.includes('id="wdH5StripUrl"'), "页面上方应常驻手机访问地址条（可随时复制）");
+assert.ok(main.includes("function wdH5Open") && main.includes('data-wd-act="h5Open"') && main.includes("data-wd-act=\"h5Stop\""), "顶部「手机访问」按钮未开启时开启并弹地址窗、已开启时只打开地址窗（不误关服务）");
+assert.ok(main.includes("if (st.h5.running) { showWdH5Modal(); return; }"), "已开启时点手机访问应打开地址窗而不是停止服务");
+assert.ok(main.includes("关掉这个窗口") && main.includes("不会") && main.includes("停止手机访问"), "地址弹窗应说明关闭窗口不会停止手机访问");
+assert.ok(css.includes(".wd-h5-strip") && css.includes(".wd-h5-modal") && css.includes(".wd-h5-modal-url"), "缺少常驻地址条 / 地址弹窗样式");
+assert.ok(!main.includes("toast(`手机 H5 已开启：手机连同一个 Wi-Fi，打开 ${res.primary}`"), "开启手机访问不能只在 toast 里给地址");
 for (const c of ["wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop"]) {
   assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
 }

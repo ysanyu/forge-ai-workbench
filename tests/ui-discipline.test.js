@@ -147,6 +147,7 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(wdRs.includes("pub fn model_generate_in") && wdRs.includes("pub fn tryon_in") && wdRs.includes("pub fn tryon_prompt") && wdRs.includes("pub fn wearing_instruction"), "缺少 AI 生图模特 / AI 试穿（含穿法方向提示词）");
   assert.ok(/[^:\n]sources[^\n]*trash|trash[^\n]*sources/.test("") || (wdRs.includes("sources") && wdRs.includes("trash") && wdRs.includes("rename")), "移出衣柜只能移动应用生成产物、保留原图副本（不删用户文件）");
   assert.ok(css.includes(".wd-stage") && css.includes("#wdComposePane") && css.includes(".wd-grid") && css.includes(".wd-tryon-note"), "缺少电子衣柜样式");
+  assert.ok(main.includes("showWdH5Modal") && main.includes("wdH5Strip") && main.includes("wdH5ModalCopy") && main.includes("wdH5Open"), "手机访问地址必须常驻可复制（弹窗 + 页面地址条），不能只在 toast 里一闪而过");
   assert.ok(smoke.includes("#toolboxWardrobe") && smoke.includes("case \"wardrobe_state\":"), "冒烟应覆盖电子衣柜工具页与桩");
 }
 

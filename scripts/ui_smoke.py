@@ -1986,7 +1986,7 @@ export default function StatusBar() {
         if (!it) throw new Error("找不到这件单品：它可能已被移出衣柜，请刷新衣柜后重试。");
         if (args.patch && typeof args.patch === "object") {
           if (args.patch.name) it.name = String(args.patch.name);
-          if (args.patch.category) { it.category = String(args.patch.category); it.categoryLabel = ({ top: "上衣", outerwear: "外套", dress: "连衣裙", pants: "裤子", skirt: "半身裙", shoes: "鞋子", bag: "包", accessory: "配饰", other: "其他" })[it.category] || "其他"; }
+          if (args.patch.category) { it.category = String(args.patch.category); it.categoryLabel = ({ top: "上衣", outerwear: "外套", dress: "连衣裙", pants: "裤子", skirt: "半身裙", maxi: "长裙", shoes: "鞋子", bag: "包", accessory: "配饰", other: "其他" })[it.category] || "其他"; }
           if (args.patch.color) it.color = String(args.patch.color);
           if (typeof args.patch.favorite === "boolean") it.favorite = args.patch.favorite;
         }
@@ -10789,10 +10789,42 @@ def main():
         assert wd_h5["url"] == "http://192.168.1.23:18765/t/abc123def/" and "已开启" in wd_h5["card"] and "已开" in wd_h5["headBtn"], wd_h5
         page.click('#wdH5Card [data-wd-act="h5Copy"]')
         page.wait_for_function("() => (window.__copiedText || '').includes('192.168.1.23:18765/t/abc123def/')", timeout=2000)
+        # 已开启时：顶部「手机访问」按钮打开常驻地址弹窗（不再直接关服务），地址可慢慢复制；页面上方一直有地址条
+        page.evaluate("() => { window.__copiedText = ''; }")
+        page.wait_for_function("() => !!document.querySelector('#wdH5Strip') && !document.querySelector('#wdH5Strip').hidden && (document.querySelector('#wdH5StripUrl')?.textContent || '').includes('192.168.1.23:18765/t/abc123def/')", timeout=3000)
+        page.click("#wdH5Btn")
+        page.wait_for_selector("#wdH5Modal", timeout=2000)
+        wd_h5_modal = page.evaluate("""() => ({
+          url: document.querySelector('#wdH5ModalUrl')?.textContent || '',
+          hint: document.querySelector('#wdH5Modal')?.textContent || '',
+          stripVisible: !!document.querySelector('#wdH5Strip') && !document.querySelector('#wdH5Strip').hidden,
+          stripUrl: document.querySelector('#wdH5StripUrl')?.textContent || '',
+          args: window.__wdH5Args || [],
+          btn: document.querySelector('#wdH5BtnText')?.textContent || '',
+        })""")
+        assert wd_h5_modal["url"] == "http://192.168.1.23:18765/t/abc123def/", wd_h5_modal
+        assert wd_h5_modal["stripVisible"] and wd_h5_modal["stripUrl"] == wd_h5_modal["url"], wd_h5_modal
+        assert "不会" in wd_h5_modal["hint"] and "停止手机访问" in wd_h5_modal["hint"], wd_h5_modal["hint"][:240]
+        assert "stop" not in wd_h5_modal["args"], f"已开启时点顶部「手机访问」不应关闭服务: {wd_h5_modal['args']}"
+        page.click("#wdH5ModalCopy")
+        page.wait_for_function("() => String(window.__copiedText || '').includes('192.168.1.23:18765/t/abc123def/') && (document.querySelector('#wdH5ModalMsg')?.textContent || '').includes('已复制')", timeout=2000)
+        page.click("#wdH5ModalDone")
+        page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
+        assert page.evaluate("() => !document.querySelector('#wdH5Strip')?.hidden"), "关掉地址弹窗后常驻地址条应保留"
+        # 明确点设置卡片里的「关闭手机访问」才停止服务：地址条隐藏、按钮回到未开启
         page.click('#wdH5Card [data-wd-act="h5Toggle"]')
         page.wait_for_function("() => (window.__wdH5Args || []).includes('stop')", timeout=3000)
         page.wait_for_function("() => (document.querySelector('#wdH5Card')?.textContent || '').includes('未开启')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#wdH5Strip')?.hidden === true", timeout=3000)
         assert "已开" not in page.evaluate("() => document.querySelector('#wdH5BtnText')?.textContent || ''"), "关闭后头部按钮应回到未开启"
+        # 从顶部「手机访问」开启：自动弹出常驻地址窗；弹窗里可直接停止服务
+        page.click("#wdH5Btn")
+        page.wait_for_function("() => (window.__wdH5Args || []).filter(a => a === 'start').length >= 2", timeout=3000)
+        page.wait_for_selector("#wdH5Modal", timeout=2000)
+        assert page.evaluate("() => document.querySelector('#wdH5ModalUrl')?.textContent || ''") == "http://192.168.1.23:18765/t/abc123def/", "顶部开启后应弹出带地址的常驻弹窗"
+        page.click("#wdH5ModalStop")
+        page.wait_for_function("() => window.__wdH5Args.includes('stop') && !document.querySelector('#wdH5Modal')", timeout=3000)
+        page.wait_for_function("() => document.querySelector('#wdH5Strip')?.hidden === true", timeout=3000)
         page.select_option("#wdModelVariant", "male")
         wd_gen_before = page.evaluate("() => (window.__wdModelGenArgs || []).length")
         page.click('[data-wd-act="genModel"]')
