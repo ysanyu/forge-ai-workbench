@@ -25,6 +25,15 @@ const S = {
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const spinner = `<span class="spinner"></span>`;
+// 统一用线条 SVG 图标（不用 emoji / 特殊符号字形，避免 iOS 把符号渲染成表情包）
+const ICON_PATHS = {
+  hanger: '<path d="M12 4a2 2 0 0 1 2 2c0 1.3-1.1 1.8-2 2.4"/><path d="M12 8.4 4.4 13.5a1.1 1.1 0 0 0 .6 2h14a1.1 1.1 0 0 0 .6-2L12 8.4z"/>',
+  sparkles: '<path d="M12 3.5l1.7 4.4 4.4 1.7-4.4 1.7L12 15.7l-1.7-4.4-4.4-1.7 4.4-1.7L12 3.5z"/><path d="M18.5 14.5l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1z"/>',
+  refresh: '<path d="M20 11.5a8 8 0 0 0-14.2-4.4L4.5 8.5"/><path d="M4.5 4.5v4h4"/><path d="M4 12.5a8 8 0 0 0 14.2 4.4l1.3-1.4"/><path d="M19.5 19.5v-4h-4"/>',
+  star: '<path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.6z"/>',
+};
+const ico = (name, size = 16) =>
+  `<span class="ico" style="width:${size}px;height:${size}px" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] || ""}</svg></span>`;
 let toastTimer = 0;
 function toast(msg) {
   const el = $("#toast");
@@ -488,7 +497,7 @@ function renderTryPane() {
         ? "电脑上还没有配置生图通道：请在 Forge 的「设置 → 图像生成」配置豆包或本机网关（混元）"
         : (S.modelError || "还没有专属模特");
     stage = `<div class="stage placeholder">
-      <div class="stage-ghost">👗</div>
+      <div class="stage-ghost">${ico("hanger", 54)}</div>
       <div class="stage-hint">${esc(hint)}</div>
       ${loading ? `<div class="stage-overlay">${spinner}<span>${esc(stageLoadingText)}</span></div>` : ""}
     </div>`;
@@ -496,10 +505,10 @@ function renderTryPane() {
   let note = "";
   if (!ig.available) note = `<div class="note error">${esc(ig.note || "还没有配置生图通道：请在电脑上「设置 → 图像生成」配置豆包或本机网关（混元）后再试穿。")}</div>`;
   else if (S.modelLoading) note = `<div class="note">${spinner} 正在生成专属模特全身照（${esc(ig.providerLabel || "豆包 / 混元生图")}，约 10~20 秒）…</div>`;
-  else if (S.modelError) note = `<div class="note error">${esc(S.modelError)} <button class="mini-btn" type="button" data-act="genModel" title="重新生成模特">↻</button></div>`;
+  else if (S.modelError) note = `<div class="note error">${esc(S.modelError)} <button class="mini-btn" type="button" data-act="genModel" title="重新生成模特" aria-label="重新生成模特">${ico("refresh", 15)}</button></div>`;
   else if (!modelOk()) note = `<div class="note error">还没有专属模特：去「偏好」页点「生成 / 重新生成模特」稍等片刻。</div>`;
   else if (loading) note = `<div class="note">${spinner} AI 正在试穿${S.tryonFor ? `：<b>${esc(S.tryonFor)}</b>` : ""}（约 15~25 秒，好后自动显示）…</div>`;
-  else if (S.tryonStatus === "error") note = `<div class="note error">${esc(S.tryonError || "AI 试穿失败")} <button class="mini-btn" type="button" data-act="tryon" data-force="1" title="重试">↻</button></div>`;
+  else if (S.tryonStatus === "error") note = `<div class="note error">${esc(S.tryonError || "AI 试穿失败")} <button class="mini-btn" type="button" data-act="tryon" data-force="1" title="重试" aria-label="重试">${ico("refresh", 15)}</button></div>`;
   else if (ok && S.tryonImgReady) note = `<div class="note ok">AI 试穿完成${S.tryonCached ? "（同一组合已缓存，秒出）" : ""}${S.tryonTookMs ? ` · 用时 ${Math.max(1, Math.round(S.tryonTookMs / 1000))} 秒` : ""}：真实上身效果见上方；不满意可点「重新试穿」。</div>`;
   else if (hasAny) note = `<div class="note">选好单品后会自动 AI 试穿（约 15~25 秒）；同一组合已缓存就秒出。</div>`;
   else note = `<div class="note">在「我的衣柜」点选单品 → 自动 AI 试穿到专属模特身上（真实上身、贴合身体、方向正确）。</div>`;
@@ -516,7 +525,7 @@ function renderTryPane() {
   let tryBtn = "";
   if (loading) tryBtn = `<button class="btn primary" type="button" disabled>${spinner} AI 试穿中…</button>`;
   else if (ok && S.tryonUrl) tryBtn = `<button class="btn" type="button" data-act="tryon" data-force="1">重新试穿</button>`;
-  else tryBtn = `<button class="btn primary" type="button" data-act="tryon" ${hasAny && ig.available && modelOk() ? "" : "disabled"}>✨ AI 试穿</button>`;
+  else tryBtn = `<button class="btn primary" type="button" data-act="tryon" ${hasAny && ig.available && modelOk() ? "" : "disabled"}>${ico("sparkles", 15)} AI 试穿</button>`;
 
   const title = S.outfit ? S.outfit.title : hasAny ? outfitTitleFromSelection(S.selected, items()) : "";
   const reason = S.outfit
@@ -545,7 +554,7 @@ function renderTryPane() {
         <button class="btn small" type="button" data-act="worn" ${hasAny ? "" : "disabled"}>今天穿了</button>
       </div>
     </div>
-    ${items().length ? "" : `<div class="card-box"><b>衣柜还是空的</b><div class="hint">去「我的衣柜」点「＋ 添加照片」，选手机相册里的购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图，电脑会自动拆出单品、分类并归档（模特穿搭照会逐件 AI 提取成白底单品图）。</div><button class="btn primary" type="button" data-act="goCloset">去添加照片</button></div>`};
+    ${items().length ? "" : `<div class="card-box"><b>衣柜还是空的</b><div class="hint">去「我的衣柜」点「+ 添加照片」，选手机相册里的购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图，电脑会自动拆出单品、分类并归档（模特穿搭照会逐件 AI 提取成白底单品图）。</div><button class="btn primary" type="button" data-act="goCloset">去添加照片</button></div>`}`;
 }
 
 function renderClosetTabs() {
@@ -570,7 +579,7 @@ function renderClosetGrid() {
   const shown = filterItems(list, { cat: S.cat, query: S.query });
   if (!list.length) {
     grid.innerHTML = "";
-    empty.innerHTML = `<div class="card-box"><b>衣柜还是空的</b><div class="hint">点上方「＋ 添加照片」，从手机相册选购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图——不用逐件平铺拍，电脑上的视觉模型会自动拆出多件单品（上衣 / 裤子 / 半身裙 / 长裙 / 鞋子…）、分类并抠图归档；模特穿搭照会逐件 AI 提取成白底单品图。</div></div>`;
+    empty.innerHTML = `<div class="card-box"><b>衣柜还是空的</b><div class="hint">点上方「+ 添加照片」，从手机相册选购物截图 / 模特穿搭照 / 对镜自拍 / 平铺拼图——不用逐件平铺拍，电脑上的视觉模型会自动拆出多件单品（上衣 / 裤子 / 半身裙 / 长裙 / 鞋子…）、分类并抠图归档；模特穿搭照会逐件 AI 提取成白底单品图。</div></div>`;
     return;
   }
   if (!shown.length) {
@@ -586,14 +595,14 @@ function renderClosetGrid() {
       <div class="card-img">
         ${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" decoding="async">` : `<span class="card-noimg">暂无图片</span>`}
         ${slotKey ? `<span class="card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
-        ${it.favorite ? `<span class="card-fav" title="已收藏：自动搭配优先">★</span>` : ""}
+        ${it.favorite ? `<span class="card-fav" title="已收藏：自动搭配优先">${ico("star", 14)}</span>` : ""}
         ${it.cutout === false ? `<span class="card-photo" title="复杂背景保留矩形（AI 试穿时作为单品参考图）">原图</span>` : ""}
       </div>
       <div class="card-name">${esc(it.name)}</div>
       <div class="card-meta"><i class="color-dot" style="background:${esc(it.colorHex || colorHex(it.color))}"></i><span>${esc(it.color || "未知")}${it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : ""}</span></div>
       <div class="card-foot">
         <select data-cat-id="${esc(it.id)}" aria-label="修改分类" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
-        <button class="mini-btn ${it.favorite ? "on" : ""}" type="button" data-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" ${busy ? "disabled" : ""}>★</button>
+        <button class="mini-btn ${it.favorite ? "on" : ""}" type="button" data-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" aria-label="收藏" ${busy ? "disabled" : ""}>${ico("star", 15)}</button>
         <button class="mini-btn" type="button" data-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>×</button>
       </div>
     </article>`;
@@ -617,7 +626,7 @@ function renderImportBox() {
       <div class="import-bar"><i style="width:${pct}%"></i></div>`;
     return;
   }
-  const errs = S.importErrors.length ? `<div class="import-err">${S.importErrors.map((e) => `<div>✗ ${esc(e)}</div>`).join("")}</div>` : "";
+  const errs = S.importErrors.length ? `<div class="import-err">${S.importErrors.map((e) => `<div>${esc(e)}</div>`).join("")}</div>` : "";
   const logs = S.importLog.slice(-3).map((l) => `<div>${esc(l)}</div>`).join("");
   box.innerHTML = `<div class="import-row"><b>上次导入：</b><span>新增 ${S.importAdded} 件单品</span></div>${errs}${logs}`;
 }

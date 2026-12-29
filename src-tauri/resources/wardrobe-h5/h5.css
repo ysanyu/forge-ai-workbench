@@ -70,7 +70,7 @@ body {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
   background: linear-gradient(180deg, #e9e2d4, #cdbfa6); text-align: center; padding: 24px;
 }
-.stage-ghost { font-size: 46px; opacity: .55; }
+.stage-ghost { opacity: .38; color: var(--ink); display: flex; justify-content: center; }
 .stage-hint { font-size: 13px; color: var(--ink-soft); max-width: 300px; }
 
 .note {
@@ -174,7 +174,7 @@ body {
   position: absolute; left: 5px; top: 5px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
   background: var(--coral); color: #fffaf0; font-weight: 600;
 }
-.card-fav { position: absolute; right: 6px; top: 4px; color: #d9a52b; font-size: 15px; text-shadow: 0 1px 2px rgba(0, 0, 0, .2); }
+.card-fav { position: absolute; right: 6px; top: 4px; color: #d9a52b; display: inline-flex; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .2)); }
 .card-photo {
   position: absolute; right: 5px; bottom: 5px; font-size: 10px; padding: 1px 6px; border-radius: 999px;
   background: rgba(36, 31, 44, .72); color: #fffaf0;
@@ -217,7 +217,11 @@ body {
   display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 11.5px; padding: 6px 0; border-radius: 12px;
 }
 .bottom-nav button.on { color: var(--ink); font-weight: 700; background: rgba(255, 253, 248, .85); box-shadow: 0 2px 8px rgba(40, 26, 14, .08); }
-.nav-ico { font-size: 17px; line-height: 1; }
+.nav-ico { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.nav-ico svg { width: 20px; height: 20px; display: block; }
+.ico { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.ico svg { width: 100%; height: 100%; display: block; }
+.card-fav .ico svg, .mini-btn.on .ico svg { fill: currentColor; }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(84px + var(--safe-b)); transform: translateX(-50%); z-index: 40;

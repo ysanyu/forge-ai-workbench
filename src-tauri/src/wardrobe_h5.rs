@@ -652,6 +652,11 @@ mod tests {
         assert!(H5_JS.contains("fetch(\"api/\" + path") && H5_JS.contains("\"tryon\"") && H5_JS.contains("import?name=") && H5_JS.contains("model/generate") && H5_JS.contains("\"state\""));
         assert!(H5_JS.contains("./wardrobe.js") && WARDROBE_JS.contains("tryonSelectionIds") && WARDROBE_JS.contains("autoMatchOutfit"));
         assert!(H5_CSS.contains("@media"));
+        // H5 图标统一线条 SVG，不用 emoji / 符号字形（iOS 会把 ☺ 之类渲染成表情包）
+        assert!(H5_HTML.contains("<svg") && H5_HTML.contains("nav-ico"), "H5 底部导航应使用 SVG 图标");
+        let emoji_like = |c: char| matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x263A | 0x25A6 | 0x25CE);
+        assert!(!H5_HTML.chars().any(emoji_like) && !H5_JS.chars().any(emoji_like), "H5 不应包含 emoji / 符号字形图标");
+        assert!(H5_JS.contains("ICON_PATHS") && H5_JS.contains("const ico ="), "H5 图标应走统一 SVG 图标函数");
     }
 
     #[test]

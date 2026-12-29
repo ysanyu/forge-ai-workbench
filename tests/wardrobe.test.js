@@ -1,7 +1,10 @@
 // 懒人电子衣柜 · 纯逻辑测试（node tests/wardrobe.test.js）
 // 覆盖：分类 / 槽位 / 状态归一 / 搜索过滤 / 单人台选衣与换装互斥 / 自动搭配（颜色 + 偏好 + 反馈 + 身材）/
 // AI 试穿选品顺序与本地缓存键 / 试衣画布相框落位 / 源码守卫（工具页、命令注册、冒烟、AI 生图模特 + AI 试穿）。
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import assert from "node:assert/strict";
 import {
   WD_CATEGORIES, WD_SLOTS, EMPTY_SELECTION,
@@ -389,6 +392,29 @@ const h5rs = read("src-tauri/src/wardrobe_h5.rs");
 const h5html = read("src-tauri/resources/wardrobe-h5/index.html");
 const h5css = read("src-tauri/resources/wardrobe-h5/h5.css");
 const h5js = read("src-tauri/resources/wardrobe-h5/h5.js");
+// 手机 H5 脚本必须语法合法：v2.33.187 曾因 h5.js 模板字符串少一个反引号导致手机打开整页空白（node --check 防回归）
+{
+  const dir = mkdtempSync(joinPath(tmpdir(), "forge-wd-syntax-"));
+  try {
+    for (const [name, src] of [["h5.mjs", h5js], ["wardrobe.mjs", read("src/wardrobe.js")]]) {
+      const f = joinPath(dir, name);
+      writeFileSync(f, src, "utf8");
+      try {
+        execFileSync(process.execPath, ["--check", f], { stdio: "pipe" });
+      } catch (e) {
+        assert.fail(`${name} 语法检查失败：${String((e && e.stderr) || (e && e.message) || e).slice(0, 600)}`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// 手机 H5 不使用 emoji / 符号字形当图标（统一线条 SVG，避免 iOS 把符号渲染成表情包）
+const hasEmojiGlyph = (str) => /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{263A}\u{25A6}\u{25CE}]/u.test(str);
+assert.ok(!hasEmojiGlyph(h5html) && !hasEmojiGlyph(h5js), "手机 H5 不应包含 emoji / 符号字形图标");
+assert.ok(h5html.includes("<svg") && h5html.includes("nav-ico") && !h5html.includes("☺"), "H5 底部导航应使用 SVG 图标");
+assert.ok(h5js.includes("ICON_PATHS") && h5js.includes("const ico ="), "H5 图标应走统一 SVG 图标函数");
+assert.ok(!h5js.includes("↻") && !h5js.includes("✗") && !h5js.includes("★") && !h5js.includes("✨") && !h5js.includes("👗"), "H5 不应残留 emoji / 符号字形按钮");
 assert.ok(h5rs.includes("pub fn start_for_app") && h5rs.includes("pub fn spawn_server") && h5rs.includes("DEFAULT_PORT"), "Rust 应内置手机 H5 HTTP 服务");
 assert.ok(h5rs.includes("let prefix = format!(\"{}/\", prefix_no_slash)") || h5rs.includes("prefix_no_slash"), "手机访问应带随机口令路径");
 assert.ok(h5rs.includes("\"api/state\"") && h5rs.includes("\"api/tryon\"") && h5rs.includes("\"api/import\"") && h5rs.includes("\"api/model/generate\""), "H5 接口应覆盖状态 / 上传 / 模特 / 试穿");

@@ -33227,7 +33227,7 @@ function mountWardrobePage(host) {
                   <li><b>AI 真实试穿（贴合身体、方向正确）</b>：点左栏单品卡片（上衣 / 外套 / 下装 / 鞋子 / 包 / 配饰可叠搭）→ AI 把「模特全身照 + 每件单品图」一起交给图生图，让模特真正穿上这些衣服——抹胸穿在胸部（上缘在腋下、不颠倒）、裤子腰线对齐、开衫敞开套在外层、项链在锁骨…保持模特的脸 / 发型 / 站姿 / 背景不变；约 15~25 秒，同一组合会缓存、再点秒出；不满意可点「重新试穿」。</li>
                   <li><b>自动搭配</b>：点「自动搭配」按颜色协调 + 偏好档案 + 喜欢 / 不喜欢 / 最近穿过反馈即时挑一套（上衣 / 连衣裙 + 可选外套 + 下装 + 鞋子 + 可选包 / 配饰），选好会自动 AI 试穿；「换一套」换一组。还缺某类单品时会提示，不阻塞。</li>
                   <li><b>让它认识你</b>：展开「工具设置 → 它认识你了」，填城市 / 身材特点（如 肩膀宽、小个子）/ 不穿的颜色 / 喜欢的风格；每套搭配下方点「喜欢 / 不太喜欢 / 今天穿了」，自动搭配会记住。</li>
-                  <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可试穿）、点 ★ 收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
+                  <li><b>整理衣柜</b>：卡片下方可随时改分类（改完即可试穿）、点星标图标收藏（自动搭配优先）、「移出衣柜」只把本工具生成的抠图移到衣柜 trash/，原图副本保留在 sources/，绝不删除你的原始图片。</li>
                   <li><b>手机 H5 也能用</b>：点右上「手机访问」→ 开启后会弹出常驻地址窗（不会自动消失，点地址或「复制链接」就能复制），页面上方也一直保留手机访问地址条，随时可复制；手机和电脑连同一个 Wi-Fi，用手机浏览器打开显示的地址（可添加到主屏幕）——手机只做界面（逛衣柜 / 相册选图上传 / 自动搭配 / 点 AI 试穿），照片拆解、生图模特、AI 试穿仍在这台电脑上完成，Key 不出本机；衣柜数据与电脑共用同一份。</li>
                   <li><b>本机数据</b>：衣柜存 <code>~/Documents/ForgeWardrobe/</code>（wardrobe.json / items / thumbs / sources / model / tryon）；照片拆解只走本机网关（127.0.0.1）；生图走「设置 → 图像生成」配置的通道（本机网关混元只走 127.0.0.1 / 豆包 Seedream）；视觉模型不可用时自动退回本地裁切为「其他」分类。</li>
                 </ol>
@@ -33528,14 +33528,14 @@ function mountWardrobePage(host) {
         <div class="wd-card-img">
           ${it.preview ? `<img src="${esc(it.preview)}" alt="${esc(it.name)}" loading="lazy" decoding="async" />` : `<span class="wd-card-noimg">${icon("image", 22)}</span>`}
           ${slotKey ? `<span class="wd-card-slot">${esc(slotLabel(slotKey))}</span>` : ""}
-          ${it.favorite ? `<span class="wd-card-fav" title="已收藏：自动搭配优先">★</span>` : ""}
+          ${it.favorite ? `<span class="wd-card-fav" title="已收藏：自动搭配优先">${icon("star", 12)}</span>` : ""}
           ${it.cutout === false ? `<span class="wd-card-photo" title="复杂背景保留矩形（AI 试穿时作为单品参考图）">原图</span>` : ""}
         </div>
         <div class="wd-card-name">${esc(it.name)}</div>
         <div class="wd-card-meta"><i class="wd-color-dot" style="background:${esc(it.colorHex || colorHex(it.color))}"></i><span>${esc(it.color || "未知")}${it.style && it.style.length ? " · " + esc(it.style.slice(0, 2).join(" / ")) : ""}</span></div>
         <div class="wd-card-foot">
           <select class="wd-cat-select" data-wd-cat="${esc(it.id)}" title="修改分类（改完即可试穿）" ${busy ? "disabled" : ""}>${WD_CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === it.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
-          <button class="wd-mini-btn ${it.favorite ? "on" : ""}" type="button" data-wd-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" ${busy ? "disabled" : ""}>★</button>
+          <button class="wd-mini-btn ${it.favorite ? "on" : ""}" type="button" data-wd-act="fav" data-id="${esc(it.id)}" title="收藏：自动搭配优先选它" aria-label="收藏" ${busy ? "disabled" : ""}>${icon("star", 13)}</button>
           <button class="wd-mini-btn" type="button" data-wd-act="removeItem" data-id="${esc(it.id)}" title="移出衣柜（保留原图副本）" ${busy ? "disabled" : ""}>${icon("x", 11)}</button>
         </div>
       </article>`;
