@@ -6,6 +6,7 @@ mod zero_anim;
 mod combat_feel;
 mod wardrobe;
 mod wardrobe_h5;
+mod wardrobe_tunnel;
 mod need_first;
 mod artifact_manifest;
 mod artifact_qa;
@@ -592,6 +593,10 @@ pub fn run() {
             commands::wardrobe_h5_start,
             commands::wardrobe_h5_status,
             commands::wardrobe_h5_stop,
+            commands::wardrobe_tunnel_status,
+            commands::wardrobe_tunnel_set_config,
+            commands::wardrobe_tunnel_start,
+            commands::wardrobe_tunnel_stop,
             commands::run_verification,
             commands::verify_config_get,
             commands::verify_config_save,
@@ -747,6 +752,9 @@ pub fn run() {
             preview::stop_all();
             terminal::stop_all();
             recording::stop_all();
+            // 退出时把手机 H5 服务与外网穿透（内网穿透子进程）一起停掉，别在后台留穿透进程
+            let _ = crate::wardrobe_h5::stop_now();
+            let _ = crate::wardrobe_tunnel::stop_now();
         }
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() && busy::should_block_exit() {

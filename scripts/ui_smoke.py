@@ -161,6 +161,30 @@ export default function StatusBar() {
   let wdImportSeq = 0;
   let wdModel = { exists: false, revision: 0, variant: "female", createdAt: "", width: 0, height: 0 };
   let wdTryons = [];
+  let wdTunnel = { provider: "", token: "", command: "", publicUrl: "", running: false };
+  const wdTunnelLabels = { cloudflared: "Cloudflare Tunnel（免账号）", natapp: "NATAPP（需 authtoken）", cpolar: "cpolar（需 authtoken）", custom: "自定义穿透命令" };
+  function wdTunnelStatus() {
+    const h5Token = "abc123def";
+    const provider = wdTunnel.provider || "";
+    const label = wdTunnelLabels[provider] || "";
+    const defCmd = provider === "cloudflared" ? "cloudflared tunnel --url http://127.0.0.1:{port} --no-autoupdate"
+      : provider === "natapp" ? "natapp -authtoken={token}"
+        : provider === "cpolar" ? "cpolar http {port} -authtoken={token} -log=stdout" : "";
+    const cmd = wdTunnel.command || defCmd;
+    let pubBase = "";
+    let pubUrl = "";
+    if (wdTunnel.running) {
+      pubBase = wdTunnel.publicUrl || (provider === "cloudflared" ? "https://demo-wardrobe.trycloudflare.com" : "https://demo.natappfree.cc");
+      pubUrl = pubBase.replace(/\/+$/, "") + "/t/" + h5Token + "/";
+    }
+    return {
+      ok: true, running: !!wdTunnel.running, provider, providerLabel: label,
+      configured: !!provider && !!cmd, tokenConfigured: !!wdTunnel.token, command: cmd,
+      publicBaseInput: wdTunnel.publicUrl || "", h5Running: !!window.__wdH5Running, h5Port: 18765,
+      publicBase: pubBase, publicUrl: pubUrl, error: "",
+      logTail: wdTunnel.running ? ("Forwarding " + pubBase + " -> http://127.0.0.1:18765") : "",
+    };
+  }
   // 专属模特 / AI 试穿成片的桩图（SVG data URL：浅灰影棚背景 + 真人比例示意，和「试穿前 / 试穿后」用不同配色区分）
   function wdModelSvg(kind, itemIds) {
     const worn = kind === "tryon";
@@ -2022,6 +2046,33 @@ export default function StatusBar() {
       case "wardrobe_h5_stop": {
         (window.__wdH5Args ||= []).push("stop");
         window.__wdH5Running = false;
+        wdTunnel.running = false;
+        return { ok: true, running: false };
+      }
+      case "wardrobe_tunnel_status":
+        return wdTunnelStatus();
+      case "wardrobe_tunnel_set_config": {
+        (window.__wdTunnelConfigArgs ||= []).push(JSON.parse(JSON.stringify(args || {})));
+        if (args.provider !== undefined) wdTunnel.provider = String(args.provider || "");
+        if (args.token && String(args.token).trim()) wdTunnel.token = String(args.token).trim();
+        if (args.clearToken === true) wdTunnel.token = "";
+        if (args.command !== undefined) wdTunnel.command = String(args.command || "");
+        if (args.publicUrl !== undefined) wdTunnel.publicUrl = String(args.publicUrl || "");
+        wdTunnel.running = false;
+        return wdTunnelStatus();
+      }
+      case "wardrobe_tunnel_start": {
+        (window.__wdTunnelArgs ||= []).push("start");
+        if (!window.__wdH5Running) throw new Error("请先开启手机访问（局域网 H5 服务），再开启外网访问。");
+        if (!wdTunnel.provider) throw new Error("还没有选择内网穿透服务");
+        if ((wdTunnel.provider === "natapp" || wdTunnel.provider === "cpolar") && !wdTunnel.token) throw new Error("这个穿透服务需要令牌（authtoken）：请先填写并保存令牌，再开启外网访问。");
+        if (window.__wdTunnelFail) throw new Error("没有从穿透输出里识别到公网地址（已停止）。请确认穿透工具已安装并能在终端正常启动；或在「公网地址」里手动填上公网地址后重试。");
+        wdTunnel.running = true;
+        return wdTunnelStatus();
+      }
+      case "wardrobe_tunnel_stop": {
+        (window.__wdTunnelArgs ||= []).push("stop");
+        wdTunnel.running = false;
         return { ok: true, running: false };
       }
       // ---- 工具箱：零生图动画（无生图 / 纯代码渲染 → 导出 MP4） ----
@@ -10811,6 +10862,52 @@ def main():
         page.click("#wdH5ModalDone")
         page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
         assert page.evaluate("() => !document.querySelector('#wdH5Strip')?.hidden"), "关掉地址弹窗后常驻地址条应保留"
+        # 外网访问（内网穿透）：在 Forge 工具内选择 natapp → 填令牌 → 开启 → 公网地址显示在卡片 / 地址条 / 弹窗 → 复制 → 关闭
+        page.wait_for_selector("#wdTunnelCard", timeout=2000)
+        page.select_option("#wdTunnelProvider", "natapp")
+        page.wait_for_selector("#wdTunnelToken", timeout=2000)
+        page.fill("#wdTunnelToken", "test-authtoken-123")
+        page.click('#wdTunnelCard [data-wd-act="tunnelStart"]')
+        page.wait_for_function("() => (window.__wdTunnelArgs || []).includes('start')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('外网已开启') && (document.querySelector('#wdTunnelCard')?.textContent || '').includes('https://demo.natappfree.cc/t/abc123def/')", timeout=3000)
+        wd_tun = page.evaluate("""() => ({
+          cfg: window.__wdTunnelConfigArgs || [],
+          args: window.__wdTunnelArgs || [],
+          card: document.querySelector('#wdTunnelCard')?.textContent || '',
+          url: document.querySelector('#wdTunnelUrl')?.textContent || '',
+          tokenInputVal: document.querySelector('#wdTunnelToken')?.value ?? '(hidden)',
+          strip: document.querySelector('#wdH5Strip')?.textContent || '',
+          stripUrl: document.querySelector('#wdTunnelStripUrl')?.textContent || '',
+        })""")
+        assert wd_tun["cfg"] and wd_tun["cfg"][-1]["provider"] == "natapp" and wd_tun["cfg"][-1]["token"] == "test-authtoken-123", wd_tun["cfg"]
+        assert wd_tun["cfg"][-1]["command"].startswith("natapp -authtoken={token}"), wd_tun["cfg"][-1]
+        assert wd_tun["url"] == "https://demo.natappfree.cc/t/abc123def/" and wd_tun["stripUrl"] == wd_tun["url"] and "外网已开启" in wd_tun["strip"], wd_tun
+        assert wd_tun["tokenInputVal"] in ("", "(hidden)"), f"保存 / 开启后不应回显令牌原文: {wd_tun['tokenInputVal']}"
+        # 手机访问弹窗里也显示外网地址，可复制
+        page.evaluate("() => { window.__copiedText = ''; }")
+        page.click("#wdH5Btn")
+        page.wait_for_selector("#wdH5Modal", timeout=2000)
+        assert page.evaluate("() => document.querySelector('#wdH5ModalTunnelUrl')?.textContent || ''") == wd_tun["url"], "手机访问弹窗应显示外网地址"
+        page.click("#wdH5ModalTunnelCopy")
+        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.natappfree.cc/t/abc123def/')", timeout=2000)
+        page.click("#wdH5ModalDone")
+        page.wait_for_function("() => !document.querySelector('#wdH5Modal')", timeout=2000)
+        # 地址条点外网地址也能复制
+        page.evaluate("() => { window.__copiedText = ''; }")
+        page.click('#wdTunnelStripUrl')
+        page.wait_for_function("() => String(window.__copiedText || '').includes('demo.natappfree.cc')", timeout=2000)
+        # 在 Forge 里关闭外网访问：穿透停止、地址条不再显示外网，H5 仍开着
+        page.click('#wdTunnelCard [data-wd-act="tunnelStop"]')
+        page.wait_for_function("() => (window.__wdTunnelArgs || []).includes('stop')", timeout=3000)
+        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('已配置 · 未开启') && !document.querySelector('#wdTunnelStripUrl')", timeout=3000)
+        assert page.evaluate("() => !document.querySelector('#wdH5Strip')?.hidden"), "关闭外网访问后局域网手机访问应仍开着"
+        # 开启失败（识别不到地址）→ 在卡片里明确显示原因，不假装成功
+        page.evaluate("() => { window.__wdTunnelFail = true; }")
+        page.click('#wdTunnelCard [data-wd-act="tunnelStart"]')
+        page.wait_for_function("() => (document.querySelector('#wdTunnelCard')?.textContent || '').includes('没有从穿透输出里识别到公网地址')", timeout=3000)
+        wd_tun_fail = page.evaluate("() => ({ badge: document.querySelector('#wdTunnelCard .ic-badge')?.textContent || '', text: document.querySelector('#wdTunnelCard')?.textContent || '' })")
+        assert "外网已开启" not in wd_tun_fail["badge"] and "未开启" in wd_tun_fail["badge"], wd_tun_fail["badge"]
+        page.evaluate("() => { window.__wdTunnelFail = false; }")
         # 明确点设置卡片里的「关闭手机访问」才停止服务：地址条隐藏、按钮回到未开启
         page.click('#wdH5Card [data-wd-act="h5Toggle"]')
         page.wait_for_function("() => (window.__wdH5Args || []).includes('stop')", timeout=3000)

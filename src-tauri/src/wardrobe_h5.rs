@@ -133,13 +133,12 @@ pub fn status_now() -> Value {
 }
 
 pub fn stop_now() -> Value {
-    let mut guard = match h5_slot().lock() {
-        Ok(g) => g,
-        Err(_) => return json!({ "ok": true, "running": false }),
-    };
-    if let Some(rt) = guard.take() {
+    let rt = h5_slot().lock().ok().and_then(|mut g| g.take());
+    if let Some(rt) = rt {
         rt.stop();
     }
+    // 关掉手机访问时，外网访问（内网穿透）也一起停掉，避免穿透进程还挂着
+    let _ = crate::wardrobe_tunnel::stop_now();
     json!({ "ok": true, "running": false })
 }
 

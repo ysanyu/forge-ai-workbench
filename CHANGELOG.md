@@ -5,6 +5,19 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.189] - 2026-12-29
+
+### 新增
+- **懒人电子衣柜：外网访问（内网穿透）直接在 Forge 工具内开启 / 关闭**：不在同一 Wi-Fi 时，手机用 4G / 5G 或别的 Wi-Fi 也能打开衣柜 H5（AI 拆解 / 生图 / 试穿仍在本机跑，Key 不出本机）。
+  - **新增模块 `src-tauri/src/wardrobe_tunnel.rs` + 4 个 async 命令**（`wardrobe_tunnel_status` / `wardrobe_tunnel_set_config` / `wardrobe_tunnel_start` / `wardrobe_tunnel_stop`，共 534 个命令）：在 Forge 内启动 / 停止本机内网穿透子进程，从输出识别公网地址（`extract_public_url`：cloudflared `*.trycloudflare.com`、natapp `Forwarding http://xxx.natappfree.cc -> http://127.0.0.1:…`、cpolar `Tunnel established at …`，跳过 localhost / 内网 IP / 官网域名），自动拼上 H5 随机口令路径 `/t/<h5token>/`（`build_public_url`，已带过不重复拼）；支持手动填公网地址兜底；未识别到地址 / 进程启动即退出 / 需要令牌没填都给说人话的错误 + 日志尾部（已脱敏）。
+  - **支持的穿透服务（命令模板可改，`{port}` / `{token}` 占位）**：`cloudflared`（Cloudflare Quick Tunnel，免账号）、`natapp`（`natapp -authtoken={token}`）、`cpolar`（`cpolar http {port} -authtoken={token} -log=stdout`）、`custom`（自定义命令：`frpc -c …` / 花生壳 / 反向 SSH 等任何本机已安装工具）；子进程用独立进程组（Unix `process_group(0)`），`kill -TERM/-KILL` 整组收掉；子进程 `PATH` 固定补 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:~/.local/bin`（GUI 启动 PATH 不完整，也避免其它调用改写 PATH 找不到基础命令）。
+  - **安全 / 联动**：令牌 / 命令 / 公网地址存本机 `forge-config.json`（0600）新增字段 `wardrobeTunnelProvider/Token/Command/PublicUrl`；状态与界面只回是否已配置（`tokenConfigured`）与脱敏后的命令 / 日志，不回令牌原文；`wardrobe_h5::stop_now` 与 Forge 退出（`RunEvent::Exit`）联动停止 H5 服务与外网穿透，不留后台进程。
+  - **工具页 UI（`src/main.js` / `src/styles.css`）**：工具设置新增「外网访问 · 内网穿透」卡片——穿透服务下拉（不使用 / cloudflared / natapp / cpolar / 自定义命令）、令牌输入（保存后留空不修改、不回显）、穿透命令（自动带出默认模板，可改）、公网地址（可留空自动识别）；「开启外网访问 / 关闭外网访问」按钮在 Forge 内直接启停；开启成功后公网地址显示在卡片、「手机访问」弹窗和页面顶部常驻地址条（`#wdTunnelStripUrl`，点击即复制 / 复制外网地址按钮），弹窗里同时保留局域网地址与外网地址；失败在卡片里显示原因与脱敏日志（`<details>`）。`wardrobe_h5_start` / `stop` 后自动同步外网状态。
+  - **测试**：Rust `wardrobe_tunnel` 5 条单测（服务归一与默认命令 / 模板替换与令牌必填 / 各类穿透日志公网地址识别与噪声过滤 / 公网地址拼 `/t/<token>/` 幂等 / 假命令真实启停：状态 running → 公网地址 → stop → 非运行；令牌缺失、进程立即退出、手动公网地址兜底）；全量 `cargo test --lib` **1023 passed / 12 ignored**；`tests/wardrobe.test.js` / `tests/ui-discipline.test.js` 补 4 个命令、配置字段、`wardrobe_h5_stop` 联动、外网卡片 / 地址条 / 弹窗公网地址守卫；`scripts/ui_smoke.py` 新增 4 个桩与全流程断言（设置卡片选 natapp → 填令牌 → 在 Forge 内开启 → 卡片 / 地址条 / 手机访问弹窗显示并复制公网地址 → 保存后不回显令牌 → 关闭外网访问（H5 仍开着、地址条不再显示外网）→ 识别不到地址时明确报错不假装成功），Playwright 衣柜冒烟节选通过。
+
+### 修复
+- 手机 H5 页面在部分场景下点击「手机访问」后工具设置未自动同步外网状态的问题（进入页面 / 启停 H5 后同步 `wardrobe_tunnel_status`）。
+
 ## [2.33.188] - 2026-12-29
 
 ### 修复

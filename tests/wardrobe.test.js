@@ -344,11 +344,12 @@ for (const cmd of [
   "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit",
   "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon",
   "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop",
+  "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop",
 ]) {
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
 }
-for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop"]) {
+for (const cmd of ["wardrobe_state", "wardrobe_model_generate", "wardrobe_model_png", "wardrobe_tryon", "wardrobe_import_photo", "wardrobe_update_item", "wardrobe_remove_item", "wardrobe_save_profile", "wardrobe_record_outfit", "wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
   assert.ok(main.includes(`invoke("${cmd}"`), `前端应调用 ${cmd}`);
 }
 // 试衣路径：必须走 AI 试穿（后端图生图），而不是本地拼贴 / 骨架
@@ -432,10 +433,23 @@ assert.ok(main.includes("if (st.h5.running) { showWdH5Modal(); return; }"), "已
 assert.ok(main.includes("关掉这个窗口") && main.includes("不会") && main.includes("停止手机访问"), "地址弹窗应说明关闭窗口不会停止手机访问");
 assert.ok(css.includes(".wd-h5-strip") && css.includes(".wd-h5-modal") && css.includes(".wd-h5-modal-url"), "缺少常驻地址条 / 地址弹窗样式");
 assert.ok(!main.includes("toast(`手机 H5 已开启：手机连同一个 Wi-Fi，打开 ${res.primary}`"), "开启手机访问不能只在 toast 里给地址");
-for (const c of ["wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop"]) {
+for (const c of ["wardrobe_h5_start", "wardrobe_h5_status", "wardrobe_h5_stop", "wardrobe_tunnel_status", "wardrobe_tunnel_set_config", "wardrobe_tunnel_start", "wardrobe_tunnel_stop"]) {
   assert.ok(smoke.includes(`case "${c}":`), `冒烟缺少 ${c} 桩`);
 }
 assert.ok(smoke.includes("手机 H5 访问") && smoke.includes("abc123def"), "冒烟应校验手机 H5 开启 / 复制 / 关闭");
+// 外网访问（内网穿透）：Forge 内开启 / 关闭穿透进程 + 公网地址显示
+const trs = read("src-tauri/src/wardrobe_tunnel.rs");
+const cfgRs = read("src-tauri/src/config.rs");
+assert.ok(trs.includes("pub fn start_now") && trs.includes("pub fn stop_now") && trs.includes("pub fn save_settings"), "Rust 应提供外网穿透启停 / 保存配置");
+assert.ok(trs.includes("extract_public_url") && trs.includes("build_public_url") && trs.includes("render_command") && trs.includes("redact"), "应识别公网地址、拼 /t/<token>/ 路径并做令牌脱敏");
+assert.ok(trs.includes("cloudflared") && trs.includes("natapp") && trs.includes("cpolar") && trs.includes("custom"), "应支持 cloudflared / natapp / cpolar / 自定义命令");
+assert.ok(cfgRs.includes("wardrobe_tunnel_provider") && cfgRs.includes("wardrobe_tunnel_token") && cfgRs.includes("wardrobe_tunnel_command") && cfgRs.includes("wardrobe_tunnel_public_url"), "穿透配置应存在本机 forge-config.json（令牌不回显）");
+assert.ok(lib.includes("commands::wardrobe_tunnel_start,") && lib.includes("commands::wardrobe_tunnel_stop,"), "lib.rs 应注册外网穿透命令");
+assert.ok(h5rs.includes("crate::wardrobe_tunnel::stop_now") || h5rs.includes("wardrobe_tunnel::stop_now"), "关闭手机访问应联动停止外网穿透");
+assert.ok(main.includes("wdTunnelStart") && main.includes("wdTunnelStop") && main.includes("wdTunnelSync") && main.includes('id="wdTunnelCard"'), "工具内应有外网访问（内网穿透）设置与开启 / 关闭");
+assert.ok(main.includes('id="wdTunnelProvider"') && main.includes('id="wdTunnelToken"') && main.includes('data-wd-act="tunnelStart"') && main.includes('data-wd-act="tunnelStop"'), "外网访问卡片应含服务选择 / 令牌 / 开启 / 关闭");
+assert.ok(main.includes('id="wdTunnelStripUrl"') && main.includes('id="wdH5ModalTunnelUrl"'), "外网地址应显示在页面地址条与手机访问弹窗里");
+assert.ok(css.includes(".wd-tunnel-form") && css.includes(".wd-tunnel-log") && css.includes(".wd-h5-strip-sep"), "缺少外网访问样式");
 
 // 冒烟：桩 + 全流程断言
 for (const c of [

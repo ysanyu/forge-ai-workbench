@@ -14539,10 +14539,66 @@ pub async fn wardrobe_h5_status() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("读取手机 H5 状态异常：{}；请重试。", e))
 }
 
-/// 电子衣柜 · 手机 H5 访问：关闭服务。
+/// 电子衣柜 · 手机 H5 访问：关闭服务（同时停止外网访问 / 内网穿透）。
 #[tauri::command]
 pub async fn wardrobe_h5_stop() -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(crate::wardrobe_h5::stop_now)
         .await
         .map_err(|e| format!("关闭手机 H5 访问异常：{}；请重试。", e))
+}
+
+/// 电子衣柜 · 外网访问（内网穿透）：当前状态（配置 / 是否运行 / 公网地址；不回令牌原文）。
+#[tauri::command]
+pub async fn wardrobe_tunnel_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = crate::config::load(&app);
+        let settings = crate::wardrobe_tunnel::TunnelSettings::from_config(Some(&cfg));
+        crate::wardrobe_tunnel::status_now(&settings)
+    })
+    .await
+    .map_err(|e| format!("读取外网访问状态异常：{}；请重试。", e))
+}
+
+/// 电子衣柜 · 外网访问（内网穿透）：保存配置（服务 / 令牌 / 命令 / 公网地址；改配置会先停掉正在运行的穿透）。
+#[tauri::command]
+pub async fn wardrobe_tunnel_set_config(
+    app: tauri::AppHandle,
+    provider: String,
+    token: Option<String>,
+    command: Option<String>,
+    public_url: Option<String>,
+    clear_token: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::wardrobe_tunnel::save_settings(
+            &app,
+            &provider,
+            token.as_deref(),
+            command.as_deref(),
+            public_url.as_deref(),
+            clear_token.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("保存外网访问设置异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜 · 外网访问（内网穿透）：在 Forge 内开启穿透进程并返回公网手机地址。
+#[tauri::command]
+pub async fn wardrobe_tunnel_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = crate::config::load(&app);
+        let settings = crate::wardrobe_tunnel::TunnelSettings::from_config(Some(&cfg));
+        crate::wardrobe_tunnel::start_now(&settings)
+    })
+    .await
+    .map_err(|e| format!("开启外网访问异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜 · 外网访问（内网穿透）：关闭穿透进程。
+#[tauri::command]
+pub async fn wardrobe_tunnel_stop() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::wardrobe_tunnel::stop_now)
+        .await
+        .map_err(|e| format!("关闭外网访问异常：{}；请重试。", e))
 }

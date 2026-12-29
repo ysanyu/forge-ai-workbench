@@ -145,6 +145,18 @@ pub struct Config {
     /// 上次选择的设计规范预设 id。
     #[serde(default)]
     pub design_preset: Option<String>,
+    /// 懒人电子衣柜 · 手机外网访问（内网穿透）服务：cloudflared / natapp / cpolar / custom；空 = 未配置
+    #[serde(default)]
+    pub wardrobe_tunnel_provider: Option<String>,
+    /// 内网穿透服务令牌（只存本机配置，界面 / 日志不回显原文）
+    #[serde(default)]
+    pub wardrobe_tunnel_token: Option<String>,
+    /// 内网穿透命令模板（可用 {port} / {token} 占位；留空用服务默认命令）
+    #[serde(default)]
+    pub wardrobe_tunnel_command: Option<String>,
+    /// 内网穿透公网地址（可留空自动从输出识别；识别不到时手动填）
+    #[serde(default)]
+    pub wardrobe_tunnel_public_url: Option<String>,
 }
 
 fn non_empty_path(v: Option<&str>) -> Option<String> {
