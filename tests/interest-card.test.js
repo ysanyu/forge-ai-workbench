@@ -247,11 +247,16 @@ assert.ok(studioRs.includes("必须严格遵循的资产风格预设"), "素材�
 assert.ok(interestRs.includes("必须严格按这份资产风格预设生成"), "chat 提示词应强制严格按资产风格生成卡面与资产");
 assert.ok(interestRs.includes("默认开启音效"), "chat 提示词应默认开启音效");
 // Claude 输入可配置资产风格：风格预设注入后端 chat 提示词
-assert.ok(main.includes('id="icStyle"') && main.includes("presetOptionsHtml(st.styleId"), "Claude 输入框应支持资产风格选择");
+assert.ok(main.includes('id="icStyle"') && main.includes("artStyleOptionsHtml(st.styleId"), "Claude 输入框应支持资产风格选择（预制 + 画风志 Frame Atlas）");
+assert.ok(main.includes("assetStylePromptFor") && main.includes("atlasStylePromptText"), "兴趣卡协作 / 素材生图应支持画风志画风风格配方");
+assert.ok(main.includes("stylePrompt: stylePrompt || null"), "素材生图应把解析好的风格配方（含画风志）传给后端");
+assert.ok(commandsRs.includes("style_prompt: Option<String>"), "interest_card_assets_generate 命令应接收 style_prompt");
+assert.ok(studioRs.includes("fn style_text_for") && studioRs.includes("style_prompt"), "后端内置预设解析不到时应回退 style_prompt（画风志画风）");
 assert.ok(main.includes("style: stylePrompt || null"), "协作请求应携带资产风格预设提示词");
 assert.ok(commandsRs.includes("style: Option<String>"), "interest_card_chat 命令应接收 style");
 assert.ok(interestRs.includes("【资产风格（用户在 Claude 输入框选择的风格预设）】"), "chat 提示词应注入资产风格段");
 assert.ok(smoke.includes('style: (args && args.style) || ""'), "冒烟桩应记录 style 参数");
+assert.ok(smoke.includes("stylePrompt: (args && args.stylePrompt) || \"\""), "冒烟桩应记录素材生图 stylePrompt 参数");
 assert.ok(smoke.includes("preset-picker-overlay"), "冒烟应覆盖预设图鉴弹窗");
 // 浏览器 / 冒烟桩
 assert.ok(smoke.includes('case "interest_card_state":'), "冒烟桩缺少 interest_card_state");

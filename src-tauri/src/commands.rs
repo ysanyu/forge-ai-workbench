@@ -9749,6 +9749,7 @@ pub async fn interest_card_assets_generate(
     project: String,
     ids: Option<Vec<String>>,
     preset_id: Option<String>,
+    style_prompt: Option<String>,
     channel: Channel<crate::interest_card::InterestEvent>,
 ) -> Result<serde_json::Value, String> {
     let app2 = app.clone();
@@ -9762,6 +9763,7 @@ pub async fn interest_card_assets_generate(
             &dir,
             ids,
             preset_id,
+            style_prompt.as_deref(),
             preset_dir.as_deref(),
             doubao.as_ref(),
             &channel,

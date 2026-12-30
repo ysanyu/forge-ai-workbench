@@ -159,6 +159,11 @@ import {
   filterArtStyleCards,
   presetsForPicker,
   presetPickerCard,
+  ATLAS_STYLE_PREFIX,
+  artStylePickerCards,
+  atlasStylePromptText,
+  buildAtlasCards,
+  findAtlasCard,
 } from "./frame-atlas.js";
 import {
   ZA_ASPECTS,
@@ -21097,14 +21102,37 @@ async function presetPromptFor(id) {
   } catch (e) { /* 回落到本地缓存 */ }
   return presetPromptBlockSync(pid);
 }
+/** 资产风格提示词：预制 / 设计预设走后端 design_preset_prompt；画风志 Frame Atlas 画风（atlas:<id>）由前端拼风格配方。 */
+async function assetStylePromptFor(id) {
+  const pid = String(id || "").trim();
+  if (!pid) return "";
+  const atlas = atlasStylePromptText(pid);
+  if (atlas) return atlas;
+  return await presetPromptFor(pid);
+}
+/** 兴趣卡 AI 美术风格下拉选项：预制 · Forge 预设（设计规范 + 游戏美术风格）+ 画风志 Frame Atlas 32 种画风。 */
+function artStyleOptionsHtml(selectedId) {
+  const cur = String(selectedId || "__none__");
+  const presetOpts = presetOptionsHtml(cur, "asset");
+  const atlas = buildAtlasCards();
+  const opt = (c) => {
+    const v = ATLAS_STYLE_PREFIX + c.id;
+    return `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(c.name)}${c.category ? ` · ${esc(c.category)}` : ""}</option>`;
+  };
+  return presetOpts + (atlas.length ? `<optgroup label="画风志 Frame Atlas（${atlas.length} 种画风）">${atlas.map(opt).join("")}</optgroup>` : "");
+}
 /* ---------- AI 美术风格 / 设计规范预设图鉴弹窗（所有预设选择器共用：参考图 + 描述 + 点击选用） ---------- */
 function presetPickerCardHtml(card, selectedId) {
   const sel = card.id === selectedId;
   const thumb = card.thumb
     ? `<img src="${esc(card.thumb)}" alt="${esc(card.name)} 参考样图" loading="lazy" decoding="async" />`
     : `<span class="pp-noimg"${card.colors?.[0] ? ` style="background:${esc(card.colors[0])}"` : ""}><b>${esc((card.name || "预").slice(0, 1))}</b><em>无参考样图</em></span>`;
-  return `<button type="button" class="pp-card ${sel ? "is-selected" : ""}" data-pp-id="${esc(card.id)}" aria-pressed="${sel ? "true" : "false"}" title="点击选用「${esc(card.name)}」">
-    <span class="pp-thumb">${thumb}<span class="pp-badge ${card.isGameArt ? "is-game" : "is-design"}">${esc(card.category)}</span>${sel ? `<span class="pp-check">${icon("check", 12)} 当前</span>` : ""}</span>
+  const isAtlas = !!card.isAtlas;
+  const badgeCls = isAtlas ? "is-atlas" : card.isGameArt ? "is-game" : "is-design";
+  const badgeText = isAtlas ? `Frame Atlas · ${card.category || "画风"}` : (card.category || "");
+  const source = card.source || (isAtlas ? "atlas" : "preset");
+  return `<button type="button" class="pp-card ${sel ? "is-selected" : ""}" data-pp-id="${esc(card.id)}" data-pp-source="${esc(source)}" data-pp-q="${esc(card.search || "")}" aria-pressed="${sel ? "true" : "false"}" title="点击选用「${esc(card.name)}」">
+    <span class="pp-thumb">${thumb}<span class="pp-badge ${badgeCls}">${esc(badgeText)}</span>${sel ? `<span class="pp-check">${icon("check", 12)} 当前</span>` : ""}</span>
     <span class="pp-body">
       <span class="pp-name">${esc(card.name)}${card.custom ? ` <em class="pp-custom">自定义</em>` : ""}</span>
       <span class="pp-desc">${esc(card.description || "（暂无描述）")}</span>
@@ -21116,13 +21144,30 @@ function presetPickerCardHtml(card, selectedId) {
 async function openPresetPicker({ scope = "asset", selectedId = "", allowEmpty = false, emptyLabel = "", onPick } = {}) {
   await loadDesignPresets().catch(() => null);
   const data = designPresetsData || { presets: [] };
-  const cards = presetsForPicker(data.presets || [], scope).map(presetPickerCard);
-  document.querySelector(".overlay.preset-picker-overlay")?.remove();
   const isDesign = scope === "design";
-  const ttl = isDesign ? "设计规范预设图鉴" : "AI 美术风格预设图鉴";
+  const includeAtlas = scope === "art";
+  const cards = includeAtlas
+    ? artStylePickerCards(data.presets || [])
+    : presetsForPicker(data.presets || [], scope).map(presetPickerCard);
+  document.querySelector(".overlay.preset-picker-overlay")?.remove();
+  const ttl = isDesign ? "设计规范预设图鉴" : includeAtlas ? "AI 美术风格图鉴（预制 + 画风志 Frame Atlas）" : "AI 美术风格预设图鉴";
   const sub = isDesign
     ? "每款设计规范预设都带参考样图与描述；点击卡片即切换，规范会自动拼入原型 / UI 提示词。"
-    : "每款 AI 美术风格预设都带参考样图与描述（预制样图按预设描述生成）；点击卡片即选用，游戏美术风格用于资产生图与界面令牌。";
+    : includeAtlas
+      ? `预制 · Forge 预设（设计规范 + 游戏美术风格）与画风志 Frame Atlas 32 种画风都在这里，共 ${cards.length} 款：每款带参考样图与描述，点卡片即选用——兴趣卡 Claude 协作与素材生图都会带上这份风格配方。`
+      : "每款 AI 美术风格预设都带参考样图与描述（预制样图按预设描述生成）；点击卡片即选用，游戏美术风格用于资产生图与界面令牌。";
+  const atlasCount = cards.filter((c) => c.isAtlas).length;
+  const forgeCount = cards.length - atlasCount;
+  const tools = includeAtlas
+    ? `<div class="pp-tools">
+        <div class="pp-tabs" id="ppTabs" role="tablist" aria-label="风格来源">
+          <button type="button" class="pp-tab active" data-pp-tab="all" role="tab">全部 <b>${cards.length}</b></button>
+          <button type="button" class="pp-tab" data-pp-tab="preset" role="tab">预制 · Forge 预设 <b>${forgeCount}</b></button>
+          <button type="button" class="pp-tab" data-pp-tab="atlas" role="tab">Frame Atlas 包 <b>${atlasCount}</b></button>
+        </div>
+        <input id="ppSearch" class="pp-search" type="search" placeholder="搜画风：名称 / 关键词 / 场景，如 水粉、黏土、像素" autocomplete="off" spellcheck="false" aria-label="搜索画风" />
+      </div>`
+    : "";
   const overlay = document.createElement("div");
   overlay.className = "overlay preset-picker-overlay";
   overlay.innerHTML = `<div class="modal preset-picker-modal" role="dialog" aria-modal="true" aria-label="${esc(ttl)}">
@@ -21134,7 +21179,8 @@ async function openPresetPicker({ scope = "asset", selectedId = "", allowEmpty =
       <button class="icon-btn" id="ppClose" type="button" title="关闭（Esc）">${icon("x", 16)}</button>
     </div>
     <div class="modal-body pp-scroll">
-      <div class="pp-grid">
+      ${tools}
+      <div class="pp-grid" id="ppGrid">
         ${allowEmpty ? `<button type="button" class="pp-card pp-card-empty ${selectedId ? "" : "is-selected"}" data-pp-id="" aria-pressed="${selectedId ? "false" : "true"}" title="点击选用：${esc(emptyLabel || "不指定")}">
           <span class="pp-thumb pp-thumb-empty">${icon("wand-sparkles", 24)}</span>
           <span class="pp-body">
@@ -21145,9 +21191,10 @@ async function openPresetPicker({ scope = "asset", selectedId = "", allowEmpty =
         ${cards.map((c) => presetPickerCardHtml(c, selectedId)).join("")}
       </div>
       ${cards.length ? "" : `<div class="pp-empty">还没有可用预设：可在「＋ 自定义预设」里新建一个。</div>`}
+      ${includeAtlas ? `<div class="pp-empty" id="ppNoMatch" hidden>没有匹配的画风：换个关键词，或点「全部」看看。</div>` : ""}
     </div>
     <div class="modal-foot pp-foot">
-      <span class="pp-foot-note">${icon("info", 12)} 参考样图同步收录在工具库「画风志 Frame Atlas」的「预制 · Forge 预设」分类里</span>
+      <span class="pp-foot-note">${icon("info", 12)} ${includeAtlas ? "预制预设参考样图与画风志画风都收录在工具库「画风志 Frame Atlas」；Frame Atlas 参考图 / 提示词来自公开仓库 lhlGitHub/frame-atlas（策划整理 Hailey）" : "参考样图同步收录在工具库「画风志 Frame Atlas」的「预制 · Forge 预设」分类里"}</span>
       <div style="flex:1"></div>
       <button class="btn-sm" id="ppOpenAtlas" type="button">${icon("image", 13)} 打开画风志</button>
       <button class="btn-sm" id="ppCancel" type="button">关闭</button>
@@ -21176,6 +21223,36 @@ async function openPresetPicker({ scope = "asset", selectedId = "", allowEmpty =
     S.toolPage = "frame-atlas";
     renderApp();
   });
+  if (includeAtlas) {
+    const searchEl = overlay.querySelector("#ppSearch");
+    const emptyEl = overlay.querySelector("#ppNoMatch");
+    let tab = "all";
+    const applyFilter = () => {
+      const q = String(searchEl?.value || "").trim().toLowerCase();
+      const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+      let shown = 0;
+      overlay.querySelectorAll(".pp-card[data-pp-id]").forEach((btn) => {
+        if (btn.dataset.ppId === "") {
+          btn.hidden = !(tab === "all" && !terms.length);
+          if (!btn.hidden) shown += 1;
+          return;
+        }
+        const src = btn.dataset.ppSource || "preset";
+        const hay = btn.dataset.ppQ || "";
+        const okTab = tab === "all" || src === tab;
+        const okQ = !terms.length || terms.every((t) => hay.includes(t));
+        btn.hidden = !(okTab && okQ);
+        if (!btn.hidden) shown += 1;
+      });
+      if (emptyEl) emptyEl.hidden = shown > 0;
+    };
+    overlay.querySelectorAll("[data-pp-tab]").forEach((b) => b.addEventListener("click", () => {
+      tab = b.dataset.ppTab || "all";
+      overlay.querySelectorAll("[data-pp-tab]").forEach((x) => x.classList.toggle("active", x === b));
+      applyFilter();
+    }));
+    searchEl?.addEventListener("input", applyFilter);
+  }
   overlay.querySelectorAll("[data-pp-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.ppId || "";
@@ -29378,7 +29455,9 @@ function mountInterestCardPage(host) {
     const id = String(st.styleId || (st.effectAssets && st.effectAssets.styleId) || "").trim();
     if (!id) return "";
     const p = (designPresetsData?.presets || []).find((x) => x.id === id);
-    return p?.name || id;
+    if (p?.name) return p.name;
+    const a = findAtlasCard(id);
+    return a ? a.name : id;
   };
 
   const renderEffectAssets = () => {
@@ -29512,7 +29591,7 @@ function mountInterestCardPage(host) {
       : (sel
           ? `${icon("folder-open", 12)} 修改历史作品：${selName ? `<b>${esc(selName)}</b> · ` : ""}<code>${esc(sel)}</code>`
           : `${icon("triangle-alert", 12)} 还没有选作品：在左栏「作品记录」里点一张历史卡（未拉取会自动拉取）即可修改；或点左下角「新建兴趣卡」。`);
-    const styleOptions = `<option value="">跟随兴趣卡技能（默认）</option>${presetOptionsHtml(st.styleId || "__none__", "asset")}`;
+    const styleOptions = `<option value="">跟随兴趣卡技能（默认）</option>${artStyleOptionsHtml(st.styleId || "__none__")}`;
     box.innerHTML = `
       <div class="ic-card-head">
         <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>Claude 输入</span><span class="ic-badge ${mode === "new" ? "warn" : "ok"}">${mode === "new" ? "新建" : "修改"}</span></div>
@@ -29521,7 +29600,7 @@ function mountInterestCardPage(host) {
       <div class="ic-chat-context">${ctx}</div>
       <div class="ic-style-row">
         <label class="ic-style-label" for="icStyle">${icon("palette", 13)} 资产风格</label>
-        <select id="icStyle" class="ic-style-select" data-preset-picker="asset" title="点击打开 AI 美术风格预设图鉴（参考图 + 描述）；选择资产风格预设后会随需求一起交给 Claude：卡面配色 / 字体 / 圆角 / 插画素材按该风格统一（与技能规范冲突时以技能为准）">${styleOptions}</select>
+        <select id="icStyle" class="ic-style-select" data-preset-picker="art" title="点击打开 AI 美术风格图鉴（预制 · Forge 预设 + 画风志 Frame Atlas 32 种画风；参考图 + 描述）；选择资产风格后会随需求一起交给 Claude：卡面配色 / 字体 / 圆角 / 插画素材按该风格统一（与技能规范冲突时以技能为准）">${styleOptions}</select>
       </div>
       <textarea id="icChatInput" class="ic-chat-input" rows="3" placeholder="${mode === "new" ? "例如：做一张关于咖啡因的知识卡，答对时加一个撒花动画" : "例如：把这张卡片的主色换成蓝色，答对时加一个撒花动画，改完截个图给我"}">${esc(st.chatInput || "")}</textarea>
       <div class="ic-chat-actions">
@@ -29635,7 +29714,7 @@ function mountInterestCardPage(host) {
     const items = Array.isArray(raw.items) ? raw.items : [];
     const counts = raw.counts || { total: items.length, generated: 0, confirmed: 0 };
     const styleId = st.assetsStyleId || st.styleId || "";
-    const styleOptions = `<option value="">不指定风格（按卡片 DESIGN.md 视觉方向）</option>${presetOptionsHtml(styleId || "__none__", "asset")}`;
+    const styleOptions = `<option value="">不指定风格（按卡片 DESIGN.md 视觉方向）</option>${artStyleOptionsHtml(styleId || "__none__")}`;
     const catOpts = (cur) => IC_ASSET_CATS.map(([id, label]) => `<option value="${id}" ${cur === id ? "selected" : ""}>${esc(label)}</option>`).join("");
     let listHtml = "";
     if (st.assetsError) {
@@ -29681,7 +29760,7 @@ function mountInterestCardPage(host) {
           <span class="ic-badge ${counts.confirmed ? "ok" : ""}">${counts.total} 项 · 已生成 ${counts.generated} · 已确认 ${counts.confirmed}</span>
         </div>
         <div class="ic-card-actions">
-          <select id="icAssetStyle" class="ic-style-select" data-preset-picker="asset" style="flex:none;width:220px" title="点击打开 AI 美术风格预设图鉴（参考图 + 描述）；素材美术风格来自 AI 美术风格预设 / 设计规范预设（与协作页签的资产风格共用）">${styleOptions}</select>
+          <select id="icAssetStyle" class="ic-style-select" data-preset-picker="art" style="flex:none;width:220px" title="点击打开 AI 美术风格图鉴（预制 · Forge 预设 + 画风志 Frame Atlas 32 种画风；参考图 + 描述）；素材美术风格来自预制预设 / 画风志（与协作页签的资产风格共用）">${styleOptions}</select>
           <button class="btn-sm" type="button" data-ic-act="assetsPlan" ${st.assetsPlanBusy || st.assetsGenBusy ? "disabled" : ""}>${st.assetsPlanBusy ? '<span class="spinner"></span> 读取中' : `${icon("list-tree", 12)} 从 DESIGN.md 读素材计划`}</button>
           <button class="btn-sm primary" type="button" data-ic-act="assetsGenAll" ${st.assetsGenBusy || st.assetsBusyId || !items.some((i) => !i.exists) ? "disabled" : ""}>${st.assetsGenBusy ? '<span class="spinner"></span> 生成中…' : `${icon("sparkles", 12)} 生成待生成素材`}</button>
           <button class="btn-sm" type="button" data-ic-act="assetAddToggle">${icon("plus", 12)} 手动添加</button>
@@ -29736,10 +29815,16 @@ function mountInterestCardPage(host) {
       }
     };
     try {
+      const styleId = st.assetsStyleId || st.styleId || null;
+      let stylePrompt = "";
+      if (styleId) {
+        try { stylePrompt = await assetStylePromptFor(styleId); } catch (e) { stylePrompt = ""; }
+      }
       const res = await invoke("interest_card_assets_generate", {
         project: dir,
         ids,
-        presetId: st.assetsStyleId || st.styleId || null,
+        presetId: styleId,
+        stylePrompt: stylePrompt || null,
         channel,
       });
       if (st.studioFor !== dir) return;
@@ -30413,7 +30498,7 @@ function mountInterestCardPage(host) {
     let stylePrompt = "";
     if (st.styleId) {
       try {
-        stylePrompt = await presetPromptFor(st.styleId);
+        stylePrompt = await assetStylePromptFor(st.styleId);
       } catch (e) {
         stylePrompt = "";
       }
@@ -30655,11 +30740,14 @@ function mountInterestCardPage(host) {
   st.activeAll = () => { if (alive()) renderAll(); };
   renderAll();
   void loadState(false);
-  // 资产风格预设（13 个内置：3 设计规范 + 10 游戏美术风格）异步加载后补全下拉选项
+  // 资产风格预设（预制 Forge 预设 + 画风志 Frame Atlas 32 种画风）异步加载后补全下拉选项
   void loadDesignPresets().then(() => {
     if (!alive()) return;
     const selEl = host.querySelector("#icStyle");
-    if (selEl && selEl.options.length < 2) renderCompose();
+    if (!selEl) return;
+    const presetIds = ((designPresetsData && designPresetsData.presets) || []).map((p) => p.id);
+    const hasAnyPreset = Array.from(selEl.options || []).some((o) => presetIds.includes(o.value));
+    if (!hasAnyPreset) renderCompose();
   });
 }
 

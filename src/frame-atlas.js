@@ -1438,9 +1438,71 @@ export function presetPickerCard(card) {
     description: card.note || card.en,
     category: card.category,
     isGameArt: card.category === "游戏美术风格",
+    isAtlas: false,
+    source: "preset",
     thumb: img,
     colors: card.colors || [],
     hasSample: !!img,
     custom: !!card.custom,
   };
+}
+
+/** 画风志 Frame Atlas 画风在选择器里的值前缀（与预制预设 id 区分，如 atlas:101）。 */
+export const ATLAS_STYLE_PREFIX = "atlas:";
+
+/** 取画风志画风 id（兼容 atlas:101 与裸 101）。 */
+export function atlasStyleIdOf(id) {
+  const raw = str(id);
+  return raw.startsWith(ATLAS_STYLE_PREFIX) ? raw.slice(ATLAS_STYLE_PREFIX.length) : raw;
+}
+
+/** 按 id 找 Frame Atlas 画风卡片（预制预设 id 返回 null）。 */
+export function findAtlasCard(id) {
+  const key = atlasStyleIdOf(id);
+  if (!key) return null;
+  return buildAtlasCards().find((c) => c.id === key) || null;
+}
+
+/** Frame Atlas 画风的风格配方提示词：给兴趣卡 Claude 协作 / 素材生图注入（与预制预设提示词同口径）。 */
+export function atlasStylePromptText(idOrCard) {
+  const c = typeof idOrCard === "object" && idOrCard ? idOrCard : findAtlasCard(idOrCard);
+  if (!c || (c.kind && c.kind !== "atlas")) return "";
+  const lines = [`【画风志 Frame Atlas：${c.name}${c.en ? ` · ${c.en}` : ""}】（${c.category}）`];
+  if (c.note) lines.push(`画面要点：${c.note}`);
+  if ((c.keys || []).length) lines.push(`关键词：${c.keys.join("、")}`);
+  if ((c.colors || []).length) lines.push(`色彩倾向：${c.colors.join(" ")}`);
+  if (c.style) lines.push(`通用风格词：${c.style}`);
+  if (c.negative) lines.push(`负面提示词（避免出现）：${c.negative}`);
+  return lines.join("\n");
+}
+
+/** Frame Atlas 画风在 AI 美术风格图鉴弹窗里的卡片结构（与 presetPickerCard 同构）。 */
+export function atlasPickerCard(card) {
+  const c = typeof card === "string" ? findAtlasCard(card) : card;
+  if (!c) return null;
+  const thumb = c.images && c.images[0] ? c.images[0].thumb : "";
+  return {
+    id: ATLAS_STYLE_PREFIX + c.id,
+    name: c.name,
+    description: c.note || c.en || "",
+    category: c.category,
+    isGameArt: false,
+    isAtlas: true,
+    source: "atlas",
+    thumb,
+    colors: c.colors || [],
+    hasSample: !!thumb,
+    custom: false,
+    search: [c.name, c.en, c.category, c.note, c.caption, c.style, ...(c.keys || []), ...(c.scenes || [])].join(" ").toLowerCase(),
+  };
+}
+
+/** 兴趣卡 AI 美术风格图鉴：预制 Forge 预设（设计规范 + 游戏美术）+ 画风志 Frame Atlas 32 种画风。 */
+export function artStylePickerCards(presets = []) {
+  const forge = presetsForPicker(presets, "asset").map(presetPickerCard).map((c) => ({
+    ...c,
+    source: "preset",
+    search: [c.name, c.description, c.category].join(" ").toLowerCase(),
+  }));
+  return [...forge, ...buildAtlasCards().map(atlasPickerCard).filter(Boolean)];
 }

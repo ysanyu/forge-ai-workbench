@@ -5,6 +5,14 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.199] - 2026-12-30
+
+### 修复
+- **兴趣卡资产风格图鉴只有预制预设**：反馈「兴趣卡怎么只有预设的AI 美术风格预设图鉴」——兴趣卡「资产风格 / 美术资产风格」下拉打开的图鉴此前只列预制 · Forge 预设（3 设计规范 + 10 游戏美术风格），没有工具库「画风志 Frame Atlas」的 32 种画风。
+  - **图鉴补全**：`src/frame-atlas.js` 新增 `ATLAS_STYLE_PREFIX`（`atlas:101`）/ `findAtlasCard` / `atlasStylePromptText`（拼「【画风志 Frame Atlas：名称 · 英文】（分类）」+ 画面要点 / 关键词 / 色彩倾向 / 通用风格词 / 负面提示词风格配方）/ `atlasPickerCard` / `artStylePickerCards`；兴趣卡 `#icStyle`、`#icAssetStyle` 改 `data-preset-picker="art"` + `artStyleOptionsHtml`（预制预设 optgroup + 「画风志 Frame Atlas（32 种画风）」optgroup）；图鉴弹窗 `scope="art"` 标题「AI 美术风格图鉴（预制 + 画风志 Frame Atlas）」，新增来源 tab（全部 / 预制 · Forge 预设 / Frame Atlas 包）+ 搜索（名称 / 关键词 / 场景），卡片带 Frame Atlas 来源角标与色板，底部注明原作署名（lhlGitHub/frame-atlas · Hailey）；其它选择器（小游戏资产 / 原型 / UI）范围不变。
+  - **风格生效**：选中画风志画风后，Claude 协作经 `assetStylePromptFor` 注入 Frame Atlas 风格配方（`interest_card_chat` 的 style 段）；素材生图把解析好的 `stylePrompt` 传给 `interest_card_assets_generate`（新增 `style_prompt` 参数），Rust `interest_card_studio::assets_generate` 用 `style_text_for`：优先内置 / 自定义设计预设，解析不到（如 `atlas:101`）回退 `style_prompt`；展示效果资产区标题能显示画风志画风名称。
+  - **测试**：Rust 新增 `style_text_prefers_builtin_preset_then_falls_back_to_style_prompt`（内置预设优先 / 画风志回退 / 空值），全量 **1050 passed / 13 ignored**；`tests/frame-atlas.test.js` 补画风志提示词 / 弹窗卡片 / 合并列表断言，`tests/interest-card.test.js` 同步；`scripts/ui_smoke.py` 兴趣卡段补图鉴含 32 种画风 / 来源 tab / 搜索「黏土」/ 选 `atlas:101` 后 chat style 含画风志配方 / 素材生图 `presetId=atlas:101` + `stylePrompt`，`/tmp/ic_smoke.py` 节选 Playwright 通过；截图复核图鉴弹窗。
+
 ## [2.33.198] - 2026-12-30
 
 ### 新增

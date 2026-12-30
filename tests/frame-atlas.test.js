@@ -19,6 +19,11 @@ import {
   presetPickerCard,
   presetSampleFor,
   presetsForPicker,
+  ATLAS_STYLE_PREFIX,
+  artStylePickerCards,
+  atlasPickerCard,
+  atlasStylePromptText,
+  findAtlasCard,
 } from "../src/frame-atlas.js";
 
 const root = new URL("../", import.meta.url);
@@ -174,11 +179,37 @@ assert.ok(css.includes(".fa-grid") && css.includes("minmax(168px, 1fr)"), "画�
 assert.ok(css.includes(".fa-card-desc") && css.includes("-webkit-line-clamp: 2"), "卡片应带描述且两行截断保证等高");
 assert.ok(css.includes(".fa-detail-overlay") || css.includes(".fa-detail-modal"), "缺少画风详情弹窗样式");
 assert.ok(css.includes(".fa-scroll") && css.includes("overflow-y: auto"), "画风志列表应有独立滚动区");
+// 兴趣卡资产风格接入画风志 Frame Atlas（32 种画风）+ 预制 Forge 预设，不再只有预制预设图鉴
+assert.equal(ATLAS_STYLE_PREFIX, "atlas:");
+const a101 = findAtlasCard("atlas:101");
+assert.ok(a101 && a101.name === "现代艺术水粉插画风" && a101.kind === "atlas", "atlas:101 应能解析到画风志画风");
+assert.equal(findAtlasCard("101")?.id, a101.id, "裸 id 与 atlas: 前缀都支持");
+assert.equal(findAtlasCard("101")?.name, "现代艺术水粉插画风");
+assert.equal(findAtlasCard("cuphead-rubberhose"), null, "预制预设 id 不是画风志画风");
+const p101 = atlasStylePromptText("atlas:101");
+assert.ok(p101.includes("【画风志 Frame Atlas：现代艺术水粉插画风") && p101.includes("通用风格词：") && p101.includes("色彩倾向："), "画风志画风应拼出风格配方提示词: " + p101.slice(0, 120));
+const negStyle = FRAME_ATLAS_STYLES.find((x) => x.negative);
+assert.ok(negStyle && atlasStylePromptText(negStyle.id).includes("负面提示词（避免出现）"), "有负面词的画风提示词应带负面提示词");
+assert.equal(atlasStylePromptText("cuphead-rubberhose"), "", "预制预设不走画风志提示词");
+const apc = atlasPickerCard("101");
+assert.equal(apc.id, "atlas:101");
+assert.ok(apc.isAtlas && apc.source === "atlas" && apc.hasSample && apc.thumb.includes("/frame-atlas/atlas/101a-sm.webp"), "画风志弹窗卡片应带参考图");
+assert.ok(apc.search.includes("水粉") && apc.description.length > 4, "画风志弹窗卡片应有描述与搜索文本");
+const artPick = artStylePickerCards(designPresets);
+assert.equal(artPick.filter((c) => c.isAtlas).length, 32, "兴趣卡风格图鉴应包含 32 种画风志画风");
+assert.equal(artPick.filter((c) => !c.isAtlas).length, designPresets.length, "兴趣卡风格图鉴仍保留全部预制 Forge 预设");
+assert.equal(artPick.find((c) => c.id === "atlas:101").isGameArt, false);
+assert.ok(artPick.filter((c) => !c.isAtlas).every((c) => c.source === "preset" && c.search.length > 0), "预制卡片也应带来源与搜索文本");
 // 所有 AI 美术风格预设选择器都带 data-preset-picker，点开图鉴弹窗（参考图 + 描述）
-for (const id of ["alPreset", "icStyle", "icAssetStyle"]) {
-  const re = new RegExp(`<select id="${id}"[^>]*data-preset-picker="asset"`);
-  assert.ok(re.test(main), `${id} 缺少 data-preset-picker="asset"`);
+const reAl = new RegExp(`<select id="alPreset"[^>]*data-preset-picker="asset"`);
+assert.ok(reAl.test(main), "alPreset 缺少 data-preset-picker=\"asset\"");
+for (const id of ["icStyle", "icAssetStyle"]) {
+  const re = new RegExp(`<select id="${id}"[^>]*data-preset-picker="art"`);
+  assert.ok(re.test(main), `${id} 缺少 data-preset-picker="art"（预制 + 画风志图鉴）`);
 }
+assert.ok(main.includes("artStyleOptionsHtml") && main.includes("画风志 Frame Atlas（") && main.includes("ATLAS_STYLE_PREFIX"), "兴趣卡风格下拉应含画风志 optgroup");
+assert.ok(main.includes("artStylePickerCards") && main.includes("pp-tabs") && main.includes("pp-search") && main.includes("ppNoMatch"), "图鉴弹窗应支持预制 + 画风志来源 tab 与搜索");
+assert.ok(main.includes("assetStylePromptFor") && main.includes("atlasStylePromptText"), "选中画风志画风应解析出风格配方提示词");
 for (const id of ["protoPresetSel", "uiPresetSel"]) {
   const re = new RegExp(`<select id="${id}"[^>]*data-preset-picker="design"`);
   assert.ok(re.test(main), `${id} 缺少 data-preset-picker="design"`);
@@ -192,4 +223,5 @@ assert.ok(smoke.includes("#toolboxFrameAtlas"), "冒烟缺少画风志工具卡�
 assert.ok(smoke.includes('"13 个工具"'), "冒烟断言需同步 13 个工具");
 assert.ok(smoke.includes("frameAtlasPage") && smoke.includes("faCopyPrompt"), "冒烟缺少画风志详情 / 复制提示词断言");
 assert.ok(smoke.includes("preset-picker-overlay") && smoke.includes("pp-card"), "冒烟缺少预设图鉴弹窗断言");
+assert.ok(smoke.includes("atlas:101") && smoke.includes("101a-sm.webp") && smoke.includes("ppTabs") && smoke.includes("ppSearch"), "冒烟应覆盖兴趣卡图鉴里的画风志画风卡片 / 来源 tab / 搜索");
 console.log("frame-atlas tests passed");

@@ -1921,7 +1921,7 @@ export default function StatusBar() {
         return { planFound: true, added: 2, parsed: 2, message: "已从 DESIGN.md 的素材计划读取 2 项（新增 2 项）", state: window.__icAssetsState };
       }
       case "interest_card_assets_generate": {
-        window.__icAssetsGenArgs = { ids: (args && args.ids) || [], presetId: (args && args.presetId) || "" };
+        window.__icAssetsGenArgs = { ids: (args && args.ids) || [], presetId: (args && args.presetId) || "", stylePrompt: (args && args.stylePrompt) || "" };
         const ch = args && args.channel;
         if (ch && ch.onmessage) ch.onmessage({ type: "notice", message: "正在生成素材 1/1：Feed 卡 9:16 背景…" });
         const tiny = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3VAAAAAElFTkSuQmCC";
@@ -10540,8 +10540,49 @@ def main():
         assert "cuphead-rubberhose-sm.webp" in pp_info["targetImg"], f"预设弹窗卡片应显示参考样图: {pp_info}"
         assert "1930s" in pp_info["targetDesc"], f"预设弹窗卡片应显示描述: {pp_info}"
         assert pp_info["scrollY"] == "auto", f"预设弹窗内容区应可滚动: {pp_info}"
+        # 兴趣卡图鉴不再只有预制预设：还包含画风志 Frame Atlas 32 种画风 + 来源 tab + 搜索
+        atlas_info = page.evaluate("""() => {
+          const card = document.querySelector('.preset-picker-overlay .pp-card[data-pp-id="atlas:101"]');
+          return {
+            atlasCount: document.querySelectorAll('.preset-picker-overlay .pp-card[data-pp-source="atlas"]').length,
+            forgeCount: document.querySelectorAll('.preset-picker-overlay .pp-card[data-pp-source="preset"]').length,
+            hasTabs: document.querySelectorAll('.preset-picker-overlay #ppTabs .pp-tab').length >= 3,
+            hasSearch: !!document.querySelector('.preset-picker-overlay #ppSearch'),
+            thumb: card?.querySelector('.pp-thumb img')?.getAttribute('src') || '',
+            desc: card?.querySelector('.pp-desc')?.textContent || '',
+            badge: card?.querySelector('.pp-badge')?.textContent || '',
+            title: document.querySelector('.preset-picker-overlay .pp-head h2')?.textContent || '',
+          };
+        }""")
+        assert atlas_info["atlasCount"] == 32 and atlas_info["forgeCount"] >= 3, f"图鉴应同时包含预制预设与 32 种画风志画风: {atlas_info}"
+        assert atlas_info["hasTabs"] and atlas_info["hasSearch"], f"图鉴应有来源 tab 与搜索: {atlas_info}"
+        assert "101a-sm.webp" in atlas_info["thumb"] and "橘红外套" in atlas_info["desc"] and "Frame Atlas" in atlas_info["badge"], f"画风志卡片应带参考图 / 描述 / 来源角标: {atlas_info}"
+        assert "Frame Atlas" in atlas_info["title"], atlas_info
+        page.click('.preset-picker-overlay [data-pp-tab="atlas"]')
+        atlas_tab = page.evaluate("""() => ({
+          hiddenPreset: [...document.querySelectorAll('.preset-picker-overlay .pp-card[data-pp-source="preset"]')].every(c => c.hidden),
+          visibleAtlas: [...document.querySelectorAll('.preset-picker-overlay .pp-card[data-pp-source="atlas"]')].filter(c => !c.hidden).length,
+        })""")
+        assert atlas_tab["hiddenPreset"] and atlas_tab["visibleAtlas"] == 32, f"切到 Frame Atlas 包 tab 只显示画风志画风: {atlas_tab}"
+        page.fill(".preset-picker-overlay #ppSearch", "黏土")
+        page.wait_for_timeout(120)
+        clay_ids = page.evaluate("""() => [...document.querySelectorAll('.preset-picker-overlay .pp-card[data-pp-source="atlas"]')].filter(c => !c.hidden).map(c => c.dataset.ppId)""")
+        assert "atlas:103" in clay_ids and len(clay_ids) < 32, f"搜索「黏土」应筛出黏土定格等画风: {clay_ids}"
+        page.fill(".preset-picker-overlay #ppSearch", "")
+        page.click('.preset-picker-overlay [data-pp-tab="all"]')
         page.click('.preset-picker-overlay .pp-card[data-pp-id="cuphead-rubberhose"]')
         page.wait_for_function("() => !document.querySelector('.preset-picker-overlay') && document.querySelector('#icStyle')?.value === 'cuphead-rubberhose'", timeout=3000)
+        # 画风志画风：选中 atlas:101 → Claude 协作注入 Frame Atlas 风格配方
+        page.click("#icStyle")
+        page.wait_for_selector('.preset-picker-overlay .pp-card[data-pp-id="atlas:101"]', timeout=3000)
+        page.click('.preset-picker-overlay .pp-card[data-pp-id="atlas:101"]')
+        page.wait_for_function("() => !document.querySelector('.preset-picker-overlay') && document.querySelector('#icStyle')?.value === 'atlas:101'", timeout=3000)
+        page.fill("#icChatInput", "用这个画风重做卡面")
+        page.click('#icComposePane [data-ic-act="chat"]')
+        page.wait_for_function("() => String(window.__icChatArgs?.style || '').includes('画风志 Frame Atlas')", timeout=3000)
+        atlas_chat = page.evaluate("() => window.__icChatArgs")
+        assert "现代艺术水粉插画风" in atlas_chat["style"] and "通用风格词" in atlas_chat["style"] and "色彩倾向" in atlas_chat["style"], f"画风志画风应注入 Frame Atlas 风格配方: {atlas_chat}"
+        page.wait_for_function("() => document.getElementById('icChatInput')?.value === ''", timeout=2000)
         # 修改模式 + 资产风格：风格预设随需求一起交给 Claude
         page.select_option("#icStyle", "cuphead-rubberhose")
         page.fill("#icChatInput", "把卡片主色换成蓝色，答对时加一个撒花动画")
@@ -10606,6 +10647,14 @@ def main():
         assert page.evaluate("() => window.__icAssetsGenArgs.presetId") == "cuphead-rubberhose", "素材生成应带上选中的资产风格"
         page.wait_for_function("() => document.querySelector('#icPanelAssets .ic-asset-card')?.textContent.includes('已生成')", timeout=3000)
         assert "正在生成素材" in page.inner_text("#icPanelAssets .ic-install-log"), "素材生成进度应实时显示"
+        # 兴趣卡素材生图支持画风志画风：选 atlas:101 → 传 presetId=atlas:101 + stylePrompt（Frame Atlas 风格配方）
+        page.select_option("#icAssetStyle", "atlas:101")
+        page.click('#icPanelAssets [data-ic-act="assetGen"][data-id="hero-cutout"]')
+        page.wait_for_function("() => window.__icAssetsGenArgs && window.__icAssetsGenArgs.ids.includes('hero-cutout')", timeout=3000)
+        atlas_gen = page.evaluate("() => window.__icAssetsGenArgs")
+        assert atlas_gen["presetId"] == "atlas:101", f"素材生图应带画风志画风 id: {atlas_gen}"
+        assert "画风志 Frame Atlas" in atlas_gen["stylePrompt"] and "现代艺术水粉插画风" in atlas_gen["stylePrompt"] and "通用风格词" in atlas_gen["stylePrompt"], f"素材生图应带 Frame Atlas 风格配方: {atlas_gen}"
+        page.wait_for_function("() => document.querySelector('#icPanelAssets [data-ic-act=\"assetGen\"][data-id=\"hero-cutout\"]')?.disabled === true || document.querySelector('#icPanelAssets')?.textContent.includes('已生成 2')", timeout=3000)
         page.click('#icPanelAssets [data-ic-act="assetConfirm"][data-id="bg-candy-land"]')
         page.wait_for_function("() => document.querySelector('#icPanelAssets')?.textContent.includes('已确认 1')", timeout=3000)
         page.click('#icPanelAssets [data-ic-act="assetAddToggle"]')

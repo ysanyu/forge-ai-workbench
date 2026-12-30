@@ -1074,12 +1074,26 @@ fn alpha_stats(img: &crate::game_anim_demo::ImageRgba) -> (u64, u64) {
     (transparent, total)
 }
 
-/// 按素材清单生图：豆包 / 本地网关（配置同小游戏美术资产）+ 风格预设 → 透明底抠图 → 质检记录。
+/// 解析素材生图的风格提示词：优先内置 / 自定义设计预设（preset_id），解析不到时用前端传来的画风志 Frame Atlas 等风格配方（style_prompt）。
+fn style_text_for(custom_presets_dir: Option<&Path>, style_id: &str, style_prompt: Option<&str>) -> String {
+    let pid = style_id.trim();
+    if !pid.is_empty() {
+        if let Ok(t) = crate::design_presets::preset_prompt_with(custom_presets_dir, pid, None) {
+            if !t.trim().is_empty() {
+                return t;
+            }
+        }
+    }
+    style_prompt.map(str::trim).unwrap_or("").to_string()
+}
+
+/// 按素材清单生图：豆包 / 本地网关（配置同小游戏美术资产）+ 风格预设 / 画风志风格配方 → 透明底抠图 → 质检记录。
 /// 逐个生成并落盘，单个失败写入该素材 issues（不中断其它素材）；进度用 Channel<InterestEvent::Notice> 推送。
 pub fn assets_generate(
     project: &Path,
     ids: Option<Vec<String>>,
     preset_id: Option<String>,
+    style_prompt: Option<&str>,
     custom_presets_dir: Option<&Path>,
     doubao: Option<&crate::game_asset_library::DoubaoConfig>,
     channel: &Channel<crate::interest_card::InterestEvent>,
@@ -1100,11 +1114,7 @@ pub fn assets_generate(
     if let Some(pid) = &wanted_preset {
         file.style_id = pid.clone();
     }
-    let style_text = if style_id.trim().is_empty() {
-        String::new()
-    } else {
-        crate::design_presets::preset_prompt_with(custom_presets_dir, style_id.trim(), None).unwrap_or_default()
-    };
+    let style_text = style_text_for(custom_presets_dir, &style_id, style_prompt);
 
     let wanted: Option<std::collections::HashSet<String>> = ids
         .map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
@@ -1703,6 +1713,22 @@ pub fn prompt_block(project: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_text_prefers_builtin_preset_then_falls_back_to_style_prompt() {
+        // 内置设计预设 / 游戏美术风格预设：以后端解析为准
+        let preset = style_text_for(None, "cuphead-rubberhose", Some("不应覆盖内置预设"));
+        assert!(preset.contains("风格配方") || preset.contains("橡皮管"), "{}", preset);
+        assert!(!preset.contains("不应覆盖内置预设"), "{}", preset);
+        // 画风志 Frame Atlas（不在设计预设里）：回退前端传来的风格配方
+        let atlas = "【画风志 Frame Atlas：现代艺术水粉插画风】\n通用风格词：现代欧洲独立艺术插画";
+        let got = style_text_for(None, "atlas:101", Some(atlas));
+        assert_eq!(got, atlas);
+        // 未选风格 / 预设未知且无配方 → 空（按 DESIGN.md 视觉方向）
+        assert_eq!(style_text_for(None, "", None), "");
+        assert_eq!(style_text_for(None, "atlas:999", Some("   ")), "");
+        assert_eq!(style_text_for(None, "nope-unknown", None), "");
+    }
 
     fn temp_card(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("forge-ic-studio-{}-{}", name, uuid::Uuid::new_v4()));
