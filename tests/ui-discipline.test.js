@@ -161,10 +161,11 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   // 懒人化妆：工具页（紧凑页头 + 使用方式 tip）、一键换色、脸部特写默认 + 放大看全身、归档为衣柜模特、手机默认选择页
   assert.ok(main.includes('id="toolboxMakeup"') && main.includes('id="muPage"') && main.includes("function mountMakeupPage"), "缺少懒人化妆工具页");
   assert.ok(main.includes("使用方式") && main.includes("makeupSvg") && main.includes("makeup_set_color") && main.includes("makeup_archive"), "懒人化妆应支持一键换色与归档为衣柜模特");
-  assert.ok(/\.mu-stage-img\s*\{[^}]*object-fit:\s*cover/.test(css), "妆造图默认脸部特写裁切（放大看全身）");
+  assert.ok(main.includes("makeup-brush.js") && main.includes("mu-canvas") && main.includes("makeup_save_painting") && main.includes("保存手绘妆造"), "懒人化妆应支持画布画笔实时上妆 + 保存手绘妆造");
+  assert.ok(/\.mu-stage\s*\{[^}]*aspect-ratio:\s*3\s*\/\s*2/.test(css) && /\.mu-canvas\s*\{[^}]*touch-action:\s*none/.test(css), "妆造预览默认只显示上半身（3:2 画布），放大才看全身照");
   const h5index = readFileSync(new URL("src-tauri/resources/wardrobe-h5/index.html", root), "utf8");
   assert.ok(h5index.includes('id="homeScreen"') && h5index.includes('data-home="makeup"') && h5index.includes('data-home="wardrobe"') && h5ui.includes('chooseMode("home")'), "手机 H5 默认进入选择页（妆造 / 换装）");
-  assert.ok(h5ui.includes("renderMakeupPane") && h5ui.includes("makeup/state") && h5ui.includes("mu-stage-img"), "手机 H5 支持懒人化妆（妆造）");
+  assert.ok(h5ui.includes("renderMakeupPane") && h5ui.includes("makeup/state") && h5ui.includes("mu-canvas") && h5ui.includes("makeup-brush.js"), "手机 H5 支持懒人化妆（上半身画布 + 手指画笔实时上妆）");
   // 懒人衣柜画布去掉默认相框、高度占满
   const wdArtOut = readFileSync(new URL("src/wardrobe-art.js", root), "utf8");
   assert.ok(wdArtOut.includes("ai-tryon-full-bleed") && wdArtOut.includes("PHOTO_INNER = { x: 0, y: 0, w: WARDROBE_ART.w, h: WARDROBE_ART.h }"), "衣柜画布应去掉默认边框、全幅展示");

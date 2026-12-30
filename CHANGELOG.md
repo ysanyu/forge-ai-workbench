@@ -5,6 +5,26 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.198] - 2026-12-30
+
+### 新增
+- **懒人化妆：写实化妆品立绘 + 上半身预览 + 画笔实时上妆（桌面 + 手机 H5）**
+  - **写实立绘**：`src/makeup-art.js` 升级第 2 版（`MAKEUP_ART_VERSION = 2`）：19 种品类的写实包装 SVG（金属 / 玻璃 / 哑光 / 珠光渐变、高光、标签、落地阴影），主色驱动膏体 / 液体 / 粉体颜色，一键换色立即可见；每个 SVG 用递增前缀生成唯一渐变 id，避免同页多个 `<defs>` 冲突。
+  - **只展示上半身，放大才看全身**：妆造预览改为 3:2 画布（`#muCanvas`，桌面与 H5 一致），按原图比例裁顶部（2:3 全身照取头顶到腰腹约 4/9，`upperCropForSize`）；「放大看全身」把底图 + 全部笔画合成为全分辨率 PNG 后在 lightbox 展示。
+  - **画笔实时上妆（自研 Canvas，两端口径一致）**：新增 `src/makeup-brush.js`（无顶层 import，桌面 / H5 共用）：按品类 / 单品给笔刷预设（粉底 soft-light 大软笔、腮红 multiply 超大柔边、口红 multiply 小柔边、眼线 / 睫毛膏细硬边、高光 screen 提亮；卸妆水 / 卸妆油 / 卸妆膏 / 卸妆棉当橡皮擦擦回原图；化妆刷等工具不能上色）；pointer / touch 直接在模特脸上按住拖动实时出妆（multiply / screen / soft-light / overlay 叠加、软边径向渐变、沿笔画插值压笔），可调「大小」「浓淡」、撤销上一笔、「卸妆」清空全部笔画；点化妆箱卡片即切换当前画笔（带「画笔 / 橡皮擦」角标），「选用」仍同时把商品加入 AI 生成选品。
+  - **笔画持久化 + 保存 / 归档**：`makeup.json` 新增 `painting { baseKey, strokes, updatedAt }`（坐标归一化到原图 0~1，按 `baseKey` 绑定底图：`model:<id>` / `look:<id>`，桌面与手机共享）；`makeup_set_painting` / `POST api/makeup/painting` 防抖自动保存；新命令 `makeup_save_painting` / `POST api/makeup/save_painting` 接收前端合成的全分辨率 PNG：存为新妆造 `makeup/looks/mk-*.png` 并设为当前，`archive=true` 同时 `model_import_png_in(kind=makeup)` 归档为衣柜模特并设为当前模特；保存后清空笔画。原有「AI 生成妆造」保留为次要按钮（按所选化妆品生图，不含手绘笔画）。
+  - **没有模特也能开局**：无基础模特时预览区给「生成基础模特」按钮（`wardrobe_model_generate` / `POST api/model/generate`），生成后即可直接画笔上妆。
+  - **后端**：`makeup.rs` 新增 `MakeupPainting` / `sanitize_strokes`（只留画笔字段、坐标夹 0~1、大小 / 浓淡夹合法范围、未知混合模式回退 multiply、保留 `erase` 标记）/ `set_painting_in` / `save_painting_in`（16MB 上限 + PNG 头校验 + 成片滚动淘汰 ≤12）/ `png_dims`；2 个 async 命令（共 **559**）；H5 新增静态 `makeup-brush.js` 与 `api/makeup/painting` / `api/makeup/save_painting` 路由。
+- **find-skills 调研记录**：按用户提示用 `npx skills find` 搜 makeup / beauty / face landmarks / photo retouch：现成 skill（Meitu meitu-beauty、YouCam beauty-advisor、ByteDance 美颜等）都依赖云端 API / 上传照片，不符合「Key 不出本机」，其余为低安装量提示词类 → 实时上妆自研 Canvas 画笔（离线、即时、两端口径一致）。
+
+### 修复
+- **懒人化妆真实状态缺 `exists`**：`look_summary` 未输出 `exists` 字段，桌面 / H5 判断「当前妆造是否存在」时会误判（之前只有冒烟桩带 `exists:true` 掩盖了）；补 `exists: true` 并加 Rust 单测覆盖当前妆造 / 手绘保存 / 归档。
+
+### 测试
+- Rust `cargo test --lib` **1049 passed / 13 ignored**（makeup +2 单测：笔画清洗 / 持久化 / 擦除标记；手绘保存写 look / 清空 painting / 归档 kind=makeup；H5 HTTP 补 painting / save_painting / look PNG / 静态 `makeup-brush.js` 与内嵌断言）。
+- JS：`tests/wardrobe.test.js` 补写实立绘 v2 / 渐变 id 唯一 / 笔刷预设 / 上半身裁切 / 指针映射 / 橡皮擦测试；`tests/ui-discipline.test.js`、`tests/entry-import.test.js` 同步；9 个 JS 测试全部通过。
+- `scripts/ui_smoke.py` 补 `makeup_set_painting` / `makeup_save_painting` 桩与化妆全流程（写实 SVG + 3:2 上半身画布 + 点卡片切画笔 + 鼠标涂抹 → 笔画自动保存 → 画布像素验证 → 撤销 → 保存手绘妆造 → 放大看全身合成 PNG → 归档为衣柜模特 → AI 生成 / 归档），`/tmp/wd_smoke.py` 节选 Playwright 通过；H5 手机视口（390×844）实测：上半身画布 3:2 / 点卡片切画笔 / 涂抹笔画保存 / 保存手绘 PNG / 灯箱全身合成图 / 归档 archive=true，0 报错。
+
 ## [2.33.197] - 2026-12-30
 
 ### 修复

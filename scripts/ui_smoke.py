@@ -172,6 +172,7 @@ export default function StatusBar() {
   let wdTunnel = { provider: "", token: "", command: "", publicUrl: "", running: false };
   // 懒人化妆桩状态
   let mkCurrent = null;
+  let mkPainting = { baseKey: "", strokes: [] };
   let mkItems = [
     { id: "mk-foundation", name: "粉底液", category: "base", categoryLabel: "底妆", shape: "bottle", colorHex: "#e3bc9a", defaultColorHex: "#e3bc9a", hint: "均匀肤色", selected: false },
     { id: "mk-lipstick", name: "口红", category: "lips", categoryLabel: "唇妆", shape: "lipstick", colorHex: "#c23b2c", defaultColorHex: "#c23b2c", hint: "唇部上色饱满", selected: false },
@@ -189,6 +190,7 @@ export default function StatusBar() {
       selectedIds: mkItems.filter((x) => x.selected).map((x) => x.id),
       current: mkCurrent ? { id: mkCurrent.id, title: mkCurrent.title, createdAt: mkCurrent.createdAt, archivedModelId: mkCurrent.archivedModelId || "", exists: true } : null,
       model: JSON.parse(JSON.stringify(wdModel)),
+      painting: JSON.parse(JSON.stringify(mkPainting)),
       imageGen: { available: true, provider: "local", providerLabel: "本机网关 · 混元生图", model: "cn:hunyuan-image-alpha / cn:hunyuan-image-alpha-edit", note: "" },
     };
   }
@@ -2040,6 +2042,19 @@ export default function StatusBar() {
         if (!mkCurrent) throw new Error("还没有可归档的妆造：先生成一次妆造，再点「归档为衣柜模特」。");
         mkCurrent.archivedModelId = "makeup-r9";
         return { ok: true, lookId: mkCurrent.id, model: { id: "makeup-r9", exists: true, kind: "makeup", variant: "female" }, models: [] };
+      }
+      case "makeup_set_painting": {
+        (window.__mkPaintArgs ||= []).push({ baseKey: args.baseKey || "", strokes: JSON.parse(JSON.stringify(args.strokes || [])) });
+        mkPainting = { baseKey: String(args.baseKey || ""), strokes: JSON.parse(JSON.stringify(args.strokes || [])) };
+        return mkState();
+      }
+      case "makeup_save_painting": {
+        const dataUrl = String(args.dataUrl || "");
+        (window.__mkSavePaintArgs ||= []).push({ title: args.title || "", itemIds: args.itemIds || [], archive: !!args.archive, len: dataUrl.length, prefix: dataUrl.slice(0, 22) });
+        if (!dataUrl.startsWith("data:image/png")) throw new Error("手绘妆造图片数据无效：请重新涂抹后再归档。");
+        mkCurrent = { id: "mk-hand-1", title: args.title || "手绘妆造", createdAt: "2026-12-30 00:40:00", archivedModelId: args.archive ? "makeup-r9" : "" };
+        mkPainting = { baseKey: "", strokes: [] };
+        return { ok: true, look: JSON.parse(JSON.stringify(Object.assign({ exists: true }, mkCurrent))), model: args.archive ? { id: "makeup-r9", exists: true, kind: "makeup", variant: "female" } : null, models: [] };
       }
       // ---- 工具箱：懒人电子衣柜（照片拆解 / AI 生图专属模特 / AI 真实试穿） ----
       case "wardrobe_state":
@@ -11453,31 +11468,97 @@ def main():
         page.click("#wdBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 
-        # ---- 懒人化妆：系统默认化妆品（分类 / SVG 插画）/ 一键换色 / 生成妆造 / 归档为衣柜模特 ----
+        # ---- 懒人化妆：写实化妆品立绘 / 上半身画布预览 / 画笔实时上妆（保存 / 撤销 / 卸妆擦除 / 放大看全身 / 归档为衣柜模特）+ AI 生成妆造 ----
         page.click("#toolboxMakeup")
         page.wait_for_selector("#muPage", timeout=3000)
         page.wait_for_function("() => document.querySelectorAll('#muGrid .mu-card').length >= 4", timeout=3000)
-        mu_init = page.evaluate("""() => ({
-          title: document.querySelector('#muPage .vt-page-title')?.textContent || '',
-          cats: [...document.querySelectorAll('#muCats .mu-chip')].map(e => (e.textContent || '').replace(/\\s+/g, ' ').trim()),
-          cards: document.querySelectorAll('#muGrid .mu-card').length,
-          hasSvg: !!document.querySelector('#muGrid .mu-art svg'),
-          hasColor: !!document.querySelector('#muGrid input[data-mu-color]'),
-        })""")
-        assert "懒人化妆" in mu_init["title"] and mu_init["hasSvg"] and mu_init["hasColor"], mu_init
+        page.wait_for_selector("#muStage canvas#muCanvas", timeout=5000)
+        mu_init = page.evaluate("""() => {
+          const c = document.querySelector('#muCanvas');
+          const r = c.getBoundingClientRect();
+          return {
+            title: document.querySelector('#muPage .vt-page-title')?.textContent || '',
+            cats: [...document.querySelectorAll('#muCats .mu-chip')].map(e => (e.textContent || '').replace(/\\s+/g, ' ').trim()),
+            cards: document.querySelectorAll('#muGrid .mu-card').length,
+            hasSvg: !!document.querySelector('#muGrid .mu-art svg.mk-art-v2'),
+            hasGrad: !!document.querySelector('#muGrid .mu-art svg defs linearGradient'),
+            hasColor: !!document.querySelector('#muGrid input[data-mu-color]'),
+            canvasAspect: r.width && r.height ? r.width / r.height : 0,
+            hasBrushBar: !!document.querySelector('#muBrushBar') && !!document.querySelector('#muBrushSize') && !!document.querySelector('#muUndoBtn'),
+            tag: document.querySelector('#muStage .mu-stage-tag')?.textContent || '',
+          };
+        }""")
+        assert "懒人化妆" in mu_init["title"] and mu_init["hasSvg"] and mu_init["hasGrad"] and mu_init["hasColor"], mu_init
+        assert abs(mu_init["canvasAspect"] - 1.5) < 0.08, f"预览画布应为上半身 3:2 裁切：{mu_init['canvasAspect']}"
+        assert mu_init["hasBrushBar"] and "上半身预览" in mu_init["tag"], mu_init
         assert any("底妆" in c for c in mu_init["cats"]) and any("唇妆" in c for c in mu_init["cats"]), mu_init["cats"]
+        # 点口红卡片身体 → 当画笔（不点选用）
+        page.click('#muGrid .mu-card[data-mu-id="mk-lipstick"] .mu-art')
+        page.wait_for_function("() => !!document.querySelector('#muGrid .mu-card.brush-active[data-mu-id=\"mk-lipstick\"] .mu-brush-tag')", timeout=3000)
+        assert "口红" in page.inner_text("#muBrushNow"), page.inner_text("#muBrushNow")
         page.click('#muGrid .mu-card[data-mu-id="mk-foundation"] [data-mu-act="toggle"]')
         page.click('#muGrid .mu-card[data-mu-id="mk-lipstick"] [data-mu-act="toggle"]')
         page.wait_for_function("() => (window.__mkSelectArgs || []).some(a => a.ids.includes('mk-lipstick') && a.ids.includes('mk-foundation'))", timeout=3000)
         page.evaluate("""() => { const el = document.querySelector('#muGrid input[data-mu-color="mk-lipstick"]'); el.value = '#d24a5d'; el.dispatchEvent(new Event('change', { bubbles: true })); }""")
         page.wait_for_function("() => (window.__mkColorArgs || []).some(a => a.id === 'mk-lipstick' && a.colorHex === '#d24a5d')", timeout=3000)
-        page.click("#muGenBtn")
-        page.wait_for_function("() => (window.__mkGenArgs || []).length >= 1", timeout=3000)
-        page.wait_for_function("() => !!document.querySelector('#muStage .mu-stage-img')", timeout=3000)
+        page.wait_for_selector("#muStage canvas#muCanvas", timeout=3000)
         assert "已选 2 / 8" in page.inner_text("#muSelCount"), page.inner_text("#muSelCount")
+
+        def _mu_paint(pts):
+            box = page.evaluate("() => { const r = document.querySelector('#muCanvas').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }")
+            page.mouse.move(box["x"] + box["w"] * pts[0][0], box["y"] + box["h"] * pts[0][1])
+            page.mouse.down()
+            for px, py in pts[1:]:
+                page.mouse.move(box["x"] + box["w"] * px, box["y"] + box["h"] * py, steps=5)
+            page.mouse.up()
+
+        # 画笔实时上妆：在模特上半身画一笔口红 → 笔画自动保存（makeup_set_painting）
+        page.evaluate("() => { window.__mkPaintArgs = []; window.__mkSavePaintArgs = []; }")
+        _mu_paint([(0.42, 0.42), (0.50, 0.45), (0.58, 0.42)])
+        page.wait_for_function("() => (window.__mkPaintArgs || []).length >= 1", timeout=4000)
+        paint_args = page.evaluate("() => window.__mkPaintArgs[window.__mkPaintArgs.length - 1]")
+        assert paint_args["baseKey"].startswith("model:"), paint_args
+        assert len(paint_args["strokes"]) == 1 and paint_args["strokes"][0]["itemId"] == "mk-lipstick", paint_args
+        assert paint_args["strokes"][0]["color"] == "#d24a5d" and len(paint_args["strokes"][0]["points"]) >= 3, paint_args["strokes"][0]
+        assert paint_args["strokes"][0]["blend"] == "multiply" and 0.02 < paint_args["strokes"][0]["size"] < 0.04, paint_args["strokes"][0]
+        assert "1 笔" in page.inner_text("#muBadge"), page.inner_text("#muBadge")
+        # 画布像素真的被涂上了口红色（不是只存了笔画数据）
+        center_px = page.evaluate("""() => { const c = document.querySelector('#muCanvas'); const ctx = c.getContext('2d'); const d = ctx.getImageData(Math.round(c.width * 0.5), Math.round(c.height * 0.44), 1, 1).data; return [d[0], d[1], d[2], d[3]]; }""")
+        assert center_px[0] > 60 and center_px[3] == 255, center_px
+        # 撤销 → 笔画清空
+        page.click("#muUndoBtn")
+        page.wait_for_function("() => (window.__mkPaintArgs || []).length >= 2 && window.__mkPaintArgs[window.__mkPaintArgs.length - 1].strokes.length === 0", timeout=4000)
+        assert "画笔上妆" in page.inner_text("#muBadge") and "0 笔" not in page.inner_text("#muBadge"), page.inner_text("#muBadge")
+        # 再画一笔 → 保存手绘妆造（合成 PNG → makeup_save_painting）
+        _mu_paint([(0.44, 0.44), (0.52, 0.46), (0.58, 0.43)])
+        page.wait_for_function("() => (window.__mkPaintArgs || []).some(a => a.strokes.length === 1)", timeout=4000)
+        page.click("#muSaveBtn")
+        page.wait_for_function("() => (window.__mkSavePaintArgs || []).length >= 1", timeout=5000)
+        sp = page.evaluate("() => window.__mkSavePaintArgs[0]")
+        assert sp["archive"] is False and "口红" in sp["title"] and "mk-lipstick" in sp["itemIds"] and sp["prefix"].startswith("data:image/png"), sp
+        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('手绘妆造已保存')", timeout=4000)
+        # 放大看全身：灯箱显示的是「底图 + 笔画」合成的全分辨率 PNG（不再直接给底图 URL）
+        page.click('[data-mu-act="zoom"]')
+        page.wait_for_selector("#wdLightboxOverlay .wd-lightbox-img", timeout=4000)
+        zoom_src = page.evaluate("() => document.querySelector('#wdLightboxOverlay .wd-lightbox-img')?.getAttribute('src') || ''")
+        assert zoom_src.startswith("data:image/png;base64,") and len(zoom_src) > 5000, len(zoom_src)
+        page.click("#wdLightboxClose")
+        page.wait_for_function("() => !document.querySelector('#wdLightboxOverlay')", timeout=2000)
+        # 再画一笔 → 归档为衣柜模特（同时保存手绘妆造）
+        _mu_paint([(0.45, 0.46), (0.52, 0.48)])
+        page.wait_for_function("() => (window.__mkPaintArgs || []).filter(a => a.strokes.length === 1).length >= 2", timeout=4000)
         page.click("#muArchiveBtn")
-        page.wait_for_function("() => (window.__mkArchiveArgs || []).length >= 1", timeout=3000)
-        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('已归档为衣柜模特')", timeout=3000)
+        page.wait_for_function("() => (window.__mkSavePaintArgs || []).length >= 2 && window.__mkSavePaintArgs[1].archive === true", timeout=5000)
+        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('已归档为衣柜模特')", timeout=4000)
+        # AI 生成妆造（次要路径）：选好化妆品 → 生成 → 归档（无手绘笔画时走 makeup_archive）
+        page.click("#muGenBtn")
+        page.wait_for_function("() => (window.__mkGenArgs || []).length >= 1", timeout=4000)
+        page.wait_for_selector("#muStage canvas#muCanvas", timeout=5000)
+        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('AI 妆造已生成')", timeout=4000)
+        page.click("#muArchiveBtn")
+        page.wait_for_function("() => (window.__mkArchiveArgs || []).length >= 1", timeout=4000)
+        page.wait_for_function("() => (document.querySelector('#muNote')?.textContent || '').includes('已归档为衣柜模特')", timeout=4000)
+        shot(page, "27m-工具库-懒人化妆")
         page.click("#muBack")
         page.wait_for_function("() => !!document.querySelector('.toolbox-page')", timeout=2000)
 

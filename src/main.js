@@ -207,6 +207,21 @@ import {
 import { WARDROBE_ART, drawWardrobeArt } from "./wardrobe-art.js";
 import { makeupSvg } from "./makeup-art.js";
 import {
+  UPPER_CROP,
+  PREVIEW_ASPECT,
+  brushPresetFor,
+  canBrushItem,
+  isEraserItem,
+  newStroke,
+  upperCropForSize,
+  mapPointerToImage,
+  clampStrokePoint,
+  renderMakeupCanvas,
+  drawMakeupStroke,
+  compositeMakeupImage,
+  normalizeHex,
+} from "./makeup-brush.js";
+import {
   WB_AUTO_ITEMS,
   formatWbBytes,
   formatWbClock,
@@ -35761,13 +35776,64 @@ function bindToolboxPage() {
   });
 }
 
-/* ---------------- 工具箱：懒人化妆（系统默认化妆品一键换色 + AI 妆造 + 归档为衣柜模特） ---------------- */
+/* ---------------- 工具箱：懒人化妆（写实化妆品立绘 + 画布画笔实时上妆 + 保存 / 归档为衣柜模特） ---------------- */
 let MU = null;
+let muPaintSaveTimer = 0;
 function makeupUiState() {
   if (!MU) {
-    MU = { session: 0, data: null, loading: true, error: "", cat: "all", busy: false, busyText: "", msg: "", msgTone: "", lookUrl: "", lookIsBase: true };
+    MU = {
+      session: 0, data: null, loading: true, error: "", cat: "all",
+      busy: false, busyText: "", msg: "", msgTone: "",
+      baseUrl: "", baseKind: "model", baseKey: "", baseImg: null,
+      strokes: [], activeId: "", brushSizeMul: 1, brushOpacityMul: 1,
+      painting: false, activeStroke: null, dirty: false,
+      strokeVer: 0, zoomUrl: "", zoomFor: "", ro: null,
+    };
   }
   return MU;
+}
+
+function makeupLoadImage(url) {
+  return new Promise((resolve, reject) => {
+    if (!url) { reject(new Error("没有图片地址")); return; }
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("模特底图加载失败：请刷新重试"));
+    img.src = String(url);
+  });
+}
+
+function makeupActiveItem() {
+  const st = makeupUiState();
+  const items = (st.data && st.data.items) || [];
+  return items.find((x) => x.id === st.activeId) || null;
+}
+
+function makeupCrop() {
+  const st = makeupUiState();
+  const img = st.baseImg;
+  if (img) return upperCropForSize(img.naturalWidth || img.width, img.naturalHeight || img.height);
+  return UPPER_CROP;
+}
+
+function makeupInvalidateZoom() {
+  const st = makeupUiState();
+  st.zoomUrl = "";
+  st.zoomFor = "";
+  st.strokeVer = (st.strokeVer || 0) + 1;
+}
+
+/** 全分辨率合成图（底图全身 + 全部手绘笔画）的 data URL；同一批笔画只合成一次（放大 / 保存共用）。 */
+function makeupComposedUrl() {
+  const st = makeupUiState();
+  if (!st.baseImg) return "";
+  const key = String(st.strokeVer || 0);
+  if (st.zoomUrl && st.zoomFor === key) return st.zoomUrl;
+  let cv = null;
+  try { cv = compositeMakeupImage(st.baseImg, st.strokes); } catch (e) { cv = null; }
+  st.zoomUrl = cv ? cv.toDataURL("image/png") : "";
+  st.zoomFor = key;
+  return st.zoomUrl;
 }
 
 async function makeupLoadState(showLoading = true) {
@@ -35780,22 +35846,49 @@ async function makeupLoadState(showLoading = true) {
     st.data = raw || null;
     st.error = "";
     st.loading = false;
-    // 当前妆造成片 > 基础模特全身照
     const cur = st.data && st.data.current;
+    const model = st.data && st.data.model;
+    // 底图：当前妆造全身照 > 基础模特全身照
+    let url = "", baseKind = "model", baseKey = "";
     if (cur && cur.exists) {
       try {
         const png = await invoke("makeup_look_png", { lookId: cur.id });
-        if (st.session === session && png && png.dataUrl) { st.lookUrl = String(png.dataUrl); st.lookIsBase = false; }
-      } catch (e) { /* 读成片失败：退回基础模特预览 */ }
+        if (st.session === session && png && png.dataUrl) { url = String(png.dataUrl); baseKind = "look"; baseKey = `look:${cur.id}`; }
+      } catch (e) { /* 读成片失败：退回基础模特 */ }
     }
-    if (!st.lookUrl || st.lookIsBase) {
-      const model = st.data && st.data.model;
-      if (model && model.exists) {
+    if (!url && model && model.exists) {
+      try {
+        const mp = await invoke("wardrobe_model_png");
+        if (st.session === session && mp && mp.dataUrl) { url = String(mp.dataUrl); baseKind = "model"; baseKey = `model:${model.id || "current"}`; }
+      } catch (e) { /* 无基础模特：显示占位 */ }
+    }
+    if (st.session !== session) return;
+    if (url) {
+      if (st.baseUrl !== url || st.baseKey !== baseKey) {
+        st.baseUrl = url; st.baseKind = baseKind; st.baseKey = baseKey;
+        st.baseImg = null;
+        const paint = (st.data && st.data.painting) || {};
+        const sameBase = paint && paint.baseKey === baseKey && Array.isArray(paint.strokes);
+        st.strokes = sameBase ? paint.strokes.filter((x) => x && Array.isArray(x.points) && x.points.length) : [];
+        makeupInvalidateZoom();
         try {
-          const mp = await invoke("wardrobe_model_png");
-          if (st.session === session && mp && mp.dataUrl && !st.lookUrl) { st.lookUrl = String(mp.dataUrl); st.lookIsBase = true; }
-        } catch (e) { /* 无基础模特：显示占位 */ }
+          const img = await makeupLoadImage(url);
+          if (st.session !== session) return;
+          st.baseImg = img;
+        } catch (e) {
+          if (st.session !== session) return;
+          st.baseImg = null;
+          st.error = String(e && e.message ? e.message : e).split("\n")[0];
+        }
       }
+    } else {
+      st.baseUrl = ""; st.baseKind = "model"; st.baseKey = ""; st.baseImg = null; st.strokes = [];
+    }
+    const items = (st.data && st.data.items) || [];
+    const act = items.find((x) => x.id === st.activeId && canBrushItem(x));
+    if (!act) {
+      const prefer = items.find((x) => x.selected && canBrushItem(x)) || items.find((x) => canBrushItem(x));
+      st.activeId = prefer ? prefer.id : "";
     }
   } catch (e) {
     if (st.session !== session) return;
@@ -35803,6 +35896,203 @@ async function makeupLoadState(showLoading = true) {
     st.error = String(e && e.message ? e.message : e).split("\n")[0];
   }
   makeupRefresh();
+}
+
+function makeupDrawPreview() {
+  const st = makeupUiState();
+  const cv = document.getElementById("muCanvas");
+  if (!cv || !st.baseImg) return;
+  const rect = cv.getBoundingClientRect();
+  const cssW = Math.round(rect.width || 0);
+  if (!cssW) {
+    const tries = Number(cv.dataset.retry || 0);
+    if (tries < 6) {
+      cv.dataset.retry = String(tries + 1);
+      requestAnimationFrame(() => { if (document.getElementById("muCanvas") === cv) makeupDrawPreview(); });
+    }
+    return;
+  }
+  const cssH = Math.round(rect.height || cssW / PREVIEW_ASPECT);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(2, Math.round(cssW * dpr));
+  const H = Math.max(2, Math.round(cssH * dpr));
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
+  renderMakeupCanvas(cv, st.baseImg, makeupCrop(), st.strokes);
+}
+
+function makeupDrawSegment(stroke, fromPoint) {
+  const st = makeupUiState();
+  const cv = document.getElementById("muCanvas");
+  if (!cv || !st.baseImg) return;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return;
+  drawMakeupStroke(ctx, st.baseImg, makeupCrop(), cv.width, cv.height, stroke, fromPoint);
+}
+
+function makeupMoveCursor(ev, cv) {
+  const cur = document.getElementById("muCursor");
+  if (!cur || !cv) return;
+  const st = makeupUiState();
+  const item = makeupActiveItem();
+  if (!item || !canBrushItem(item)) { cur.style.display = "none"; return; }
+  const rect = cv.getBoundingClientRect();
+  const stage = cv.parentElement;
+  const srect = stage ? stage.getBoundingClientRect() : rect;
+  const preset = brushPresetFor(item, st.brushSizeMul, st.brushOpacityMul);
+  const d = Math.max(8, Math.min(160, preset.size * rect.width));
+  cur.style.display = "block";
+  cur.style.width = `${d}px`;
+  cur.style.height = `${d}px`;
+  cur.style.left = `${ev.clientX - srect.left - d / 2}px`;
+  cur.style.top = `${ev.clientY - srect.top - d / 2}px`;
+  cur.style.borderColor = preset.erase ? "#ffffff" : (normalizeHex(item.colorHex) || "#ffffff");
+}
+
+function makeupHideCursor() {
+  const cur = document.getElementById("muCursor");
+  if (cur) cur.style.display = "none";
+}
+
+let muPaintSaveSeq = 0;
+function makeupPersistPainting() {
+  const st = makeupUiState();
+  clearTimeout(muPaintSaveTimer);
+  const seq = ++muPaintSaveSeq;
+  muPaintSaveTimer = setTimeout(async () => {
+    if (!st.baseKey || seq !== muPaintSaveSeq) return;
+    const session = st.session;
+    const baseKey = st.baseKey;
+    try {
+      const raw = await invoke("makeup_set_painting", { baseKey, strokes: st.strokes });
+      if (st.session !== session || st.baseKey !== baseKey) return;
+      if (st.data) st.data = Object.assign({}, st.data, { painting: (raw && raw.painting) || { baseKey, strokes: st.strokes } });
+      st.dirty = false;
+      makeupUpdateBrushUi();
+    } catch (e) { /* 笔画自动保存失败不打扰：本地保留，保存 / 归档时会一并提交 */ }
+  }, 420);
+}
+
+function makeupBindCanvas() {
+  const st = makeupUiState();
+  const cv = document.getElementById("muCanvas");
+  if (!cv || cv.dataset.bound === "1") return;
+  cv.dataset.bound = "1";
+  const down = (ev) => {
+    if (!st.baseImg || st.busy) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    const item = makeupActiveItem();
+    if (!item || !canBrushItem(item)) {
+      ev.preventDefault();
+      toast(item ? `${item.name} 是化妆工具，不能上色：请选口红 / 腮红 / 眼影等彩妆当画笔，卸妆水 / 卸妆棉可当橡皮擦。` : "先在左边「我的化妆箱」点一件化妆品当画笔（如口红、腮红）", "info");
+      return;
+    }
+    ev.preventDefault();
+    try { cv.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    const rect = cv.getBoundingClientRect();
+    const [nx, ny] = mapPointerToImage(ev.clientX, ev.clientY, rect, makeupCrop());
+    const stroke = newStroke(item, item.colorHex, st.brushSizeMul, st.brushOpacityMul);
+    stroke.points.push(clampStrokePoint(nx, ny));
+    st.activeStroke = stroke;
+    st.strokes.push(stroke);
+    st.painting = true;
+    st.dirty = true;
+    st.msg = "";
+    makeupInvalidateZoom();
+    makeupDrawSegment(stroke, 0);
+    makeupMoveCursor(ev, cv);
+    makeupUpdateBrushUi();
+  };
+  const move = (ev) => {
+    makeupMoveCursor(ev, cv);
+    if (!st.painting || !st.activeStroke) return;
+    ev.preventDefault();
+    const rect = cv.getBoundingClientRect();
+    const [nx, ny] = mapPointerToImage(ev.clientX, ev.clientY, rect, makeupCrop());
+    const pts = st.activeStroke.points;
+    const last = pts[pts.length - 1];
+    if (last && rect.width > 0) {
+      const d = Math.hypot((nx - last[0]) * rect.width, (ny - last[1]) * rect.height);
+      if (d < 1.1) return;
+    }
+    pts.push(clampStrokePoint(nx, ny));
+    makeupDrawSegment(st.activeStroke, pts.length - 1);
+  };
+  const up = (ev) => {
+    if (!st.painting) return;
+    st.painting = false;
+    st.activeStroke = null;
+    try { cv.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    makeupInvalidateZoom();
+    makeupUpdateBrushUi();
+    makeupPersistPainting();
+  };
+  cv.addEventListener("pointerdown", down);
+  cv.addEventListener("pointermove", move);
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerenter", (ev) => makeupMoveCursor(ev, cv));
+  cv.addEventListener("pointerleave", makeupHideCursor);
+}
+
+function makeupUpdateBrushUi() {
+  const st = makeupUiState();
+  const n = st.strokes.length;
+  const badge = document.getElementById("muBadge");
+  if (badge) badge.textContent = `上半身预览 · ${n ? n + " 笔" : "画笔上妆"}`;
+  const undo = document.getElementById("muUndoBtn");
+  if (undo) undo.disabled = !!st.busy || !n;
+  const clr = document.getElementById("muClearPaintBtn");
+  if (clr) clr.disabled = !!st.busy || !n;
+  const save = document.getElementById("muSaveBtn");
+  if (save) save.disabled = !!st.busy || !st.baseImg || !n;
+  const cur = st.data && st.data.current;
+  const arch = document.getElementById("muArchiveBtn");
+  if (arch) arch.disabled = !!st.busy || !st.baseImg || (!n && !(cur && cur.exists));
+  const now = document.getElementById("muBrushNow");
+  if (now) {
+    const it = makeupActiveItem();
+    if (it && canBrushItem(it)) {
+      const p = brushPresetFor(it, st.brushSizeMul, st.brushOpacityMul);
+      now.innerHTML = `<i class="mu-dot" style="background:${esc(it.colorHex)}"></i><b>${esc(it.name)}</b><span class="mu-muted">${p.erase ? "橡皮擦 · 擦回原图" : `画笔 · ${esc(it.categoryLabel || "")}`}</span>`;
+    } else if (it) {
+      now.innerHTML = `<span class="mu-muted">${esc(it.name)} 是化妆工具，不能上色：请选彩妆当画笔，卸妆水 / 卸妆棉可当橡皮擦</span>`;
+    } else {
+      now.innerHTML = `<span class="mu-muted">先在左边点一件化妆品当画笔</span>`;
+    }
+  }
+  const sizeEl = document.getElementById("muBrushSize");
+  if (sizeEl && document.activeElement !== sizeEl) sizeEl.value = String(st.brushSizeMul);
+  const opEl = document.getElementById("muBrushOp");
+  if (opEl && document.activeElement !== opEl) opEl.value = String(st.brushOpacityMul);
+}
+
+async function makeupSaveHandPaint(archive) {
+  const st = makeupUiState();
+  if (st.busy) return;
+  if (!st.baseImg) { toast("还没有模特底图：先点「生成基础模特」或到懒人电子衣柜生成 / 上传模特", "info"); return; }
+  if (!st.strokes.length) { toast("还没有涂抹任何妆容：先在模特脸上用画笔上妆", "info"); return; }
+  st.busy = true; st.busyText = archive ? "正在合成并归档…" : "正在合成手绘妆造…"; st.msg = ""; st.error = "";
+  makeupRefresh();
+  try {
+    const dataUrl = makeupComposedUrl();
+    if (!dataUrl) throw new Error("合成手绘妆造失败：请刷新后重试。");
+    const items = (st.data && st.data.items) || [];
+    const usedIds = [];
+    for (const s of st.strokes) if (s.itemId && !usedIds.includes(s.itemId)) usedIds.push(s.itemId);
+    const names = usedIds.map((id) => (items.find((x) => x.id === id) || {}).name).filter(Boolean);
+    const title = names.length ? `手绘妆造 · ${names.slice(0, 4).join(" / ")}` : "手绘妆造";
+    const res = await invoke("makeup_save_painting", { dataUrl, title, itemIds: usedIds, archive: !!archive });
+    st.msg = archive
+      ? `已保存手绘妆造并归档为衣柜模特${res && res.model ? "（" + (res.model.id || "") + "）" : ""}：切到懒人电子衣柜「我的模特」即可选用。`
+      : "手绘妆造已保存：点「放大看全身」查看全身照，或继续涂抹后再次保存 / 归档为衣柜模特。";
+    st.msgTone = "";
+    toast(archive ? "已归档为衣柜模特" : "手绘妆造已保存", "success");
+  } catch (e) {
+    st.error = String(e && e.message ? e.message : e).split("\n")[0];
+  }
+  st.busy = false; st.busyText = "";
+  await makeupLoadState(false);
 }
 
 function makeupRefresh() {
@@ -35830,8 +36120,11 @@ function makeupRefresh() {
   const grid = document.getElementById("muGrid");
   if (grid) {
     const list = items.filter((it) => st.cat === "all" || it.category === st.cat);
-    grid.innerHTML = list.map((it) => `<article class="mu-card ${it.selected ? "selected" : ""}" data-mu-id="${esc(it.id)}">
-      <div class="mu-art">${makeupSvg(it.shape, it.colorHex, 54)}</div>
+    grid.innerHTML = list.map((it) => {
+      const active = it.id === st.activeId;
+      const brushable = canBrushItem(it);
+      return `<article class="mu-card ${it.selected ? "selected" : ""} ${active ? "brush-active" : ""} ${brushable ? "" : "no-brush"}" data-mu-id="${esc(it.id)}" title="${brushable ? `点一下把${esc(it.name)}当画笔，在右边模特脸上直接涂抹上妆` : `${esc(it.name)} 是化妆工具，不能上色（卸妆水 / 卸妆棉可当橡皮擦）`}">
+      <div class="mu-art">${makeupSvg(it.shape, it.colorHex, 66)}${active ? `<span class="mu-brush-tag">${isEraserItem(it) ? "橡皮擦" : "画笔"}</span>` : ""}</div>
       <div class="mu-name">${esc(it.name)}</div>
       <div class="mu-cat">${esc(it.categoryLabel || "")}</div>
       <div class="mu-color-row">
@@ -35839,37 +36132,48 @@ function makeupRefresh() {
         <input class="mu-color-pick" type="color" data-mu-color="${esc(it.id)}" value="${esc(/^#[0-9a-fA-F]{6}$/.test(it.colorHex || "") ? it.colorHex : "#c23b2c")}" title="一键换颜色（只改这件化妆品的颜色）" aria-label="调整${esc(it.name)}的颜色" />
         <button type="button" class="btn-sm mu-pick ${it.selected ? "primary" : ""}" data-mu-act="toggle" data-id="${esc(it.id)}">${it.selected ? "已选" : "选用"}</button>
       </div>
-    </article>`).join("") || `<div class="ic-hint">这个分类下还没有化妆品。</div>`;
+    </article>`;
+    }).join("") || `<div class="ic-hint">这个分类下还没有化妆品。</div>`;
   }
   const stage = document.getElementById("muStage");
   if (stage) {
-    if (st.lookUrl) {
+    const tag = `${st.baseKind === "look" ? "当前妆造" : "基础模特"} · 上半身预览 · 点「放大看全身」看全身照`;
+    if (st.baseImg) {
       stage.classList.remove("empty");
-      stage.innerHTML = `<img class="mu-stage-img" src="${st.lookUrl}" alt="${st.lookIsBase ? "基础模特（默认脸部特写，点击放大看全身）" : "当前妆造（默认脸部特写，点击放大看全身）"}" title="点一下放大看全身" />${st.busy ? `<div class="mu-stage-overlay"><span class="spinner"></span><span>${esc(st.busyText || "AI 正在化妆…")}</span></div>` : ""}<span class="mu-stage-tag">${st.lookIsBase ? "基础模特 · 点开放大看全身" : "当前妆造 · 点开放大看全身"}</span>`;
+      stage.innerHTML = `<canvas id="muCanvas" class="mu-canvas" aria-label="模特上半身预览：选一件化妆品当画笔，直接在脸上涂抹上妆"></canvas><div class="mu-brush-cursor" id="muCursor"></div>${st.busy ? `<div class="mu-stage-overlay"><span class="spinner"></span><span>${esc(st.busyText || "处理中…")}</span></div>` : ""}<span class="mu-stage-tag">${esc(tag)}</span>`;
+      makeupBindCanvas();
+      makeupDrawPreview();
     } else {
       stage.classList.add("empty");
-      stage.innerHTML = st.loading ? `<div class="mu-stage-empty"><span class="spinner"></span> 正在读取化妆箱…</div>` : `<div class="mu-stage-empty">${st.error ? esc(st.error) : "还没有模特：选好化妆品点「生成妆造」，会自动生成默认女模特并上妆。"}</div>`;
+      if (st.busy) {
+        stage.innerHTML = `<div class="mu-stage-empty"><span class="spinner"></span> ${esc(st.busyText || "处理中…")}</div>`;
+      } else if (st.loading) {
+        stage.innerHTML = `<div class="mu-stage-empty"><span class="spinner"></span> 正在读取化妆箱…</div>`;
+      } else {
+        stage.innerHTML = `<div class="mu-stage-empty">${st.error ? `<span class="mu-err">${esc(st.error)}</span>` : "还没有模特底图：点下面「生成基础模特」会生成一位默认女模特（约 15~30 秒），之后就能直接用画笔在脸上上妆。"}<div class="mu-stage-empty-acts"><button type="button" class="btn-sm" data-mu-act="makeModel">生成基础模特</button></div></div>`;
+      }
     }
   }
   const cur = d.current;
   const note = document.getElementById("muNote");
   if (note) {
     const selNames = selected.map((x) => `${x.name}（${x.colorHex}）`).join("、");
-    note.innerHTML = st.error
-      ? `<span class="mu-err">${icon("triangle-alert", 12)} ${esc(st.error)}</span>`
-      : cur
-        ? `<b>当前妆造：</b>${esc(cur.title)}${cur.archivedModelId ? ` · <span class="mu-ok">${icon("circle-check", 12)} 已归档为衣柜模特（${esc(cur.archivedModelId)}）</span>` : ""}<br/><span class="mu-muted">${esc(cur.createdAt || "")} 生成；默认显示脸部特写，点图片或「放大看全身」可查看全身照。</span>`
-        : `<span class="mu-muted">选好化妆品后点「生成妆造」：AI 会用基础模特全身照做参考，只改妆容（保持人物 / 服装 / 背景），约 15~30 秒。</span>`;
-    if (selNames) note.innerHTML += `<br/><span class="mu-muted">本次已选：${esc(selNames)}</span>`;
+    const act = makeupActiveItem();
+    const actLine = act && canBrushItem(act)
+      ? `<b>当前画笔：</b>${esc(act.name)} <i class="mu-dot" style="background:${esc(act.colorHex)}"></i> ${esc(act.colorHex)} · 在右边上半身预览上按住拖动即可实时上妆（可调大小 / 浓淡，撤销或卸妆擦除）。`
+      : `<span class="mu-muted">在左边「我的化妆箱」点一件化妆品当画笔（如口红、腮红），再在右边模特脸上涂抹即可实时看到妆效；卸妆水 / 卸妆棉当橡皮擦。</span>`;
+    note.innerHTML = actLine;
+    if (st.error) note.innerHTML += `<br/><span class="mu-err">${icon("triangle-alert", 12)} ${esc(st.error)}</span>`;
+    if (cur) note.innerHTML += `<br/><span class="mu-muted"><b>最近保存的妆造：</b>${esc(cur.title || "")}${cur.archivedModelId ? ` · <span class="mu-ok">${icon("circle-check", 12)} 已归档为衣柜模特（${esc(cur.archivedModelId)}）</span>` : ""}${cur.createdAt ? ` · ${esc(cur.createdAt)}` : ""}</span>`;
+    if (selected.length) note.innerHTML += `<br/><span class="mu-muted">已选化妆品（AI 生成用）：${esc(selNames)}</span>`;
     if (st.msg) note.innerHTML += `<br/><span class="${st.msgTone === "error" ? "mu-err" : "mu-ok"}">${esc(st.msg)}</span>`;
   }
   const genBtn = document.getElementById("muGenBtn");
   if (genBtn) {
     genBtn.disabled = !!st.busy || !selected.length;
-    genBtn.textContent = st.busy ? (st.busyText || "生成中…") : (cur ? "重新生成妆造" : "生成妆造");
+    genBtn.textContent = st.busy && String(st.busyText || "").includes("AI") ? (st.busyText || "生成中…") : (cur ? "AI 重新生成" : "AI 生成妆造");
   }
-  const archBtn = document.getElementById("muArchiveBtn");
-  if (archBtn) archBtn.disabled = !!st.busy || !(cur && cur.exists);
+  makeupUpdateBrushUi();
 }
 
 function mountMakeupPage(host) {
@@ -35886,11 +36190,12 @@ function mountMakeupPage(host) {
               <span class="vt-tip-pop">
                 <b>使用方式</b>
                 <ol>
-                  <li><b>选化妆品</b>：左侧「我的化妆箱」是系统默认化妆品目录（底妆 / 眉妆 / 眼妆 / 腮红 / 修容高光 / 唇妆 / 卸妆工具），点「选用」挑几样（最多 8 件）。</li>
-                  <li><b>一键换色</b>：每件化妆品下方点色块 / 取色器就能换颜色（如口红换豆沙色、眼影换大地色），改色只影响这件化妆品，并写进妆容提示词。</li>
-                  <li><b>生成妆造</b>：点「生成妆造」——以衣柜当前模特全身照为参考图（没有就先生成默认女模特），只改妆容、保持人物 / 服装 / 背景；右侧默认显示<b>脸部特写半身照</b>，点图片或「放大看全身」查看完整全身照。</li>
-                  <li><b>归档为衣柜模特</b>：满意后点「归档为衣柜模特」，带妆全身照会存进懒人电子衣柜「我的模特」（kind：妆造），切回换装即可用这个带妆模特试穿。</li>
-                  <li><b>手机也能用</b>：点右上「手机访问」，手机打开同一地址默认进入选择页（妆造 / 换装），两个工具共用同一份数据。</li>
+                  <li><b>选化妆品当画笔</b>：左侧「我的化妆箱」是系统默认化妆品目录（底妆 / 眉妆 / 眼妆 / 腮红 / 修容高光 / 唇妆 / 卸妆工具），点卡片就是把它当画笔（带「画笔」角标）；点「选用」还能把它加入 AI 生成妆造的选品（最多 8 件）。</li>
+                  <li><b>一键换色</b>：每件化妆品下方点色块 / 取色器就能换颜色（如口红换豆沙色、眼影换大地色），换色后画笔立即用新颜色。</li>
+                  <li><b>画笔实时上妆</b>：右侧默认只显示模特<b>上半身</b>（头顶到腰腹），在脸上按住鼠标 / 手指拖动就会立刻上妆——粉底柔光大面积、腮红超大柔边、口红小号柔边、眼线细硬边；可调「大小」「浓淡」，点「撤销」撤掉上一笔，「卸妆」清除全部笔画；选<b>卸妆水 / 卸妆棉</b>当橡皮擦可局部擦回原图。</li>
+                  <li><b>保存 / 看全身 / 归档</b>：点「保存手绘妆造」生成带妆成片；点「放大看全身」查看完整全身照（含手绘妆容）；点「归档为衣柜模特」会把带妆全身照存进懒人电子衣柜「我的模特」（kind：妆造），切回换装即可用这个带妆模特试穿。</li>
+                  <li><b>AI 生成妆造（可选）</b>：选好化妆品后点「AI 生成妆造」，以衣柜当前模特全身照为参考图生图，只改妆容、保持人物 / 服装 / 背景。</li>
+                  <li><b>手机也能用</b>：点右上「手机访问」，手机打开同一地址默认进入选择页（妆造 / 换装），手指也能直接涂抹上妆，两个工具共用同一份数据。</li>
                 </ol>
               </span>
             </span>
@@ -35913,14 +36218,22 @@ function mountMakeupPage(host) {
           </section>
           <section class="ic-pane ic-effect-pane mu-right">
             <div class="ic-card-head">
-              <div class="ic-card-title">${icon("sparkles", 15)}<span>妆造预览</span><span class="ic-badge" id="muBadge">脸部特写</span></div>
+              <div class="ic-card-title">${icon("sparkles", 15)}<span>妆造预览</span><span class="ic-badge" id="muBadge">上半身预览</span></div>
               <div class="ic-card-actions"><span class="ic-muted" id="muModelMeta"></span></div>
+            </div>
+            <div class="mu-brushbar" id="muBrushBar">
+              <span class="mu-brush-now" id="muBrushNow"></span>
+              <label class="mu-range" title="画笔大小"><span>大小</span><input type="range" id="muBrushSize" min="0.4" max="2.2" step="0.1" value="${esc(st.brushSizeMul)}" /></label>
+              <label class="mu-range" title="画笔浓淡"><span>浓淡</span><input type="range" id="muBrushOp" min="0.3" max="1.6" step="0.1" value="${esc(st.brushOpacityMul)}" /></label>
+              <button class="btn-sm" id="muUndoBtn" type="button" data-mu-act="undo" title="撤销上一笔">撤销</button>
+              <button class="btn-sm" id="muClearPaintBtn" type="button" data-mu-act="clearPaint" title="清除全部手绘笔画（卸妆）">卸妆</button>
             </div>
             <div class="mu-stage empty" id="muStage"></div>
             <div class="mu-actions">
-              <button class="btn-sm primary" id="muGenBtn" type="button" data-mu-act="generate">生成妆造</button>
+              <button class="btn-sm primary" id="muSaveBtn" type="button" data-mu-act="savePaint" title="把当前手绘妆容合成为带妆全身照并保存">${icon("save", 12)} 保存手绘妆造</button>
               <button class="btn-sm" id="muArchiveBtn" type="button" data-mu-act="archive" title="把带妆全身照归档为懒人电子衣柜的模特">${icon("archive", 12)} 归档为衣柜模特</button>
-              <button class="btn-sm" type="button" data-mu-act="zoom" title="放大查看全身照">${icon("maximize-2", 12)} 放大看全身</button>
+              <button class="btn-sm" type="button" data-mu-act="zoom" title="放大查看全身照（含手绘妆容）">${icon("maximize-2", 12)} 放大看全身</button>
+              <button class="btn-sm" id="muGenBtn" type="button" data-mu-act="generate" title="AI 按所选化妆品生成全身带妆照（约 15~30 秒，不包含手绘笔画）">AI 生成妆造</button>
             </div>
             <div class="mu-note" id="muNote"></div>
           </section>
@@ -35931,7 +36244,13 @@ function mountMakeupPage(host) {
   q("#muBack")?.addEventListener("click", () => { S.toolPage = ""; renderApp(); });
   q("#muRefreshBtn")?.addEventListener("click", () => { void makeupLoadState(true); });
   q("#muH5Btn")?.addEventListener("click", () => { void wdH5Open(); });
-  q("#muStage")?.addEventListener("click", () => { if (st.lookUrl) wdOpenLightbox(st.lookUrl, st.lookIsBase ? "基础模特 · 全身照" : "妆造 · 全身照"); });
+  host.addEventListener("input", (ev) => {
+    if (!alive()) return;
+    const t = ev.target;
+    if (!t || !t.id) return;
+    if (t.id === "muBrushSize") { st.brushSizeMul = Math.max(0.2, Math.min(2.4, Number(t.value) || 1)); makeupUpdateBrushUi(); }
+    if (t.id === "muBrushOp") { st.brushOpacityMul = Math.max(0.2, Math.min(1.8, Number(t.value) || 1)); makeupUpdateBrushUi(); }
+  });
   host.addEventListener("click", async (ev) => {
     if (!alive()) return;
     const cat = ev.target.closest("[data-mu-act='cat']");
@@ -35941,11 +36260,15 @@ function mountMakeupPage(host) {
       const id = toggle.dataset.id || "";
       const items = (st.data && st.data.items) || [];
       let ids = items.filter((x) => x.selected).map((x) => x.id);
-      ids = ids.includes(id) ? ids.filter((x) => x !== id) : ids.concat([id]);
+      const wasOn = ids.includes(id);
+      ids = wasOn ? ids.filter((x) => x !== id) : ids.concat([id]);
       if (ids.length > 8) { toast("一次最多选 8 件化妆品", "info"); return; }
+      const it = items.find((x) => x.id === id);
+      if (!wasOn && it && canBrushItem(it)) st.activeId = id;
       try {
         const raw = await invoke("makeup_set_selected", { ids });
-        st.data = Object.assign({}, st.data || {}, raw || {});
+        if (!st.data) st.data = {};
+        Object.assign(st.data, raw || {});
         st.error = ""; st.msg = "";
       } catch (e) { toast(`选择失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error"); }
       makeupRefresh();
@@ -35953,10 +36276,42 @@ function mountMakeupPage(host) {
     }
     const act = ev.target.closest("[data-mu-act]")?.dataset.muAct || "";
     if (act === "clearSel") {
-      try { const raw = await invoke("makeup_set_selected", { ids: [] }); st.data = Object.assign({}, st.data || {}, raw || {}); } catch (e) { /* ignore */ }
+      try { const raw = await invoke("makeup_set_selected", { ids: [] }); if (!st.data) st.data = {}; Object.assign(st.data, raw || {}); } catch (e) { /* ignore */ }
       makeupRefresh();
       return;
     }
+    if (act === "undo") {
+      if (st.busy || !st.strokes.length) return;
+      st.strokes.pop();
+      st.dirty = true;
+      makeupInvalidateZoom();
+      makeupPersistPainting();
+      makeupRefresh();
+      return;
+    }
+    if (act === "clearPaint") {
+      if (st.busy || !st.strokes.length) return;
+      st.strokes = [];
+      st.dirty = true;
+      makeupInvalidateZoom();
+      makeupPersistPainting();
+      makeupRefresh();
+      return;
+    }
+    if (act === "makeModel") {
+      if (st.busy) return;
+      st.busy = true; st.busyText = "AI 正在生成基础模特…"; st.msg = ""; st.error = "";
+      makeupRefresh();
+      try {
+        await invoke("wardrobe_model_generate", { variant: "female", description: "" });
+        st.msg = "基础模特已生成：现在可以直接用画笔在脸上上妆，或点「AI 生成妆造」。";
+        st.msgTone = "";
+      } catch (e) { st.error = String(e && e.message ? e.message : e).split("\n")[0]; }
+      st.busy = false; st.busyText = "";
+      await makeupLoadState(false);
+      return;
+    }
+    if (act === "savePaint") { await makeupSaveHandPaint(false); return; }
     if (act === "generate") {
       if (st.busy) return;
       if (!(st.data && st.data.items || []).some((x) => x.selected)) { toast("先在左边「我的化妆箱」选几样化妆品（如粉底液、口红）", "info"); return; }
@@ -35965,8 +36320,7 @@ function mountMakeupPage(host) {
       try {
         const res = await invoke("makeup_generate");
         if (res && res.look) {
-          if (res.dataUrl) { st.lookUrl = String(res.dataUrl); st.lookIsBase = false; }
-          st.msg = "妆造已生成：默认显示脸部特写，点图片放大可看全身。";
+          st.msg = "AI 妆造已生成：默认显示上半身预览，点「放大看全身」可查看全身照。";
           st.msgTone = "";
         }
       } catch (e) {
@@ -35978,9 +36332,12 @@ function mountMakeupPage(host) {
     }
     if (act === "archive") {
       if (st.busy) return;
+      if (st.strokes.length && st.baseImg) { await makeupSaveHandPaint(true); return; }
+      const cur = st.data && st.data.current;
+      if (!(cur && cur.exists)) { toast("还没有可归档的妆造：先用画笔在模特脸上上妆后点「归档为衣柜模特」，或先生成一次 AI 妆造", "info"); return; }
       st.busy = true; st.busyText = "正在归档…"; st.msg = ""; makeupRefresh();
       try {
-        const res = await invoke("makeup_archive", { lookId: (st.data && st.data.current && st.data.current.id) || null });
+        const res = await invoke("makeup_archive", { lookId: cur.id || null });
         st.msg = `已归档为衣柜模特${res && res.model ? "（" + (res.model.id || "") + "）" : ""}：切到懒人电子衣柜「我的模特」即可选用。`;
         st.msgTone = "";
         toast("已归档为衣柜模特", "success");
@@ -35992,8 +36349,20 @@ function mountMakeupPage(host) {
       return;
     }
     if (act === "zoom") {
-      if (!st.lookUrl) { toast("还没有可查看的模特 / 妆造图", "info"); return; }
-      wdOpenLightbox(st.lookUrl, st.lookIsBase ? "基础模特 · 全身照" : "妆造 · 全身照");
+      if (!st.baseImg) { toast("还没有可查看的模特 / 妆造图", "info"); return; }
+      const url = makeupComposedUrl();
+      if (!url) { toast("放大看全身失败：请刷新后重试", "error"); return; }
+      wdOpenLightbox(url, st.baseKind === "look" ? "妆造 · 全身照（含手绘妆容）" : "基础模特 · 全身照（含手绘妆容）");
+      return;
+    }
+    const card = ev.target.closest(".mu-card");
+    if (card && !ev.target.closest(".mu-color-row")) {
+      const id = card.dataset.muId || "";
+      const items = (st.data && st.data.items) || [];
+      const it = items.find((x) => x.id === id);
+      if (!it) return;
+      if (!canBrushItem(it)) { toast(`${it.name} 是化妆工具，不能上色：请选口红 / 腮红 / 眼影等彩妆当画笔，卸妆水 / 卸妆棉可当橡皮擦。`, "info"); return; }
+      if (st.activeId !== id) { st.activeId = id; makeupRefresh(); }
     }
   });
   host.addEventListener("change", async (ev) => {
@@ -36004,11 +36373,17 @@ function mountMakeupPage(host) {
     const hex = t.value || "";
     try {
       const raw = await invoke("makeup_set_color", { id, colorHex: hex });
-      st.data = Object.assign({}, st.data || {}, raw || {});
+      if (!st.data) st.data = {};
+      Object.assign(st.data, raw || {});
       st.error = "";
     } catch (e) { toast(`换色失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error"); }
     makeupRefresh();
   });
+  if (st.ro) { try { st.ro.disconnect(); } catch (e) { /* ignore */ } st.ro = null; }
+  if (typeof ResizeObserver !== "undefined") {
+    st.ro = new ResizeObserver(() => { if (alive() && !st.painting) makeupDrawPreview(); });
+    st.ro.observe(q("#muStage") || host);
+  }
   makeupRefresh();
   void makeupLoadState(true);
 }

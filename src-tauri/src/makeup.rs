@@ -5,6 +5,7 @@
 //!   默认显示脸部特写（前端裁切），放大可看全身；
 //! - 带妆造可一键归档为衣柜模特（`wardrobe::model_import_png_in`，kind=makeup，进入模特库并可切回换装试穿）。
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -141,6 +142,18 @@ pub struct MakeupLook {
     pub archived_model_id: String,
 }
 
+/// 画布画笔上妆的笔画（归一化到模特原图 0~1 坐标，随 baseKey 绑定当前底图）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MakeupPainting {
+    #[serde(default)]
+    pub base_key: String,
+    #[serde(default)]
+    pub strokes: Vec<Value>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MakeupMeta {
@@ -154,6 +167,8 @@ pub struct MakeupMeta {
     pub looks: Vec<MakeupLook>,
     #[serde(default)]
     pub current_look_id: String,
+    #[serde(default)]
+    pub painting: MakeupPainting,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -186,6 +201,7 @@ fn save_meta(root: &Path, meta: &mut MakeupMeta) -> Result<(), String> {
 
 fn look_summary(l: &MakeupLook) -> Value {
     json!({
+        "exists": true,
         "id": l.id,
         "title": l.title,
         "description": l.description,
@@ -242,6 +258,11 @@ pub fn state_in(root: &Path) -> Result<Value, String> {
         "looks": looks,
         "current": current,
         "model": model,
+        "painting": {
+            "baseKey": meta.painting.base_key,
+            "strokes": meta.painting.strokes,
+            "updatedAt": meta.painting.updated_at,
+        },
         "updatedAt": meta.updated_at,
     }))
 }
@@ -278,6 +299,173 @@ pub fn set_selected_in(root: &Path, ids: &[String]) -> Result<Value, String> {
     meta.selected = out;
     save_meta(root, &mut meta)?;
     state_in(root)
+}
+
+fn clamped(v: Option<&Value>, lo: f64, hi: f64, default: f64) -> f64 {
+    match v.and_then(Value::as_f64) {
+        Some(n) if n.is_finite() => n.clamp(lo, hi),
+        _ => default,
+    }
+}
+
+/// 清洗前端画笔笔画（只保留画布需要的字段，坐标 0~1，尺寸 / 透明度 / 混合模式都夹到合法范围）。
+pub fn sanitize_strokes(raw: &Value) -> Vec<Value> {
+    let arr = raw.as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for s in arr {
+        if out.len() >= 400 {
+            break;
+        }
+        let item_id: String = s.get("itemId").and_then(Value::as_str).unwrap_or("").trim().chars().take(48).collect();
+        let color = match s.get("color").and_then(Value::as_str).and_then(normalize_hex) {
+            Some(c) => c,
+            None => continue,
+        };
+        let blend_raw = s.get("blend").and_then(Value::as_str).unwrap_or("multiply");
+        let blend = match blend_raw {
+            "source-over" | "multiply" | "screen" | "soft-light" | "overlay" => blend_raw,
+            _ => "multiply",
+        };
+        let size = clamped(s.get("size"), 0.002, 0.25, 0.03);
+        let opacity = clamped(s.get("opacity"), 0.02, 1.0, 0.5);
+        let soft = clamped(s.get("soft"), 0.0, 1.0, 0.7);
+        let mut pts: Vec<Value> = Vec::new();
+        if let Some(pa) = s.get("points").and_then(Value::as_array) {
+            for p in pa.iter().take(3000) {
+                let xy = p.as_array();
+                let x = clamped(xy.and_then(|a| a.first()), 0.0, 1.0, 0.0);
+                let y = clamped(xy.and_then(|a| a.get(1)), 0.0, 1.0, 0.0);
+                pts.push(json!([(x * 10000.0).round() / 10000.0, (y * 10000.0).round() / 10000.0]));
+            }
+        }
+        if pts.is_empty() {
+            continue;
+        }
+        let mut stroke = json!({
+            "itemId": item_id,
+            "color": color,
+            "blend": blend,
+            "size": size,
+            "opacity": opacity,
+            "soft": soft,
+            "points": pts,
+        });
+        if s.get("erase").and_then(Value::as_bool) == Some(true) {
+            stroke["erase"] = json!(true);
+        }
+        out.push(stroke);
+    }
+    out
+}
+
+/// 保存当前画笔笔画（跨桌面 / 手机共享；按 baseKey 绑定底图，底图换了旧笔画自动不用）。
+pub fn set_painting_in(root: &Path, base_key: &str, strokes: &Value) -> Result<Value, String> {
+    ensure_dirs(root)?;
+    let mut meta = load_meta(root)?;
+    meta.painting = MakeupPainting {
+        base_key: clip(base_key.trim(), 120),
+        strokes: sanitize_strokes(strokes),
+        updated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
+    save_meta(root, &mut meta)?;
+    state_in(root)
+}
+
+fn png_dims(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[..8] != &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if w == 0 || h == 0 { None } else { Some((w, h)) }
+}
+
+/// 保存画布手绘妆造（前端把「底图 + 笔画」合成全分辨率 PNG 发来）：
+/// 存成新妆造 `makeup/looks/mk-*.png` 并设为当前；`archive=true` 同时归档为衣柜模特（kind=makeup）并设为当前模特。
+/// 笔画已合成进成片，保存后清空 painting。
+pub fn save_painting_in(
+    root: &Path,
+    data_url: &str,
+    title: Option<&str>,
+    item_ids: Option<&[String]>,
+    archive: bool,
+) -> Result<Value, String> {
+    ensure_dirs(root)?;
+    let raw = data_url.trim();
+    let b64 = raw.split_once(',').map(|(_, b)| b).unwrap_or(raw).trim();
+    let bytes = B64.decode(b64).map_err(|_| "手绘妆造图片数据无效：请重新涂抹后再归档。".to_string())?;
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+        return Err("手绘妆造图片为空或太大（超过 16MB）：请重试。".to_string());
+    }
+    let Some((w, h)) = png_dims(&bytes) else {
+        return Err("手绘妆造图片不是有效的 PNG：请重新涂抹后再归档。".to_string());
+    };
+    let mut meta = load_meta(root)?;
+    let model = crate::wardrobe::active_model_info(root).unwrap_or_else(|_| json!({ "exists": false }));
+    let model_id = model.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let variant = model.get("variant").and_then(Value::as_str).unwrap_or("female").to_string();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut look_id = format!("mk-{}", stamp);
+    let mut seq = 1;
+    while meta.looks.iter().any(|l| l.id == look_id) {
+        seq += 1;
+        look_id = format!("mk-{}-{}", stamp, seq);
+    }
+    let rel = format!("{}/{}.png", LOOKS_REL, look_id);
+    fs::write(root.join(&rel), &bytes).map_err(|e| format!("保存手绘妆造成片失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    let title_s = clip(title.unwrap_or("手绘妆造").trim(), 80);
+    let title_s = if title_s.is_empty() { "手绘妆造".to_string() } else { title_s };
+    let ids: Vec<String> = item_ids
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(32)
+        .collect();
+    let look = MakeupLook {
+        id: look_id.clone(),
+        file: rel,
+        title: title_s.clone(),
+        description: title_s.clone(),
+        item_ids: ids,
+        item_colors: HashMap::new(),
+        base_model_id: model_id,
+        variant: variant.clone(),
+        created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        width: w,
+        height: h,
+        archived_model_id: String::new(),
+    };
+    meta.looks.push(look.clone());
+    meta.current_look_id = look_id.clone();
+    meta.painting = MakeupPainting::default();
+    while meta.looks.len() > MAX_LOOKS {
+        let old = meta.looks.remove(0);
+        move_to_trash(root, &old.file);
+        if meta.current_look_id == old.id {
+            meta.current_look_id = meta.looks.last().map(|l| l.id.clone()).unwrap_or_default();
+        }
+    }
+    save_meta(root, &mut meta)?;
+    let mut out_model = Value::Null;
+    let mut out_models = Value::Null;
+    if archive {
+        let desc = format!("妆造：{}", title_s.trim_start_matches("妆造："));
+        let res = crate::wardrobe::model_import_png_in(root, &bytes, &variant, "makeup", &desc)?;
+        if let Some(it) = meta.looks.iter_mut().find(|x| x.id == look_id) {
+            it.archived_model_id = res["model"]["id"].as_str().unwrap_or("").to_string();
+        }
+        save_meta(root, &mut meta)?;
+        out_model = res["model"].clone();
+        out_models = res["models"].clone();
+    }
+    let saved = meta.looks.iter().find(|l| l.id == look_id).unwrap_or(&look);
+    Ok(json!({
+        "ok": true,
+        "look": look_summary(saved),
+        "model": out_model,
+        "models": out_models,
+    }))
 }
 
 /// 组装妆容提示词。
@@ -361,7 +549,6 @@ pub fn generate_in(root: &Path, cfg: Option<&crate::config::Config>) -> Result<V
         }
     }
     save_meta(root, &mut meta)?;
-    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     Ok(json!({
         "ok": true,
         "look": look_summary(&look),
@@ -410,7 +597,6 @@ pub fn look_png_in(root: &Path, look_id: Option<&str>) -> Result<Value, String> 
         return Err("妆造成片文件不见了：请重新点「生成妆造」。".to_string());
     }
     let bytes = fs::read(root.join(&l.file)).map_err(|e| format!("读取妆造成片失败：{}", e))?;
-    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     Ok(json!({
         "ok": true,
         "id": l.id,
@@ -544,6 +730,101 @@ mod tests {
         let root = tmp_root("archive");
         let e = archive_in(&root, None).unwrap_err();
         assert!(e.contains("还没有可归档的妆造"), "{}", e);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn tiny_png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            let px = vec![200u8; (w * h * 4) as usize];
+            wr.write_image_data(&px).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn painting_strokes_sanitize_and_persist() {
+        let root = tmp_root("paint");
+        let raw = json!([
+            {
+                "itemId": "mk-lipstick",
+                "color": "#D24A5D",
+                "blend": "multiply",
+                "size": 0.028,
+                "opacity": 0.68,
+                "soft": 0.3,
+                "points": [[0.4, 0.115], [0.42, 0.12], [1.5, -2.0]],
+                "evil": "drop-me"
+            },
+            { "itemId": "mk-micellar", "color": "#e6f1f5", "erase": true, "blend": "hack", "size": 9.9, "opacity": 0.001, "soft": 5, "points": [[0.5, 0.5]] },
+            { "itemId": "mk-lipstick", "color": "not-a-color", "points": [[0.1, 0.1]] },
+            { "itemId": "mk-lipstick", "color": "#112233", "points": [] }
+        ]);
+        let st = set_painting_in(&root, " model:female-r1 ", &raw).unwrap();
+        assert_eq!(st["painting"]["baseKey"], "model:female-r1");
+        let strokes = st["painting"]["strokes"].as_array().unwrap();
+        assert_eq!(strokes.len(), 2, "非法颜色 / 空笔画应被丢弃：{:?}", strokes);
+        let s0 = &strokes[0];
+        assert_eq!(s0["color"], "#d24a5d");
+        assert_eq!(s0["itemId"], "mk-lipstick");
+        assert!(s0.get("evil").is_none(), "只保留画笔需要的字段");
+        let pts = s0["points"].as_array().unwrap();
+        assert_eq!(pts.len(), 3);
+        assert_eq!(pts[2], json!([1.0, 0.0]), "越界坐标夹到 0~1");
+        let s1 = &strokes[1];
+        assert_eq!(s1["erase"], true);
+        assert_eq!(s1["blend"], "multiply", "未知混合模式回退 multiply");
+        assert_eq!(s1["size"], 0.25, "笔刷大小夹到上限");
+        assert_eq!(s1["opacity"], 0.02, "浓淡夹到下限");
+        // 重新读取仍保留
+        let st2 = state_in(&root).unwrap();
+        assert_eq!(st2["painting"]["baseKey"], "model:female-r1");
+        assert_eq!(st2["painting"]["strokes"].as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_painting_writes_look_and_clears_painting() {
+        let root = tmp_root("savepaint");
+        let png = tiny_png(64, 96);
+        let data_url = format!("data:image/png;base64,{}", B64.encode(&png));
+        // 空 / 非法数据 → 人话错误
+        assert!(save_painting_in(&root, "", None, None, false).unwrap_err().contains("手绘妆造图片"));
+        assert!(save_painting_in(&root, "data:image/png;base64,!!!", None, None, false).unwrap_err().contains("无效"));
+        assert!(save_painting_in(&root, &format!("data:image/png;base64,{}", B64.encode(b"not a png at all, just text")), None, None, false)
+            .unwrap_err()
+            .contains("PNG"));
+        set_painting_in(&root, "model:m1", &json!([{ "itemId": "mk-lipstick", "color": "#c23b2c", "points": [[0.4, 0.1], [0.5, 0.1]] }])).unwrap();
+        let res = save_painting_in(&root, &data_url, Some("手绘妆造 · 口红"), Some(&["mk-lipstick".to_string()]), false).unwrap();
+        assert_eq!(res["ok"], true, "{:?}", res);
+        let look = &res["look"];
+        assert_eq!(look["exists"], true);
+        assert_eq!(look["title"], "手绘妆造 · 口红");
+        assert_eq!(look["itemIds"], json!(["mk-lipstick"]));
+        assert_eq!(look["width"], 64);
+        assert_eq!(look["height"], 96);
+        let id = look["id"].as_str().unwrap().to_string();
+        let got = look_png_in(&root, Some(&id)).unwrap();
+        assert!(got["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        let st = state_in(&root).unwrap();
+        assert_eq!(st["current"]["id"], id.as_str());
+        assert_eq!(st["painting"]["baseKey"], "", "保存后笔画已合成进成片并清空");
+        assert_eq!(st["painting"]["strokes"].as_array().unwrap().len(), 0);
+        // 归档为衣柜模特（kind=makeup）
+        set_painting_in(&root, "look:x", &json!([{ "itemId": "mk-lipstick", "color": "#c23b2c", "points": [[0.4, 0.1]] }])).unwrap();
+        let res2 = save_painting_in(&root, &data_url, Some("手绘妆造 · 口红"), Some(&["mk-lipstick".to_string()]), true).unwrap();
+        assert_eq!(res2["ok"], true, "{:?}", res2);
+        assert_eq!(res2["model"]["kind"], "makeup");
+        assert_eq!(res2["model"]["exists"], true);
+        assert!(res2["look"]["archivedModelId"].as_str().unwrap().starts_with("makeup-r"));
+        assert!(res2["model"]["id"].as_str().unwrap().starts_with("makeup-r"));
+        let st2 = state_in(&root).unwrap();
+        assert_eq!(st2["model"]["id"], res2["model"]["id"], "归档后设为当前衣柜模特");
+        assert_eq!(st2["current"]["archivedModelId"], res2["model"]["id"]);
         let _ = fs::remove_dir_all(&root);
     }
 }

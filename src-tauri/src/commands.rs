@@ -14694,6 +14694,33 @@ pub async fn makeup_archive(look_id: Option<String>) -> Result<serde_json::Value
     .map_err(|e| format!("归档为衣柜模特异常：{}；请重试。", e))?
 }
 
+/// 懒人化妆：保存画笔笔画（跨桌面 / 手机共享，按底图 baseKey 绑定）。
+#[tauri::command]
+pub async fn makeup_set_painting(base_key: String, strokes: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::set_painting_in(&root, &base_key, &strokes)
+    })
+    .await
+    .map_err(|e| format!("保存画笔笔画异常：{}；请重试。", e))?
+}
+
+/// 懒人化妆：保存画布手绘妆造（底图 + 笔画合成 PNG；archive=true 同时归档为衣柜模特）。
+#[tauri::command]
+pub async fn makeup_save_painting(
+    data_url: String,
+    title: Option<String>,
+    item_ids: Option<Vec<String>>,
+    archive: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        crate::makeup::save_painting_in(&root, &data_url, title.as_deref(), item_ids.as_deref(), archive.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("保存手绘妆造异常：{}；请重试。", e))?
+}
+
 /// 电子衣柜 · 手机 H5 访问：启动（同一 Wi-Fi 下用手机浏览器打开，AI 仍在电脑上跑）。
 #[tauri::command]
 pub async fn wardrobe_h5_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {

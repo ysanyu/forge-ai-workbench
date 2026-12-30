@@ -29,6 +29,7 @@ const H5_CSS: &str = include_str!("../resources/wardrobe-h5/h5.css");
 const H5_JS: &str = include_str!("../resources/wardrobe-h5/h5.js");
 const WARDROBE_JS: &str = include_str!("../../src/wardrobe.js");
 const MAKEUP_ART_JS: &str = include_str!("../../src/makeup-art.js");
+const MAKEUP_BRUSH_JS: &str = include_str!("../../src/makeup-brush.js");
 const DEFAULT_PORT: u16 = 18765;
 const PORT_TRIES: u16 = 12;
 /// 手机上传的照片上限（手机原图一般 2~8MB，留足余量）。
@@ -435,6 +436,7 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
         ("GET", "h5.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", H5_JS.as_bytes().to_vec()),
         ("GET", "wardrobe.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", WARDROBE_JS.as_bytes().to_vec()),
         ("GET", "makeup-art.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", MAKEUP_ART_JS.as_bytes().to_vec()),
+        ("GET", "makeup-brush.js") => RouteOut::Raw(200, "text/javascript; charset=utf-8", MAKEUP_BRUSH_JS.as_bytes().to_vec()),
 
         // ---- 状态 ----
         ("GET", "api/state") => {
@@ -594,6 +596,27 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
             let body = parse_json(&req.body);
             let look_id = body.get("lookId").and_then(|v| v.as_str()).map(str::to_string);
             json_result(crate::makeup::archive_in(root, look_id.as_deref()))
+        }
+        ("POST", "api/makeup/painting") => {
+            let body = parse_json(&req.body);
+            let base_key = body.get("baseKey").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let strokes = body.get("strokes").cloned().unwrap_or_else(|| json!([]));
+            json_result(crate::makeup::set_painting_in(root, &base_key, &strokes))
+        }
+        ("POST", "api/makeup/save_painting") => {
+            let body = parse_json(&req.body);
+            let data_url = body.get("dataUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let title = body.get("title").and_then(|v| v.as_str()).map(str::to_string);
+            let item_ids: Option<Vec<String>> = body.get("itemIds").and_then(|v| v.as_array()).map(|a| {
+                a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
+            });
+            let archive = body.get("archive").and_then(Value::as_bool).unwrap_or(false);
+            json_result(crate::makeup::save_painting_in(root, &data_url, title.as_deref(), item_ids.as_deref(), archive).map(|mut v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("dataUrl");
+                }
+                v
+            }))
         }
         ("GET", p) if p.starts_with("api/makeup/look/") && p.ends_with(".png") => {
             let key = &p["api/makeup/look/".len()..p.len() - 4];
@@ -812,6 +835,8 @@ mod tests {
         assert!(H5_JS.contains("ICON_PATHS") && H5_JS.contains("const ico ="), "H5 图标应走统一 SVG 图标函数");
         assert!(H5_HTML.contains("homeScreen") && H5_JS.contains("chooseMode(\"home\")"), "H5 默认进入选择页（妆造 / 换装）");
         assert!(H5_JS.contains("makeupSvg") && H5_JS.contains("renderMakeupPane") && H5_JS.contains("\"makeup/state\"") && H5_JS.contains("makeup/archive"), "H5 应内置懒人化妆（妆造）页面逻辑");
+        assert!(H5_JS.contains("./makeup-brush.js") && MAKEUP_BRUSH_JS.contains("renderMakeupCanvas") && MAKEUP_BRUSH_JS.contains("brushPresetFor"), "H5 应复用桌面画笔上妆逻辑（makeup-brush.js）");
+        assert!(H5_JS.contains("mu-canvas") && H5_JS.contains("makeup/save_painting") && H5_JS.contains("makeup/painting"), "H5 懒人化妆应为上半身画布画笔实时上妆 + 保存手绘妆造");
     }
 
     #[test]
@@ -845,6 +870,8 @@ mod tests {
         assert!(wjs.contains("autoMatchOutfit"), "H5 应复用桌面纯逻辑 wardrobe.js");
         let mjs = client.get(format!("{}makeup-art.js", base)).send().unwrap().text().unwrap();
         assert!(mjs.contains("makeupSvg") && mjs.contains("lipstick"), "H5 应可加载化妆品 SVG 插画模块");
+        let mbs = client.get(format!("{}makeup-brush.js", base)).send().unwrap().text().unwrap();
+        assert!(mbs.contains("renderMakeupCanvas") && mbs.contains("brushPresetFor"), "H5 应可加载画笔上妆逻辑模块");
 
         // ---- 懒人化妆接口：状态 / 一键换色 / 选品 / 生成（无生图通道给人话错）/ 归档（无妆造给人话错） ----
         let mst: Value = client.get(format!("{}api/makeup/state", base)).send().unwrap().json().unwrap();
@@ -877,6 +904,38 @@ mod tests {
         assert!(ma["error"].as_str().unwrap().contains("还没有可归档的妆造"), "{:?}", ma);
         let ml = client.get(format!("{}api/makeup/look/mk-none.png", base)).send().unwrap();
         assert_eq!(ml.status().as_u16(), 404);
+        // 画笔笔画保存 + 手绘妆造保存（底图 + 笔画合成 PNG）
+        let mp: Value = client
+            .post(format!("{}api/makeup/painting", base))
+            .json(&json!({"baseKey": "model:demo-r1", "strokes": [{"itemId": "mk-lipstick", "color": "#d24a5d", "blend": "multiply", "size": 0.028, "opacity": 0.68, "soft": 0.3, "points": [[0.4, 0.11], [0.42, 0.12]]}]}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(mp["ok"], true, "{:?}", mp);
+        assert_eq!(mp["painting"]["baseKey"], "model:demo-r1");
+        assert_eq!(mp["painting"]["strokes"].as_array().unwrap().len(), 1);
+        let tiny = tiny_png(48, 72);
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &tiny)
+        );
+        let msp: Value = client
+            .post(format!("{}api/makeup/save_painting", base))
+            .json(&json!({"dataUrl": data_url, "title": "手绘妆造 · 口红", "itemIds": ["mk-lipstick"], "archive": false}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(msp["ok"], true, "{:?}", msp);
+        let look_id = msp["look"]["id"].as_str().unwrap().to_string();
+        assert!(look_id.starts_with("mk-"));
+        let mpng = client.get(format!("{}api/makeup/look/{}.png", base, look_id)).send().unwrap();
+        assert_eq!(mpng.status().as_u16(), 200);
+        assert_eq!(&mpng.bytes().unwrap()[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        let mst2: Value = client.get(format!("{}api/makeup/state", base)).send().unwrap().json().unwrap();
+        assert_eq!(mst2["current"]["id"], look_id.as_str());
+        assert_eq!(mst2["painting"]["baseKey"], "", "保存手绘妆造后清空笔画");
         // 初始状态：系统默认 117 件内置衣物（缩略图不进状态，按需走 /api/thumb）+ 0 件用户衣物
         let st: Value = client.get(format!("{}api/state", base)).send().unwrap().json().unwrap();
         let init_items = st["items"].as_array().unwrap();

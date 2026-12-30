@@ -17,7 +17,11 @@ import {
   tryonSelectionIds, tryonLocalKey,
 } from "../src/wardrobe.js";
 import { WARDROBE_ART, PHOTO_FRAME, PHOTO_INNER, fitPhotoRect, drawWardrobeArt, WARDROBE_ART_META } from "../src/wardrobe-art.js";
-import { makeupSvg, MAKEUP_SHAPES } from "../src/makeup-art.js";
+import { makeupSvg, MAKEUP_SHAPES, MAKEUP_ART_VERSION } from "../src/makeup-art.js";
+import {
+  UPPER_CROP, PREVIEW_ASPECT, ERASER_IDS, brushPresetFor, canBrushItem, isEraserItem, newStroke,
+  upperCropForSize, mapPointerToImage, clampStrokePoint, normalizeHex, countStrokes, hexToRgb,
+} from "../src/makeup-brush.js";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -559,16 +563,70 @@ assert.ok(smoke.includes("专属模特已就绪") && smoke.includes("AI 试穿�
 
 // ---------- 懒人化妆（系统默认化妆品 / 一键换色 / 妆造 / 归档为衣柜模特）+ 手机选择页 ----------
 assert.ok(MAKEUP_SHAPES.length >= 15, "化妆品插画应覆盖常见品类形状");
+assert.equal(MAKEUP_ART_VERSION, 2, "化妆品立绘应为写实包装第 2 版（渐变 / 高光 / 标签）");
 const lipSvg = makeupSvg("lipstick", "#d24a5d", 48);
 assert.ok(lipSvg.startsWith("<svg") && lipSvg.includes("#d24a5d") && lipSvg.includes('width="48"'), "口红插画应按所选颜色填色");
+assert.ok(lipSvg.includes("mk-art-v2") && lipSvg.includes("<linearGradient") && lipSvg.includes("<radialGradient") && lipSvg.includes("viewBox=\"0 0 120 140\""), "化妆品立绘应是写实包装（渐变 / 高光 / 标签），不再是 emoji 线条风");
+assert.ok(!/stroke="#241f2c" stroke-width="4"/.test(lipSvg), "写实立绘不应再使用粗黑卡通描边");
+for (const sh of MAKEUP_SHAPES) {
+  const svg = makeupSvg(sh, "#d24a5d", 60);
+  assert.ok(svg.includes("mk-art-v2") && svg.includes("<defs>") && svg.includes("</svg>"), `形状 ${sh} 应有写实渐变立绘`);
+  assert.ok(!svg.includes("undefined") && !svg.includes("NaN"), `形状 ${sh} 的 SVG 应完整合法`);
+}
+const two = makeupSvg("lipstick", "#d24a5d", 48) + makeupSvg("lipstick", "#d24a5d", 48);
+const ids = [...two.matchAll(/id="(m\d+t[a-z0-9]*)"/g)].map((m) => m[1]);
+assert.equal(new Set(ids).size, ids.length, "同页多个 SVG 的渐变 id 必须唯一（避免 defs 冲突）");
 assert.ok(makeupSvg("bottle", "not-a-color").includes("#c23b2c"), "非法颜色回退默认色");
 assert.ok(makeupSvg("unknown-shape", "#123456").includes("#123456"), "未知形状也要有兜底插画");
+// ---- 画笔上妆纯逻辑（桌面 + H5 共用）：上半身裁切 / 笔刷预设 / 指针映射 ----
+assert.equal(PREVIEW_ASPECT, 1.5);
+const crop23 = upperCropForSize(1024, 1536);
+assert.ok(Math.abs(crop23.h - 0.4444) < 0.001 && crop23.x === 0 && crop23.y === 0 && crop23.w === 1, "2:3 全身照上半身预览取顶部约 4/9（头顶到腰腹）");
+const crop34 = upperCropForSize(768, 1024);
+assert.ok(Math.abs(crop34.h - 0.5) < 0.001, "3:4 照片按 3:2 画幅自动取顶部一半，不拉伸");
+assert.deepEqual(upperCropForSize(0, 0), UPPER_CROP, "非法尺寸回退默认裁切");
+const mp = mapPointerToImage(0.5 * 300, 0.5 * 200, { left: 0, top: 0, width: 300, height: 200 }, crop23);
+assert.ok(Math.abs(mp[0] - 0.5) < 1e-9 && Math.abs(mp[1] - 0.5 * crop23.h) < 1e-9, "指针映射到原图归一化坐标（y 落在顶部裁切区）");
+assert.deepEqual(clampStrokePoint(2, -1), [1, 0], "笔画坐标夹到 0~1");
+assert.equal(normalizeHex("#ABC"), "#aabbcc");
+assert.equal(normalizeHex("nope"), null);
+assert.deepEqual(hexToRgb("#d24a5d"), [210, 74, 93]);
+const lip = { id: "mk-lipstick", name: "口红", category: "lips", shape: "lipstick", colorHex: "#c23b2c" };
+const blush = { id: "mk-blush", name: "腮红", category: "blush", shape: "compact", colorHex: "#e8908c" };
+const liner = { id: "mk-eyeliner-liquid", name: "眼线液", category: "eyes", shape: "liner", colorHex: "#1f1c24" };
+const hi = { id: "mk-highlighter", name: "高光", category: "contour", shape: "compact", colorHex: "#f1d9a8" };
+const micellar = { id: "mk-micellar", name: "卸妆水", category: "tools", shape: "bottle", colorHex: "#e6f1f5" };
+const brushTool = { id: "mk-brush", name: "化妆刷", category: "tools", shape: "brush", colorHex: "#8a5a3c" };
+const pLip = brushPresetFor(lip);
+assert.equal(pLip.blend, "multiply");
+assert.ok(pLip.size > 0.02 && pLip.size < 0.04 && pLip.opacity > 0.5 && pLip.soft < 0.5, "口红：小号柔边 multiply");
+assert.ok(brushPresetFor(blush).soft === 1 && brushPresetFor(blush).size > pLip.size * 2, "腮红：超大柔边");
+assert.ok(brushPresetFor(liner).size < 0.01 && brushPresetFor(liner).soft < 0.1 && brushPresetFor(liner).opacity > 0.8, "眼线液：细硬边高显色");
+assert.equal(brushPresetFor(hi).blend, "screen", "高光用提亮混合（screen）");
+assert.equal(brushPresetFor(micellar).erase, true, "卸妆水当橡皮擦");
+assert.equal(isEraserItem(micellar), true);
+assert.equal(canBrushItem(micellar), true, "卸妆用品可当橡皮擦");
+assert.equal(canBrushItem(brushTool), false, "化妆刷是工具不能上色");
+assert.equal(canBrushItem(lip), true);
+const big = brushPresetFor(lip, 2, 0.5);
+assert.ok(Math.abs(big.size - pLip.size * 2) < 1e-9 && Math.abs(big.opacity - pLip.opacity * 0.5) < 1e-9, "大小 / 浓淡倍率生效");
+assert.ok(brushPresetFor(lip, 99, 999).size <= 0.25 && brushPresetFor(lip, 99, 999).opacity <= 1, "倍率夹到合法范围");
+const stLip = newStroke(lip, "#D24A5D", 1, 1);
+assert.equal(stLip.itemId, "mk-lipstick");
+assert.equal(stLip.color, "#d24a5d");
+assert.deepEqual(stLip.points, []);
+assert.equal(stLip.erase, undefined);
+assert.equal(newStroke(micellar, "#e6f1f5").erase, true);
+assert.deepEqual(countStrokes([stLip, newStroke(micellar, "#e6f1f5")]), { total: 2, erase: 1 });
+assert.ok(ERASER_IDS.includes("mk-cotton-pad") && ERASER_IDS.includes("mk-cleansing-oil"));
 const mkRs = read("src-tauri/src/makeup.rs");
 assert.ok(mkRs.includes("pub const CATALOG") && mkRs.includes("粉底液") && mkRs.includes("口红") && mkRs.includes("眼影盘") && mkRs.includes("卸妆水") && mkRs.includes("CATALOG.len()"), "Rust 应有系统默认化妆品目录（口红 / 粉底液 / 眼影等）");
 assert.ok(mkRs.includes("pub fn set_color_in") && mkRs.includes("pub fn set_selected_in") && mkRs.includes("pub fn generate_in") && mkRs.includes("pub fn archive_in") && mkRs.includes("pub fn look_png_in"), "Rust 应有懒人化妆换色 / 选品 / 生成 / 归档 / 读图");
+assert.ok(mkRs.includes("pub struct MakeupPainting") && mkRs.includes("pub fn sanitize_strokes") && mkRs.includes("pub fn set_painting_in") && mkRs.includes("pub fn save_painting_in"), "Rust 应支持画笔笔画持久化 + 手绘妆造保存 / 归档");
+assert.ok(mkRs.includes("\"erase\"") && mkRs.includes("手绘妆造") && mkRs.includes("png_dims"), "Rust 手绘保存应保留橡皮擦标记并校验 PNG 头");
 assert.ok(mkRs.includes("只给模特化妆") && mkRs.includes("不要改衣服") && mkRs.includes("妆造"), "妆容提示词应只改妆容、保留人物 / 服装 / 背景");
 assert.ok(rs.includes("pub fn makeup_generate_image") && rs.includes("pub fn ensure_model_for_makeup") && rs.includes("pub fn model_import_png_in"), "衣柜应提供化妆图生图 / 确保模特 / 归档为衣柜模特的入口");
-for (const cmd of ["makeup_state", "makeup_set_color", "makeup_set_selected", "makeup_generate", "makeup_look_png", "makeup_archive"]) {
+for (const cmd of ["makeup_state", "makeup_set_color", "makeup_set_selected", "makeup_generate", "makeup_look_png", "makeup_archive", "makeup_set_painting", "makeup_save_painting"]) {
   assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
   assert.ok(lib.includes(`commands::${cmd},`), `lib.rs 未注册 ${cmd}`);
   assert.ok(smoke.includes(`case "${cmd}":`), `冒烟缺少 ${cmd} 桩`);
@@ -576,13 +634,16 @@ for (const cmd of ["makeup_state", "makeup_set_color", "makeup_set_selected", "m
 }
 assert.ok(main.includes('id="toolboxMakeup"') && main.includes('S.toolPage === "makeup"') && main.includes("mountMakeupPage"), "工具箱应有懒人化妆入口与页面路由");
 assert.ok(main.includes("makeupSvg") && main.includes("13 个工具"), "桌面化妆页复用 SVG 插画，工具库 13 个入口");
-assert.ok(main.includes("mu-stage-img") && CSS_TEST.includes("object-position: 50% 8%") && main.includes("放大看全身"), "懒人化妆默认脸部特写、放大看全身");
-assert.ok(main.includes("makeup_archive") && main.includes("归档为衣柜模特"), "桌面应支持带妆造归档为衣柜模特");
+assert.ok(main.includes("mu-canvas") && main.includes("makeup-brush.js") && main.includes("renderMakeupCanvas") && main.includes("pointerdown") && main.includes("放大看全身"), "懒人化妆默认只显示上半身画布（3:2）+ 画笔实时上妆、放大看全身");
+assert.ok(/aspect-ratio:\s*3\s*\/\s*2/.test(CSS_TEST) && CSS_TEST.includes(".mu-canvas") && CSS_TEST.includes("touch-action: none"), "上半身预览画幅 3:2 + 画布可拖动上妆（touch-action:none）");
+assert.ok(main.includes("makeup_archive") && main.includes("makeup_save_painting") && main.includes("归档为衣柜模特") && main.includes("保存手绘妆造"), "桌面应支持手绘妆造保存 + 带妆造归档为衣柜模特");
 assert.ok(h5rs.includes("api/makeup/state") && h5rs.includes("api/makeup/color") && h5rs.includes("api/makeup/select") && h5rs.includes("api/makeup/generate") && h5rs.includes("api/makeup/archive") && h5rs.includes("api/makeup/look/"), "H5 应有懒人化妆接口");
+assert.ok(h5rs.includes("api/makeup/painting") && h5rs.includes("api/makeup/save_painting") && h5rs.includes("makeup-brush.js"), "H5 应有画笔笔画 / 手绘妆造保存接口并内嵌画笔模块");
 assert.ok(h5rs.includes("makeup-art.js") && h5js.includes('from "./makeup-art.js"') && h5js.includes("makeupSvg"), "H5 复用化妆品 SVG 插画模块");
+assert.ok(h5js.includes('from "./makeup-brush.js"') && h5js.includes("mu-canvas") && h5js.includes("saveMakeupPainting") && h5js.includes("compositeMakeupImage"), "H5 复用桌面画笔上妆逻辑（上半身画布 + 手指涂抹 + 保存手绘妆造）");
 assert.ok(h5html.includes('id="homeScreen"') && h5html.includes('data-home="makeup"') && h5html.includes('data-home="wardrobe"') && h5js.includes("chooseMode(\"home\")"), "手机 H5 默认进入选择页（妆造 / 换装）");
 assert.ok(h5html.includes('id="makeupApp"') && h5js.includes("renderMakeupPane") && h5js.includes("generateMakeup") && h5js.includes("archiveMakeup"), "手机 H5 应有懒人化妆页面（生成妆造 / 归档）");
-assert.ok(h5js.includes("mu-stage") && h5css.includes(".mu-stage-img"), "手机 H5 妆造默认脸部特写 + 点击放大看全身");
+assert.ok(h5js.includes("mu-stage") && h5css.includes(".mu-canvas") && h5css.includes("aspect-ratio: 3 / 2") && h5css.includes("touch-action: none"), "手机 H5 妆造默认只显示上半身画布（3:2）+ 手指画笔上妆");
 assert.ok(css.includes(".mu-grid") && css.includes(".mu-stage") && css.includes(".mu-card"), "桌面缺少懒人化妆样式");
 
 console.log("wardrobe tests passed");

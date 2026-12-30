@@ -32,6 +32,7 @@ const helperFiles = [
   ["wardrobe", "src/wardrobe.js"],
   ["wardrobe-art", "src/wardrobe-art.js"],
   ["makeup-art", "src/makeup-art.js"],
+  ["makeup-brush", "src/makeup-brush.js"],
   ["workbuddy-panel", "src/workbuddy-panel.js"],
 ];
 

@@ -603,6 +603,8 @@ pub fn run() {
             commands::makeup_generate,
             commands::makeup_look_png,
             commands::makeup_archive,
+            commands::makeup_set_painting,
+            commands::makeup_save_painting,
             commands::wardrobe_favorite_add,
             commands::wardrobe_favorite_pin,
             commands::wardrobe_favorite_remove,

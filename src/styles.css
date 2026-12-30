@@ -10119,9 +10119,12 @@ select[data-preset-picker] { cursor: pointer; }
 .mu-chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .mu-chip b { font-size: 10px; opacity: .8; margin-left: 2px; }
 .mu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
-.mu-card { display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--panel-2); min-width: 0; }
+.mu-card { display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--panel-2); min-width: 0; cursor: pointer; }
+.mu-card.no-brush { cursor: default; }
+.mu-card.brush-active { border-color: #f0bd45; box-shadow: 0 0 0 2px rgba(240, 189, 69, .5) inset; }
 .mu-card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent) inset; }
-.mu-art { display: flex; justify-content: center; padding: 4px 0 2px; }
+.mu-art { position: relative; display: flex; justify-content: center; padding: 2px 0; }
+.mu-brush-tag { position: absolute; top: 2px; right: 2px; font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 999px; background: #f0bd45; color: #3a2a08; font-weight: 700; pointer-events: none; }
 .mu-art svg { display: block; }
 .mu-name { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mu-cat { font-size: 10.5px; color: var(--muted-2); }
@@ -10131,12 +10134,20 @@ select[data-preset-picker] { cursor: pointer; }
 .mu-color-pick::-webkit-color-swatch-wrapper { padding: 1px; }
 .mu-color-pick::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .mu-pick { margin-left: auto; height: 26px; padding: 0 9px; font-size: 11px; }
-.mu-stage { position: relative; width: 100%; max-width: 420px; aspect-ratio: 4 / 5; margin: 0 auto; border-radius: 14px; overflow: hidden; background: #1c1626; cursor: zoom-in; flex: none; }
+.mu-brushbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--panel-2); font-size: 11.5px; }
+.mu-brush-now { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 170px; }
+.mu-brush-now b { font-weight: 600; color: var(--text); }
+.mu-range { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; }
+.mu-range input[type=range] { width: 78px; height: 22px; accent-color: var(--accent); cursor: pointer; }
+.mu-brushbar .btn-sm { height: 26px; padding: 0 9px; font-size: 11px; }
+.mu-stage { position: relative; width: 100%; max-width: 560px; aspect-ratio: 3 / 2; margin: 0 auto; border-radius: 14px; overflow: hidden; background: #1c1626; cursor: default; flex: none; }
 .mu-stage.empty { cursor: default; display: flex; align-items: center; justify-content: center; background: var(--sunken); }
-.mu-stage-img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 8%; display: block; }
-.mu-stage-tag { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 11px; color: #f0bd45; background: rgba(28, 22, 38, .82); }
+.mu-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+.mu-brush-cursor { position: absolute; display: none; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .25); pointer-events: none; z-index: 4; }
+.mu-stage-tag { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 11px; color: #f0bd45; background: rgba(28, 22, 38, .82); pointer-events: none; }
 .mu-stage-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 16, 30, .45); color: #fffaf0; font-size: 12.5px; }
 .mu-stage-empty { padding: 16px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.mu-stage-empty-acts { margin-top: 8px; display: flex; justify-content: center; }
 .mu-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .mu-note { font-size: 11.5px; line-height: 1.6; color: var(--muted); }
 .mu-muted { color: var(--muted-2); }
