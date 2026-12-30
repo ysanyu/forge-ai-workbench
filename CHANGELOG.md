@@ -5,6 +5,13 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.197] - 2026-12-30
+
+### 修复
+- **别人下载的线上版本仍包含「任务中心」**：此前本机 `local_update.sh` 与 GitHub Actions 线上发布用同一份前端源码，侧栏 `#taskCenterBtn` 无条件渲染；「本地内容不提交线上」的 `.gitignore` 规则只忽略任务中心生成的数据文件（todos / 日志 / 诊断），并没有隐藏任务中心界面，所以 v2.33.196 及更早的线上安装包都会显示任务中心。
+  - **修复**：`vite.config.js` 注入构建标志 `__FORGE_PUBLIC_BUILD__`（`FORGE_PUBLIC_BUILD=1`）；`.github/workflows/release.yml` 构建 job 设置 `FORGE_PUBLIC_BUILD: "1"`；`src/main.js` 在公开构建里：侧栏不渲染 `#taskCenterBtn`、`renderApp` 路由拦截 `tasks` / `tool-jobs` 回到工具库（工具库 13 个工具照常）、`openTaskCenter()` 直接回工具库；本机 `local_update.sh` / `npx tauri dev` / `npm run build` 冒烟与测试不带该变量，仍保留任务中心用于自升级。
+  - **验证**：`FORGE_PUBLIC_BUILD=1 npm run build` 后浏览器实测侧栏无「任务中心」按钮（保留 WorkBuddy 面板 / 工具库 13 个工具、0 报错），普通 `npm run build` 恢复显示；`tests/ui-discipline.test.js` 新增第 10 节守卫（vite 注入 / workflow 环境变量 / 侧栏条件渲染 / 路由 & `openTaskCenter` 拦截）。旧版本安装包与已下载用户需更新到 v2.33.197 后才会隐藏任务中心。
+
 ## [2.33.196] - 2026-12-29
 
 ### 新增

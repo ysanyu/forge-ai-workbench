@@ -201,4 +201,17 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(smoke.includes("def run_workbuddy_panel_smoke") && smoke.includes("WorkBuddy 管理面板入口应在侧栏底部任务中心上方") && smoke.includes("删除确认框默认焦点必须在「取消」"), "冒烟应覆盖 WorkBuddy 面板入口 / 进程可视化 / 添加账号 / 删除二次确认 / 自动成长计划");
 }
 
+// 10) 线上发布构建隐藏任务中心（本机 local_update / 开发 / 测试保留）
+{
+  const viteCfg = readFileSync(new URL("vite.config.js", root), "utf8");
+  const wf = readFileSync(new URL(".github/workflows/release.yml", root), "utf8");
+  assert.ok(viteCfg.includes("__FORGE_PUBLIC_BUILD__") && viteCfg.includes('FORGE_PUBLIC_BUILD === "1"'), "vite.config.js 应注入线上发布构建标志 __FORGE_PUBLIC_BUILD__");
+  assert.ok(wf.includes('FORGE_PUBLIC_BUILD: "1"'), "GitHub Actions 线上发布 workflow 应设置 FORGE_PUBLIC_BUILD=1");
+  assert.ok(main.includes("const FORGE_PUBLIC_BUILD = typeof __FORGE_PUBLIC_BUILD__ !== \"undefined\" && !!__FORGE_PUBLIC_BUILD__;"), "main.js 应读取构建标志（未定义时默认本机可见）");
+  assert.ok(main.includes("${FORGE_PUBLIC_BUILD ? \"\" : `<button class=\"tool-lib-head"), "公开构建侧栏不应渲染任务中心按钮");
+  assert.ok(main.includes("if (FORGE_PUBLIC_BUILD && (S.toolPage === \"tasks\" || S.toolPage === \"tool-jobs\")) S.toolPage = \"\";"), "公开构建应拦截任务中心 / 工具任务路由");
+  const openTc = main.slice(main.indexOf("function openTaskCenter(open) {"), main.indexOf("function openTaskCenter(open) {") + 220);
+  assert.ok(openTc.includes("if (FORGE_PUBLIC_BUILD)") && openTc.includes('S.toolPage = ""'), "公开构建 openTaskCenter 应回到工具库");
+}
+
 console.log("ui-discipline tests passed");

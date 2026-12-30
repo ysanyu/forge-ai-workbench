@@ -235,6 +235,9 @@ const WORLD_INSTALL_SH_URL = "https://lf3-creative.dailygn.com/obj/dino/ai-world
 
 const app = document.getElementById("app");
 
+// 线上发布构建隐藏「任务中心」（作者本机自升级工具）；本机构建 / 开发 / 测试保持可见
+const FORGE_PUBLIC_BUILD = typeof __FORGE_PUBLIC_BUILD__ !== "undefined" && !!__FORGE_PUBLIC_BUILD__;
+
 // 新命令统一用 snake_case 命名；这里集中做 camelCase → snake_case 别名，
 // 让界面代码和 Rust 命令保持同一套名字，冒烟桩也只需拦一个名字。
 const invokeCommand = (name, args = {}) => invoke(
@@ -3644,9 +3647,9 @@ function renderApp() {
             <button class="tool-lib-head ${S.toolsOpen && S.toolPage === "workbuddy" ? "active" : ""}" id="workbuddyPanelBtn" type="button" aria-pressed="${S.toolsOpen && S.toolPage === "workbuddy" ? "true" : "false"}" title="WorkBuddy 管理面板：本机 wb2api 网关（127.0.0.1:7863）进程可视化、账号增删（二次确认）与自动成长计划（旅行 / 活跃兑换奖励 / 成长任务）">
               ${icon("gauge", 16)}<span>WorkBuddy 面板</span><span class="tool-lib-tag" id="workbuddyPanelTag">—</span>
             </button>
-            <button class="tool-lib-head ${S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与迭代日志">
+            ${FORGE_PUBLIC_BUILD ? "" : `<button class="tool-lib-head ${S.toolsOpen && (S.toolPage === "tasks" || S.toolPage === "tool-jobs") ? "active" : ""}" id="taskCenterBtn" type="button" title="任务中心：自升级待办 / 已办 / 失败&取消、工具任务统一进度与迭代日志">
               ${icon("list-tree", 16)}<span>任务中心</span><span class="tool-lib-tag" id="taskCenterCount">0 待办</span>
-            </button>
+            </button>`}
             <button class="tool-lib-head ${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "active" : ""}" id="toolLibBtn" type="button" aria-pressed="${S.toolsOpen && !(S.toolPage === "tasks" || S.toolPage === "tool-jobs" || S.toolPage === "workbuddy") ? "true" : "false"}" title="工具库：提效小工具，不绑定项目随开随用">
               ${icon("wrench", 16)}<span>工具库</span><span class="tool-lib-tag">13 个工具</span>
             </button>
@@ -3748,6 +3751,8 @@ function renderApp() {
   if (S.toolsOpen) {
     const host = document.getElementById("viewContainer");
     if (host) {
+      // 线上发布构建：任务中心 / 工具任务中心不可进入，回到工具库
+      if (FORGE_PUBLIC_BUILD && (S.toolPage === "tasks" || S.toolPage === "tool-jobs")) S.toolPage = "";
       if (S.toolPage === "tool-jobs") {
         mountToolJobCenter(host);
       } else if (S.toolPage === "workbuddy") {
@@ -20568,6 +20573,13 @@ function initTaskCenter() {
   void refreshJobEnvelopes();
 }
 function openTaskCenter(open) {
+  if (FORGE_PUBLIC_BUILD) {
+    // 线上发布构建不提供任务中心：回到工具库
+    S.toolsOpen = true;
+    S.toolPage = "";
+    renderApp();
+    return;
+  }
   const want = open !== false;
   taskCenter.open = want;
   if (want) {
