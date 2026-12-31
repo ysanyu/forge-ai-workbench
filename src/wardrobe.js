@@ -138,6 +138,27 @@ export function normalizeWardrobeState(raw) {
     ? r.models.filter((x) => x && typeof x === "object" && str(x.id)).map((x) => Object.assign(normModel(x), { active: !!x.active }))
     : [];
   if (!models.length && model.exists) models = [Object.assign({}, model, { active: true })];
+  const hf = r.hanfu && typeof r.hanfu === "object" ? r.hanfu : {};
+  const hanfuDynasties = Array.isArray(hf.dynasties)
+    ? hf.dynasties
+        .filter((d) => d && str(d.slug))
+        .map((d) => ({ slug: str(d.slug), title: str(d.title), reps: str(d.reps) }))
+    : [];
+  const hanfuSets = Array.isArray(hf.sets)
+    ? hf.sets
+        .filter((x) => x && str(x.id) && str(x.title))
+        .map((x) => ({
+          id: str(x.id),
+          dynasty: str(x.dynasty),
+          dynastyTitle: str(x.dynastyTitle),
+          title: str(x.title),
+          source: str(x.source),
+          cover: str(x.cover),
+          parts: Array.isArray(x.parts)
+            ? x.parts.filter((p) => p && str(p.name)).map((p) => ({ slot: str(p.slot), name: str(p.name), file: str(p.file) }))
+            : [],
+        }))
+    : [];
   const favorites = Array.isArray(r.favorites)
     ? r.favorites
         .filter((f) => f && typeof f === "object" && str(f.key))
@@ -161,6 +182,7 @@ export function normalizeWardrobeState(raw) {
     model,
     models,
     favorites,
+    hanfu: { note: str(hf.note), dynasties: hanfuDynasties, sets: hanfuSets },
     tryons: Array.isArray(r.tryons)
       ? r.tryons
           .filter((t) => t && typeof t === "object" && t.key)
@@ -286,6 +308,11 @@ export function tryonSelectionIds(selected, items) {
 /** AI 试穿本地缓存键：模特版本 + 按顺序的单品 id（换模特即失效）。 */
 export function tryonLocalKey(revision, ids) {
   return `r${Number(revision) || 0}:${(ids || []).join(",")}`;
+}
+
+/** 古风套装整套试穿的本地缓存键：模特版本 + 套装 id（整套选择，不按单品拆分）。 */
+export function hanfuTryonKey(revision, setId) {
+  return `h${Number(revision) || 0}:${String(setId || "")}`;
 }
 
 export function outfitTitleFromSelection(selected, items) {

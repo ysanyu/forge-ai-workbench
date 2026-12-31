@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.205] - 2026-12-31
+
+### 新增
+- **懒人换装新增「古风套装」tab：以套装形式选择，不单独搭配**（参考 `~/Doubao/chats/2026-12-31/new-chat-7/hanfu-assets` 套装总览）
+  - **资源**：新增 `src-tauri/resources/wardrobe-hanfu/`（`manifest.json` + 17 张封面 `covers/<id>.jpg` + 17 张配套件 `parts/<朝代>-hair|headdress|shoes.jpg`，共 1.3 MB，封面 720px / 配套件 480px 压缩）；`src-tauri/src/wardrobe_hanfu_assets.rs` 字节表内嵌。17 套 · 6 朝代：汉制 3（曲裾深衣）/ 魏晋 3 / 唐制 3 / 宋制 3 / 明制 3 / 清制 2；每套 = 整套服装封面 + 本朝代共用配套件（发型 / 头饰 / 鞋；清制发型与头饰同为旗头同一张图，已去重）。
+  - **后端**：新增 `src-tauri/src/wardrobe_hanfu.rs`（`HanfuManifest` / `HanfuSet` / `HanfuPart`、`manifest()` / `manifest_json()` / `find_set()` / `unique_parts()` / `is_known_asset()` / `asset_bytes()` / `asset_json()` / `tryon_prompt()`——整套换装提示词「整套同款同色、不要只穿其中一件、领口在上、发型 / 头饰 / 鞋按参考图」）；`wardrobe.rs` 的 `state_from_meta` 增加 `hanfu` 清单 + `hanfu_tryon_in`（模特 + 套装封面 + 去重配套件 → 图生图；缓存键 `r{rev}-hanset-{setId}`，写入 `tryons` 参与淘汰，可收藏进「我的喜欢」）；2 个命令 `wardrobe_hanfu_asset(path)` / `wardrobe_hanfu_tryon(setId, force)`（共 **561**）；H5 路由 `GET api/hanfu/<rel>`（白名单）与 `POST api/hanfu/tryon`。
+  - **桌面**：我的衣柜 tab 加「古风套装」（`data-tab="hanfu"`）→ 左侧朝代 chips（全部 / 汉制 / 魏晋 / 唐制 / 宋制 / 明制 / 清制）→ 右侧按朝代分组（一排两个）套装卡（封面懒加载 `wardrobe_hanfu_asset` + 标题 + 朝代 + 配套件胶囊 + 「整套试穿」）；点整套试穿 = `hanfuSetId = id` 并清空单品选择（不单独搭配）→ `wdRunHanfuTryon` → `wardrobe_hanfu_tryon`（本地缓存 `h{rev}:{setId}`，成片显示在试衣间）；点单品 / 自动搭配 / 清空 / 取槽位 会清掉套装选择；穿搭面板在套装模式下显示「整套」+ 配套件胶囊与整套说明；点封面放大 lightbox。
+  - **手机 H5**：我的衣柜三 tab（系统默认 / 用户生成 / 古风套装）+ 朝代 chips + 套装卡（`api/hanfu/<cover>`）+ 「整套试穿」→ `POST api/hanfu/tryon` → `applyTryon`（爱心 / 我的喜欢复用 serverKey）；试衣间在套装模式下显示「整套」+ 配套件。
+  - **测试**：Rust `wardrobe_hanfu` 2 条（17 套 / 6 朝代 / 素材齐全 + 白名单 + 提示词整套与清制去重）；`wardrobe_h5` 补 state 含 hanfu 17 套 / `api/hanfu/covers/han1.jpg` 200 JPEG / 非白名单 404 / `api/hanfu/tryon` 错 id 与缺配置；`tests/wardrobe.test.js` 补古风套装状态归一 / `hanfuTryonKey` / 资源与源码守卫；Rust 全量 **1064 passed / 13 ignored**；JS `wardrobe` / `interest-card` / `game-ux` / `ui-discipline` / `entry-import` 通过；`npm run build` 通过。
+- **铁律 28：模特图不入 git（除初始模特）**：`~/Documents/ForgeWardrobe/model/` 的 AI 生成（`female-r*.png` / `male-r*.png`）/ 上传（`upload-r*.png`）/ 归档（`makeup-r*.png`）模特图绝不提交 git、不打包进资源；唯一例外是「初始模特」（应用内置、代码明确引用的一份固定资源，如 `src-tauri/resources/wardrobe-model/initial.*`）；`.gitignore` 加 `**/model/female-r*.png` 等规则 + `!src-tauri/resources/wardrobe-model/initial-*` 放行；CLAUDE.md §1 铁律 28。
+
 ## [2.33.204] - 2026-12-31
 
 ### 新增

@@ -59,3 +59,15 @@ tool-jobs/
 self-upgrade/
 local-insights/
 acceptance-gate.json
+
+# ── 懒人电子衣柜 · 专属模特图不入库（AI 生成 / 用户上传 / 归档，都是用户本机数据）──
+#    只允许「初始模特」显式资源（如 src-tauri/resources/wardrobe-model/initial-*）
+**/model/female-r*.png
+**/model/male-r*.png
+**/model/upload-r*.png
+**/model/makeup-r*.png
+model/female-r*.png
+model/male-r*.png
+model/upload-r*.png
+model/makeup-r*.png
+!src-tauri/resources/wardrobe-model/initial-*

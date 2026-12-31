@@ -1,0 +1,462 @@
+{
+  "note": "古风套装（汉服朝代套装库，参考 new-chat-7/hanfu-assets · 套装总览）：选整套 → 整套 AI 试穿；同朝代发型 / 头饰 / 鞋为共用配套件，不单独搭配。",
+  "dynasties": [
+    {
+      "slug": "01-汉制",
+      "title": "汉制（秦汉深衣）",
+      "reps": "曲裾深衣、直裾深衣"
+    },
+    {
+      "slug": "02-魏晋",
+      "title": "魏晋南北朝",
+      "reps": "交领襦裙、大袖衫"
+    },
+    {
+      "slug": "03-唐制",
+      "title": "唐制（齐胸襦裙）",
+      "reps": "上襦、齐胸裙、大袖衫、披帛"
+    },
+    {
+      "slug": "04-宋制",
+      "title": "宋制（褙子套装）",
+      "reps": "长/短褙子、抹胸、宋裤"
+    },
+    {
+      "slug": "05-明制",
+      "title": "明制（袄裙）",
+      "reps": "交领袄、马面裙、披风、比甲"
+    },
+    {
+      "slug": "06-清制",
+      "title": "清制（旗装）",
+      "reps": "旗装、旗头、花盆底鞋"
+    }
+  ],
+  "sets": [
+    {
+      "id": "han1",
+      "dynasty": "01-汉制",
+      "dynastyTitle": "汉制（秦汉深衣）",
+      "title": "粉灰马王堆曲裾",
+      "source": "ftxia 怀谷居楚腰曲裾",
+      "cover": "covers/han1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "秦汉双环髻发包",
+          "file": "parts/han-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "白玉流苏步摇簪",
+          "file": "parts/han-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白粉绣花翘头履",
+          "file": "parts/han-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "han2",
+      "dynasty": "01-汉制",
+      "dynastyTitle": "汉制（秦汉深衣）",
+      "title": "棕黑缘复原曲裾",
+      "source": "ftxia 怀谷居山月尽曲裾",
+      "cover": "covers/han2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "秦汉双环髻发包",
+          "file": "parts/han-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "白玉流苏步摇簪",
+          "file": "parts/han-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白粉绣花翘头履",
+          "file": "parts/han-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "han3",
+      "dynasty": "01-汉制",
+      "dynastyTitle": "汉制（秦汉深衣）",
+      "title": "灰红缘复原曲裾",
+      "source": "hanfuhui 怀谷居秦雅曲裾",
+      "cover": "covers/han3.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "秦汉双环髻发包",
+          "file": "parts/han-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "白玉流苏步摇簪",
+          "file": "parts/han-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白粉绣花翘头履",
+          "file": "parts/han-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "wei1",
+      "dynasty": "02-魏晋",
+      "dynastyTitle": "魏晋南北朝",
+      "title": "粉白渐变大袖襦裙",
+      "source": "抖音商城 斜塘衣庄云青子",
+      "cover": "covers/wei1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "魏晋双环髻发包",
+          "file": "parts/wei-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "花树金步摇发冠",
+          "file": "parts/wei-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅绿绣花翘头履",
+          "file": "parts/wei-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "wei2",
+      "dynasty": "02-魏晋",
+      "dynastyTitle": "魏晋南北朝",
+      "title": "墨绿米白交领襦裙",
+      "source": "汉尚华莲端木魏晋襦裙",
+      "cover": "covers/wei2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "魏晋双环髻发包",
+          "file": "parts/wei-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "花树金步摇发冠",
+          "file": "parts/wei-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅绿绣花翘头履",
+          "file": "parts/wei-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "wei3",
+      "dynasty": "02-魏晋",
+      "dynastyTitle": "魏晋南北朝",
+      "title": "粉蓝大袖齐腰襦裙",
+      "source": "如梦霓裳CP大袖襦裙",
+      "cover": "covers/wei3.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "魏晋双环髻发包",
+          "file": "parts/wei-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "花树金步摇发冠",
+          "file": "parts/wei-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅绿绣花翘头履",
+          "file": "parts/wei-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "tang1",
+      "dynasty": "03-唐制",
+      "dynastyTitle": "唐制（齐胸襦裙）",
+      "title": "青绿齐胸襦裙套装",
+      "source": "虎窝淘 不夜长安齐胸套装",
+      "cover": "covers/tang1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "唐风双环垫发包",
+          "file": "parts/tang-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "唐风牡丹头面套装",
+          "file": "parts/tang-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅蓝翘头彩凤绣花鞋",
+          "file": "parts/tang-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "tang2",
+      "dynasty": "03-唐制",
+      "dynastyTitle": "唐制（齐胸襦裙）",
+      "title": "蓝橙复原齐胸套装",
+      "source": "抖音商城 羽梦齐胸套装",
+      "cover": "covers/tang2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "唐风双环垫发包",
+          "file": "parts/tang-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "唐风牡丹头面套装",
+          "file": "parts/tang-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅蓝翘头彩凤绣花鞋",
+          "file": "parts/tang-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "tang3",
+      "dynasty": "03-唐制",
+      "dynastyTitle": "唐制（齐胸襦裙）",
+      "title": "红枫齐胸套装（含披帛）",
+      "source": "京东 重回汉唐云庭辞",
+      "cover": "covers/tang3.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "唐风双环垫发包",
+          "file": "parts/tang-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "唐风牡丹头面套装",
+          "file": "parts/tang-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "浅蓝翘头彩凤绣花鞋",
+          "file": "parts/tang-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "song1",
+      "dynasty": "04-宋制",
+      "dynastyTitle": "宋制（褙子套装）",
+      "title": "粉短褙子抹胸宋裤",
+      "source": "ecywang 重回汉唐暮雨",
+      "cover": "covers/song1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "宋制软底盘发发包",
+          "file": "parts/song-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "金珠发冠簪钗套装",
+          "file": "parts/song-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白珍珠流苏宋制弓鞋",
+          "file": "parts/song-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "song2",
+      "dynasty": "04-宋制",
+      "dynastyTitle": "宋制（褙子套装）",
+      "title": "粉长褙子吊带宋裤",
+      "source": "ecywang 重回汉唐玉簟秋",
+      "cover": "covers/song2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "宋制软底盘发发包",
+          "file": "parts/song-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "金珠发冠簪钗套装",
+          "file": "parts/song-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白珍珠流苏宋制弓鞋",
+          "file": "parts/song-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "song3",
+      "dynasty": "04-宋制",
+      "dynastyTitle": "宋制（褙子套装）",
+      "title": "豆绿三件套（褙子+抹胸+裙裤）",
+      "source": "虎窝淘 布许梅妃三件套",
+      "cover": "covers/song3.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "宋制软底盘发发包",
+          "file": "parts/song-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "金珠发冠簪钗套装",
+          "file": "parts/song-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "白珍珠流苏宋制弓鞋",
+          "file": "parts/song-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "ming1",
+      "dynasty": "05-明制",
+      "dynastyTitle": "明制（袄裙）",
+      "title": "红织金袄藏蓝马面裙",
+      "source": "淘礼楼 汉尚华莲九曜",
+      "cover": "covers/ming1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "复原款狄髻发包",
+          "file": "parts/ming-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "多宝狄髻头面套装",
+          "file": "parts/ming-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "米白珍珠翘头弓鞋",
+          "file": "parts/ming-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "ming2",
+      "dynasty": "05-明制",
+      "dynastyTitle": "明制（袄裙）",
+      "title": "黄袄浅绿马面裙",
+      "source": "易库猫 重回汉唐溶溶月",
+      "cover": "covers/ming2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "复原款狄髻发包",
+          "file": "parts/ming-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "多宝狄髻头面套装",
+          "file": "parts/ming-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "米白珍珠翘头弓鞋",
+          "file": "parts/ming-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "ming3",
+      "dynasty": "05-明制",
+      "dynastyTitle": "明制（袄裙）",
+      "title": "粉袄渐变绿马面裙",
+      "source": "抖音商城 揽月小筑袄裙",
+      "cover": "covers/ming3.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "复原款狄髻发包",
+          "file": "parts/ming-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "多宝狄髻头面套装",
+          "file": "parts/ming-headdress.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "米白珍珠翘头弓鞋",
+          "file": "parts/ming-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "qing1",
+      "dynasty": "06-清制",
+      "dynastyTitle": "清制（旗装）",
+      "title": "浅绿绣花清装旗服",
+      "source": "淘宝 满族清装吉服",
+      "cover": "covers/qing1.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "红绒花流苏旗头",
+          "file": "parts/qing-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "红绒花流苏旗头",
+          "file": "parts/qing-hair.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "红面蓝穗花盆底旗鞋",
+          "file": "parts/qing-shoes.jpg"
+        }
+      ]
+    },
+    {
+      "id": "qing2",
+      "dynasty": "06-清制",
+      "dynastyTitle": "清制（旗装）",
+      "title": "粉紫绣花清汉女袍褂套装",
+      "source": "抖音商城 青元百货清汉女套装",
+      "cover": "covers/qing2.jpg",
+      "parts": [
+        {
+          "slot": "发型",
+          "name": "红绒花流苏旗头",
+          "file": "parts/qing-hair.jpg"
+        },
+        {
+          "slot": "头饰",
+          "name": "红绒花流苏旗头",
+          "file": "parts/qing-hair.jpg"
+        },
+        {
+          "slot": "鞋",
+          "name": "红面蓝穗花盆底旗鞋",
+          "file": "parts/qing-shoes.jpg"
+        }
+      ]
+    }
+  ]
+}

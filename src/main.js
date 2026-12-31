@@ -32659,6 +32659,7 @@ function wardrobeUiState() {
       data: null, loading: true, loadError: "",
       settingsOpen: false,
       cat: "all", query: "", closetTab: "default",
+      hanfuSetId: "", hanfuAssets: new Map(), hanfuAssetLoading: new Set(),
       itemThumbs: new Map(), itemThumbLoading: new Set(),
       selected: { upper: "", outer: "", lower: "", shoes: "", bag: "", accessory: "" },
       importing: false, importTotal: 0, importDone: 0, importCurrent: "", importAdded: 0, importErrors: [], importLog: [],
@@ -33134,6 +33135,26 @@ function wdSelectionLabel(ids, items) {
   }).join(" + ");
 }
 
+function wdHanfu() {
+  const st = wardrobeUiState();
+  return (st.data && st.data.hanfu) || { note: "", dynasties: [], sets: [] };
+}
+
+function wdHanfuSets() {
+  return wdHanfu().sets || [];
+}
+
+/** 当前选中的古风套装（整套选择，不单独搭配）；没选或清单里没有返回 null。 */
+function wdHanfuSet() {
+  const st = wardrobeUiState();
+  return st.hanfuSetId ? wdHanfuSets().find((s) => s.id === st.hanfuSetId) || null : null;
+}
+
+/** 古风套装整套试穿的本地缓存键（模特版本 + 套装 id）。 */
+function wdHanfuKey(rev, setId) {
+  return `h${Number(rev) || 0}:${setId}`;
+}
+
 async function wardrobeLoadState(showLoading = true) {
   const st = wardrobeUiState();
   if (showLoading) {
@@ -33149,6 +33170,7 @@ async function wardrobeLoadState(showLoading = true) {
     for (const k of Object.keys(st.selected)) {
       if (st.selected[k] && !ids.has(st.selected[k])) st.selected[k] = "";
     }
+    if (st.hanfuSetId && !((st.data.hanfu && st.data.hanfu.sets) || []).some((s) => s.id === st.hanfuSetId)) st.hanfuSetId = "";
     if (!st.profileDraft) st.profileDraft = wdProfileDraftFrom(st.data.profile);
   } catch (e) {
     st.loading = false;
@@ -33166,6 +33188,10 @@ function wdSyncModelAndTryon() {
   if (model.exists) {
     if (!st.modelImg || st.modelRev !== Number(model.revision || 0)) void wdLoadModelImage();
     if (wdSelectionIds().length && st.tryonStatus !== "ok" && st.tryonStatus !== "loading") wdScheduleTryon(0);
+    else if (st.hanfuSetId && wdHanfuSet() && st.tryonStatus !== "loading") {
+      const hk = wdHanfuKey(wdModelRevision(), st.hanfuSetId);
+      if (!(st.tryonStatus === "ok" && st.tryonKey === hk)) wdScheduleTryon(0);
+    }
   } else {
     st.modelImg = null;
     st.modelDataUrl = "";
@@ -33441,6 +33467,28 @@ function wdApplyTryonData(key, dataUrl, info = {}) {
 function wdScheduleTryon(delay = 650) {
   const st = wardrobeUiState();
   if (st.tryonTimer) { clearTimeout(st.tryonTimer); st.tryonTimer = 0; }
+  // 古风套装：整套试穿（不单独搭配）走单独分支
+  if (st.hanfuSetId) {
+    const set = wdHanfuSet();
+    if (!set) st.hanfuSetId = "";
+    else {
+      const key = wdHanfuKey(wdModelRevision(), set.id);
+      st.tryonKey = key;
+      st.tryonFor = `古风套装 · ${set.title}`;
+      st.tryonError = "";
+      if (st.tryonCache.has(key)) {
+        wdApplyTryonData(key, st.tryonCache.get(key), { cached: true });
+        wdDockTick(); wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+        return;
+      }
+      if (!(st.tryonStatus === "ok" && st.tryonKey === key && st.tryonDataUrl)) {
+        st.tryonStatus = "loading"; st.tryonDataUrl = ""; st.tryonImg = null; st.tryonCached = false; st.tryonTookMs = 0;
+      }
+      wdDockTick(); wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+      st.tryonTimer = setTimeout(() => { st.tryonTimer = 0; void wdRunHanfuTryon(); }, Math.max(0, Number(delay) || 0));
+      return;
+    }
+  }
   const items = wdItems();
   const ids = wdSelectionIds();
   if (!ids.length) {
@@ -33480,6 +33528,7 @@ function wdScheduleTryon(delay = 650) {
 /** 调后端 AI 试穿（模特 + 单品多图参考 → 图生图）；同一组合后端命中缓存会直接返回。 */
 async function wdRunTryon(opts = {}) {
   const st = wardrobeUiState();
+  if (st.hanfuSetId && wdHanfuSet()) { await wdRunHanfuTryon(opts); return; }
   const force = !!opts.force;
   const items = wdItems();
   const ids = wdSelectionIds();
@@ -33637,8 +33686,90 @@ async function wardrobeImportPaths(paths) {
   wdRefresh("all");
 }
 
+/** 选一套古风套装 → 整套 AI 试穿（清空单品选择，不单独搭配）。 */
+function wardrobeSelectHanfu(id) {
+  const st = wardrobeUiState();
+  const set = wdHanfuSets().find((s) => s.id === id);
+  if (!set) return;
+  if (st.hanfuSetId === id && st.tryonStatus === "ok") return;
+  st.hanfuSetId = id;
+  st.selected = Object.assign({}, EMPTY_SELECTION);
+  st.outfit = null;
+  wdRefresh("all");
+  wdScheduleTryon(0);
+}
+
+/** 古风套装整套 AI 试穿（模特 + 套装封面 + 朝代共用配套件 → 图生图）；同套装后端命中缓存秒出。 */
+async function wdRunHanfuTryon(opts = {}) {
+  const st = wardrobeUiState();
+  const force = !!opts.force;
+  const set = wdHanfuSet();
+  if (!set) return;
+  const ig = wdImageGen();
+  if (!ig.available) {
+    st.tryonStatus = "error";
+    st.tryonError = ig.note || "还没有配置生图通道：请到「设置 → 图像生成」配置豆包或本机网关（混元）后再试穿。";
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  if (!wdModelOk()) {
+    st.tryonStatus = "error";
+    st.tryonError = st.modelError || "还没有专属模特：先等专属模特生成好，再试穿。";
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  const rev = wdModelRevision();
+  const key = wdHanfuKey(rev, set.id);
+  const label = `古风套装 · ${set.title}`;
+  if (!force && st.tryonCache.has(key)) {
+    wdApplyTryonData(key, st.tryonCache.get(key), { cached: true });
+    st.tryonFor = label;
+    wdRefresh("compose"); wdRefresh("head");
+    return;
+  }
+  if (st.tryonBusy && st.tryonBusyKey === key && !force) return;
+  st.tryonBusy = true;
+  st.tryonBusyKey = key;
+  st.tryonKey = key;
+  st.tryonFor = label;
+  st.tryonStatus = "loading";
+  st.tryonError = "";
+  st.tryonDataUrl = "";
+  st.tryonImg = null;
+  st.tryonCached = false;
+  st.tryonTookMs = 0;
+  wdDockTick();
+  wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  try {
+    const res = await invoke("wardrobe_hanfu_tryon", { setId: set.id, force });
+    if (!res || !res.dataUrl) throw new Error("古风套装 AI 试穿没有返回图片：请重试。");
+    const dataUrl = String(res.dataUrl);
+    st.tryonCache.set(key, dataUrl);
+    if (st.tryonBusyKey === key) { st.tryonBusy = false; st.tryonBusyKey = ""; }
+    if (st.hanfuSetId === set.id && wdModelRevision() === rev) {
+      wdApplyTryonData(key, dataUrl, { cached: !!res.cached, tookMs: res.tookMs });
+      st.tryonFor = label;
+    }
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  } catch (e) {
+    if (st.tryonBusyKey === key) { st.tryonBusy = false; st.tryonBusyKey = ""; }
+    const msg = String(e && e.message ? e.message : e).split("\n")[0];
+    if (st.hanfuSetId === set.id && wdModelRevision() === rev) {
+      st.tryonStatus = "error";
+      st.tryonError = msg;
+      st.tryonDataUrl = "";
+      st.tryonImg = null;
+      toast(`AI 试穿失败：${msg}`, "error");
+    }
+    wdDockTick();
+    wdRefresh("compose"); wdRefresh("head"); wdRefresh("art");
+  }
+}
+
 function wardrobeToggleItem(id) {
   const st = wardrobeUiState();
+  st.hanfuSetId = "";
   const items = wdItems();
   const it = items.find((x) => x.id === id);
   if (!it) return;
@@ -33655,6 +33786,7 @@ function wardrobeToggleItem(id) {
 
 function wardrobeClearSelection() {
   const st = wardrobeUiState();
+  st.hanfuSetId = "";
   st.selected = Object.assign({}, EMPTY_SELECTION);
   st.outfit = null;
   wdRefresh("all");
@@ -33663,6 +33795,7 @@ function wardrobeClearSelection() {
 
 function wardrobeClearSlot(slot) {
   const st = wardrobeUiState();
+  st.hanfuSetId = "";
   if (Object.prototype.hasOwnProperty.call(st.selected, slot)) st.selected[slot] = "";
   st.outfit = null;
   wdRefresh("all");
@@ -33671,6 +33804,7 @@ function wardrobeClearSlot(slot) {
 
 function wardrobeAutoMatch() {
   const st = wardrobeUiState();
+  st.hanfuSetId = "";
   if (!st.data) return;
   const usable = st.data.items.filter((it) => slotForItem(it));
   if (!usable.length) {
@@ -33909,12 +34043,13 @@ function mountWardrobePage(host) {
     ctx.setTransform(2, 0, 0, 2, 0, 0);
     const ig = wdImageGen();
     const ids = wdSelectionIds();
+    const hasPick = ids.length > 0 || !!st.hanfuSetId;
     const loading = st.modeling || st.tryonStatus === "loading";
     const loadingText = st.modeling ? "正在生成专属模特…" : "AI 试穿中…";
     let emptyText = "";
     if (!ig.available && !st.modelImg) emptyText = "先到 设置 → 图像生成 配置生图通道";
     else if (st.modelError && !st.modelImg) emptyText = "生成模特失败：点下方重新生成";
-    const hintText = (!loading && !ids.length && st.modelImg) ? "点左侧单品，AI 试穿到模特身上" : "";
+    const hintText = (!loading && !hasPick && st.modelImg) ? "点左侧单品或古风套装，AI 试穿到模特身上" : "";
     try {
       drawWardrobeArt(ctx, {
         t: st.artT, px: st.px, py: st.py,
@@ -34135,31 +34270,70 @@ function mountWardrobePage(host) {
     });
   };
 
+  /** 古风套装素材（封面 / 配套件）懒加载：调 wardrobe_hanfu_asset → data URL，缓存到 st.hanfuAssets。 */
+  const wdLoadHanfuAssets = () => {
+    const grid = root("#wdGrid");
+    if (!grid) return;
+    grid.querySelectorAll("img[data-hanfu-asset]").forEach((img) => {
+      const rel = img.dataset.hanfuAsset || "";
+      if (!rel) return;
+      const hit = st.hanfuAssets.get(rel);
+      if (hit) { if (img.getAttribute("src") !== hit) img.src = hit; return; }
+      if (st.hanfuAssetLoading.has(rel)) return;
+      st.hanfuAssetLoading.add(rel);
+      invoke("wardrobe_hanfu_asset", { path: rel })
+        .then((res) => {
+          const url = res && res.dataUrl ? String(res.dataUrl) : "";
+          if (!url) return;
+          st.hanfuAssets.set(rel, url);
+          const g = root("#wdGrid");
+          if (!g) return;
+          g.querySelectorAll("img[data-hanfu-asset]").forEach((el) => {
+            if (el.dataset.hanfuAsset === rel) el.src = url;
+          });
+        })
+        .catch(() => {})
+        .finally(() => { st.hanfuAssetLoading.delete(rel); });
+    });
+  };
+
   const renderLeft = () => {
     const countEl = root("#wdItemsCount");
     if (!countEl) return;
     const items = wdItems();
     countEl.textContent = `${items.length} 件`;
     const isDef = (it) => it.origin === "default";
-    const tab = st.closetTab === "user" ? "user" : "default";
-    const tabItems = items.filter((it) => (tab === "default" ? isDef(it) : !isDef(it)));
+    const hanfu = wdHanfu();
+    const hanfuSets = hanfu.sets || [];
+    const tab = st.closetTab === "hanfu" ? "hanfu" : st.closetTab === "user" ? "user" : "default";
+    const tabItems = tab === "hanfu" ? [] : items.filter((it) => (tab === "default" ? isDef(it) : !isDef(it)));
     const tabsBox = root("#wdClosetTabs");
     if (tabsBox) {
       const nDef = items.filter(isDef).length;
       const nUser = items.length - nDef;
-      tabsBox.innerHTML = `<button type="button" class="wd-ctab ${tab !== "user" ? "on" : ""}" data-wd-act="closetTab" data-tab="default">系统默认 <b>${nDef}</b></button><button type="button" class="wd-ctab ${tab === "user" ? "on" : ""}" data-wd-act="closetTab" data-tab="user">用户生成 <b>${nUser}</b></button>`;
+      tabsBox.innerHTML = `<button type="button" class="wd-ctab ${tab === "default" ? "on" : ""}" data-wd-act="closetTab" data-tab="default">系统默认 <b>${nDef}</b></button><button type="button" class="wd-ctab ${tab === "user" ? "on" : ""}" data-wd-act="closetTab" data-tab="user">用户生成 <b>${nUser}</b></button><button type="button" class="wd-ctab ${tab === "hanfu" ? "on" : ""}" data-wd-act="closetTab" data-tab="hanfu" title="古风套装（汉服朝代套装库）：整套选择，不单独搭配">古风套装 <b>${hanfuSets.length}</b></button>`;
     }
-    // 左侧分类（按当前搜索 / 当前 tab 统计数量）
+    // 左侧分类（按当前搜索 / 当前 tab 统计数量）；古风套装 tab 显示朝代
     const catsBox = root("#wdCats");
     if (catsBox) {
-      const searched = filterItems(tabItems, { cat: "all", query: st.query });
-      const counts = {};
-      for (const it of searched) counts[it.category] = (counts[it.category] || 0) + 1;
-      const chips = [{ id: "all", label: "全部", n: searched.length }];
-      for (const c of WD_CATEGORIES) {
-        if (counts[c.id] || st.cat === c.id) chips.push({ id: c.id, label: c.label, n: counts[c.id] || 0 });
+      if (tab === "hanfu") {
+        const counts = {};
+        for (const s of hanfuSets) counts[s.dynasty] = (counts[s.dynasty] || 0) + 1;
+        const chips = [{ id: "all", label: "全部", n: hanfuSets.length }];
+        for (const d of hanfu.dynasties || []) {
+          if (counts[d.slug] || st.cat === d.slug) chips.push({ id: d.slug, label: d.title, n: counts[d.slug] || 0 });
+        }
+        catsBox.innerHTML = chips.map((c) => `<button type="button" class="wd-chip ${st.cat === c.id ? "active" : ""}" data-wd-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+      } else {
+        const searched = filterItems(tabItems, { cat: "all", query: st.query });
+        const counts = {};
+        for (const it of searched) counts[it.category] = (counts[it.category] || 0) + 1;
+        const chips = [{ id: "all", label: "全部", n: searched.length }];
+        for (const c of WD_CATEGORIES) {
+          if (counts[c.id] || st.cat === c.id) chips.push({ id: c.id, label: c.label, n: counts[c.id] || 0 });
+        }
+        catsBox.innerHTML = chips.map((c) => `<button type="button" class="wd-chip ${st.cat === c.id ? "active" : ""}" data-wd-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
       }
-      catsBox.innerHTML = chips.map((c) => `<button type="button" class="wd-chip ${st.cat === c.id ? "active" : ""}" data-wd-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
     }
     renderImportBanner();
     const grid = root("#wdGrid");
@@ -34174,6 +34348,41 @@ function mountWardrobePage(host) {
     if (st.loading && !st.data) {
       grid.innerHTML = "";
       empty.innerHTML = `<div class="ic-empty"><span class="spinner"></span> 正在读取衣柜…</div>`;
+      return;
+    }
+    if (tab === "hanfu") {
+      const sets = hanfuSets.filter((s) => st.cat === "all" || s.dynasty === st.cat);
+      if (!sets.length) {
+        grid.innerHTML = "";
+        empty.innerHTML = `<div class="ic-hint">${icon("info", 12)} 没有匹配的古风套装：换个朝代试试。</div>`;
+        return;
+      }
+      empty.innerHTML = "";
+      const active = st.hanfuSetId;
+      const setCard = (s) => `<article class="wd-card wd-hanfu-card ${active === s.id ? "selected" : ""}" data-hanfu-id="${esc(s.id)}" title="${esc(s.title)}${s.source ? " · " + esc(s.source) : ""}">
+        <button class="wd-card-img wd-card-img-btn wd-hanfu-cover-btn" type="button" data-wd-act="zoomHanfu" data-id="${esc(s.id)}" title="点击放大查看整套" aria-label="放大查看 ${esc(s.title)}">
+          <img data-hanfu-asset="${esc(s.cover)}" alt="${esc(s.title)}" loading="lazy" decoding="async" />
+          ${active === s.id ? `<span class="wd-card-slot">已选 · 整套</span>` : ""}
+        </button>
+        <div class="wd-card-name">${esc(s.title)}</div>
+        <div class="wd-card-meta"><span>${esc(s.dynastyTitle)}</span></div>
+        <div class="wd-hanfu-parts">${(s.parts || []).map((p) => `<span title="${esc(p.name)}">${esc(p.slot)} · ${esc(p.name)}</span>`).join("")}</div>
+        <div class="wd-color-row">
+          <button class="btn-sm wd-pick-btn wd-hanfu-pick ${active === s.id ? "primary" : ""}" type="button" data-wd-act="hanfuSelect" data-id="${esc(s.id)}" title="以整套形式 AI 试穿这套古风套装（不单独搭配）">${active === s.id ? "已选 · 整套试穿" : "整套试穿"}</button>
+        </div>
+      </article>`;
+      const hgroups = new Map();
+      for (const s of sets) { if (!hgroups.has(s.dynasty)) hgroups.set(s.dynasty, []); hgroups.get(s.dynasty).push(s); }
+      const dynOrder = (hanfu.dynasties || []).map((d) => d.slug);
+      const hkeys = [...dynOrder.filter((k) => hgroups.has(k)), ...[...hgroups.keys()].filter((k) => !dynOrder.includes(k))];
+      grid.innerHTML = hkeys.map((k) => {
+        const d = (hanfu.dynasties || []).find((x) => x.slug === k);
+        return `<section class="wd-season-block">
+        <div class="wd-season-head"><span>${esc(d ? d.title : k)}</span><b>${hgroups.get(k).length} 套</b></div>
+        <div class="wd-season-grid">${hgroups.get(k).map(setCard).join("")}</div>
+      </section>`;
+      }).join("");
+      wdLoadHanfuAssets();
       return;
     }
     if (!tabItems.length) {
@@ -34239,13 +34448,17 @@ function mountWardrobePage(host) {
     if (!box) return;
     const items = wdItems();
     const sel = wdSelectedItems();
-    const hasAny = WD_SLOTS.some((s) => !!sel[s.id]);
+    const hset = wdHanfuSet();
+    const hasAny = WD_SLOTS.some((s) => !!sel[s.id]) || !!hset;
     const dressOn = !!(sel.upper && sel.upper.category === "dress");
     const ig = wdImageGen();
     const modelOk = wdModelOk();
     const loading = st.tryonStatus === "loading";
     const ok = st.tryonStatus === "ok";
-    const slotChips = WD_SLOTS.map((s) => {
+    const slotChips = hset
+      ? `<span class="wd-slot-chip on"><b>整套</b><span class="wd-slot-name">${esc(hset.title)}</span><button type="button" class="wd-slot-x" data-wd-act="clear" title="取消这套古风套装">${icon("x", 10)}</button></span>` +
+        (hset.parts || []).map((pt) => `<span class="wd-slot-chip on wd-slot-part" title="${esc(pt.name)}"><b>${esc(pt.slot)}</b><span class="wd-slot-name">${esc(pt.name)}</span></span>`).join("")
+      : WD_SLOTS.map((s) => {
       const it = sel[s.id];
       const skipped = s.id === "lower" && dressOn;
       return `<span class="wd-slot-chip ${it ? "on" : ""} ${skipped ? "skip" : ""}" title="${esc(s.hint)}">
@@ -34255,12 +34468,14 @@ function mountWardrobePage(host) {
       </span>`;
     }).join("");
     const outfit = st.outfit;
-    const title = outfit ? outfit.title : hasAny ? outfitTitleFromSelection(st.selected, items) : "";
-    const reason = outfit
+    const title = hset ? `古风套装 · ${hset.title}` : outfit ? outfit.title : hasAny ? outfitTitleFromSelection(st.selected, items) : "";
+    const reason = hset
+      ? `古风套装以整套形式试穿（不单独搭配）：${hset.dynastyTitle} · 服装 + 配套发型 / 头饰 / 鞋 一起换上身；点「整套试穿」可重新生成。`
+      : outfit
       ? outfit.reason
       : hasAny
         ? "已选好的单品会自动 AI 试穿；点左侧单品可随时更换，点「自动搭配」按颜色 / 偏好 / 反馈帮你挑一套。"
-        : "点左侧衣柜里的单品（上衣 / 裤子 / 鞋子…）→ AI 用专属模特全身照 + 每件单品生成真实上身照；也可以点「自动搭配」让衣柜帮你挑一套。";
+        : "点左侧衣柜里的单品（上衣 / 裤子 / 鞋子…）→ AI 用专属模特全身照 + 每件单品生成真实上身照；也可以点「自动搭配」让衣柜帮你挑一套，或切「古风套装」整套试穿。";
     const prof = (st.data && st.data.profile) || {};
     const fb = feedbackStats((st.data && st.data.outfits) || []);
     let tryonBtn = "";
@@ -34294,7 +34509,7 @@ function mountWardrobePage(host) {
     }
     box.innerHTML = `
       <div class="ic-card-head">
-        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>穿搭面板</span>${hasAny ? `<span class="ic-badge ok">已选 ${Object.values(sel).filter(Boolean).length} 件</span>` : `<span class="ic-badge">未选</span>`}</div>
+        <div class="ic-card-title">${icon("wand-sparkles", 15)}<span>穿搭面板</span>${hset ? `<span class="ic-badge ok">古风套装 · 整套</span>` : hasAny ? `<span class="ic-badge ok">已选 ${Object.values(sel).filter(Boolean).length} 件</span>` : `<span class="ic-badge">未选</span>`}</div>
         <div class="ic-card-actions">
           ${tryonBtn}
           <button class="btn-sm" type="button" data-wd-act="auto" title="本地规则即时搭配：颜色协调 + 偏好 + 喜欢 / 不喜欢反馈；选好自动 AI 试穿">${icon("sparkles", 12)} 自动搭配</button>
@@ -34383,7 +34598,7 @@ function mountWardrobePage(host) {
     const btn = ev.target.closest("[data-wd-act]");
     if (!btn) return;
     const act = btn.dataset.wdAct || "";
-    if (act === "closetTab") { st.closetTab = btn.dataset.tab === "user" ? "user" : "default"; st.cat = "all"; renderLeft(); return; }
+    if (act === "closetTab") { st.closetTab = btn.dataset.tab === "hanfu" ? "hanfu" : btn.dataset.tab === "user" ? "user" : "default"; st.cat = "all"; renderLeft(); return; }
     if (act === "zoomItem") {
       const id = btn.dataset.id || "";
       const name = btn.dataset.name || "单品大图";
@@ -34397,6 +34612,19 @@ function mountWardrobePage(host) {
     if (act === "addImages") { void wardrobePickAndImport(); return; }
     if (act === "refresh") { void wardrobeLoadState(true); return; }
     if (act === "toggleItem") { wardrobeToggleItem(btn.dataset.id || ""); return; }
+    if (act === "hanfuSelect") { wardrobeSelectHanfu(btn.dataset.id || ""); return; }
+    if (act === "zoomHanfu") {
+      const s = wdHanfuSets().find((x) => x.id === btn.dataset.id);
+      if (!s) return;
+      const hit = st.hanfuAssets.get(s.cover);
+      if (hit) { wdOpenLightbox(hit, `古风套装 · ${s.title}`); return; }
+      void invoke("wardrobe_hanfu_asset", { path: s.cover })
+        .then((res) => {
+          if (res && res.dataUrl) { st.hanfuAssets.set(s.cover, res.dataUrl); wdOpenLightbox(res.dataUrl, `古风套装 · ${s.title}`); }
+        })
+        .catch((e) => toast(`打开大图失败：${String(e && e.message ? e.message : e).split("\n")[0]}`, "error"));
+      return;
+    }
     if (act === "fav") {
       ev.stopPropagation();
       const it = wdItems().find((x) => x.id === btn.dataset.id);

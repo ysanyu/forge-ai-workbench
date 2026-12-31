@@ -757,6 +757,39 @@ fn route(rel: &str, req: &HttpReq, root: &Path, cfg: &CfgGetter) -> RouteOut {
             json_result(crate::wardrobe::record_outfit_in(root, &outfit, &kind))
         }
 
+        // ---- 古风套装（汉服朝代套装库）：封面 / 配套件素材 + 整套 AI 试穿 ----
+        ("GET", p) if p.starts_with("api/hanfu/") && (p.ends_with(".jpg") || p.ends_with(".png") || p.ends_with(".webp")) => {
+            let rel = &p["api/hanfu/".len()..];
+            match crate::wardrobe_hanfu::asset_bytes(rel) {
+                Some(bytes) => RouteOut::Raw(200, crate::wardrobe_hanfu::mime_of(bytes), bytes.to_vec()),
+                None => RouteOut::Json(404, json!({ "ok": false, "error": "找不到古风套装素材：请刷新衣柜后重试。" })),
+            }
+        }
+        ("POST", "api/hanfu/tryon") => {
+            let c = (*cfg)();
+            let body = parse_json(&req.body);
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            match crate::wardrobe::hanfu_tryon_in(root, c.as_ref(), &id, force) {
+                Ok(v) => {
+                    let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    RouteOut::Json(
+                        200,
+                        json!({
+                            "ok": true,
+                            "cached": v.get("cached").cloned().unwrap_or(json!(false)),
+                            "key": key,
+                            "title": v.get("title").cloned().unwrap_or(json!("")),
+                            "revision": v.get("revision").cloned().unwrap_or(json!(0)),
+                            "setId": v.get("setId").cloned().unwrap_or(json!("")),
+                            "tookMs": v.get("tookMs").cloned().unwrap_or(json!(0)),
+                            "imageUrl": format!("api/tryon/{}.png", key),
+                        }),
+                    )
+                }
+                Err(e) => RouteOut::Json(400, json!({ "ok": false, "error": e })),
+            }
+        }
         _ => RouteOut::Json(404, json!({ "ok": false, "error": "接口不存在" })),
     }
 }
@@ -951,6 +984,23 @@ mod tests {
         let def_img = client.get(format!("{}api/item-image/{}", base, def_id)).send().unwrap();
         assert_eq!(def_img.status().as_u16(), 200);
         assert!(def_img.bytes().unwrap().len() > 100, "系统默认单品大图应可读取");
+        // 古风套装（汉服朝代套装库）：state 带 17 套 · 6 朝代；封面走 api/hanfu/<rel> 白名单；整套试穿缺配置给人话错误
+        let hf = &st["hanfu"];
+        assert_eq!(hf["sets"].as_array().unwrap().len(), 17, "古风套装应为 17 套");
+        assert_eq!(hf["dynasties"].as_array().unwrap().len(), 6, "古风套装应有 6 个朝代分组");
+        assert_eq!(hf["sets"][0]["id"], "han1");
+        assert!(hf["sets"][0]["parts"].as_array().unwrap().len() >= 2, "套装应带配套件（发型 / 头饰 / 鞋）");
+        let hcover = client.get(format!("{}api/hanfu/covers/han1.jpg", base)).send().unwrap();
+        assert_eq!(hcover.status().as_u16(), 200);
+        assert!(hcover.bytes().unwrap().starts_with(&[0xFF, 0xD8]), "古风套装封面应返回 JPEG");
+        let hbad = client.get(format!("{}api/hanfu/../Cargo.toml", base)).send().unwrap();
+        assert_eq!(hbad.status().as_u16(), 404, "非白名单素材应 404");
+        let htry: Value = client.post(format!("{}api/hanfu/tryon", base)).json(&json!({"id": "han1"})).send().unwrap().json().unwrap();
+        assert_eq!(htry["ok"], false, "无生图通道时应返回可读错误：{:?}", htry);
+        assert!(!htry["error"].as_str().unwrap_or("").is_empty());
+        let htry2: Value = client.post(format!("{}api/hanfu/tryon", base)).json(&json!({"id": "nope"})).send().unwrap().json().unwrap();
+        assert_eq!(htry2["ok"], false);
+        assert!(htry2["error"].as_str().unwrap_or("").contains("找不到古风套装"), "{:?}", htry2);
         // 系统默认衣物可调主色（写本机覆盖），但不能改分类 / 移出
         let cset: Value = client
             .post(format!("{}api/item/color", base))

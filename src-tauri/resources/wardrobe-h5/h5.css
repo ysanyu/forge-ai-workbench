@@ -169,6 +169,13 @@ body {
   position: relative; height: 120px; border-radius: 10px; background: #f4eee0; display: grid; place-items: center; overflow: hidden;
 }
 .card-img img { max-width: 92%; max-height: 94%; object-fit: contain; display: block; filter: drop-shadow(0 3px 4px rgba(30, 20, 10, .16)); }
+/* 古风套装（汉服朝代套装库）：整套选择卡片（封面 + 朝代 + 配套件 + 整套试穿） */
+.hanfu-card .hanfu-cover-btn { height: 150px; background: #f6f1e7; }
+.hanfu-card .hanfu-cover-btn img { max-width: 96%; max-height: 96%; filter: none; }
+.hanfu-parts { display: flex; flex-wrap: wrap; gap: 4px; }
+.hanfu-parts span { font-size: 10.5px; line-height: 1.5; padding: 1px 6px; border-radius: 999px; background: #f4eee0; color: var(--muted); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hanfu-card .pick-btn { width: 100%; }
+.slot-part { opacity: .92; }
 .card-noimg { color: var(--muted); font-size: 12px; }
 .card-slot {
   position: absolute; left: 5px; top: 5px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;

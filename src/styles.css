@@ -9746,6 +9746,13 @@ select[data-preset-picker] { cursor: pointer; }
 .wd-season-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 0 1px; }
 .wd-season-head b { font-size: 10.5px; font-weight: 600; color: var(--muted-2); }
 .wd-season-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
+/* 古风套装（汉服朝代套装库）：整套选择卡片（封面 + 朝代 + 配套件 + 整套试穿） */
+.wd-hanfu-card .wd-hanfu-cover-btn { height: 150px; background: #f6f1e7; }
+.wd-hanfu-card .wd-hanfu-cover-btn img { max-width: 96%; max-height: 96%; filter: none; }
+.wd-hanfu-parts { display: flex; flex-wrap: wrap; gap: 4px; }
+.wd-hanfu-parts span { font-size: 10.5px; line-height: 1.5; padding: 1px 6px; border-radius: 999px; background: var(--sunken); color: var(--muted); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-hanfu-pick { width: 100%; margin-left: 0; }
+.wd-slot-part { opacity: .92; }
 .wd-card-img-btn { border: 0; padding: 0; width: 100%; cursor: zoom-in; font: inherit; color: inherit; }
 .wd-color-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .wd-color-row-k { font-size: 10.5px; color: var(--muted-2); }

@@ -40,7 +40,7 @@ const S = {
   tryonStatus: "idle", tryonKey: "", tryonFor: "", tryonUrl: "", tryonError: "",
   tryonCached: false, tryonTookMs: 0, tryonImgReady: false, tryonCache: new Map(), tryonTimer: 0, tryonBusyKey: "",
   tryonServerKey: "", tryonServerKeys: new Map(),
-  currentLiked: false, favBusy: false, closetTab: "default",
+  currentLiked: false, favBusy: false, closetTab: "default", hanfuSetId: "",
   importing: false, importTotal: 0, importDone: 0, importAdded: 0, importCurrent: "", importLog: [], importErrors: [],
   busyItem: "", savingProfile: false, settingsMsg: "",
 };
@@ -108,6 +108,10 @@ const modelOk = () => !!(S.data && S.data.model && S.data.model.exists);
 const modelRevision = () => (S.data && S.data.model && Number(S.data.model.revision)) || 0;
 const selectionIds = () => tryonSelectionIds(S.selected, items());
 const selectedItems = () => resolveSelected(S.selected, items());
+const hanfu = () => (S.data && S.data.hanfu) || { note: "", dynasties: [], sets: [] };
+const hanfuSets = () => hanfu().sets || [];
+const hanfuSet = () => (S.hanfuSetId ? hanfuSets().find((s) => s.id === S.hanfuSetId) || null : null);
+const hanfuKey = (rev, id) => `h${Number(rev) || 0}:${id}`;
 function selectionLabel(ids) {
   return ids.map((id) => {
     const it = items().find((x) => x.id === id);
@@ -132,6 +136,7 @@ async function loadState() {
     for (const k of Object.keys(S.selected)) {
       if (S.selected[k] && !ids.has(S.selected[k])) S.selected[k] = "";
     }
+    if (S.hanfuSetId && !hanfuSets().some((s) => s.id === S.hanfuSetId)) S.hanfuSetId = "";
     syncModel();
   } catch (e) {
     S.loading = false;
@@ -150,6 +155,10 @@ function syncModel() {
       S.modelUrl = `api/model?rev=${m.revision}&v=${Date.now()}`;
     }
     if (selectionIds().length && S.tryonStatus !== "ok" && S.tryonStatus !== "loading") scheduleTryon(0);
+    else if (S.hanfuSetId && hanfuSet() && S.tryonStatus !== "loading") {
+      const hk = hanfuKey(modelRevision(), S.hanfuSetId);
+      if (!(S.tryonStatus === "ok" && S.tryonKey === hk)) scheduleTryon(0);
+    }
   } else {
     S.modelUrl = "";
     S.modelRev = 0;
@@ -286,6 +295,28 @@ async function removeModel(id) {
 
 function scheduleTryon(delay = 650) {
   if (S.tryonTimer) { clearTimeout(S.tryonTimer); S.tryonTimer = 0; }
+  // 古风套装：整套试穿（不单独搭配）走单独分支
+  if (S.hanfuSetId) {
+    const set = hanfuSet();
+    if (!set) S.hanfuSetId = "";
+    else {
+      const key = hanfuKey(modelRevision(), set.id);
+      S.tryonKey = key;
+      S.tryonFor = `古风套装 · ${set.title}`;
+      S.tryonError = "";
+      if (S.tryonCache.has(key)) {
+        applyTryon(key, S.tryonCache.get(key), { cached: true, serverKey: S.tryonServerKeys.get(key) || "" });
+        renderAll();
+        return;
+      }
+      if (!(S.tryonStatus === "ok" && S.tryonKey === key && S.tryonUrl)) {
+        S.tryonStatus = "loading"; S.tryonUrl = ""; S.tryonImgReady = false; S.tryonCached = false; S.tryonTookMs = 0;
+      }
+      renderAll();
+      S.tryonTimer = setTimeout(() => { S.tryonTimer = 0; void runHanfuTryon(); }, Math.max(0, Number(delay) || 0));
+      return;
+    }
+  }
   const ids = selectionIds();
   if (!ids.length) {
     S.tryonStatus = "idle"; S.tryonKey = ""; S.tryonFor = ""; S.tryonUrl = ""; S.tryonError = ""; S.tryonImgReady = false; S.currentLiked = false; S.tryonServerKey = "";
@@ -339,6 +370,7 @@ function applyTryon(key, url, info = {}) {
 }
 
 async function runTryon(opts = {}) {
+  if (S.hanfuSetId && hanfuSet()) { await runHanfuTryon(opts); return; }
   const force = !!opts.force;
   const ids = selectionIds();
   if (!ids.length) return;
@@ -397,9 +429,83 @@ async function runTryon(opts = {}) {
   }
 }
 
+/** 古风套装整套 AI 试穿（POST api/hanfu/tryon → imageUrl）；同套装后端命中缓存秒出。 */
+async function runHanfuTryon(opts = {}) {
+  const force = !!opts.force;
+  const set = hanfuSet();
+  if (!set) return;
+  const ig = imageGen();
+  if (!ig.available) {
+    S.tryonStatus = "error";
+    S.tryonError = ig.note || "还没有配置生图通道：请在电脑上「设置 → 图像生成」配置豆包或本机网关（混元）后再试穿。";
+    renderAll();
+    return;
+  }
+  if (!modelOk()) {
+    S.tryonStatus = "error";
+    S.tryonError = S.modelError || "还没有专属模特：等电脑生成好专属模特后再试穿。";
+    renderAll();
+    return;
+  }
+  const rev = modelRevision();
+  const key = hanfuKey(rev, set.id);
+  const label = `古风套装 · ${set.title}`;
+  if (!force && S.tryonCache.has(key)) {
+    applyTryon(key, S.tryonCache.get(key), { cached: true, serverKey: S.tryonServerKeys.get(key) || "" });
+    renderAll();
+    return;
+  }
+  if (S.tryonBusyKey === key && !force) return;
+  S.tryonBusyKey = key;
+  S.tryonKey = key;
+  S.tryonFor = label;
+  S.tryonStatus = "loading";
+  S.tryonError = "";
+  S.tryonUrl = "";
+  S.tryonImgReady = false;
+  S.tryonCached = false;
+  S.tryonTookMs = 0;
+  renderAll();
+  try {
+    const res = await api("hanfu/tryon", { method: "POST", body: JSON.stringify({ id: set.id, force }) });
+    if (S.tryonBusyKey === key) S.tryonBusyKey = "";
+    const url = String(res.imageUrl || "") + `?v=${Date.now()}`;
+    const serverKey = String(res.key || ""); // 后端 tryon key（我的喜欢接口要求）
+    if (serverKey) S.tryonServerKeys.set(key, serverKey);
+    S.tryonCache.set(key, url);
+    if (S.hanfuSetId === set.id && modelRevision() === rev) applyTryon(key, url, { cached: !!res.cached, tookMs: res.tookMs, serverKey });
+    renderAll();
+  } catch (e) {
+    if (S.tryonBusyKey === key) S.tryonBusyKey = "";
+    const msg = e.message || String(e);
+    if (S.hanfuSetId === set.id && modelRevision() === rev) {
+      S.tryonStatus = "error";
+      S.tryonError = msg;
+      S.tryonUrl = "";
+      S.tryonImgReady = false;
+      toast("AI 试穿失败：" + msg);
+    }
+    renderAll();
+  }
+}
+
+/** 选一套古风套装 → 整套 AI 试穿（清空单品选择，不单独搭配）。 */
+function selectHanfu(id) {
+  const set = hanfuSets().find((s) => s.id === id);
+  if (!set) return;
+  if (S.hanfuSetId === id && S.tryonStatus === "ok") return;
+  S.hanfuSetId = id;
+  S.selected = Object.assign({}, EMPTY_SELECTION);
+  S.outfit = null;
+  switchTab("try");
+  renderAll();
+  scheduleTryon(0);
+}
+
 // ---------- 衣柜操作 ----------
 
 function toggleItem(id) {
+  S.hanfuSetId = "";
   const it = items().find((x) => x.id === id);
   if (!it) return;
   const slot = slotForItem(it);
@@ -413,18 +519,21 @@ function toggleItem(id) {
 }
 
 function clearSlot(slot) {
+  S.hanfuSetId = "";
   if (Object.prototype.hasOwnProperty.call(S.selected, slot)) S.selected[slot] = "";
   S.outfit = null;
   scheduleTryon(650);
 }
 
 function clearSelection() {
+  S.hanfuSetId = "";
   S.selected = Object.assign({}, EMPTY_SELECTION);
   S.outfit = null;
   scheduleTryon(0);
 }
 
 function autoMatch() {
+  S.hanfuSetId = "";
   const usable = items().filter((it) => slotForItem(it));
   if (!usable.length) {
     toast("衣柜里还没有可搭配的单品：先去「我的衣柜」添加照片。");
@@ -1185,7 +1294,8 @@ function renderTryPane() {
   if (!pane || S.tab !== "try") return;
   const ig = imageGen();
   const sel = selectedItems();
-  const hasAny = WD_SLOTS.some((s) => !!sel[s.id]);
+  const hset = hanfuSet();
+  const hasAny = WD_SLOTS.some((s) => !!sel[s.id]) || !!hset;
   const dressOn = !!(sel.upper && sel.upper.category === "dress");
   // loading 必须持续到换装完成：AI 返回后还要等新图真正加载（tryonImgReady）才撤掉 loading
   const loading = S.modelLoading || S.tryonStatus === "loading" || (S.tryonStatus === "ok" && !!S.tryonUrl && !S.tryonImgReady);
@@ -1201,7 +1311,7 @@ function renderTryPane() {
       </button>
       ${!loading && showTryon ? `<button type="button" class="stage-fav ${S.currentLiked ? "on" : ""}" data-act="toggleLike" title="${S.currentLiked ? "取消喜欢" : "喜欢这张成片（收藏到我的喜欢）"}" aria-label="${S.currentLiked ? "取消喜欢" : "喜欢"}">${ico("heart", 20)}</button>` : ""}
       ${loading ? `<div class="stage-overlay">${spinner}<span>${esc(stageLoadingText)}</span></div>` : ""}
-      <div class="stage-tag">${showTryon ? "AI 试穿成片 · 按单品真实上身" : "专属模特 · AI 生成全身照"}</div>
+      <div class="stage-tag">${showTryon ? (hset ? "AI 试穿成片 · 古风套装整套上身" : "AI 试穿成片 · 按单品真实上身") : "专属模特 · AI 生成全身照"}</div>
     </div>`;
   } else {
     const hint = S.modelLoading
@@ -1226,7 +1336,10 @@ function renderTryPane() {
   else if (hasAny) note = `<div class="note">选好单品后会自动 AI 试穿（约 15~25 秒）；同一组合已缓存就秒出。</div>`;
   else note = `<div class="note">在「我的衣柜」点选单品 → 自动 AI 试穿到专属模特身上（真实上身、贴合身体、方向正确）。</div>`;
 
-  const slotChips = WD_SLOTS.map((s) => {
+  const slotChips = hset
+    ? `<span class="slot-chip on"><b>整套</b><span class="slot-name">${esc(hset.title)}</span><button type="button" class="slot-x" data-act="clear" aria-label="取消这套古风套装">×</button></span>` +
+      (hset.parts || []).map((pt) => `<span class="slot-chip on slot-part" title="${esc(pt.name)}"><b>${esc(pt.slot)}</b><span class="slot-name">${esc(pt.name)}</span></span>`).join("")
+    : WD_SLOTS.map((s) => {
     const it = sel[s.id];
     const skipped = s.id === "lower" && dressOn;
     return `<span class="slot-chip ${it ? "on" : ""} ${skipped ? "skip" : ""}">
@@ -1240,12 +1353,14 @@ function renderTryPane() {
   else if (ok && S.tryonUrl) tryBtn = `<button class="btn" type="button" data-act="tryon" data-force="1">重新试穿</button>`;
   else tryBtn = `<button class="btn primary" type="button" data-act="tryon" ${hasAny && ig.available && modelOk() ? "" : "disabled"}>${ico("sparkles", 15)} AI 试穿</button>`;
 
-  const title = S.outfit ? S.outfit.title : hasAny ? outfitTitleFromSelection(S.selected, items()) : "";
-  const reason = S.outfit
+  const title = hset ? `古风套装 · ${hset.title}` : S.outfit ? S.outfit.title : hasAny ? outfitTitleFromSelection(S.selected, items()) : "";
+  const reason = hset
+    ? `古风套装以整套形式试穿（不单独搭配）：${hset.dynastyTitle} · 服装 + 配套发型 / 头饰 / 鞋 一起换上身；点「重新试穿」可重新生成。`
+    : S.outfit
     ? S.outfit.reason
     : hasAny
       ? "已选好的单品会自动 AI 试穿；点单品可随时更换，点「自动搭配」让衣柜帮你挑一套。"
-      : "点「我的衣柜」挑单品；也可以点「自动搭配」让衣柜帮你挑一套。";
+      : "点「我的衣柜」挑单品；也可以点「自动搭配」让衣柜帮你挑一套，或在「古风套装」tab 整套试穿。";
   const prof = (S.data && S.data.profile) || {};
   const fb = feedbackStats((S.data && S.data.outfits) || []);
   pane.innerHTML = `
@@ -1276,20 +1391,33 @@ function itemColorHex(it) {
   return String((it && it.colorHex) || colorHex((it && it.color) || ""));
 }
 function closetTabItems() {
+  if (S.closetTab === "hanfu") return [];
   const tab = S.closetTab === "user" ? "user" : "default";
   return items().filter((it) => (tab === "default" ? itemOrigin(it) === "default" : itemOrigin(it) !== "default"));
 }
 
 function renderClosetTabs() {
+  const hf = hanfu();
+  const hsets = hf.sets || [];
   const box = $("#closetTabs");
   if (box) {
     const all = items();
     const nDef = all.filter((it) => itemOrigin(it) === "default").length;
     const nUser = all.length - nDef;
-    box.innerHTML = `<button type="button" class="ctab ${S.closetTab !== "user" ? "on" : ""}" data-act="closetTab" data-tab="default">系统默认 <b>${nDef}</b></button><button type="button" class="ctab ${S.closetTab === "user" ? "on" : ""}" data-act="closetTab" data-tab="user">用户生成 <b>${nUser}</b></button>`;
+    box.innerHTML = `<button type="button" class="ctab ${S.closetTab === "default" ? "on" : ""}" data-act="closetTab" data-tab="default">系统默认 <b>${nDef}</b></button><button type="button" class="ctab ${S.closetTab === "user" ? "on" : ""}" data-act="closetTab" data-tab="user">用户生成 <b>${nUser}</b></button><button type="button" class="ctab ${S.closetTab === "hanfu" ? "on" : ""}" data-act="closetTab" data-tab="hanfu" title="古风套装（整套选择，不单独搭配）">古风套装 <b>${hsets.length}</b></button>`;
   }
   const side = $("#catChips");
   if (!side) return;
+  if (S.closetTab === "hanfu") {
+    const counts = {};
+    for (const x of hsets) counts[x.dynasty] = (counts[x.dynasty] || 0) + 1;
+    const chips = [{ id: "all", label: "全部", n: hsets.length }];
+    for (const d of hf.dynasties || []) {
+      if (counts[d.slug] || S.cat === d.slug) chips.push({ id: d.slug, label: d.title, n: counts[d.slug] || 0 });
+    }
+    side.innerHTML = chips.map((c) => `<button type="button" class="chip ${S.cat === c.id ? "active" : ""}" data-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+    return;
+  }
   const list = closetTabItems();
   const searched = filterItems(list, { cat: "all", query: S.query });
   const counts = {};
@@ -1299,6 +1427,20 @@ function renderClosetTabs() {
     if (counts[c.id] || S.cat === c.id) chips.push({ id: c.id, label: c.label, n: counts[c.id] || 0 });
   }
   side.innerHTML = chips.map((c) => `<button type="button" class="chip ${S.cat === c.id ? "active" : ""}" data-act="cat" data-cat="${esc(c.id)}">${esc(c.label)} <b>${c.n}</b></button>`).join("");
+}
+
+function hanfuSetCard(x) {
+  const active = S.hanfuSetId === x.id;
+  return `<article class="card hanfu-card ${active ? "selected" : ""}" data-hanfu-id="${esc(x.id)}">
+    <button type="button" class="card-img card-img-btn hanfu-cover-btn" data-act="zoomHanfu" data-id="${esc(x.id)}" aria-label="放大查看 ${esc(x.title)}">
+      <img src="api/hanfu/${esc(x.cover)}" alt="${esc(x.title)}" loading="lazy" decoding="async">
+      ${active ? `<span class="card-slot">已选 · 整套</span>` : ""}
+    </button>
+    <div class="card-name">${esc(x.title)}</div>
+    <div class="card-meta"><span>${esc(x.dynastyTitle)}</span></div>
+    <div class="hanfu-parts">${(x.parts || []).map((pt) => `<span title="${esc(pt.name)}">${esc(pt.slot)} · ${esc(pt.name)}</span>`).join("")}</div>
+    <button type="button" class="btn small pick-btn ${active ? "on" : ""}" data-act="hanfuSelect" data-id="${esc(x.id)}">${active ? "已选 · 整套试穿" : "整套试穿"}</button>
+  </article>`;
 }
 
 function closetItemCard(it) {
@@ -1335,6 +1477,28 @@ function renderClosetGrid() {
   const grid = $("#closetGrid");
   const empty = $("#closetEmpty");
   if (!grid || !empty) return;
+  if (S.closetTab === "hanfu") {
+    const hf = hanfu();
+    const list = (hf.sets || []).filter((x) => S.cat === "all" || x.dynasty === S.cat);
+    if (!list.length) {
+      grid.innerHTML = "";
+      empty.innerHTML = `<div class="hint">没有匹配的古风套装：换个朝代试试。</div>`;
+      return;
+    }
+    empty.innerHTML = "";
+    const groups = new Map();
+    for (const x of list) { if (!groups.has(x.dynasty)) groups.set(x.dynasty, []); groups.get(x.dynasty).push(x); }
+    const order = (hf.dynasties || []).map((d) => d.slug);
+    const keys = [...order.filter((k) => groups.has(k)), ...[...groups.keys()].filter((k) => !order.includes(k))];
+    grid.innerHTML = keys.map((k) => {
+      const d = (hf.dynasties || []).find((z) => z.slug === k);
+      return `<section class="season-block">
+        <div class="season-head"><span>${esc(d ? d.title : k)}</span><b>${groups.get(k).length} 套</b></div>
+        <div class="grid">${groups.get(k).map(hanfuSetCard).join("")}</div>
+      </section>`;
+    }).join("");
+    return;
+  }
   const tabList = closetTabItems();
   const shown = filterItems(tabList, { cat: S.cat, query: S.query });
   if (!tabList.length) {
@@ -1528,7 +1692,13 @@ function bindEvents() {
     if (!btn) return;
     const act = btn.dataset.act || "";
     if (act === "toggleItem") { toggleItem(btn.dataset.id || ""); return; }
-    if (act === "closetTab") { S.closetTab = btn.dataset.tab === "user" ? "user" : "default"; S.cat = "all"; renderClosetTabs(); renderClosetGrid(); return; }
+    if (act === "closetTab") { S.closetTab = btn.dataset.tab === "hanfu" ? "hanfu" : btn.dataset.tab === "user" ? "user" : "default"; S.cat = "all"; renderClosetTabs(); renderClosetGrid(); return; }
+    if (act === "hanfuSelect") { selectHanfu(btn.dataset.id || ""); return; }
+    if (act === "zoomHanfu") {
+      const zs = hanfuSets().find((x) => x.id === btn.dataset.id);
+      if (zs) openLightbox(`api/hanfu/${zs.cover}`, `古风套装 · ${zs.title}`);
+      return;
+    }
     if (act === "cat") { S.cat = btn.dataset.cat || "all"; renderClosetTabs(); renderClosetGrid(); return; }
     if (act === "zoomItem") { const zid = btn.dataset.id || ""; const zit = items().find((x) => x.id === zid); openLightbox(`api/item-image/${encodeURIComponent(zid)}?v=${encodeURIComponent((zit && zit.colorHex) || "")}${Date.now()}`, btn.dataset.name || "单品大图"); return; }
     if (act === "zoomStage") { openLightbox(btn.dataset.src || "", btn.dataset.name || "试穿成片"); return; }

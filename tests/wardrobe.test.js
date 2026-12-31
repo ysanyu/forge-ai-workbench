@@ -14,7 +14,7 @@ import {
   outfitTitleFromSelection, outfitRecordFromSelection,
   autoMatchOutfit, nextSeed, profileFromForm, profileSummary,
   feedbackStats, itemSubtitle,
-  tryonSelectionIds, tryonLocalKey,
+  tryonSelectionIds, tryonLocalKey, hanfuTryonKey,
 } from "../src/wardrobe.js";
 import { WARDROBE_ART, PHOTO_FRAME, PHOTO_INNER, fitPhotoRect, drawWardrobeArt, WARDROBE_ART_META } from "../src/wardrobe-art.js";
 import { makeupSvg, MAKEUP_SHAPES, MAKEUP_ART_VERSION } from "../src/makeup-art.js";
@@ -645,5 +645,49 @@ assert.ok(h5html.includes('id="homeScreen"') && h5html.includes('data-home="make
 assert.ok(h5html.includes('id="makeupApp"') && h5js.includes("renderMakeupPane") && h5js.includes("generateMakeup") && h5js.includes("archiveMakeup"), "手机 H5 应有懒人化妆页面（生成妆造 / 归档）");
 assert.ok(h5js.includes("mu-stage") && h5css.includes(".mu-canvas") && h5css.includes("aspect-ratio: 3 / 2") && h5css.includes("touch-action: none"), "手机 H5 妆造默认只显示上半身画布（3:2）+ 手指画笔上妆");
 assert.ok(css.includes(".mu-grid") && css.includes(".mu-stage") && css.includes(".mu-card"), "桌面缺少懒人化妆样式");
+
+// ---------- 古风套装（汉服朝代套装库）：整套选择，不单独搭配 ----------
+{
+  const hfState = normalizeWardrobeState({
+    hanfu: {
+      note: "古风套装",
+      dynasties: [{ slug: "01-汉制", title: "汉制（秦汉深衣）", reps: "曲裾深衣" }],
+      sets: [{
+        id: "han1", dynasty: "01-汉制", dynastyTitle: "汉制（秦汉深衣）", title: "粉灰马王堆曲裾", source: "ftxia", cover: "covers/han1.jpg",
+        parts: [{ slot: "发型", name: "秦汉双环髻发包", file: "parts/han-hair.jpg" }, { slot: "鞋", name: "白粉绣花翘头履", file: "parts/han-shoes.jpg" }],
+      }],
+    },
+  });
+  assert.equal(hfState.hanfu.sets.length, 1, "状态归一应保留古风套装");
+  assert.equal(hfState.hanfu.dynasties[0].slug, "01-汉制");
+  assert.equal(hfState.hanfu.sets[0].parts[0].slot, "发型");
+  assert.equal(normalizeWardrobeState({}).hanfu.sets.length, 0, "没有古风套装时为空数组");
+  assert.equal(hanfuTryonKey(3, "han1"), "h3:han1", "古风套装试穿缓存键：模特版本 + 套装 id");
+}
+const hanfuRs = read("src-tauri/src/wardrobe_hanfu.rs");
+const hfAssets = read("src-tauri/src/wardrobe_hanfu_assets.rs");
+const hfManifest = JSON.parse(read("src-tauri/resources/wardrobe-hanfu/manifest.json"));
+assert.equal(hfManifest.sets.length, 17, "古风套装应有 17 套");
+assert.equal(hfManifest.dynasties.length, 6, "古风套装应有 6 个朝代分组");
+assert.ok(hfManifest.sets.some((s) => s.id === "han1" && /曲裾/.test(s.title)) && hfManifest.sets.some((s) => s.id === "qing2"), "套装清单应含汉制 / 清制");
+assert.ok(hfManifest.sets.every((s) => s.cover && s.parts.length >= 2 && s.parts.every((p) => p.file)), "每套应有封面 + 配套件");
+assert.ok(hfAssets.includes('"covers/han1.jpg"') && hfAssets.includes('include_bytes!("../resources/wardrobe-hanfu/covers/han1.jpg")'), "古风套装封面应内嵌进 Rust 字节表");
+assert.ok(hfAssets.includes('"parts/qing-hair.jpg"') && !hfAssets.includes("qing-headdress.jpg"), "清制旗头同一张图应去重（不重复打包）");
+assert.ok(hanfuRs.includes("pub fn tryon_prompt") && hanfuRs.includes("整套换装") && hanfuRs.includes("不要只穿其中一件"), "古风套装试穿提示词应强调整套换装");
+assert.ok(hanfuRs.includes("unique_parts") && hanfuRs.includes("is_known_asset"), "古风套装配套件去重 + 素材白名单");
+assert.ok(rs.includes("pub fn hanfu_tryon_in") && rs.includes('"hanfu": crate::wardrobe_hanfu::manifest_json()'), "wardrobe 状态应带古风套装 + 整套试穿");
+assert.ok(lib.includes("mod wardrobe_hanfu;") && lib.includes("commands::wardrobe_hanfu_tryon,") && lib.includes("commands::wardrobe_hanfu_asset,"), "lib.rs 应注册古风套装模块与命令");
+for (const cmd of ["wardrobe_hanfu_asset", "wardrobe_hanfu_tryon"]) {
+  assert.ok(commands.includes(`pub async fn ${cmd}(`), `commands.rs 缺少 ${cmd}`);
+  assert.ok(main.includes(`invoke("${cmd}"`), `桌面应调用 ${cmd}`);
+}
+assert.ok(main.includes('data-tab="hanfu"') && main.includes("古风套装"), "桌面我的衣柜应有「古风套装」tab");
+assert.ok(main.includes("wardrobeSelectHanfu") && main.includes("wdRunHanfuTryon") && main.includes("整套试穿"), "桌面应支持整套选择试穿（不单独搭配）");
+assert.ok(main.includes("st.hanfuSetId = \"\"") && main.includes("st.selected = Object.assign({}, EMPTY_SELECTION);"), "选古风套装应清空单品选择（不单独搭配）");
+assert.ok(css.includes(".wd-hanfu-card") && css.includes(".wd-hanfu-parts"), "桌面缺少古风套装样式");
+assert.ok(h5rs.includes("api/hanfu/tryon") && h5rs.includes("api/hanfu/") && h5rs.includes("wardrobe_hanfu::asset_bytes"), "H5 应有古风套装素材 / 整套试穿接口");
+assert.ok(h5js.includes("hanfuSelect") && h5js.includes("runHanfuTryon") && h5js.includes("古风套装") && h5js.includes('data-tab="hanfu"'), "H5 应有古风套装 tab / 整套试穿");
+assert.ok(h5js.includes("S.hanfuSetId = \"\"") && h5js.includes("hanfuSetCard"), "H5 选套装 / 单品互斥 + 套装卡片");
+assert.ok(h5css.includes(".hanfu-card") && h5css.includes(".hanfu-parts"), "H5 缺少古风套装样式");
 
 console.log("wardrobe tests passed");

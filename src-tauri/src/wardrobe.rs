@@ -1721,6 +1721,7 @@ fn state_from_meta(root: &Path, meta: &WardrobeMeta) -> Value {
         "models": models_summary(root, meta),
         "tryons": tryons,
         "favorites": favorites_summary(root, meta),
+        "hanfu": crate::wardrobe_hanfu::manifest_json(),
         "stats": { "total": all.len(), "byCategory": counts },
         "updatedAt": meta.updated_at,
     })
@@ -3698,6 +3699,114 @@ pub fn tryon_in(
         "itemIds": ids,
         "title": title,
         "revision": rev,
+        "tookMs": t0.elapsed().as_millis() as u64,
+        "dataUrl": json_url(&png),
+    }))
+}
+
+/// 古风套装整身 AI 试穿（以套装形式选择，不单独搭配）：
+/// 参考图 = 模特全身照 + 套装封面（整套服装）+ 朝代共用配套件（发型 / 头饰 / 鞋，按文件去重）。
+/// 缓存键 `r{rev}-hanset-{setId}`，与单品试穿共用 `tryon/` 缓存与「我的喜欢」。
+pub fn hanfu_tryon_in(
+    root: &Path,
+    cfg: Option<&crate::config::Config>,
+    set_id: &str,
+    force: bool,
+) -> Result<Value, String> {
+    let set = crate::wardrobe_hanfu::find_set(set_id)
+        .ok_or_else(|| format!("找不到古风套装「{}」：请刷新衣柜后重试。", set_id.trim()))?;
+    let gcfg = image_gen_config(cfg)?;
+    ensure_root(root)?;
+    let mut meta = load_meta(root)?;
+    if meta.model.file.trim().is_empty() || !root.join(&meta.model.file).is_file() {
+        return Err("还没有模特照片：请先生成专属模特或上传一张正面全身照，再试穿。".to_string());
+    }
+    let rev = meta.model.revision;
+    let ids = vec![format!("hanset-{}", set.id)];
+    let key = tryon_key(rev, &ids);
+    let rel = format!("{}/{}.png", TRYON_REL, key);
+    let title = format!("古风套装 · {} · {}", set.dynasty_title, set.title);
+    let json_url = |png: &[u8]| format!("data:image/png;base64,{}", B64.encode(png));
+    // 1) 命中缓存：秒出，不调用生图
+    if !force && root.join(&rel).is_file() {
+        if let Ok(bytes) = fs::read(root.join(&rel)) {
+            if !meta.tryons.iter().any(|t| t.key == key) {
+                meta.tryons.push(WardrobeTryon {
+                    key: key.clone(),
+                    item_ids: ids.clone(),
+                    file: rel.clone(),
+                    title: title.clone(),
+                    created_at: now_str(),
+                });
+                let _ = save_meta(root, &mut meta);
+            }
+            return Ok(json!({
+                "ok": true,
+                "cached": true,
+                "key": key,
+                "itemIds": ids,
+                "title": title,
+                "revision": rev,
+                "setId": set.id,
+                "dataUrl": json_url(&bytes),
+            }));
+        }
+    }
+    // 2) 组装参考图：第 1 张模特 + 第 2 张套装封面（整套服装）+ 之后每张配套件
+    let mut images: Vec<String> = Vec::new();
+    images.push(data_url_file(&root.join(&meta.model.file))?);
+    let cover = crate::wardrobe_hanfu::asset_bytes(&set.cover)
+        .ok_or_else(|| format!("古风套装「{}」的封面图缺失：请重新安装 / 更新 Forge 后重试。", set.title))?;
+    images.push(
+        data_url_bytes(cover)
+            .ok_or_else(|| "古风套装封面图无法识别：请重新安装 / 更新 Forge 后重试。".to_string())?,
+    );
+    for p in crate::wardrobe_hanfu::unique_parts(set) {
+        let b = crate::wardrobe_hanfu::asset_bytes(&p.file)
+            .ok_or_else(|| format!("古风套装配套件「{}」缺失：请重新安装 / 更新 Forge 后重试。", p.name))?;
+        images.push(
+            data_url_bytes(b)
+                .ok_or_else(|| format!("古风套装配套件「{}」无法识别：请重新安装 / 更新 Forge 后重试。", p.name))?,
+        );
+    }
+    let prompt = crate::wardrobe_hanfu::tryon_prompt(set);
+    let size = image_size_for(&gcfg);
+    let t0 = std::time::Instant::now();
+    let bytes = image_api_call(&gcfg, &prompt, &images, size)?;
+    let mut img = decode_image_bytes(&bytes)?;
+    if image_looks_blank(&img) {
+        return Err("AI 试穿返回的图片是空白 / 异常：请重试，或换一套古风套装再试。".to_string());
+    }
+    clean_watermark(&mut img);
+    let png = encode_png_rgba(&img)?;
+    fs::write(root.join(&rel), &png)
+        .map_err(|e| format!("保存 AI 试穿结果失败（{}）：{}；请检查磁盘空间。", rel, e))?;
+    meta.tryons.retain(|t| t.key != key);
+    meta.tryons.push(WardrobeTryon {
+        key: key.clone(),
+        item_ids: ids.clone(),
+        file: rel.clone(),
+        title: title.clone(),
+        created_at: now_str(),
+    });
+    while meta.tryons.len() > MAX_TRYONS {
+        let old = meta.tryons.remove(0);
+        if !old.file.trim().is_empty() {
+            let p = root.join(&old.file);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    save_meta(root, &mut meta)?;
+    Ok(json!({
+        "ok": true,
+        "cached": false,
+        "key": key,
+        "itemIds": ids,
+        "title": title,
+        "revision": rev,
+        "setId": set.id,
         "tookMs": t0.elapsed().as_millis() as u64,
         "dataUrl": json_url(&png),
     }))

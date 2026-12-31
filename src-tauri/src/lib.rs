@@ -5,6 +5,7 @@ mod world_creator;
 mod zero_anim;
 mod combat_feel;
 mod wardrobe;
+mod wardrobe_hanfu;
 mod wardrobe_h5;
 mod makeup;
 mod wardrobe_tunnel;
@@ -601,6 +602,8 @@ pub fn run() {
             commands::wardrobe_model_remove,
             commands::wardrobe_model_png,
             commands::wardrobe_tryon,
+            commands::wardrobe_hanfu_asset,
+            commands::wardrobe_hanfu_tryon,
             commands::makeup_state,
             commands::makeup_set_color,
             commands::makeup_set_selected,

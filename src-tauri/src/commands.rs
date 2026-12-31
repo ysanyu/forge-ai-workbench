@@ -14622,6 +14622,26 @@ pub async fn wardrobe_tryon(app: tauri::AppHandle, item_ids: Vec<String>, force:
     .map_err(|e| format!("AI 试穿异常：{}；请重试。", e))?
 }
 
+/// 电子衣柜 · 古风套装：读一张套装素材（封面 / 配套件）为 data URL（前端懒加载封面 / 配套件缩略图）。
+#[tauri::command]
+pub async fn wardrobe_hanfu_asset(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::wardrobe_hanfu::asset_json(&path))
+        .await
+        .map_err(|e| format!("读取古风套装素材异常：{}；请重试。", e))?
+}
+
+/// 电子衣柜 · 古风套装：整套 AI 试穿（模特 + 套装封面 + 朝代共用配套件 → 图生图），同套装命中缓存秒出；`force` 强制重新生成。
+#[tauri::command]
+pub async fn wardrobe_hanfu_tryon(app: tauri::AppHandle, set_id: String, force: Option<bool>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(crate::wardrobe::default_work_root());
+        let cfg = crate::config::load(&app);
+        crate::wardrobe::hanfu_tryon_in(&root, Some(&cfg), &set_id, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("古风套装 AI 试穿异常：{}；请重试。", e))?
+}
+
 // ---------- 工具库 · 懒人化妆（系统默认化妆品目录 + 一键换色 + AI 妆造 + 归档为衣柜模特） ----------
 
 /// 懒人化妆：状态（系统默认化妆品 / 选中 / 当前妆造 / 衣柜当前模特 / 是否可用生图通道）。
