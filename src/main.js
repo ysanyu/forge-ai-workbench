@@ -6698,7 +6698,7 @@ async function renderGameSpecial(container) {
       <div class="pi-head">
         <div class="pi-icon">${icon("shield-check", 22)}</div>
         <h2>小游戏专项检查</h2>
-        <p>在玩法设计卡与数值卡之外，逐项验证核心循环、关卡难度、失败重开、首局引导、存档恢复、渲染画质与技能机制，并收集通关截图 / 录屏、性能数据与失败重开证据；未完成项可一键回填对话修复。</p>
+        <p>在玩法设计卡与数值卡之外，逐项验证核心循环、关卡难度、失败重开、首局引导、存档恢复、渲染画质与技能机制，并收集通关截图 / 录屏、性能数据、失败重开验证与试玩记录（问题 + 复现步骤）；未完成项可一键回填对话修复。</p>
       </div>
       <div class="gd-meta">
         <span class="gd-chip">类型：${esc(st.genreLabel)}</span>
@@ -28191,7 +28191,7 @@ function renderArtifactQaPage() {
 
   const minigameTool = AQ.tool === "minigame";
   const scopeFields = minigameTool
-    ? `<div class="am-note">${icon("info", 12)} 小游戏专项质检只读当前小游戏项目的 7 项专项检查与 3 类产物证据（通关截图 / 录屏、性能数据、失败重开验证），不需要选择导出目录。当前项目：${esc(S.active?.kind === "minigame" ? (S.active?.name || S.active?.path || "") : "未选择小游戏项目")}</div>`
+    ? `<div class="am-note">${icon("info", 12)} 小游戏专项质检只读当前小游戏项目的 7 项专项检查与 4 类产物证据（通关截图 / 录屏、性能数据、失败重开验证、试玩记录与复现步骤），不需要选择导出目录。当前项目：${esc(S.active?.kind === "minigame" ? (S.active?.name || S.active?.path || "") : "未选择小游戏项目")}</div>`
     : `<label class="ag-field"><span>产物目录</span><input id="aqDir" type="text" value="${esc(AQ.dir)}" placeholder="项目内相对路径，或本机绝对路径" /></label>
       <div class="am-row">
         <button class="btn-sm" type="button" data-aq-act="pickDir" ${AQ.busy ? "disabled" : ""}>${icon("folder-open", 12)} 选择目录</button>

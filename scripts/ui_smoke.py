@@ -554,6 +554,7 @@ export default function StatusBar() {
           { id: "playthrough", label: "通关验证截图或录屏", hint: "放在 .forge/evidence/ 下，文件名含 playthrough / win / 通关 / 结算。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「通关验证截图或录屏」的本地证据。", manual: false },
           { id: "performance", label: "性能数据", hint: "提供帧率与加载时长数据（perf.json / fps.txt 等）。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「性能数据」的本地证据。", manual: false },
           { id: "restart", label: "失败与重开流程验证", hint: "提供失败 → 结算 → 重开的验证记录，或把专项检查「失败与重开」标记为通过。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「失败与重开流程验证」的本地证据。", manual: false },
+          { id: "playtest", label: "试玩记录与复现步骤", hint: "实际启动游戏按试玩验证走一遍，把问题与复现步骤写成 .forge/evidence/playtest.md。", status: "fail", path: "", absPath: "", exists: false, detail: "尚未发现「试玩记录与复现步骤」的本地证据。", manual: false },
         ],
         updatedAt: "",
       };
@@ -9133,8 +9134,8 @@ def main():
           backfillDisabled: !!document.querySelector('#amBody [data-am-act="specialBackfill"]')?.disabled,
           readCalls: (window.__gsReadCalls || []).length,
         })""")
-        assert am_special["count"] == 3, f"产物清单应展示 3 类小游戏专项证据: {am_special}"
-        assert "通关验证截图或录屏" in am_special["text"] and "性能数据" in am_special["text"] and "失败与重开流程验证" in am_special["text"], am_special["text"]
+        assert am_special["count"] == 4, f"产物清单应展示 4 类小游戏专项证据: {am_special}"
+        assert "通关验证截图或录屏" in am_special["text"] and "性能数据" in am_special["text"] and "失败与重开流程验证" in am_special["text"] and "试玩记录与复现步骤" in am_special["text"], am_special["text"]
         assert not am_special["backfillDisabled"], "仍有未完成项时「失败项回填对话」应可用"
         game_page.click('#amBody [data-am-act="specialRefresh"]')
         game_page.wait_for_function("(n) => (window.__gsReadCalls || []).length > n", arg=am_special["readCalls"], timeout=4000)

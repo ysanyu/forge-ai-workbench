@@ -246,6 +246,12 @@ assert.ok(css.includes(".ic-effect-assets {") && css.includes("height: 112px") &
 assert.ok(studioRs.includes("必须严格遵循的资产风格预设"), "素材生图提示词必须强制严格按资产风格");
 assert.ok(interestRs.includes("必须严格按这份资产风格预设生成"), "chat 提示词应强制严格按资产风格生成卡面与资产");
 assert.ok(interestRs.includes("默认开启音效"), "chat 提示词应默认开启音效");
+// 兴趣卡规范补充（官方 skill 0.1.27 + 社区实战）：注入 chat 提示词 + 验收清单补 2 项
+const rulesRs = readFileSync(new URL("src-tauri/src/interest_card_rules.rs", root), "utf8");
+assert.ok(libRs.includes("mod interest_card_rules;"), "lib.rs 应注册 interest_card_rules 模块");
+assert.ok(rulesRs.includes("【兴趣卡硬性规范补充") && rulesRs.includes("BgmConfig") && rulesRs.includes("transfer-file") && rulesRs.includes("canvasToTempFilePath"), "兴趣卡规范补充应覆盖官方 0.1.27 与社区实战要点");
+assert.ok(interestRs.includes("ic_rules = crate::interest_card_rules::block()"), "兴趣卡 chat 提示词应注入规范补充");
+assert.ok(studioRs.includes('it("copy"') && studioRs.includes('it("perf"'), "兴趣卡验收清单应补文案/封面合规与 optimize/game-perf 性能复核两项");
 // Claude 输入可配置资产风格：风格预设注入后端 chat 提示词
 assert.ok(main.includes('id="icStyle"') && main.includes("artStyleOptionsHtml(st.styleId"), "Claude 输入框应支持资产风格选择（预制 + 画风志 Frame Atlas）");
 assert.ok(main.includes("assetStylePromptFor") && main.includes("atlasStylePromptText"), "兴趣卡协作 / 素材生图应支持画风志画风风格配方");

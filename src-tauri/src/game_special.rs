@@ -2,7 +2,7 @@
 //!
 //! 在玩法设计卡与数值卡之外，补齐小游戏最容易漏掉的专项能力：
 //!   - 7 项专项检查：核心循环、关卡与难度曲线、失败与重开、首局引导、存档与恢复、渲染与画质、技能机制与英雄动作；
-//!   - 3 类产物证据：通关验证截图或录屏、性能数据、失败与重开流程验证；
+//!   - 4 类产物证据：通关验证截图或录屏、性能数据、失败与重开流程验证、试玩记录与复现步骤；
 //!     自动扫描 `.forge/evidence/`、`evidence/`、`screenshots/`、`recordings/`、
 //!     `test-results/`、`docs/`、`prototype/`（只读，不删除任何文件），也可手动登记项目内路径；
 //!   - 按小游戏类型（休闲 / 放置 / 塔防 / 跑酷 / 消除 / 射击 / 解谜 / 模拟经营 / 冒险 / 平台跳跃）
@@ -174,7 +174,7 @@ pub const CHECK_DEFS: [(&str, &str, &str, &str); 7] = [
     crate::game_skill::SKILL_CHECK_DEF,
 ];
 
-pub const EVIDENCE_DEFS: [(&str, &str, &str); 3] = [
+pub const EVIDENCE_DEFS: [(&str, &str, &str); 4] = [
     (
         "playthrough",
         "通关验证截图或录屏",
@@ -189,6 +189,11 @@ pub const EVIDENCE_DEFS: [(&str, &str, &str); 3] = [
         "restart",
         "失败与重开流程验证",
         "提供失败 → 结算 → 重开的验证记录或截图（文件名含 restart / retry / fail / 失败 / 重开），或把专项检查「失败与重开」标记为通过。",
+    ),
+    (
+        "playtest",
+        "试玩记录与复现步骤",
+        "实际启动游戏按试玩验证走一遍（开始 → 操作 → 失败 → 重开），把发现的问题与复现步骤写成 .forge/evidence/playtest.md（或文件名含 playtest / 试玩 / 复现 的记录 / 截图），写明：问题、复现步骤、期望、实际。",
     ),
 ];
 
@@ -871,6 +876,24 @@ impl<'a> EvidenceScan<'a> {
             content_keys.iter().any(|k| text.contains(k))
         })
     }
+
+    fn pick_playtest(&self) -> Option<&ScannedFile> {
+        let name_keys = ["playtest", "play-test", "play_test", "试玩", "复现", "repro", "walkthrough"];
+        let content_keys = ["复现步骤", "试玩记录", "试玩验证", "playtest", "repro steps"];
+        if let Some(f) = self.files.iter().find(|f| {
+            (is_media(&f.ext) || is_data(&f.ext))
+                && name_keys.iter().any(|k| f.name_lower.contains(k))
+        }) {
+            return Some(f);
+        }
+        self.files.iter().find(|f| {
+            if !is_data(&f.ext) {
+                return false;
+            }
+            let text = read_limited(self.root, &f.rel).to_lowercase();
+            content_keys.iter().any(|k| text.contains(k))
+        })
+    }
 }
 
 fn make_evidence(
@@ -989,6 +1012,14 @@ fn build_evidence(
             manual_problem("performance"),
         ),
         restart,
+        make_evidence(
+            root,
+            "playtest",
+            rec_of("playtest"),
+            scan.pick_playtest(),
+            "自动识别试玩记录 / 复现步骤",
+            manual_problem("playtest"),
+        ),
     ]
 }
 
@@ -1276,7 +1307,7 @@ pub fn fail_prompt(
         lines.push(format!("- {}", p));
     }
     lines.push(String::new());
-    lines.push("要求：逐项修复后说明改动文件、通关验证方式、性能数据与失败重开验证结果；把证据放到项目 .forge/evidence/ 或 evidence/ 下并在「专项」页更新状态；不要改动无关区域与用户文件；全程仅在本机处理，不上传任何内容。".to_string());
+    lines.push("要求：逐项修复后说明改动文件、通关验证方式、性能数据、失败重开验证结果与试玩发现的问题 / 复现步骤（写入 .forge/evidence/playtest.md）；把证据放到项目 .forge/evidence/ 或 evidence/ 下并在「专项」页更新状态；不要改动无关区域与用户文件；全程仅在本机处理，不上传任何内容。".to_string());
     Ok(lines.join("\n"))
 }
 
@@ -1408,7 +1439,7 @@ mod tests {
     fn state_marks_checks_persists_and_prompt_block_injects() {
         let root = tmp_root();
         let dir = make_game_dir(&root, "idle-demo", "放置挂机小游戏，离线收益");
-        // 默认：7 项待验收、3 类证据缺失（模板不落盘）
+        // 默认：7 项待验收、4 类证据缺失（模板不落盘）
         let st = game_special_state(&dir).unwrap();
         assert_eq!(st.total, 7);
         assert!(st.checks.iter().any(|c| c.id == "renderQuality" && c.label == "渲染与画质"));
@@ -1417,7 +1448,8 @@ mod tests {
         assert_eq!(st.genre, "idle");
         assert!(st.checks.iter().any(|c| c.id == "coreLoop" && c.label == "核心循环"));
         assert!(st.checks.iter().any(|c| c.id == "saveRestore" && c.label == "存档与恢复"));
-        assert_eq!(st.evidence.len(), 3);
+        assert_eq!(st.evidence.len(), 4);
+        assert!(st.evidence.iter().any(|e| e.id == "playtest" && e.label == "试玩记录与复现步骤"));
         assert!(st.evidence.iter().all(|e| e.status == "fail"));
         assert!(!st.all_done);
         assert!(!dir.join(GAME_SPECIAL_REL).exists());
@@ -1490,12 +1522,22 @@ mod tests {
         // 证据只读扫描，不改用户文件
         assert!(dir.join(".forge/evidence/perf.json").is_file());
 
-        // 全部专项检查通过 → allDone，回填提示词报「没有未完成」
+        // 全部专项检查通过，但还缺「试玩记录与复现步骤」证据 → 仍不算完成
         for (id, _, _, _) in CHECK_DEFS {
             mark_check(&dir, id, "pass", None).unwrap();
         }
+        let almost = game_special_state(&dir).unwrap();
+        assert!(!almost.all_done, "缺试玩记录证据时不应 allDone");
+        assert!(almost.conclusion.contains("试玩记录与复现步骤"), "{}", almost.conclusion);
+        // 补上试玩记录 → allDone，回填提示词报「没有未完成」
+        fs::write(
+            dir.join(".forge/evidence/playtest.md"),
+            "试玩记录\n问题：无阻塞问题\n复现步骤：1. 开始 2. 操作两轮 3. 失败后重开\n",
+        )
+        .unwrap();
         let all = game_special_state(&dir).unwrap();
         assert!(all.all_done, "{:?}", all.conclusion);
+        assert_eq!(all.evidence_pass, 4, "{:?}", all.evidence);
         assert!(fail_prompt(&dir, None).unwrap_err().contains("没有未通过"));
         // 手动登记证据（清空自动扫描后仍可通过手动路径）
         let st2 = attach_evidence(&dir, "playthrough", ".forge/evidence/playthrough-win.png").unwrap();
@@ -1507,6 +1549,26 @@ mod tests {
         let one = fail_prompt(&dir, Some(&["failRestart".to_string()])).unwrap();
         assert!(one.contains("失败与重开") && one.contains("重开没清分数"), "{}", one);
         assert!(!one.contains("核心循环"), "未选中的检查不应回填: {}", one);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playtest_evidence_is_detected_from_evidence_dir() {
+        let root = tmp_root();
+        let dir = make_game_dir(&root, "playtest-game", "塔防小游戏");
+        fs::create_dir_all(dir.join(".forge/evidence")).unwrap();
+        let before = game_special_state(&dir).unwrap();
+        let p0 = before.evidence.iter().find(|e| e.id == "playtest").unwrap();
+        assert_eq!(p0.status, "fail", "未写试玩记录时应为缺失");
+        fs::write(
+            dir.join(".forge/evidence/playtest.md"),
+            "试玩记录\n问题：无阻塞问题\n复现步骤：1. 开始 2. 操作两轮 3. 失败后重开\n",
+        )
+        .unwrap();
+        let after = game_special_state(&dir).unwrap();
+        let playtest = after.evidence.iter().find(|e| e.id == "playtest").unwrap();
+        assert_eq!(playtest.status, "pass", "{:?}", after.evidence);
+        assert!(playtest.path.ends_with("playtest.md"));
         let _ = fs::remove_dir_all(root);
     }
 }

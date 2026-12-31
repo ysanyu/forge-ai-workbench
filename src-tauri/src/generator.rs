@@ -874,6 +874,8 @@ pub fn game_design_prompt_block(project_dir: &Path) -> String {
     out.push_str(&crate::game_physics::physics_prompt_block(project_dir));
     // 战斗打击感 6 层规范（涉及战斗的小游戏：顿帧 / 震屏 / 受击闪白 / 击退+形变 / 粒子+跳字 / 分层音效 缺一不可）
     out.push_str(&crate::combat_feel::combat_feel_prompt_block(project_dir));
+    // 小游戏交互体验补充规范（事件分级反馈 / 键盘手柄导航 + HUD 更新 / Three.js HUD 遮挡溢出 / 试玩验证）
+    out.push_str(&crate::game_ux::prompt_block(project_dir));
     // 发布平台与多端同时编译策略（多平台时强制共享核心 + 适配层 + 多目标构建）
     out.push_str(&crate::game_platform::platform_prompt_block(project_dir));
     // 上传的原型骨架文档：要求提炼成玩法 / 数值并落到设计卡与原型，不要只当一句话描述

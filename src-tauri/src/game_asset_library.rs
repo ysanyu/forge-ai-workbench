@@ -4179,6 +4179,8 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, pro
     out.push_str("\n\n");
     out.push_str(crate::ui_rule::block());
     out.push('\n');
+    // 小游戏交互体验补充规范：键盘 / 手柄导航 + HUD 状态更新（Three.js 另加 3D HUD 规范）
+    out.push_str(&crate::game_ux::ui_prompt_block(project_dir));
     out
 }
 
@@ -5951,6 +5953,10 @@ mod tests {
         assert!(
             st.ui_prompt.contains("【界面信息克制（项目硬性 UI 规范）】"),
             "小游戏 UI 设计稿提示词缺少界面信息克制规范"
+        );
+        assert!(
+            st.ui_prompt.contains("【键盘 / 手柄导航与 HUD 状态更新】"),
+            "小游戏 UI 设计稿提示词缺少键盘 / 手柄导航与 HUD 状态更新规范"
         );
         // 界面类生图提示词要求排布独立部件、不要文字 / 水印
         let style = st.style.clone().unwrap();

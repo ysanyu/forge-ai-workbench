@@ -5,6 +5,22 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.201] - 2026-12-31
+
+### 新增
+- **小游戏交互体验 4 条写进规范（借鉴「游戏创作十大神级 Skill」的 game-feel / game-ui-ux / threejs-game-ui-designer / game-playtest）**
+  - 新增 `src-tauri/src/game_ux.rs`：① **事件分级反馈**（战斗命中走 6 层规范；跳跃 / 拾取 / 升级 / 开箱 / 按钮等按重 / 中 / 轻分级给音效 + 粒子 + 短顿帧 / 缓动，并同步刷 HUD）；② **键盘 / 手柄导航 + HUD 状态更新**（方向键 / WASD + Enter / 空格 + Esc / P、焦点可见、`navigator.getGamepads` 手柄、触控 ≥44×44 + 安全区、HUD 实时刷新）；③ **Three.js HUD / 浮层规范**（独立 DOM 叠 canvas、不挡关键玩法区、文字不溢出 `text-overflow: ellipsis`、触控 ≥44、模态浮层暂停 canvas 输入、不每帧重建 DOM；仅 three 引擎注入）；④ **试玩验证**（实际启动 → 操作 2 轮 → 失败 → 重开 → 检查场景切换 / HUD / 390×844 移动端 → 问题 + 复现步骤写 `.forge/evidence/playtest.md`）。
+  - 注入：`generator::game_design_prompt_block`（小游戏对话 / 原型 / UI / 代码 / 一条龙，Three 引擎才带 3D HUD）+ `game_asset_library::build_ui_prompt`（UI 设计稿：键盘手柄导航 + Three HUD）。
+  - `game_special` 产物证据 3 类 → **4 类**：新增「试玩记录与复现步骤」（`playtest`，自动扫描 `.forge/evidence/` 等目录里文件名 / 内容含 playtest / 试玩 / 复现 / repro 的文件；`fail_prompt` 回填要求补写 `.forge/evidence/playtest.md`）；界面 / 冒烟文案同步 4 类证据。
+- **抖音兴趣卡规范 / 技能补充（官方 interest-card-cli 0.1.25 → 0.1.27 + 社区实战）**
+  - 本机 CLI 升级到 0.1.27（9 个官方技能：generate / design / capability / llm / browser / optimize / game-perf / game-remix / cli）。
+  - 新增 `src-tauri/src/interest_card_rules.rs`（`INTEREST_CARD_RULES`）注入 `interest_card::build_chat_prompt`：作品形态（新建默认个人页作品、DESIGN.md 视觉方向、去 AI 味实体材质、首版不交 emoji 占位稿）；界面（不自绘返回键、导航栏文字色、防胶囊挤压、禁任意字号、OpenCard `flex: 1 1 0` / 唯一 FMP / 不嵌套 `.widget-body` / Button ≤6 字、禁 web-view / iframe）；音效（`BgmConfig { auto_play:true, landing_behavior:"pause", bgm_ducking_volume:0.2 }` 新建显式写、存量卡不要求不补，短音效预缓存 + 轻震 + 开关，SAR 游戏音频走引擎）；资源与接口（素材只走 `transfer-file` 转存、串行 ≥1.25s、429 暂停 / 最多恢复一次；只调本工程 server 与平台 SDK；不改 `scripts/` 校验脚本）；交付四件套与文案红线（标题 1–20、描述 1–120、禁感叹号 / 极限词 / 联系方式 / 导流 / emoji；图标 200×200 不放小字；封面 1080×1920 安全区 y=240~1680、发布后锁定）；实战踩坑（`canvas.toDataURL` + `tt.getFileSystemManager().writeFile`、不用 `canvasToTempFilePath`、`typeof tt !== 'undefined'`、`clientX/clientY`、提交锁、`pageScrollTo(0)`、fixed 提示条、Tailwind 渐变）；技能路由（optimize / game-perf / game-remix / llm / browser）与措辞（对创作者只说「兴趣卡 / 兴趣卡落地页」）。
+  - 兴趣卡验收清单 `default_checklist` 补 2 项：文案 / 标题 / 图标 / 封面合规、optimize + game-perf 性能复核（共 8 项）。
+
+### 测试
+- Rust `cargo test --lib` **1060 passed / 13 ignored**（+`game_ux` 3 条：四条规范 + Three 只给 three 引擎 + 注入 game_design_prompt_block；+`interest_card_rules` 2 条；`game_special` 更新 4 类证据 + 新增 `playtest_evidence_is_detected_from_evidence_dir`；`game_asset_library` 断言小游戏 UI 提示词含键盘 / 手柄导航 + HUD 规范）。
+- JS：新增 `tests/game-ux.test.js`（game_ux / 注入点 / 4 类证据 / 兴趣卡规范补充守卫）；`tests/interest-card.test.js` 同步；`ui-discipline` / `game-special` / `entry-import` / `need-first` 通过；`scripts/ui_smoke.py` game_special 桩补第 4 类证据（断言 4 类、4 项文字），文案同步「4 类产物证据」。
+
 ## [2.33.200] - 2026-12-31
 
 ### 新增

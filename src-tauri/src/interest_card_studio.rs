@@ -1285,6 +1285,8 @@ pub fn default_checklist() -> Vec<ChecklistItem> {
         it("assets", "素材已用 transfer-file 上传，并用 https 地址引用"),
         it("interactive", "核心交互可完成一局：点按有反馈、可重开 / 结算"),
         it("text", "文字完整可见可读，按钮可点"),
+        it("copy", "文案 / 标题 / 图标 / 封面合规（无极限词 / 感叹号 / 联系方式 / emoji；封面在安全区 y=240~1680 内）"),
+        it("perf", "已按 optimize 复核打开 / 首屏速度；Canvas / Three 游戏卡另按 game-perf 自检帧率与内存"),
         it("preview", "已用真机预览或分享确认（可选）"),
     ]
 }
