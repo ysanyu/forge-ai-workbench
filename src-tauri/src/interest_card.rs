@@ -2321,11 +2321,13 @@ mod tests {
         assert!(styled.contains("必须严格按这份资产风格预设生成"), "资产风格必须为硬性要求: {}", styled);
         assert!(styled.contains("冲突时以技能为准"));
         assert!(styled.find("【资产风格").unwrap() < styled.find("【用户需求】").unwrap());
-        // 风格块过长会被截断，不会无限膨胀（固定规范块 ui_rule + interest_card_rules 约 5k 字，风格截到 4k）
+        // 风格块过长会被截断，不会无限膨胀（固定规范块 ui_rule + interest_card_rules 约 6k 字，风格截到 4k）
         let long_style = "风".repeat(6000);
         let clipped = build_chat_prompt("e", "r", "m", Path::new("/tmp"), &long_style);
         assert!(clipped.contains("【资产风格"));
-        assert!(clipped.chars().count() < 10000, "{}", clipped.chars().count());
+        assert!(clipped.contains(&"风".repeat(4000)), "风格段应保留末尾 4000 字");
+        assert!(!clipped.contains(&"风".repeat(4001)), "风格段应截断到 4000 字，不能整段 6000 字塞进来");
+        assert!(clipped.chars().count() < 12000, "{}", clipped.chars().count());
     }
 
     #[test]

@@ -60,6 +60,7 @@ for (const want of [
   "douyin-interest-card-game-perf", "douyin-interest-card-optimize", "不暴露 opencard / Taro / NestJS / 小程序",
   "八、游戏感", "情绪钩子", "一句话规则 + 单手操作", "连击倍率", "现实刻度台阶", "每级换背景",
   "三层反馈", "tt.vibrateShort", "金句文案", "结算即分享图", "视觉质感",
+  "九、卡面即玩法（全屏沉浸式，打开就玩）", "不做「海报 + CTA」结构", "不要「点击打开兴趣卡」", "整屏沉浸式",
 ]) {
   assert.ok(rules.includes(want), `interest_card_rules.rs 缺少 ${want}`);
 }
@@ -79,5 +80,11 @@ assert.ok(ic.includes("guard = crate::style_guard::block()"), "兴趣卡资产�
 assert.ok(gal.includes("crate::style_guard::block()"), "小游戏 style_prompt_block（资产 + UI 提示词）应注入画风硬约束");
 assert.ok(studio.includes('it("style"'), "兴趣卡验收清单应补 style 项（画风一致）");
 assert.ok(rules.includes("画风硬约束"), "兴趣卡规范补充应提到画风硬约束");
+
+// 6) 卡面即玩法（全屏沉浸式，打开就玩）：不做「海报 + CTA」引导打开
+assert.ok(studio.includes('it("cardplay"'), "兴趣卡验收清单应补 cardplay 项（卡面即玩法）");
+assert.ok(studio.includes("全屏沉浸式可玩区域"), "兴趣卡玩法设计卡模板应写明「卡面 = 全屏沉浸式可玩区域」");
+assert.ok(studio.includes("卡面即玩法：全屏沉浸式，打开第一屏即可操作"), "玩法设计卡验收要点应含卡面即玩法");
+assert.ok(ic.includes("【资产风格") && rules.includes("九、卡面即玩法"), "卡面即玩法规则应随 interest_card_rules 注入 chat 提示词");
 
 console.log("game-ux tests passed");
