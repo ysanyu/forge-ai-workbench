@@ -1287,6 +1287,7 @@ pub fn default_checklist() -> Vec<ChecklistItem> {
         it("text", "文字完整可见可读，按钮可点"),
         it("copy", "文案 / 标题 / 图标 / 封面合规（无极限词 / 感叹号 / 联系方式 / emoji；封面在安全区 y=240~1680 内）"),
         it("perf", "已按 optimize 复核打开 / 首屏速度；Canvas / Three 游戏卡另按 game-perf 自检帧率与内存"),
+        it("gamefeel", "游戏感：一键核心动作 + 即时反馈（视觉 / 音效 / 轻震）+ 进度台阶（数字 + 现实参照）"),
         it("preview", "已用真机预览或分享确认（可选）"),
     ]
 }

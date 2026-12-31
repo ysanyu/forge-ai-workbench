@@ -58,6 +58,8 @@ for (const want of [
   "auto_play: true", "bgm_ducking_volume: 0.2", "transfer-file", "1.25 秒", "scripts/",
   "极限词", "y=240~1680", "canvasToTempFilePath", "clientX/clientY",
   "douyin-interest-card-game-perf", "douyin-interest-card-optimize", "不暴露 opencard / Taro / NestJS / 小程序",
+  "八、游戏感", "情绪钩子", "一句话规则 + 单手操作", "连击倍率", "现实刻度台阶", "每级换背景",
+  "三层反馈", "tt.vibrateShort", "金句文案", "结算即分享图", "视觉质感",
 ]) {
   assert.ok(rules.includes(want), `interest_card_rules.rs 缺少 ${want}`);
 }
