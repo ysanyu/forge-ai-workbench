@@ -881,6 +881,9 @@ fn style_prompt_block(style: &AssetStyle) -> String {
     }
     out.push_str(&token_block(style));
     out.push('\n');
+    // 画风硬约束：资产与 UI 必须真按画风做（禁贴片假人 / 默认 UI / 程序化绘制整包糊弄 / 色板锁定）
+    out.push_str(crate::style_guard::block());
+    out.push('\n');
     out
 }
 
@@ -5957,6 +5960,18 @@ mod tests {
         assert!(
             st.ui_prompt.contains("【键盘 / 手柄导航与 HUD 状态更新】"),
             "小游戏 UI 设计稿提示词缺少键盘 / 手柄导航与 HUD 状态更新规范"
+        );
+        assert!(
+            st.ui_prompt.contains("【画风硬约束（选了画风 = 硬门禁，不是参考）】"),
+            "小游戏 UI 设计稿提示词缺少画风硬约束"
+        );
+        assert!(
+            st.asset_prompt.contains("【画风硬约束（选了画风 = 硬门禁，不是参考）】"),
+            "小游戏资产提示词缺少画风硬约束"
+        );
+        assert!(
+            st.ui_prompt.contains("禁止「贴片假人」") && st.ui_prompt.contains("禁止「默认 UI」"),
+            "画风硬约束应禁止贴片假人与默认 UI"
         );
         // 界面类生图提示词要求排布独立部件、不要文字 / 水印
         let style = st.style.clone().unwrap();

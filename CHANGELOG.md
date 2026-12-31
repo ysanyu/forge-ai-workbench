@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.203] - 2026-12-31
+
+### 修复
+- **选了画风却没按画风做：落地页是 Canvas 几何拼的「贴片假人」+ 默认圆角卡片 HUD（兴趣卡 / 小游戏同样）**
+  - 现场：兴趣卡工程 `残阳撤退` 选了画风志「欧式手绘电影 · European Painterly Animation」，DESIGN.md 也写了画风配方与四色板，但素材清单把「角色 / 道具 / 地面 / 图标 / HUD / 大地图」写成「程序化绘制」，全部是 `src/lib/raid/art.js` 里 Canvas 几何图形拼的小人 + 通用深色圆角卡片，只有主视觉 / 背景 / 图标 3 张是生图；贴片假人、看不出画风。
+  - 根因：画风只写在 DESIGN.md 当参考，提示词没禁止「程序化绘制 / 贴片假人 / 默认 UI」，也没把 UI 与所有资产绑到画风色板与质感上；小游戏的资产生图 / UI 设计稿提示词同样缺这层硬约束。
+  - 修复：新增 `src-tauri/src/style_guard.rs`（`STYLE_GUARD_BLOCK`，标题 `【画风硬约束（选了画风 = 硬门禁，不是参考）】`）：① 同一画风贯穿整张卡 / 整个游戏（角色 / 敌人 / 场景 / 道具 / HUD / 按钮 / 图标 / 面板；UI 轮廓线、面板形态、字体气质都从画风配方提炼并写进 DESIGN.md 视觉方向）；② 禁止「贴片假人」（几何拼的小人 / 火柴人 / 简单色块剪影 / emoji / 通用图标；角色与场景必须按画风生图 → 抠透明底 → transfer-file 后在界面真实引用）；③ 禁止「默认 UI」（通用深色圆角卡片 + 纯色按钮 + 系统字体糊弄 HUD / 面板 / 弹窗）；④ 素材计划不得用「程序化绘制」整包跳过生图（只有粒子 / 光效 / 过渡动画可用代码绘制且颜色来自色板）；⑤ 色板锁定（只用画风 HEX 及压暗 / 混色）；⑥ 交付前对照画风参考图做画风自检。
+  - 注入：`interest_card.rs::build_chat_prompt` 的【资产风格】段（选了资产风格才有）＋ `game_asset_library.rs::style_prompt_block`（小游戏资产生图提示词 + UI 设计稿提示词；`asset_prompt` / `ui_prompt` 都带上）；`interest_card_rules.rs` 第一节加「选了画风 / 资产风格时按【画风硬约束】执行」；兴趣卡验收清单 `default_checklist` 补第 10 项 `style`（画风一致：角色 / 场景 / HUD / 图标按所选画风生图落地，无贴片假人 / emoji / 默认卡片 UI）。
+  - 测试：Rust `cargo test --lib` **1062 passed / 13 ignored**（+`style_guard` 2 条：规范要点 + 仅选了资产风格才注入 / 位置在资产风格段内；`game_asset_library` 断言 `ui_prompt` 与 `asset_prompt` 都含画风硬约束）；`tests/game-ux.test.js` 补第 5 节守卫；JS `interest-card` / `ui-discipline` 通过。
+- 
+
 ## [2.33.202] - 2026-12-31
 
 ### 新增

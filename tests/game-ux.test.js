@@ -66,4 +66,18 @@ for (const want of [
 assert.ok(ic.includes("ic_rules = crate::interest_card_rules::block()"), "兴趣卡 chat 提示词应注入 interest_card_rules");
 assert.ok(studio.includes('it("copy"') && studio.includes('it("perf"'), "兴趣卡验收清单应补文案 / 封面合规与 optimize / game-perf 两项");
 
+// 5) 画风硬约束（选了画风 = 硬门禁，不是参考）：禁止贴片假人 / 默认 UI / 程序化绘制整包，色板锁定
+const guard = readFileSync(new URL("src-tauri/src/style_guard.rs", root), "utf8");
+assert.ok(lib.includes("mod style_guard;"), "lib.rs 应注册 style_guard 模块");
+for (const want of [
+  "【画风硬约束（选了画风 = 硬门禁，不是参考）】", "贴片假人", "默认 UI", "程序化绘制",
+  "色板锁定", "emoji", "画风自检", "DESIGN.md",
+]) {
+  assert.ok(guard.includes(want), `style_guard.rs 缺少 ${want}`);
+}
+assert.ok(ic.includes("guard = crate::style_guard::block()"), "兴趣卡资产风格段应注入画风硬约束（选了风格才有）");
+assert.ok(gal.includes("crate::style_guard::block()"), "小游戏 style_prompt_block（资产 + UI 提示词）应注入画风硬约束");
+assert.ok(studio.includes('it("style"'), "兴趣卡验收清单应补 style 项（画风一致）");
+assert.ok(rules.includes("画风硬约束"), "兴趣卡规范补充应提到画风硬约束");
+
 console.log("game-ux tests passed");
