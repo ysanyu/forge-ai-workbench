@@ -1038,7 +1038,7 @@ pub fn pages(dir: &Path) -> Vec<UiPage> {
 /// 大厂设计规范与「精美」的硬要求：分析、复刻、单页修改、原型转 UI 都带上，
 /// 避免产出的页面「能跑但粗糙」。
 pub fn design_quality_guide() -> String {
-    r##"视觉质量要求（必须做到，不要交「能看但粗糙」的页面）：
+    let mut out = r##"视觉质量要求（必须做到，不要交「能看但粗糙」的页面）：
 - 先识别项目使用的 UI 类型与组件库（PC / 移动 / 小程序 / uni-app；Ant Design / Element Plus / Vant / NutUI / Tailwind 等），以对应官方设计规范为准：
   · 桌面端参考 Ant Design / Element Plus 的栅格、表单、表格、间距与交互规范；
   · 移动端参考 Vant / Ant Design Mobile / NutUI 的 44px 触控区、安全区、底部导航规范；
@@ -1060,7 +1060,11 @@ pub fn design_quality_guide() -> String {
 - 布局用 Flex / Grid，响应式适配目标端；移动端处理安全区，桌面端限制内容最大宽度。
 - 用真实文案与合理数据填充，不要留一堆占位灰块或 Lorem Ipsum。
 - 「精美」指克制、统一、留白得当，不是堆渐变和阴影；完成后自查对齐、间距、层级与状态。"##
-        .to_string()
+        .to_string();
+    // 项目铁律 · UI 要求（界面信息克制）：所有 UI 设计 / 复刻 / 改页提示词统一带上
+    out.push_str("\n\n");
+    out.push_str(crate::ui_rule::block());
+    out
 }
 
 /// 构造「原型 → UI 设计页」提示词：把项目内已有原型整理成页面清单（含多状态），

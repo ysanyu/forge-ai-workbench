@@ -4175,6 +4175,10 @@ fn build_ui_prompt(file: &LibraryFile, meta: &crate::generator::ProjectMeta, pro
         "硬性要求：UI 设计稿只能引用已确认资产，不得引用未确认 / 待重生成的资产；技能与劈砍表现要在设计稿对应状态里体现（攻击 → 劈砍刀光帧、技能 → 技能动作帧），不能只有静态站姿；已确认资产的 `file` 路径必须原样写进 HTML（相对项目根目录写 `.forge/game-asset-previews/...` 或按设计稿位置写 `../../game-asset-previews/...` 均可，预览时由 Forge 自动解析为可显示地址），禁止改成远程图片或纯色块占位；界面 / HUD 类资产必须体现到 HUD 与开始 / 结算界面中；主色、字体、字号刻度、间距刻度与圆角必须沿用上面的风格令牌；禁止空白页、无正文空壳与 TODO / 占位符，生成后必须自检；未确认资产时不得继续生成 UI（需先回「资产」页确认）。\n",
     );
     out.push_str(SINGLE_ASSET_USAGE_RULES);
+    // 项目铁律 · UI 要求（界面信息克制）：小游戏 UI 设计稿同样遵守
+    out.push_str("\n\n");
+    out.push_str(crate::ui_rule::block());
+    out.push('\n');
     out
 }
 
@@ -5944,6 +5948,10 @@ mod tests {
         assert!(st.ui_prompt.contains("gen-ui-hud"), "{}", st.ui_prompt);
         assert!(st.ui_prompt.contains("gen-ui-screens"), "{}", st.ui_prompt);
         assert!(st.ui_prompt.contains("必须用进 UI 设计稿"), "{}", st.ui_prompt);
+        assert!(
+            st.ui_prompt.contains("【界面信息克制（项目硬性 UI 规范）】"),
+            "小游戏 UI 设计稿提示词缺少界面信息克制规范"
+        );
         // 界面类生图提示词要求排布独立部件、不要文字 / 水印
         let style = st.style.clone().unwrap();
         let ui_prompt = doubao_prompt(&style, "HUD（生命 / 得分 / 关卡）", "ui", "顶部状态栏");

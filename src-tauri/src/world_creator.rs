@@ -449,6 +449,7 @@ pub fn build_chat_prompt(
 【交互约束（重要）】\n\
 - 当前是 Forge 里的非交互执行，没有 question 工具：技能要求向用户确认的事项（例如：场景生成模式「高品质模式 / 标准模式」；调用 `generation start model` / `generation start map` 等会消耗星光的服务前的费用确认），请在回复里用文字把选项、费用说明列清楚并停下来，等用户下一条消息确认后再继续；不要替用户擅自选择或绕过确认。\n\
 - 用户已在本条需求里明确同意时，可按技能规则继续。\n\n\
+{ui_rule}\n\n\
 【工作目录】\n- {dir}\n\n\
 【用户需求】\n{request}\n{combat_section}\n\
 【硬性约束】\n\
@@ -462,6 +463,7 @@ pub fn build_chat_prompt(
         request = request,
         mode_label = mode_label,
         combat_section = combat_section,
+        ui_rule = crate::ui_rule::block(),
     )
 }
 

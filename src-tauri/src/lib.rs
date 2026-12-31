@@ -99,6 +99,7 @@ mod state_guard;
 mod tapd;
 mod terminal;
 mod ui_design;
+mod ui_rule;
 mod update;
 mod upgrade_gate;
 mod upgrade_lock;

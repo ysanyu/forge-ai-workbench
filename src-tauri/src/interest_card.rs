@@ -713,6 +713,7 @@ pub fn build_chat_prompt(
 【当前工程】\n- 工作目录：{dir}\n{style_section}{combat_section}\n\
 【默认开启音效（统一纪律）】\n\
 - 所有兴趣卡默认开启音效（除非用户本次需求明确写「不要音效 / 静音 / 关闭音效」）：普通兴趣卡在 feed/feed-card.json 配置合规 BgMusicUrl 且 BgmConfig.auto_play=true（宿主播放背景音乐，不在卡内自实现 BGM 播放器）；小游戏 / 有交互的卡片在卡面与落地页默认接入交互音效（切开 / 点击 / 得分 / 失败等关键反馈，可用 WebAudio 合成或平台合规音频，在首次用户手势里解锁），不要默认静音。\n\n\
+{ui_rule}\n\n\
 【用户需求】\n{request}\n\n\
 【硬性约束】\n\
 - 绝不读取、拼接或要求用户提供 Cookie / 登录令牌；登录只走 `interest-card-cli login --json`，需要用户确认时在回复里给出完整授权链接与过期时间，并停下来等用户。\n\
@@ -724,6 +725,7 @@ pub fn build_chat_prompt(
         dir = work_dir.display(),
         style_section = style_section,
         combat_section = combat_section,
+        ui_rule = crate::ui_rule::block(),
         request = request,
         mode_label = mode_label,
     )

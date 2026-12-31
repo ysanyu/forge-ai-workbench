@@ -3,7 +3,8 @@
 // 2) 工具箱卡片等高；
 // 3) 所有工具工作时退出工作区都进右下角后台浮窗；
 // 4) 所有 Claude 对话框发送后立即清空输入框；思考过程只在「查看思考过程」弹窗展示，页面内不再展示；
-// 5) 兴趣卡严格按资产风格生成资产 + 输入上方固定高度资产区 + 默认开启音效。
+// 5) 兴趣卡严格按资产风格生成资产 + 输入上方固定高度资产区 + 默认开启音效；
+// 11) 项目铁律 · UI 要求（界面信息克制）写进原型 / UI 设计 / 兴趣卡 / 造世界 / 小游戏 UI 提示词。
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
@@ -213,6 +214,25 @@ assert.ok(smoke.includes("case \"interest_card_design_assets\":") && smoke.inclu
   assert.ok(main.includes("if (FORGE_PUBLIC_BUILD && (S.toolPage === \"tasks\" || S.toolPage === \"tool-jobs\")) S.toolPage = \"\";"), "公开构建应拦截任务中心 / 工具任务路由");
   const openTc = main.slice(main.indexOf("function openTaskCenter(open) {"), main.indexOf("function openTaskCenter(open) {") + 220);
   assert.ok(openTc.includes("if (FORGE_PUBLIC_BUILD)") && openTc.includes('S.toolPage = ""'), "公开构建 openTaskCenter 应回到工具库");
+}
+
+// 11) 项目铁律 · UI 要求（界面信息克制）：写进原型 / UI 设计 / 兴趣卡 / 造世界 / 小游戏 UI 提示词
+{
+  const uiRuleRs = readFileSync(new URL("src-tauri/src/ui_rule.rs", root), "utf8");
+  const protoRs = readFileSync(new URL("src-tauri/src/prototype.rs", root), "utf8");
+  const uiDesignRs = readFileSync(new URL("src-tauri/src/ui_design.rs", root), "utf8");
+  const wcRs = readFileSync(new URL("src-tauri/src/world_creator.rs", root), "utf8");
+  const gameAssetRs = readFileSync(new URL("src-tauri/src/game_asset_library.rs", root), "utf8");
+  for (const phrase of ["减少多余的辅助文字", "减少重复说明", "让布局承担信息传达", "把界面空间留给核心功能"]) {
+    assert.ok(uiRuleRs.includes(phrase), `ui_rule.rs 应包含用户原文要点：${phrase}`);
+  }
+  assert.ok(uiRuleRs.includes("【界面信息克制（项目硬性 UI 规范）】"), "规范块需有统一标题标记（【界面信息克制（项目硬性 UI 规范）】）");
+  assert.ok(libRs.includes("mod ui_rule;"), "lib.rs 应注册 ui_rule 模块");
+  assert.ok(protoRs.includes("crate::ui_rule::block()"), "原型提示词（prototype.rs need_first_lead）应注入界面信息克制规范");
+  assert.ok(uiDesignRs.includes("crate::ui_rule::block()"), "UI 设计 / 复刻提示词（ui_design.rs design_quality_guide）应注入界面信息克制规范");
+  assert.ok(interestRs.includes("ui_rule = crate::ui_rule::block()"), "兴趣卡协作提示词应注入界面信息克制规范");
+  assert.ok(wcRs.includes("ui_rule = crate::ui_rule::block()"), "造世界协作提示词应注入界面信息克制规范");
+  assert.ok(gameAssetRs.includes("crate::ui_rule::block()"), "小游戏 UI 设计稿提示词应注入界面信息克制规范");
 }
 
 console.log("ui-discipline tests passed");

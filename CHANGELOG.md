@@ -5,6 +5,17 @@
 版本号由 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处共同持有，
 统一用 `npm run ver` 修改，不要手改其中任意一处。
 
+## [2.33.200] - 2026-12-31
+
+### 新增
+- **后续项目铁律：界面信息克制（UI 要求）写进原型 / UI / 兴趣卡 / 造世界 / 小游戏 UI 提示词**：用户定下后续项目的 UI 铁律——减少多余的辅助文字，把注意力放回布局和交互设计上；减少重复说明（按钮和功能已经表达清楚的内容不必反复解释）；让布局承担信息传达（通过图标、层级和交互引导用户）；把界面空间留给核心功能，提升整体视觉和使用体验。
+  - 新增 `src-tauri/src/ui_rule.rs`（`UI_RESTRAINT_RULE` / `block()`，统一标题 `【界面信息克制（项目硬性 UI 规范）】`；正文含四条原文 + 落地要求：不堆大段说明 / 副标题 / 功能介绍，必须说明的收进图标提示或帮助弹窗，空状态 / 工具栏优先图标 + 极短文案），规范只写一份。
+  - 注入所有生成界面的提示词：原型（`prototype.rs::need_first_lead()` → 全部原型 build_* 提示词，含首版骨架 / 一句话原型 / 补全 / 复刻成代码 / 可视化修改 / 分页任务）；UI 设计 / 复刻 / 单页修改 / 改页（`ui_design.rs::design_quality_guide()`，5 处）；兴趣卡 Claude 协作（`interest_card.rs::build_chat_prompt`）；抖音造世界（`world_creator.rs::build_chat_prompt`）；小游戏 UI 设计稿（`game_asset_library.rs::build_ui_prompt`）。
+  - 测试：Rust 新增 `ui_rule` 4 条单测（四条原文要点 / 原型提示词 / UI 设计 guide / 兴趣卡 + 造世界提示词）+ 小游戏 UI 提示词断言；`tests/ui-discipline.test.js` 第 11 节守卫。
+
+### 调研（未新增工具）
+- **find-skills 调研「兴趣卡解析」**：按用户给的测试口令（抖音「阅读文章」分享口令，标题《把 2026 弹出地球，你要叠几颗？》）在 skills.sh / GitHub 搜索「兴趣卡解析」→ 只有「做兴趣卡」类（`monster-echo/douyin-interest-card-studio`、`cdlufei/xqk`）与抖音链接 / 图文解析类（`zzybrim/douyin-obsidian`、`lgldlk/social-content-parser`、`ltppp/douyin-ingest`、`skills.volces.com` 的 douyin-video-parse 等），没有能解析「阅读文章」分享口令的 skill；现有解析器都要求分享文案里有 http 链接或 15~25 位数字作品 ID（`api.bugpk.com` 返回 `no valid HTTP share URL found`），测试口令没有链接、12 位令牌不是作品 ID，抖音 Web 搜索需登录且无结果、so.douyin 手机搜索为空、常见分享 URL 形态也拿不到内容 → 这类口令由抖音 App 内部解析，公网无入口；不硬造「空白解析」工具。
+
 ## [2.33.199] - 2026-12-30
 
 ### 修复

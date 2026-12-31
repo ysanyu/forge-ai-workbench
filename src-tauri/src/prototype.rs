@@ -1780,11 +1780,16 @@ fn pages_block(pages: &[String]) -> String {
 /// 这里是**一次真实事故**之后重写的：一个 18 页的文件夹，一次 Write 写不完，
 /// Claude 就把页面模板留成了 `/* __ROUTES__ */` 占位符，预览一片空白。
 /// 所以现在明确要求分批写入、禁止占位符、给出页面预算，并要求写完自检。
-/// 每个原型步骤开头先问「我需要什么？」，列清页面 / 状态 / 交互 / 资产需求再动手。
+/// 每个原型步骤开头先问「我需要什么？」，列清页面 / 状态 / 交互 / 资产需求再动手；
+/// 同时带上项目铁律「界面信息克制」规范（`ui_rule`），所有原型提示词统一复用。
 fn need_first_lead() -> String {
-    crate::need_first::lead(
-        "原型",
-        "列出本次原型需要的页面 / 区块 / 交互与状态 / 数据 / 素材与资产需求（小游戏还要在 prototype/index.html 出具 #forge-asset-manifest 资产需求清单）",
+    format!(
+        "{}{}\n\n",
+        crate::need_first::lead(
+            "原型",
+            "列出本次原型需要的页面 / 区块 / 交互与状态 / 数据 / 素材与资产需求（小游戏还要在 prototype/index.html 出具 #forge-asset-manifest 资产需求清单）",
+        ),
+        crate::ui_rule::block()
     )
 }
 
